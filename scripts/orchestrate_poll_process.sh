@@ -33634,15 +33634,9 @@ _stall_final_ci_stale_workflow_sync() {
     _stall_final_ci_stale_workflow_sync_log "${swf_issue}" "${swf_pr}" "${swf_head}" "${swf_run}" skipped max_syncs
     return 2
   fi
-  # Newest ai-review/head-gate status first, as scripts/review_final_ci_sweep.sh.
-  swf_gate="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${swf_head}/statuses?per_page=100" 2>/dev/null \
-    | jq -r --arg login "${PR_BASE_SYNC_LOGIN}" '
-      if type == "array" then
-        ([.[] | select(type == "object" and (.context // "") == "ai-review/head-gate")] | first) as $s
-        | if $s == null then "absent"
-          elif (($s.creator.login // "") != $login) then "untrusted"
-          else ($s.state // "unknown") end
-      else "unknown" end' 2>/dev/null | tail -n1)"
+  # Newest ai-review/head-gate status first, as scripts/review_final_ci_sweep.sh
+  # (shared with the #12279 rule: _stall_head_gate_trust_state).
+  swf_gate="$(_stall_head_gate_trust_state "${swf_head}" "${PR_BASE_SYNC_LOGIN}")"
   [[ "${swf_gate}" =~ ^[a-z_]+$ ]] || swf_gate="unknown"
   if [ "${swf_gate}" != "success" ]; then
     _stall_final_ci_stale_workflow_sync_log "${swf_issue}" "${swf_pr}" "${swf_head}" "${swf_run}" skipped "gate_${swf_gate}"
@@ -33724,6 +33718,284 @@ _stall_judge_done_check_json()
         end
     end' 2>/dev/null | tail -n1 || true
   return 0
+}
+
+# _stall_head_gate_trust_state <head sha> <login>
+# Prints the state of the head's newest `ai-review/head-gate` commit status
+# (as scripts/review_final_ci_sweep.sh): its state (success, failure, ...)
+# when <login> created it, `untrusted` when another login did, `absent` when
+# there is none, `unknown` when the read failed or the state is malformed.
+# One `commits/<head>/statuses?per_page=100` read. Shared by the #11554 and
+# #12279 stall rules; the caller validates <head> first.
+_stall_head_gate_trust_state() {
+  local hgt_head="$1" hgt_login="$2" hgt_state=""
+  hgt_state="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${hgt_head}/statuses?per_page=100" 2>/dev/null \
+    | jq -r --arg login "${hgt_login}" '
+      if type == "array" then
+        ([.[] | select(type == "object" and (.context // "") == "ai-review/head-gate")] | first) as $s
+        | if $s == null then "absent"
+          elif (($s.creator.login // "") != $login) then "untrusted"
+          else ($s.state // "unknown") end
+      else "unknown" end' 2>/dev/null | tail -n1)"
+  [[ "${hgt_state}" =~ ^[a-z_]+$ ]] || hgt_state="unknown"
+  printf '%s\n' "${hgt_state}"
+}
+
+# Issue #12279: a second fixed stall rule before the stall-judge model. A
+# reviewed PR whose only failed checks already pass on the base branch's
+# current tip failed on code it inherited from an older base
+# (shubhodeep1/multi-user-ai-agent PR #402: `npm-audit` red from packages
+# main fixed three minutes later; the judge re-ran a clean review that could
+# not change a check of the same head, then parked the PR for a person).
+# The fix is a branch update, so this rule makes it without asking the
+# model, through the same helper and update path as #11554
+# (_pr_final_ci_wiring_behind_update ... stall_inherited_check): the merge
+# lease, the head-bound update, the verified update commit and the
+# ai:merge-base-sync:v1 marker tagged ai:inherited-check-sync:v1. The rule
+# never merges, never changes or overrides a check: the checks run again on
+# the update head and decide.
+#
+#   _stall_inherited_check_sync <issue> <pr> <head sha> <base ref> <pr mergeable> [<head check-runs body>]
+#     The caller has checked: the switch, an open implementation PR without
+#     the e2e-smoke-test label, no review run of the head waiting or in
+#     flight, no head final CI in flight, valid head, PR and base ref.
+#     <head check-runs body> is the single-page body _stall_open_pr_progress_state
+#     read this call (STALL_OPEN_PR_CHECK_RUNS_BODY); it is reused only when
+#     complete (total_count <= listed runs), otherwise all pages are read.
+#     Applies only when: every head check run (newest per name and app) is
+#     completed and at least one non-`review / ` check is failure/timed_out
+#     (set F); fewer than 3 inherited-check markers on the PR and none for
+#     the base tip; the head's newest ai-review/head-gate status is success
+#     and created by the token's own login; the PR is mergeable (true in the
+#     PR JSON in hand); the head is behind the base and the base tip is
+#     known; and for every check in F the newest base-tip run with the same
+#     name and the same app id is completed/success (missing, pending or red
+#     on the base: the failure may come from the PR, so no update).
+#     Returns 0 when the branch was updated (outcome=synced) or the update
+#     requested (outcome=requested; STALL_RECOVERY_EFFECTIVE_ACTION=
+#     inherited_check_base_sync), 1 when the merge lease holds the update or
+#     the head moved (outcome=held; STALL_RECOVERY_SHOULD_INCREMENT=false;
+#     ..._held_merge_lease / ..._held_head_moved), and 2 to fall through to
+#     the judge (outcome=skipped|failed).
+#   Cap: one update per PR and base tip, at most 3 per PR, counted from the
+#   ai:inherited-check-sync:v1 tags of the token's own markers
+#   (_pr_base_sync_count's PR_BASE_SYNC_INHERITED_CHECK_COUNT / _TIPS); a
+#   commenter cannot forge one. Not shared with the final-ci-base-sync cap.
+# GitHub API audit (CLAUDE.md §14): the branch listing and the linked PR JSON
+# in hand carry no check runs, comments or statuses; the head check runs come
+# from _stall_open_pr_progress_state's read when complete (0 calls), else one
+# paginated `commits/<head>/check-runs?filter=latest` read. Only for a head
+# with failed checks: one `user` + paginated comments read
+# (_pr_base_sync_count, for the cap and login), one statuses read (the head
+# gate, as #11554), one `compare/<head>...<base>`, and one paginated
+# `commits/<tip>/check-runs?filter=latest` read for the base tip. The helper
+# then skips its own compare (side channel) and adds its documented update
+# chain. Every read failure falls through to the judge, never to an
+# unverified update.
+# Log (one line per evaluation): `STALL_INHERITED_CHECK_SYNC issue=<n> pr=<n>
+# head=<sha> outcome=synced|requested|held|skipped|failed reason=<token>
+# checks=<count>` (checks = size of F; check names are third-party text and
+# are never logged).
+_stall_inherited_check_sync_log() {
+  echo "STALL_INHERITED_CHECK_SYNC issue=${1} pr=${2} head=${3} outcome=${4} reason=${5} checks=${6:-0}"
+}
+
+_stall_inherited_check_sync() {
+  local ics_issue="$1" ics_pr="$2" ics_head="$3" ics_base="$4" ics_mergeable="${5:-}" ics_head_body="${6:-}"
+  local ics_wf="${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW:-}" ics_max=3 ics_count=0
+  local ics_head_state="" ics_failed="[]" ics_gate="" ics_compare="" ics_behind_by="" ics_tip="" ics_base_body="" ics_base_state=""
+  local ics_outcome="" ics_reason="" ics_review_failed="false"
+  if ! declare -F _pr_final_ci_wiring_behind_update >/dev/null 2>&1 || ! declare -F _pr_base_sync_count >/dev/null 2>&1; then
+    _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped helpers_unavailable 0
+    return 2
+  fi
+  # Head check runs: the body in hand when it lists every run, else all pages.
+  if [ -z "${ics_head_body}" ] || ! printf '%s' "${ics_head_body}" | jq -e '
+      type == "object" and ((.check_runs // null) | type) == "array"
+      and ((.total_count // null) | type) == "number" and .total_count <= (.check_runs | length)' >/dev/null 2>&1; then
+    if ! ics_head_body="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${ics_head}/check-runs?filter=latest&per_page=100" 2>/dev/null)"; then
+      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped head_checks_read_failed 0
+      return 2
+    fi
+  fi
+  # Newest run per [name, app id]; `<state>\t<F as JSON>`. F leaves out
+  # `review / ` checks: the trusted head-gate status below decides those, and
+  # a red review gate is never explained away by the base. A red `review / `
+  # run next to a non-empty F makes the state `review_failed` (no update:
+  # the update marker would let the update head skip the reviewer panel).
+  ics_head_state="$(printf '%s' "${ics_head_body}" | jq -r '
+    (if type == "array" then
+        (if all(.[]; type == "object" and ((.check_runs // null) | type) == "array") then [.[].check_runs[]] else null end)
+      elif type == "object" and ((.check_runs // null) | type) == "array" then .check_runs
+      else null end) as $r
+    | if $r == null then "invalid\t[]"
+      else [$r[] | select(type == "object" and ((.name // null) | type) == "string")]
+        | group_by([.name, ((.app.id // null) | tostring)])
+        | map(max_by(.id // 0))
+        | if any(.[]; ((.status // "") | tostring) != "completed") then "pending\t[]"
+          else ([.[] | select((.name | startswith("review / ") | not)
+              and (((.conclusion // "") | tostring) as $c | $c == "failure" or $c == "timed_out"))
+              | {name: .name, app: (.app.id // null)}]) as $f
+            | (any(.[]; (.name | startswith("review / "))
+              and (((.conclusion // "") | tostring) as $c | $c == "failure" or $c == "timed_out"))) as $rv
+            | (if $rv and ($f | length) > 0 then "review_failed" else "ok" end) + "\t" + ($f | tojson)
+          end
+      end' 2>/dev/null | tail -n1)"
+  case "${ics_head_state%%$'\t'*}" in
+    ok) ics_failed="${ics_head_state#*$'\t'}" ;;
+    review_failed)
+      ics_failed="${ics_head_state#*$'\t'}"
+      ics_review_failed="true"
+      ;;
+    pending)
+      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped head_checks_pending 0
+      return 2
+      ;;
+    *)
+      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped head_checks_read_failed 0
+      return 2
+      ;;
+  esac
+  ics_count="$(printf '%s' "${ics_failed}" | jq -r 'if type == "array" then length else empty end' 2>/dev/null | tail -n1)"
+  if ! [[ "${ics_count}" =~ ^[0-9]+$ ]]; then
+    _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped head_checks_read_failed 0
+    return 2
+  fi
+  if [ "${ics_count}" -eq 0 ]; then
+    _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped no_failed_checks 0
+    return 2
+  fi
+  if [ "${ics_review_failed}" = "true" ]; then
+    _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped review_check_failed "${ics_count}"
+    return 2
+  fi
+  # No API: checked before the paid cap, login and gate reads.
+  # The compare endpoint reports no conflicts; the PR JSON in hand does.
+  case "${ics_mergeable}" in
+    true) ;;
+    false)
+      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped conflicts "${ics_count}"
+      return 2
+      ;;
+    *)
+      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped mergeable_unknown "${ics_count}"
+      return 2
+      ;;
+  esac
+  if ! PR_CHECKS_REPOSITORY="${GITHUB_REPOSITORY}" _pr_base_sync_count "${ics_pr}" "${ics_head}" \
+    || ! [[ "${PR_BASE_SYNC_INHERITED_CHECK_COUNT:-}" =~ ^[0-9]+$ ]] || [ -z "${PR_BASE_SYNC_LOGIN:-}" ]; then
+    _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped sync_count_unknown "${ics_count}"
+    return 2
+  fi
+  if [ "${PR_BASE_SYNC_INHERITED_CHECK_COUNT}" -ge "${ics_max}" ]; then
+    _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped max_syncs "${ics_count}"
+    return 2
+  fi
+  # The marker lets the update head skip the reviewer panel, so the head's
+  # review must be the pipeline's own success (the #11554 / sweep rule).
+  ics_gate="$(_stall_head_gate_trust_state "${ics_head}" "${PR_BASE_SYNC_LOGIN}")"
+  [[ "${ics_gate}" =~ ^[a-z_]+$ ]] || ics_gate="unknown"
+  if [ "${ics_gate}" != "success" ]; then
+    _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped "gate_${ics_gate}" "${ics_count}"
+    return 2
+  fi
+  ics_compare="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/compare/${ics_head}...${ics_base}" 2>/dev/null || echo "")"
+  ics_behind_by="$(printf '%s' "${ics_compare}" | jq -r 'if (type == "object" and (.ahead_by | type) == "number") then .ahead_by else empty end' 2>/dev/null | tail -n1)"
+  if ! [[ "${ics_behind_by}" =~ ^[0-9]+$ ]]; then
+    _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped compare_failed "${ics_count}"
+    return 2
+  fi
+  if [ "${ics_behind_by}" -eq 0 ]; then
+    _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped not_behind "${ics_count}"
+    return 2
+  fi
+  ics_tip="$(printf '%s' "${ics_compare}" | jq -r '
+    if (type == "object" and (.commits | type) == "array" and (.commits | length) > 0 and (.commits | length) == .ahead_by)
+    then (.commits[-1].sha // "") else "" end' 2>/dev/null | tail -n1)"
+  if ! [[ "${ics_tip}" =~ ^[0-9a-f]{40}$ ]]; then
+    _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped base_tip_unknown "${ics_count}"
+    return 2
+  fi
+  if [[ " ${PR_BASE_SYNC_INHERITED_CHECK_TIPS:-} " == *" ${ics_tip} "* ]]; then
+    _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped already_synced_tip "${ics_count}"
+    return 2
+  fi
+  if ! ics_base_body="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${ics_tip}/check-runs?filter=latest&per_page=100" 2>/dev/null)"; then
+    _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped base_checks_read_failed "${ics_count}"
+    return 2
+  fi
+  # Every failed head check must be green on the base tip: the newest run
+  # with the same name and the same (non-null) app id, completed/success.
+  ics_base_state="$(printf '%s' "${ics_base_body}" | jq -r --argjson f "${ics_failed}" '
+    (if type == "array" then
+        (if all(.[]; type == "object" and ((.check_runs // null) | type) == "array") then [.[].check_runs[]] else null end)
+      elif type == "object" and ((.check_runs // null) | type) == "array" then .check_runs
+      else null end) as $r
+    | if $r == null then "invalid"
+      else [$r[] | select(type == "object" and ((.name // null) | type) == "string")] as $base
+        | [$f[] | . as $x
+            | ([$base[] | select($x.app != null and .name == $x.name and (.app.id // null) == $x.app)] | max_by(.id // 0)) as $b
+            | if $b == null then "missing"
+              elif (($b.status // "") | tostring) != "completed" then "pending"
+              elif (($b.conclusion // "") | tostring) == "success" then "success"
+              else "failed" end]
+        | (map(select(. != "success")) | first) // "success"
+      end' 2>/dev/null | tail -n1)"
+  case "${ics_base_state}" in
+    success) ;;
+    missing|pending|failed)
+      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped "base_check_${ics_base_state}" "${ics_count}"
+      return 2
+      ;;
+    *)
+      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped base_checks_read_failed "${ics_count}"
+      return 2
+      ;;
+  esac
+  # The helper's side channel: this compare covers the head and base, so it
+  # reads no second compare; shadowed for this call only (dynamic scope).
+  local PR_BASE_FRESHNESS_HEAD_SHA="${ics_head}" PR_BASE_FRESHNESS_BASE_REF="${ics_base}"
+  local PR_BASE_FRESHNESS_BASE_SHA="${ics_tip}" PR_BASE_FRESHNESS_BEHIND_BY="${ics_behind_by}"
+  local PR_BASE_FRESHNESS_OUTCOME="" PR_BASE_FRESHNESS_BASE_PATHS=""
+  PR_FINAL_CI_WIRING_OUTCOME=""
+  PR_FINAL_CI_WIRING_REASON=""
+  PR_CHECKS_REPOSITORY="${GITHUB_REPOSITORY}" REVIEW_FINAL_CI_WORKFLOW="${ics_wf}" \
+    _pr_final_ci_wiring_behind_update "${ics_pr}" "${ics_head}" "${ics_base}" "${ics_wf}" stall_inherited_check || true
+  ics_outcome="${PR_FINAL_CI_WIRING_OUTCOME:-unknown}"
+  ics_reason="${PR_FINAL_CI_WIRING_REASON:-unknown}"
+  [[ "${ics_reason}" =~ ^[A-Za-z0-9_]+$ ]] || ics_reason="unknown"
+  case "${ics_outcome}" in
+    updated|requested)
+      local ics_word="synced"
+      [ "${ics_outcome}" = "requested" ] && ics_word="requested"
+      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" "${ics_word}" "${ics_reason}" "${ics_count}"
+      STALL_RECOVERY_SHOULD_INCREMENT="true"
+      STALL_RECOVERY_EFFECTIVE_ACTION="inherited_check_base_sync"
+      return 0
+      ;;
+    held)
+      if [[ "${ics_reason}" == merge_lease_* ]] && [ "${ics_reason}" != "merge_lease_source_issue_not_planned" ]; then
+        _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" held "${ics_reason}" "${ics_count}"
+        STALL_RECOVERY_SHOULD_INCREMENT="false"
+        STALL_RECOVERY_EFFECTIVE_ACTION="inherited_check_base_sync_held_merge_lease"
+        return 1
+      fi
+      if [ "${ics_reason}" = "head_moved" ]; then
+        _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" held "${ics_reason}" "${ics_count}"
+        STALL_RECOVERY_SHOULD_INCREMENT="false"
+        STALL_RECOVERY_EFFECTIVE_ACTION="inherited_check_base_sync_held_head_moved"
+        return 1
+      fi
+      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped "${ics_reason}" "${ics_count}"
+      ;;
+    current)
+      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped "${ics_reason}" "${ics_count}"
+      ;;
+    *)
+      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" failed "${ics_reason}" "${ics_count}"
+      ;;
+  esac
+  return 2
 }
 
 invoke_stall_judge() {
@@ -34057,6 +34329,9 @@ invoke_stall_judge() {
   fi
   if [ "${_sj_swf_review_live}" = "0" ]; then
     _sj_swf_rc=0
+    # Read by the #12279 rule below; cleared so an earlier caller's value
+    # cannot stand in for this call's result.
+    PR_FINAL_CI_WIRING_REASON=""
     _stall_final_ci_stale_workflow_sync "${issue_num}" "${target_pr}" "${head_sha}" "${base_ref}" "${_sj_final_ci_run}" || _sj_swf_rc=$?
     case "${_sj_swf_rc}" in
       0) return 0 ;;
@@ -34261,6 +34536,9 @@ invoke_stall_judge() {
   # `ai-review/head-gate` commit status state for the head (left out when the
   # read failed); declared here so an earlier issue's value cannot leak in.
   local _sj_head_gate_status=""
+  # Issue #12279: the head check-runs body read by this call's progress check
+  # (empty when it did not run or the read failed), for the rule below.
+  local _sj_ics_head_body=""
   if [ "${STALL_OPEN_PR_PROGRESS_CHECK_ENABLED:-true}" = "true" ] && [ "${pr_state}" = "open" ]; then
     local _sj_open_pr_cache='null'
     if [ -n "${STALL_MANAGED_LINKED_PR_CACHE:-}" ]; then
@@ -34270,6 +34548,9 @@ invoke_stall_judge() {
     fi
     _stall_open_pr_progress_state "${issue_num}" "${linked_pr_json}" "${_sj_open_pr_cache}" true
     _sj_head_gate_status="${STALL_OPEN_PR_HEAD_GATE_STATUS:-}"
+    if [ "${STALL_OPEN_PR_HEAD_SHA:-}" = "${head_sha:-}" ]; then
+      _sj_ics_head_body="${STALL_OPEN_PR_CHECK_RUNS_BODY:-}"
+    fi
     # Issue #11452: failed non-review checks on the head (null when the
     # check-runs read failed), from the same read.
     local _sj_failed_checks="${STALL_OPEN_PR_FAILED_CHECKS:-null}"
@@ -34290,6 +34571,48 @@ invoke_stall_judge() {
       diagnostics="${_sj_open_pr_diag}"
     fi
   fi
+
+  # Issue #12279: every failed check of the head already green on the base
+  # tip is a branch update, not a judge question; see
+  # _stall_inherited_check_sync. It sits after the open-PR progress block so
+  # it reuses that block's head check-runs body; nothing between the #11554
+  # rule and here returns. STALL_INHERITED_CHECK_SYNC_ENABLED (default true;
+  # false/0/no/off turns it off). Any miss in these no-API checks falls
+  # through to the judge silently.
+  local _sj_ics_enabled="${STALL_INHERITED_CHECK_SYNC_ENABLED:-true}" _sj_ics_review_live="" _sj_ics_rc=2
+  _sj_ics_enabled="$(printf '%s' "${_sj_ics_enabled}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  case "${_sj_ics_enabled}" in
+    false|0|no|off) _sj_ics_enabled="false" ;;
+    *) _sj_ics_enabled="true" ;;
+  esac
+  # A refused #11554 update in this same call already took the update lease
+  # for this head; do not take it a second time in one tick.
+  if [ "${_sj_swf_review_live}" = "0" ] && [ "${_sj_swf_rc}" = "2" ] \
+    && { [ "${PR_FINAL_CI_WIRING_REASON:-}" = "update_branch_refused" ] || [ "${PR_FINAL_CI_WIRING_REASON:-}" = "recorded" ]; }; then
+    _sj_ics_enabled="false"
+  fi
+  if [ "${_sj_ics_enabled}" = "true" ] && [ "${linked_pr_source}" = "implementation" ] && [ "${pr_state}" = "open" ] \
+    && [ "${_sj_live_outcome:-}" = "ok" ] \
+    && [ "${_sj_review_waiting_for_runner}" = "false" ] && [ "${_sj_final_ci_hold:-false}" != "true" ] \
+    && [[ "${head_sha:-}" =~ ^[0-9a-f]{40}$ ]] && [[ "${target_pr}" =~ ^[1-9][0-9]*$ ]] \
+    && [[ "${base_ref:-}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${base_ref}" != *..* ]] && [[ "${base_ref}" != -* ]] \
+    && ! printf '%s' "${linked_pr_json:-null}" | jq -e 'type == "object" and ([(.labels // [])[]? | if type == "object" then (.name // "") else . end] | index("e2e-smoke-test") != null)' >/dev/null 2>&1; then
+    # The live review-run listing must have succeeded (_sj_live_outcome=ok):
+    # a disabled, failed or skipped listing cannot show that no review run or
+    # final CI of the head is in flight, so the judge decides.
+    # A review run of the head still queued or in flight decides first.
+    _sj_ics_review_live="$(printf '%s' "${_sj_live_review_runs:-[]}" | jq -r --arg sha "${head_sha}" \
+      '[.[]? | select(type == "object" and (.headSha // "") == $sha and (.status // "") != "completed")] | length' 2>/dev/null || echo "")"
+  fi
+  if [ "${_sj_ics_review_live}" = "0" ]; then
+    _sj_ics_rc=0
+    _stall_inherited_check_sync "${issue_num}" "${target_pr}" "${head_sha}" "${base_ref}" "${pr_mergeable:-}" "${_sj_ics_head_body:-}" || _sj_ics_rc=$?
+    case "${_sj_ics_rc}" in
+      0) return 0 ;;
+      1) return 1 ;;
+    esac
+  fi
+
   if [ -n "${_persist_journal_file}" ]; then
     # attempt_journal (at most 4 KiB, via --rawfile: no MAX_ARG_STRLEN risk).
     local _persist_diag
@@ -44796,6 +45119,11 @@ stall_recovery_clarify_answer() {
 #                                    4th argument is `true`)
 #   STALL_OPEN_PR_FAILED_CHECKS      JSON array [{name, conclusion}] or `null`
 #                                    (issue #11452)
+#   STALL_OPEN_PR_CHECK_RUNS_BODY    raw body of the head check-runs read
+#                                    (one page, filter=latest) or empty when
+#                                    the read failed (issue #12279; read by
+#                                    the stall judge's inherited-check rule,
+#                                    no extra call)
 # STALL_OPEN_PR_FAILED_CHECKS lists the newest run per name of every
 # non-review check run on the head (names starting `review / ` dropped, as in
 # pr_checks_lib.sh) whose conclusion is failure, cancelled, timed_out,
@@ -44836,6 +45164,7 @@ _stall_open_pr_progress_state() {
   STALL_OPEN_PR_STATE="progressing"
   STALL_OPEN_PR_HEAD_GATE_STATUS=""
   STALL_OPEN_PR_FAILED_CHECKS="null"
+  STALL_OPEN_PR_CHECK_RUNS_BODY=""
   STALL_OPEN_PR_GATE="unknown"
   STALL_OPEN_PR_HEAD_SHA=""
   STALL_OPEN_PR_LAST_ACTIVITY=""
@@ -44859,6 +45188,7 @@ _stall_open_pr_progress_state() {
     # conclusions stay `unknown` (fail open).
     local _sop_checks="" _sop_runs="null"
     if _sop_checks="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${_sop_sha}/check-runs?filter=latest&per_page=100" 2>/dev/null)"; then
+      STALL_OPEN_PR_CHECK_RUNS_BODY="${_sop_checks}"
       _sop_runs="$(printf '%s' "${_sop_checks}" | jq -c --arg req "${ORCH_FINAL_MERGE_REQUIRED_CHECKS-${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:-}}" '
         def st: if ((.status // "") | tostring) != "completed" then "pending"
           else ((.conclusion // "") | tostring) as $c
