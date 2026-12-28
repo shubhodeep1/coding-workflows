@@ -3632,6 +3632,19 @@ def test_root_failure_class_promote_cycle_failed_last_line_wins():
 	assert parse(one_step) == "smoke_gate_failed"
 
 
+def test_root_failure_class_promote_envgap_trailing_nonmatching_marker_skipped():
+	# Pinned: like the sibling parsers, the last line that fullmatches decides; a
+	# later marker line that does not match (malformed, echo, set -x) is skipped.
+	promote = collector._root_failure_class_from_promote_cycle_failed
+	env_gap = collector._root_failure_class_from_env_gap_check
+	for trailer in ("PROMOTE_CYCLE_FAILED reason=\n", "+ echo PROMOTE_CYCLE_FAILED reason=x\n"):
+		content = _promote_failed_line("smoke_gate_failed") + trailer
+		assert promote([{"step_name": "s", "content": content}]) == "smoke_gate_failed", trailer
+	for trailer in ("ENV_GAP_CHECK outcome=\n", "+ echo ENV_GAP_CHECK outcome=clean\n"):
+		content = _env_gap_line("gaps") + trailer
+		assert env_gap([{"step_name": "s", "content": content}]) == "env_gap_gaps", trailer
+
+
 def test_root_failure_class_from_env_gap_check_outcomes():
 	parse = collector._root_failure_class_from_env_gap_check
 	for outcome in ("gaps", "error", "partial"):

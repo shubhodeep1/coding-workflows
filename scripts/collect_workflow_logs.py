@@ -178,7 +178,10 @@ ENV_GAP_CHECK_OUTCOME_PREFIX = "ENV_GAP_CHECK outcome="
 ENV_GAP_CHECK_OUTCOME_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::error::|##\[error\])?ENV_GAP_CHECK outcome=(\S+)(?: .*)?$"
 )
-# Outcomes that explain a failed env-gap run; mapped to env_gap_<outcome>.
+# Outcomes that mark a degraded env-gap scan; mapped to env_gap_<outcome>. They
+# are only applied to runs already gated as failed or cancelled; partial exits 0
+# and gaps fails the scan step only on listing failures, so such a run may have
+# failed in another step.
 ENV_GAP_ROOT_FAILURE_OUTCOMES = frozenset({"gaps", "error", "partial"})
 # workflow-optimization-2026-12-22 R4: first failing test file of a failed CI
 # run, read from the already downloaded logs (no new API calls). The path
@@ -2882,7 +2885,10 @@ def _root_failure_class_from_promote_cycle_failed(full_logs: Any) -> str | None:
     Fallback only: the review summary and implement run result parsers take
     precedence at the apply site. Only the first token after reason= is read,
     because the detail fields (failed_job=, failed_step=) may contain spaces.
-    Fails open: any missing, malformed or invalid line yields None.
+    Like the sibling parsers, the last line that fullmatches the anchored regex
+    decides; marker lines that do not match (echoes, set -x traces, malformed
+    lines) are skipped. Fails open: no matching line, or an invalid reason
+    token on the deciding line, yields None.
     """
     try:
         if not isinstance(full_logs, list):
@@ -2901,8 +2907,9 @@ def _root_failure_class_from_env_gap_check(full_logs: Any) -> str | None:
     Fallback only, after the promote-cycle parser. Only gaps, error and partial
     yield a class. Conservative assumption: a clean (or unknown) outcome means
     the scan itself succeeded and the run failed elsewhere, so labelling it
-    would mislead; it yields None. Fails open: any missing, malformed or
-    invalid line yields None.
+    would mislead; it yields None. The last line that fullmatches the anchored
+    regex decides; non-matching marker lines are skipped. Fails open: no
+    matching line yields None.
     """
     try:
         if not isinstance(full_logs, list):
