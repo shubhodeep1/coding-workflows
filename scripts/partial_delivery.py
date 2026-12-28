@@ -21,12 +21,14 @@ usage or I/O errors):
   remaining-comment --body-file F --issue N --pr P
   heal-counterfactual --plan-file F [--gate-flag V] [--reproduce-flag V]
   heal-regression --plan-file F --issue-body-file B [--trend-flag V]
-  reopen-decision --state S --closed-at T --closer L --merged-at T --pipeline-login L [--window-seconds N]
+  reopen-decision --state S --closed-at T --closer L --merged-at T --pipeline-login L [--window-seconds N] [--labels-json J]
 
 ``reopen-decision`` (issue #12100) decides whether ``issue_pr_status.yml``
 may reopen a partially delivered issue that is already closed: only when
 the pipeline login closed it no more than ``--window-seconds`` (600) after
-the merge. Unreadable input keeps it closed.
+the merge. Unreadable input keeps it closed. A closed ``ai:workflow-heal``
+issue is never reopened (#8808, #12210); labels passed with ``--labels-json``
+that cannot be read keep the issue closed too.
 
 ``heal-counterfactual`` (issue #8249) reads the single
 ``HEAL_COUNTERFACTUAL:`` line a workflow-heal plan ends its
@@ -770,6 +772,8 @@ def parse_pr_body(body: str, issue: int) -> dict:
 
 
 REOPEN_WINDOW_SECONDS = 600
+# Issue #12210: automation never reopens a closed heal issue (#8808).
+WORKFLOW_HEAL_LABEL = "ai:workflow-heal"
 
 
 def _parse_utc_timestamp(value: str | None) -> datetime.datetime | None:
@@ -795,17 +799,32 @@ def reopen_decision(
 	merged_at: str | None,
 	pipeline_login: str | None,
 	window_seconds: int = REOPEN_WINDOW_SECONDS,
+	labels_json: str | None = None,
 ) -> dict:
 	"""Decide whether issue_pr_status.yml may reopen a partially delivered issue (#12100).
 
 	Reopens only an issue the pipeline login closed no more than
 	``window_seconds`` after the PR merge; any unreadable input keeps it closed.
+
+	``labels_json`` (issue #12210) is the issue's label names as a JSON list.
+	A closed ``ai:workflow-heal`` issue is never reopened (#8808): it gives
+	``workflow_heal``. Labels that cannot be read give ``labels_unavailable``.
+	``None`` (argument not passed) skips the check.
 	"""
 	state_norm = str(state or "").strip().upper()
 	if state_norm == "OPEN":
 		return {"decision": "open", "reason": "open"}
 	if state_norm != "CLOSED":
 		return {"decision": "unknown", "reason": "close_meta_unavailable"}
+	if labels_json is not None:
+		try:
+			labels = json.loads(labels_json)
+		except (ValueError, TypeError):
+			labels = None
+		if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
+			return {"decision": "keep_closed", "reason": "labels_unavailable"}
+		if any(label.strip().casefold() == WORKFLOW_HEAL_LABEL for label in labels):
+			return {"decision": "keep_closed", "reason": "workflow_heal"}
 	closer_text = str(closer or "").strip()
 	closed_dt = _parse_utc_timestamp(closed_at)
 	if not closer_text or closed_dt is None:
@@ -878,6 +897,8 @@ def build_parser() -> argparse.ArgumentParser:
 	reopen.add_argument("--merged-at", default="")
 	reopen.add_argument("--pipeline-login", default="")
 	reopen.add_argument("--window-seconds", type=int, default=REOPEN_WINDOW_SECONDS)
+	# Optional (issue #12210): unset skips the ai:workflow-heal check.
+	reopen.add_argument("--labels-json", default=None)
 	return parser
 
 
@@ -911,6 +932,7 @@ def main(argv: list[str] | None = None) -> int:
 		elif args.command == "reopen-decision":
 			print(json.dumps(reopen_decision(
 				args.state, args.closed_at, args.closer, args.merged_at, args.pipeline_login, args.window_seconds,
+				labels_json=args.labels_json,
 			)))
 	except OSError as exc:
 		print(f"partial_delivery: cannot read input: {exc.__class__.__name__}", file=sys.stderr)
