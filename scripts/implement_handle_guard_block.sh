@@ -480,7 +480,11 @@ if [ "${SVB_REASON:-}" = "automation-path" ] \
     if ! gh issue comment "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
       --body-file "${GUARD_COMMENT_FILE}" 2>/dev/null; then
       identity_comment_state=failed
-      echo "::warning::Could not post the identity_unavailable re-approval comment on #${ISSUE_NUMBER}; the ai:awaiting-approval label still carries the outcome."
+      identity_warn_tail="the ai:awaiting-approval label still carries the outcome."
+      if [ "${identity_label_state}" != "ok" ]; then
+        identity_warn_tail="the label update also failed; add ai:awaiting-approval back (and remove ai:implementing) by hand."
+      fi
+      echo "::warning::Could not post the identity_unavailable re-approval comment on #${ISSUE_NUMBER}; ${identity_warn_tail}"
     fi
     # Issue #10717: a person still has to reply /approved; record that step.
     guard_block_operator_step "approve-${ISSUE_NUMBER}" \
