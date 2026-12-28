@@ -2810,10 +2810,66 @@ def test_ranked_plan_puts_done_check_targets_first_and_keeps_indirect_last(tmp_p
 	# Registry checks first (issue #12199); the ranking of the tests is unchanged.
 	assert [u["id"] for u in units] == ["generate-check", "tests/test_zeta.py", "tests/test_beta.py", "tests/test_alpha.py", "tests/test_helped.py"]
 	assert [u.get("rank") for u in units] == [None, 2, 0, 2, 0]
-	# Without `ranked` the tests keep their selection order.
+	# Without `ranked` the done-check target runs first (issue #12368); the
+	# other tests keep their selection order.
 	selection.pop("ranked")
 	units, _ = gate.plan_units(root, selection)
-	assert [u["id"] for u in units] == ["generate-check", "tests/test_alpha.py", "tests/test_beta.py", "tests/test_zeta.py", "tests/test_helped.py"]
+	assert [u["id"] for u in units] == ["generate-check", "tests/test_zeta.py", "tests/test_alpha.py", "tests/test_beta.py", "tests/test_helped.py"]
+
+
+def test_unranked_plan_runs_direct_tests_first(tmp_path):
+	names = ("other", "named", "changed", "explicit", "listed", "helped", "plain")
+	root = _repo(tmp_path, {f"tests/test_{n}.py": "def test_x():\n\tpass\n" for n in names})
+	selection = {
+		"affected_tests": [
+			{"path": "tests/test_other.py", "reasons": ["stem_text"]},
+			{"path": "tests/test_named.py", "reasons": ["naming"]},
+			{"path": "tests/test_helped.py", "reasons": ["helper:test_named"]},
+			{"path": "tests/test_changed.py", "reasons": ["changed_test"]},
+			{"path": "tests/test_explicit.py", "reasons": ["explicit"]},
+			{"path": "tests/test_plain.py", "reasons": []},
+			{"path": "tests/test_listed.py", "reasons": ["tests_file"]},
+		],
+		"registry_checks": [{"check": "generate-check", "argv": ["make", "generate-check"]}],
+	}
+	units, _ = gate.plan_units(root, selection)
+	# Group 0 (done-check targets), group 1 (direct matches), then the rest,
+	# each in selection order; the helper-only entry still runs last.
+	assert [u["id"] for u in units] == [
+		"generate-check",
+		"tests/test_explicit.py", "tests/test_listed.py",
+		"tests/test_named.py", "tests/test_changed.py",
+		"tests/test_other.py", "tests/test_plain.py",
+		"tests/test_helped.py",
+	]
+	direct = {u["id"] for u in units if u.get("direct_test") is True}
+	assert direct == {"tests/test_explicit.py", "tests/test_listed.py", "tests/test_named.py", "tests/test_changed.py"}
+
+
+def test_run_gate_marks_direct_test_timeout(tmp_path, monkeypatch, capsys):
+	root = _repo(tmp_path, {f"tests/test_{n}.py": "def test_x():\n\tpass\n" for n in ("named", "other")})
+	monkeypatch.setattr(gate, "run_units", lambda units, cwd, deadline, shards: [{**u, "status": "timeout", "rc": None, "tail": ""} for u in units])
+	selection = {"changed_files": [], "affected_tests": [
+		{"path": "tests/test_other.py", "reasons": ["stem_text"]},
+		{"path": "tests/test_named.py", "reasons": ["naming"]},
+	]}
+	result = gate.run_gate(root, selection, None, 1, 1)
+	assert result["status"] == "unverified"
+	assert result["unverified"] == [
+		{"item": "tests/test_named.py", "reason": "timeout"},
+		{"item": "tests/test_named.py", "reason": "timeout_direct"},
+		{"item": "tests/test_other.py", "reason": "timeout"},
+	]
+	assert result["timeout_direct"] == ["tests/test_named.py"]
+	run_line = [line for line in capsys.readouterr().err.splitlines() if "PREPUSH_TEST_GATE phase=run " in line]
+	assert len(run_line) == 1 and " unverified=2 " in run_line[0] and run_line[0].endswith(" timeout_direct=1")
+	summary = gate.write_summary(result)
+	assert "- Unverified: 2\n" in summary
+	assert "- Direct tests timed out (this change is unverified): 1\n" in summary
+	assert "- `tests/test_named.py`: timeout\n" in summary and "- `tests/test_named.py`: timeout_direct\n" in summary
+	# Without a direct test the summary has no such line.
+	plain = gate.run_gate(root, {"changed_files": [], "affected_tests": [{"path": "tests/test_other.py", "reasons": ["stem_text"]}]}, None, 1, 1)
+	assert plain["timeout_direct"] == [] and "Direct tests timed out" not in gate.write_summary(plain)
 
 
 def test_run_one_marks_a_unit_the_spent_budget_never_started(tmp_path):

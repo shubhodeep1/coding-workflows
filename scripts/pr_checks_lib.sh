@@ -2972,7 +2972,9 @@ _pr_wait_for_required_checks()
 #   _pr_base_freshness <pr> [<head_sha>] [<base_ref>]
 #       Prints exactly one word: fresh (the base gained no commits), clean
 #       (the base commits touch no PR file), overlap (at least one shared
-#       path, or the base-side diff is too large to prove otherwise),
+#       path, or the base-side diff is too large to prove otherwise, or a
+#       test one side added names a file the other side changed: reason
+#       test_reads_changed_file, issue #12385),
 #       disabled (MERGE_BASE_FRESHNESS_ENABLED is off), unknown (API
 #       failure, or an unresolved head or base). Sets PR_BASE_FRESHNESS_OUTCOME to the
 #       same word, plus PR_BASE_FRESHNESS_LAST_REASON,
@@ -3023,6 +3025,30 @@ _pr_wait_for_required_checks()
 # MERGE_BASE_FRESHNESS lines of _pr_base_fresh_for_merge end with
 # `soft_overlap=<paths|->`. An empty MERGE_LEASE_SOFT_PATHS, `none` or
 # `off` keeps the behaviour before Phase 4.
+#
+# Test reads a changed file (issue #12385): on 2026-12-28 #12317 added a test
+# that reads scripts/stage_workflow_support.sh and #12293 changed that script;
+# the paths were disjoint, so #12293 merged on a final CI that never ran the
+# new test and `main` went red. Where the path rule would return `clean`
+# (reason no_shared_paths, or soft_paths_merge_clean after a clean soft
+# probe), the added lines (`+` lines of the `patch` field) of files under
+# `tests/` on each side are matched against the basenames the other side
+# changed (filename and previous_filename), whole-token. A match gives
+# `overlap` with reason test_reads_changed_file and the changed path in
+# PR_BASE_FRESHNESS_OVERLAP, so the existing update path runs; the final CI
+# for that reason is the full suite (_pr_base_sync_dispatch_final_ci), since
+# ci_sync_quick.sh picks tests by shared paths and would skip the test.
+# Both directions count: a new base test naming a file the PR changed, and a
+# new PR test naming a file the base changed. Never targets: files under
+# `tests/`, basenames `ci.yml` (many tests mention it), soft paths
+# (MERGE_LEASE_SOFT_PATHS), and basenames outside [A-Za-z0-9_][A-Za-z0-9_.-]*.
+# A missing `patch` (GitHub leaves it out for large diffs) is not a match,
+# and a failed scan keeps today's outcome. The decision logs one stderr line
+# (stdout stays one word): `MERGE_BASE_FRESHNESS_TEST_READS pr=<n>
+# head_sha=<sha> outcome=matched|none|scan_failed matched=<paths|->
+# test_files=<n> no_patch=<n>`. It reads the two documents already loaded
+# (no extra API call) and runs after the MERGE_BASE_FRESHNESS_ENABLED check,
+# so the kill switch turns it off too.
 _pr_base_freshness()
 {
 	local pr_number="$1"
@@ -3129,6 +3155,8 @@ _pr_base_freshness()
 	# The PR's own paths: `--paginate --slurp` yields an array of pages,
 	# each an array of file objects; renames count under both names.
 	local pr_files_json tmp_compare tmp_pr_files overlap freshness_soft_input=""
+	# Issue #12385: the test-read scan (see the header comment).
+	local freshness_test_reads="" freshness_test_files="0" freshness_test_no_patch="0" freshness_test_scan="failed"
 	# Issue #9928: in the review job (GH_PR_READ_CACHE_JOB set) the files list
 	# comes from the run-local PR read cache, one flat array keyed by head.
 	if [ -n "${GH_PR_READ_CACHE_JOB:-}" ] && type gh_pr_cached_read >/dev/null 2>&1; then
@@ -3200,6 +3228,48 @@ _pr_base_freshness()
 			| [ $base_paths[] | select(. as $p | $pr_paths | index($p)) ] | unique
 			| if any(.[]; (type != "string") or test("[\n\r]")) then "/unsafe-path" else .[] end
 		' 2>/dev/null || true)"
+		# Issue #12385: added test lines on one side naming a file the other
+		# side changed. Patch text is jq data only; a basename reaches the
+		# regex only after the character allow-list, so `.` is the only
+		# character to escape. First line: counts; then one path per line.
+		local freshness_test_out freshness_test_head freshness_test_soft freshness_test_p
+		# Only where a `clean` decision point can read it: no shared path,
+		# or the soft class is on (every shared path may still be soft).
+		if { [ -z "${overlap}" ] || [ -n "${freshness_soft_on}" ]; } \
+			&& freshness_test_out="$(jq -n -r --slurpfile compare "${tmp_compare}" --slurpfile pr_files "${tmp_pr_files}" '
+			def flat: [ .[]? | if type == "array" then .[] else . end | select(type == "object") ];
+			def is_test: ((.filename | type) == "string") and (.filename | startswith("tests/"));
+			def targets: [ .[] | (.filename // empty), (.previous_filename // empty)
+				| select(type == "string" and . != "") | select(test("[\n\r]") | not)
+				| select(startswith("tests/") | not)
+				| select((split("/") | last) as $b | $b != "ci.yml" and ($b | test("^[A-Za-z0-9_][A-Za-z0-9_.-]*$"))) ] | unique;
+			def added: [ .[] | select(is_test) | select((.patch | type) == "string")
+				| .patch | split("\n")[] | select(startswith("+")) | .[1:] ] | join("\n");
+			def named_in($blob): select((split("/") | last | gsub("\\."; "\\.")) as $esc
+				| $blob | test("(?<![A-Za-z0-9_.-])" + $esc + "(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])"));
+			(($compare[0].files // []) | flat) as $base
+			| ($pr_files[0] | if type == "array" then flat else [] end) as $pr
+			| ($base | added) as $base_blob
+			| ($pr | added) as $pr_blob
+			| [ ($base + $pr)[] | select(is_test) ] as $tests
+			| "test_files=\($tests | length) no_patch=\([ $tests[] | select((.patch | type) != "string") ] | length)",
+			  ([ ($base | targets)[] | named_in($pr_blob) ] + [ ($pr | targets)[] | named_in($base_blob) ] | unique | .[])
+		' 2>/dev/null)"; then
+			freshness_test_head="$(printf '%s\n' "${freshness_test_out}" | head -n1)"
+			if [[ "${freshness_test_head}" =~ ^test_files=([0-9]+)\ no_patch=([0-9]+)$ ]]; then
+				freshness_test_files="${BASH_REMATCH[1]}"
+				freshness_test_no_patch="${BASH_REMATCH[2]}"
+				freshness_test_scan="ok"
+				freshness_test_soft="$(_merge_lease_soft_entries 2>/dev/null)"
+				while IFS= read -r freshness_test_p; do
+					[ -n "${freshness_test_p}" ] || continue
+					if [ -n "${freshness_test_soft}" ] && _merge_lease_soft_path "${freshness_test_p}" "${freshness_test_soft}"; then
+						continue
+					fi
+					freshness_test_reads="${freshness_test_reads:+${freshness_test_reads},}${freshness_test_p}"
+				done < <(printf '%s\n' "${freshness_test_out}" | tail -n +2)
+			fi
+		fi
 	fi
 	rm -f "${tmp_compare}" "${tmp_pr_files}"
 	if [ "${overlap}" = "__invalid__" ] || [ -z "${overlap+x}" ]; then
@@ -3218,6 +3288,10 @@ _pr_base_freshness()
 		return 0
 	fi
 	if [ -z "${overlap}" ]; then
+		if _pr_base_freshness_test_reads_apply; then
+			echo "overlap"
+			return 0
+		fi
 		PR_BASE_FRESHNESS_LAST_REASON="no_shared_paths"
 		PR_BASE_FRESHNESS_OUTCOME="clean"
 		echo "clean"
@@ -3234,6 +3308,12 @@ _pr_base_freshness()
 		fi
 		case "${_PR_PROBE_RESULT}" in
 			none)
+				# Issue #12385: a clean soft merge still needs no new test
+				# on either side naming a file the other side changed.
+				if _pr_base_freshness_test_reads_apply; then
+					echo "overlap"
+					return 0
+				fi
 				PR_BASE_FRESHNESS_LAST_REASON="soft_paths_merge_clean"
 				PR_BASE_FRESHNESS_OUTCOME="clean"
 				echo "clean"
@@ -3251,6 +3331,27 @@ _pr_base_freshness()
 	PR_BASE_FRESHNESS_LAST_REASON="shared_paths"
 	PR_BASE_FRESHNESS_OUTCOME="overlap"
 	echo "overlap"
+	return 0
+}
+
+# Issue #12385: called only from _pr_base_freshness at its two `clean`
+# decision points; reads that function's freshness_test_* locals (bash
+# dynamic scope). Logs MERGE_BASE_FRESHNESS_TEST_READS on stderr and, on a
+# match, sets the overlap side channels and returns 0 (the caller prints the
+# word). Returns 1 when nothing matched or the scan failed (today's outcome).
+_pr_base_freshness_test_reads_apply()
+{
+	local test_reads_outcome="none"
+	if [ "${freshness_test_scan:-failed}" != "ok" ]; then
+		test_reads_outcome="scan_failed"
+	elif [ -n "${freshness_test_reads:-}" ]; then
+		test_reads_outcome="matched"
+	fi
+	echo "MERGE_BASE_FRESHNESS_TEST_READS pr=${pr_number:-?} head_sha=${head_sha:-unknown} outcome=${test_reads_outcome} matched=${freshness_test_reads:--} test_files=${freshness_test_files:-0} no_patch=${freshness_test_no_patch:-0}" >&2
+	[ "${test_reads_outcome}" = "matched" ] || return 1
+	PR_BASE_FRESHNESS_OVERLAP="${freshness_test_reads}"
+	PR_BASE_FRESHNESS_LAST_REASON="test_reads_changed_file"
+	PR_BASE_FRESHNESS_OUTCOME="overlap"
 	return 0
 }
 
@@ -3837,7 +3938,16 @@ _pr_base_sync_dispatch_final_ci()
 	case "$(printf '%s' "${MERGE_BASE_SYNC_QUICK_CI_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on)
 			sync_ci_classifier="${BASH_SOURCE[0]%/*}/ci_sync_quick.sh"
-			if [ -f "${sync_ci_classifier}" ] && [ -n "${PR_BASE_FRESHNESS_OVERLAP:-}" ]; then
+			if [ "${PR_BASE_FRESHNESS_LAST_REASON:-}" = "test_reads_changed_file" ] && [ -n "${PR_BASE_FRESHNESS_OVERLAP:-}" ]; then
+				# Issue #12385: the overlap is a test on one side naming a file
+				# the other side changed, not a shared path. ci_sync_quick.sh
+				# recomputes the overlap as a path intersection (empty here), so
+				# a quick or delta run would never run that test: send the full
+				# suite. A real match always sets the overlap; a stale reason
+				# with an empty overlap (the wiring caller shadows it to "")
+				# falls through and logs the default reason.
+				sync_ci_reason="test_reads_changed_file"
+			elif [ -f "${sync_ci_classifier}" ] && [ -n "${PR_BASE_FRESHNESS_OVERLAP:-}" ]; then
 				sync_ci_verdict="$(printf '%s' "${PR_BASE_FRESHNESS_OVERLAP}" | tr ',' '\n' | bash "${sync_ci_classifier}" classify 2>/dev/null)"
 				# reason= stays one token: the classifier's `other <path>` is logged as overlap_other.
 				if [ "${sync_ci_verdict}" != "ci_wiring_only" ]; then
