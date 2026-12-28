@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/security-audit.yml:376-386 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The retry-delay guard `^[0-9]{1,3}$` on line 376 accepts leading-zero values such as `08`, `09` or `008`, which Bash arithmetic rejects as invalid octal, so the `sleep \"$(( audit_fetch_try * ${AUDIT_DATA_FETCH_RETRY_SECONDS:-5} ))\"` expansion on line 386 fails under `set -euo pipefail`.\n  WHY: After a failed first fetch, the step aborts with \"value too great for base\" instead of printing its own fail-closed line, `::error::Could not compute the security audit branch merge-base.`. Reachability is low because the workflow never sets the variable and the tests use `0`. All three reviewers rated it NIT, mapped here to low, so they do not disagree on severity. anthropic_claude-opus-5_5 raised the same issue only as a hardening suggestion, not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): .github/workflows/security-audit.yml | line 376, `[[ \"${AUDIT_DATA_FETCH_RETRY_SECONDS:-5}\" =~ ^[0-9]{1,3}$ ]] || AUDIT_DATA_FETCH_RETRY_SECONDS=5`, used on line 386 in `$(( audit_fetch_try * ${AUDIT_DATA_FETCH_RETRY_SECONDS:-5} ))`\n  PROBLEM: The regex accepts a leading zero (`08`, `09`). Bash arithmetic treats these as invalid octal, and the step aborts under `set -e` instead of printing its own merge-base error.\n  WHY: The reviewer says this is not a demonstrated runtime defect, because only an operator setting an unusual value can trigger it. It matches the pass-1 consensus NIT. Suggested fix: change the regex to `^(0|[1-9][0-9]{0,2})$`, or use `10#${AUDIT_DATA_FETCH_RETRY_SECONDS}` in the arithmetic. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/security-audit.yml:step \"Verify audit data and resolve scope\": `[[ \"${AUDIT_DATA_FETCH_RETRY_SECONDS:-5}\" =~ ^[0-9]{1,3}$ ]] || AUDIT_DATA_FETCH_RETRY_SECONDS=5`, followed by `sleep \"$(( audit_fetch_try * ${AUDIT_DATA_FETCH_RETRY_SECONDS:-5} ))\"` | severity=NIT | confidence=3\n  PROBLEM: The guard regex accepts values with a leading zero such as `08` or `09`, and Bash arithmetic reads those as invalid octal.\n  WHY: After a failed first fetch, `$(( 1 * 08 ))` fails with \"value too great for base\" and `set -e` ends the step before it prints `::error::Could not compute the security audit branch merge-base.`. Triggering it needs an operator to set `08` or `09`. Suggested fix: `$((10#...))`, or the regex `^(0|[1-9][0-9]{0,2})$`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/security-audit.yml:376, 386 | severity=NIT | confidence=4\n  PROBLEM: The retry-delay validation accepts values such as `08` and `09`, but Bash treats leading-zero arithmetic values as octal.\n  WHY: If the default-branch fetch fails and a self-hosted runner supplies `AUDIT_DATA_FETCH_RETRY_SECONDS=08` or `09`, the arithmetic expansion for `sleep` fails before the step reaches its explicit fetch-error handling. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/security-audit.yml:line 376 (guard `[[ \"${AUDIT_DATA_FETCH_RETRY_SECONDS:-5}\" =~ ^[0-9]{1,3}$ ]] || AUDIT_DATA_FETCH_RETRY_SECONDS=5`) and line 386 (`sleep \"$(( audit_fetch_try * ${AUDIT_DATA_FETCH_RETRY_SECONDS:-5} ))\"`) | severity=NIT | confidence=3\n  PROBLEM: The guard accepts leading-zero values such as `08`, `09` or `008`, which Bash arithmetic rejects as invalid octal. The `sleep` expansion at line 386 then fails under `set -euo pipefail` (line 355), and the step aborts instead of printing the intended `::error::Could not compute the security audit branch merge-base.` line.\n  WHY: An operator who sets the variable to `08` gets `08: value too great for base (error token is \"08\")` and a step abort on the retry delay, bypassing the fail-closed path. The variable is not wired to a repository variable, so reachability is low. Suggested fix: `sleep \"$(( audit_fetch_try * (10#${AUDIT_DATA_FETCH_RETRY_SECONDS:-5}) ))\"`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7fba1108551ed8c348bd6cf23aad1ffbd044b2a4068549b83330e7907c35e7d8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12312,
+    "run_id": "52196874635",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52196874635",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228010115_502b731884",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12312,
+    "run_id": "52196874635"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T01:01:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
