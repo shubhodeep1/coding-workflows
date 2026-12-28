@@ -471,7 +471,10 @@ if [ "${SHOULD_RUN:-}" = "true" ] && [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] && [ "${
   gate_mergeable_retry_useful="false"
   if [ "${AUTOFIX_SKIP_CLEAN_SAME_HEAD:-true}" != "false" ] && [ "${FORCE_RB_JUDGE:-false}" != "true" ] \
     && [ "${POST_SYNC_TEST_REPAIR:-false}" != "true" ] \
-    && ! { [ "${EVENT_NAME:-}" = "pull_request" ] && [ "${EVENT_ACTION:-}" = "reopened" ]; }; then
+    && ! { [ "${EVENT_NAME:-}" = "pull_request" ] && [ "${EVENT_ACTION:-}" = "reopened" ]; } \
+    && ! { [ "${EVENT_NAME:-}" = "pull_request" ] && [ "${EVENT_ACTION:-}" = "synchronize" ]; }; then
+    # A synchronize event brings a new head that has no clean marker yet,
+    # so the re-read could not lead to a skip there (CLAUDE.md §14).
     gate_mergeable_retry_useful="true"
   elif [ "${EVENT_NAME:-}" = "workflow_dispatch" ] && [ "${AUTOFIX_SKIP_TERMINAL_SAME_HEAD:-true}" != "false" ] \
     && [ "${FORCE_RB_JUDGE:-false}" != "true" ]; then
@@ -484,7 +487,7 @@ if [ "${SHOULD_RUN:-}" = "true" ] && [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] && [ "${
       sleep 5
       gate_mergeable_retry_reads=$((gate_mergeable_retry_reads + 1))
       gate_mergeable_retry_json=""
-      if ! gate_mergeable_retry_json="$(gh_api_retry --idempotent --optional "repos/${REPOSITORY}/pulls/${PR_NUMBER}" \
+      if ! gate_mergeable_retry_json="$(gh_api_retry --idempotent --optional "repos/${REPOSITORY:-}/pulls/${PR_NUMBER}" \
         --jq '{head_sha: (.head.sha // ""), base_sha: (.base.sha // ""), mergeable: (if (.mergeable == null) then "" else (.mergeable | tostring) end), mergeable_state: (.mergeable_state // "")}')" \
         || [ -z "${gate_mergeable_retry_json}" ]; then
         # Never exit here (unlike the first PR read): the first read
@@ -506,7 +509,7 @@ if [ "${SHOULD_RUN:-}" = "true" ] && [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] && [ "${
         break
       fi
     done
-    gate_mergeable_retry_state_log="$(printf '%s' "${pr_mergeable_state}" | tr -cd 'a-z_')"
+    gate_mergeable_retry_state_log="$(printf '%s' "${pr_mergeable_state:-}" | tr -cd 'a-z_')"
     echo "AUTOFIX_GATE_MERGEABLE_RETRY pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} reads=${gate_mergeable_retry_reads} mergeable=${pr_mergeable:-unknown} mergeable_state=${gate_mergeable_retry_state_log:-unknown} outcome=${gate_mergeable_retry_outcome}"
   fi
 fi
@@ -923,13 +926,16 @@ gate_security_pass_clean_route_block()
 # The review-code list lives here, next to the gate, in one place:
 #   gate_review_code_scripts   every scripts/ file the review job stages
 #     (stage_workflow_support.sh REQUIRED/MAIN_PRIMARY/OPTIONAL bootstrap
-#     lists), names in review_autofix.yml (sparse checkouts included), or
+#     lists and its literal `for f in ...` staging loops), names in
+#     review_autofix.yml (sparse checkouts included), or
 #     names through .codex-workflow-src/.codex-head-gate-src from a listed
 #     script; plus stage_workflow_support.sh itself.
 #   gate_post_verdict_scripts  staged or named scripts that act only after
 #     the verdict (final-CI freshness job, post-merge validate dispatch).
 #     review_merge_train.sh (pre-review gate) and ci_cancelled_rerun.py
-#     (read by the rb judge) stay review code.
+#     (read by the rb judge) stay review code. Any other top-level
+#     scripts/ file counts as review code too, so the list only has to
+#     name the non-review exceptions to save a review.
 # tests/test_review_autofix_clean_same_head_gate.py fails when the review
 # workflow stages or names a script neither list classifies. Plain
 # assignments with no env read: these are not settings.
@@ -944,7 +950,8 @@ codex_helpers.sh codex_model_catalog.json codex_stall_guard.sh codex_thread_reus
 collect_pr_check_runs_context.py comment_signature.py cost_audit.py dependency_registry_proxy.py
 detect_editor_changes_lost.sh emit_event.sh files_touched_scope_guard.py
 generate_symbol_diff_summary.py gh_api_retry.py gh_helpers.sh git_ref_health_check.sh
-implement_staged_support_workspace.sh implement_step_prepush_test_gate.sh install_semble.sh
+emit_event.py implement_staged_support_workspace.sh implement_step_prepush_test_gate.sh install_semble.sh
+mcp_handshake_probe.py serena_stats_emit.py setup_serena.sh
 label_helpers.sh ledger_emit_substate.sh lint_pr_body_auto_close.py load_workflow_overlay.py
 memory_helpers.sh memory_injection_patterns.py nag_reminder.sh opencode_helpers.sh
 openrouter_prompt_cache.py operator_step_issue.py orchestrate_force_tick.sh
@@ -1038,10 +1045,10 @@ def is_review_code(path: str) -> bool:
         name = path[len("scripts/"):]
         if not name or name in review_scripts:
             return True
-        if name in post_scripts:
-            return False
-        # Safety net for a review step script nobody listed.
-        return name.startswith("review_")
+        # Only the listed post-verdict scripts are non-review; an unlisted
+        # top-level script counts as review code (issue #12223: any path
+        # the list does not know counts as review code).
+        return name not in post_scripts
     if path in NON_REVIEW_FILES or path.startswith(NON_REVIEW_PREFIXES):
         return False
     if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", path):
@@ -1093,7 +1100,7 @@ gate_support_compare()
     return 0
   fi
   if ! _json="$(gh_api_retry --idempotent --optional "repos/shubhodeep1/coding-workflows/compare/${_old}...${_new}?per_page=1" \
-    --jq '{status: (.status // ""), files: [(.files // [])[] | {filename: (.filename // ""), previous_filename: (.previous_filename // "")}]}')" \
+    --jq '{status: (.status // ""), files: (if ((.files | type) == "array") then [.files[] | {filename: (.filename // ""), previous_filename: (.previous_filename // "")}] else null end)}')" \
     || [ -z "${_json}" ]; then
     printf '%s' "error"
     return 0

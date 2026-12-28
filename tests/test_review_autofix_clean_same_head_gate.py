@@ -1718,7 +1718,7 @@ def test_gate_failed_check_read_is_paginated(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 COMPARE_URL = f"repos/shubhodeep1/coding-workflows/compare/{SUPPORT}...{OTHER_SUPPORT}?per_page=1"
-NON_REVIEW_PATHS = ("tests/x.py", "docs/a.md", "changelog.d/1.md", "agents.d/x.md", "scripts/assemble_changelog.py",
+NON_REVIEW_PATHS = ("tests/x.py", "docs/a.md", "changelog.d/1.md", "agents.d/x.md",
 	"scripts/final_ci_overflow.sh", "README.md", ".github/workflows/ci.yml")
 CLEAN_COUNTS = "matching_markers=1 untrusted_markers=0 malformed_markers=0"
 
@@ -1766,6 +1766,8 @@ def test_gate_skips_when_support_changed_only_non_review_files(tmp_path: Path) -
 	"scripts/gh_helpers.sh",
 	"scripts/stage_workflow_support.sh",
 	"scripts/review_brand_new_step.sh",
+	"scripts/brand_new_helper.sh",
+	"scripts/setup_serena.sh",
 	"workflow-templates/ai-review.yml",
 	".github/ai/web_egress_allowlist.json",
 	"unattended_system_instructions.md",
@@ -1790,6 +1792,7 @@ def test_gate_support_compare_doubt_reviews(tmp_path: Path) -> None:
 		("error", _gate_fixture(compare_fail=True)),
 		("error", _gate_fixture(compare={"status": "ahead", "files": "not-a-list"})),
 		("error", _gate_fixture(compare={"status": 1, "files": []})),
+		("error", _gate_fixture(compare={"status": "ahead", "ahead_by": 1})),
 		("changed", _gate_fixture(compare=_compare(*[f"tests/t{i}.py" for i in range(300)]))),
 		("changed", _gate_fixture(compare=_compare("tests/x.py", status="diverged"))),
 		("changed", _gate_fixture(compare=_compare("tests/x.py", status="behind"))),
@@ -1893,6 +1896,9 @@ def test_gate_rereads_null_mergeable(tmp_path: Path) -> None:
 
 SCRIPT_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.-])scripts/([A-Za-z0-9_.-]+\.[A-Za-z0-9]+)")
 STAGED_TOKEN_RE = re.compile(r"\.codex-(?:workflow|head-gate)-src/scripts/([A-Za-z0-9_.-]+\.[A-Za-z0-9]+)")
+SUPPORT_DIR_TOKEN_RE = re.compile(r"\$\{?SUPPORT_SCRIPTS_DIR\}?/([A-Za-z0-9_.-]+\.[A-Za-z0-9]+)")
+# A literal `for f in a b c; do` loop whose body installs .codex-workflow-src/scripts/${f}.
+STAGE_LOOP_RE = re.compile(r'^[ \t]*for f in ([^;$\n]+); do\n[ \t]*src="\.codex-workflow-src/scripts/\$\{f\}"', re.MULTILINE)
 
 
 def _gate_list(name: str) -> set[str]:
@@ -1911,7 +1917,13 @@ def test_review_code_list_classifies_every_staged_script() -> None:
 	names = {"stage_workflow_support.sh"}
 	for value in lists:
 		names |= {token for token in value.split() if not token.startswith("$")}
-	names |= set(SCRIPT_TOKEN_RE.findall(WORKFLOW.read_text(encoding="utf-8")))
+	loops = STAGE_LOOP_RE.findall(stage)
+	assert loops, "no literal staging loop found in stage_workflow_support.sh"
+	for value in loops:
+		names |= set(value.split())
+	workflow_text = WORKFLOW.read_text(encoding="utf-8")
+	names |= set(SCRIPT_TOKEN_RE.findall(workflow_text))
+	names |= set(SUPPORT_DIR_TOKEN_RE.findall(workflow_text))
 	for name in sorted(review):
 		path = REPO_ROOT / "scripts" / name
 		if path.is_file():
