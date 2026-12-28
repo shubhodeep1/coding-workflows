@@ -1327,12 +1327,14 @@ class MergeTrainStepContractTest(unittest.TestCase):
 
 # Budget-watch issue #11763: tests-heal-plan-and-validation's heal step took
 # 23m12s of the job's 23m39s (run 51187438743) and cannot move whole, so its
-# test functions are split three ways. The kept step runs part 1; these two
-# steps run parts 2 and 3 in orchestrate-poll (step name -> poll group), in
-# workflow order. See HealThreeWaySplit11763ContractTest.
+# test functions are split three ways. The kept step runs part 1; the moved
+# parts that run in orchestrate-poll are listed here (step name -> poll group),
+# in workflow order. See HealThreeWaySplit11763ContractTest. Budget-watch issue
+# #12288 moved part 3 from group 0 (22m38s of 30 minutes, run 52137197288)
+# into tests-heal-plan-and-validation, so only part 2 stays in the poll job;
+# see HealPartThreeInHealJob12288ContractTest.
 HEAL_11763_MOVED_PARTS: dict[str, int] = {
 	"Workflow failure heal contract and driver tests (moved part 2)": 2,
-	"Workflow failure heal contract and driver tests (moved part 3)": 0,
 }
 
 
@@ -1457,7 +1459,8 @@ GROUP_PINNED_STEPS = {
 	# tests-release-and-log-analysis in #10182, and from group 0 to group 2 in
 	# #10261) left the matrix for tests-system-python leg 18 in #10587; see
 	# MovedPollGroupTwo10587StepsContractTest.
-	# Heal parts 2 and 3 split from tests-heal-plan-and-validation in #11763.
+	# Heal parts 2 and 3 split from tests-heal-plan-and-validation in #11763;
+	# #12288 moved part 3 back into that job, so only part 2 is pinned here.
 	**HEAL_11763_MOVED_PARTS,
 }
 # The only steps pinned to the last matrix group (#8118; #8772's step moved
@@ -5811,7 +5814,8 @@ class MovedPollGroupZero9214StepsContractTest(unittest.TestCase):
 		# fast-fail step.
 		# #11196 moved the fast-fail step on to tests-system-python leg 4
 		# (MOVED_POLL_GROUP_ZERO_11196_STEPS), so group 0 then guarded no step.
-		# #11763 added heal part 3 to group 0 on purpose.
+		# #11763 added heal part 3 to group 0 on purpose; #12288 moved it on to
+		# tests-heal-plan-and-validation, so group 0 again guards no step.
 		self.assertEqual(group_zero_guarded, heal_11763_parts_in_group(0))
 		# Since #10695 no other step is pinned to group 0.
 		self.assertEqual(
@@ -6473,6 +6477,14 @@ HEAL_11763_PART_NUMBERS = {
 	"Workflow failure heal contract and driver tests (moved part 2)": 2,
 	"Workflow failure heal contract and driver tests (moved part 3)": 3,
 }
+# Budget-watch issue #12288: part 3 runs in the heal job, after the kept step.
+HEAL_12288_PART3_STEP = "Workflow failure heal contract and driver tests (moved part 3)"
+HEAL_12288_SOURCE_GROUP = 0
+# The negation of the kept step's CI_HEAL_RUN_ALL_PARTS expression.
+HEAL_12288_PART3_GUARD = (
+	"!(needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false'"
+	" && !contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,'))"
+)
 HEAL_11763_PART_LINE_RE = re.compile(r"^heal_part=(?P<part>[^\n]*)$", re.MULTILINE)
 # The three steps share one body through a YAML anchor (ci.yml size ceiling,
 # #11186); each step's env: CI_HEAL_PART picks its part.
@@ -6484,6 +6496,13 @@ def heal_11763_moved_step(step_name: str) -> dict:
 	matches = [step for step in load_poll_job()["steps"] if step.get("name") == step_name]
 	if len(matches) != 1:
 		raise AssertionError(f"expected one {step_name!r} step in {POLL_JOB_ID}, found {len(matches)}")
+	return matches[0]
+
+
+def heal_12288_part3_step() -> dict:
+	matches = [step for step in heal_9045_job()["steps"] if step.get("name") == HEAL_12288_PART3_STEP]
+	if len(matches) != 1:
+		raise AssertionError(f"expected one {HEAL_12288_PART3_STEP!r} step in {HEAL_9045_JOB_ID}, found {len(matches)}")
 	return matches[0]
 
 
@@ -6521,9 +6540,10 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 	"""The heal step's functions are split three ways across three jobs (#11763).
 
 	The kept step keeps its name, job and timeout and runs part 1; the two
-	"(moved part N)" steps run parts 2 and 3 in orchestrate-poll groups 2
-	and 0. All three steps run one body (a YAML anchor) and differ only in
-	their env: CI_HEAL_PART, so the module set, collection, empty-module
+	"(moved part N)" steps run part 2 in orchestrate-poll group 2 and part 3
+	(group 0 until #12288) in the heal job after the kept step. All three
+	steps run one body (a YAML anchor) and differ only in their env:
+	CI_HEAL_PART, so the module set, collection, empty-module
 	checks, 4 local shards and failure handling stay the same, and the three
 	selectors cover every collected function exactly once.
 	"""
@@ -6531,6 +6551,7 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 	def setUp(self) -> None:
 		self.kept = heal_9045_step()
 		self.moved = {name: heal_11763_moved_step(name) for name in HEAL_11763_MOVED_PARTS}
+		self.moved[HEAL_12288_PART3_STEP] = heal_12288_part3_step()
 
 	def bodies(self) -> dict[str, str]:
 		bodies = {HEAL_9045_STEP_NAME: self.kept["run"]}
@@ -6538,7 +6559,7 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 		return bodies
 
 	def test_parts_are_numbered_and_pinned_to_their_jobs_and_groups(self) -> None:
-		self.assertEqual(set(HEAL_11763_PART_NUMBERS), set(HEAL_11763_MOVED_PARTS))
+		self.assertEqual(set(HEAL_11763_PART_NUMBERS), set(HEAL_11763_MOVED_PARTS) | {HEAL_12288_PART3_STEP})
 		self.assertEqual(HEAL_11763_PART_LINE_RE.findall(self.kept["run"]), [HEAL_11763_PART_FROM_ENV])
 		self.assertEqual(str(self.kept["env"]["CI_HEAL_PART"]), str(HEAL_11763_KEPT_PART))
 		self.assertIn(f"heal_parts={HEAL_11763_PARTS}\n", self.kept["run"])
@@ -6562,8 +6583,12 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 				part = str(step["env"]["CI_HEAL_PART"])
 				self.assertEqual(part, str(HEAL_11763_PART_NUMBERS[name]))
 				seen_parts.add(int(part))
+		part3 = self.moved[HEAL_12288_PART3_STEP]
+		self.assertEqual(str(part3["env"]["CI_HEAL_PART"]), str(HEAL_11763_PART_NUMBERS[HEAL_12288_PART3_STEP]))
+		seen_parts.add(int(part3["env"]["CI_HEAL_PART"]))
 		self.assertEqual(seen_parts, set(range(1, HEAL_11763_PARTS + 1)))
-		# The two moved parts sit on different groups, so no leg carries two thirds.
+		# At most one heal part is pinned per poll group, so no leg carries two
+		# thirds (only part 2 is pinned since #12288; this guards future moves).
 		self.assertEqual(len(set(HEAL_11763_MOVED_PARTS.values())), len(HEAL_11763_MOVED_PARTS))
 
 	def test_bodies_are_identical_except_the_part_line(self) -> None:
@@ -6637,8 +6662,9 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 		expression = str(self.kept.get("env", {}).get("CI_HEAL_RUN_ALL_PARTS", ""))
 		self.assertIn("needs.tests-main-delta.result == 'success'", expression)
 		self.assertIn("needs.tests-main-delta.outputs.full_required == 'false'", expression)
-		# When orchestrate-poll is also a delta owner its groups run parts 2
-		# and 3, so the kept step must not repeat them.
+		# When orchestrate-poll is also a delta owner its group 2 runs part 2
+		# and the "(moved part 3)" step runs part 3, so the kept step must not
+		# repeat them.
 		self.assertIn("!contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')", expression)
 		self.assertIn('"${CI_HEAL_RUN_ALL_PARTS:-false}" = "true"', self.kept["run"])
 		for name, step in self.moved.items():
@@ -6700,6 +6726,59 @@ def run_promote_cycle_judge(step_run: str, files: dict[int, dict[str, str]]) -> 
 			text=True,
 			check=False,
 		)
+
+
+# Budget-watch issue #12288: orchestrate-poll (0) took 22m38s of its 30
+# minutes (run 52137197288: slice 14m31s, heal part 3 7m55s). The slice cannot
+# move unchanged, so heal part 3 moved unchanged into
+# tests-heal-plan-and-validation (6m31s in that run, the most headroom), after
+# the kept heal step. Its guard skips it when the kept step runs every part.
+class HealPartThreeInHealJob12288ContractTest(unittest.TestCase):
+	"""Heal part 3 runs in the heal job, and group 0 pins no step (#12288)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def test_part_three_runs_once_in_the_heal_job_after_the_kept_step(self) -> None:
+		owners = [
+			job_id
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == HEAL_12288_PART3_STEP
+		]
+		self.assertEqual(owners, [HEAL_9045_JOB_ID])
+		self.assertNotIn(HEAL_12288_PART3_STEP, HEAL_11763_MOVED_PARTS)
+		self.assertNotIn(HEAL_12288_PART3_STEP, GROUP_PINNED_STEPS)
+		self.assertEqual(LAST_GROUP_PINNED_STEPS, ())
+		names = [step.get("name") for step in heal_9045_job()["steps"]]
+		self.assertEqual(names.index(HEAL_12288_PART3_STEP), names.index(HEAL_9045_STEP_NAME) + 1)
+
+	def test_part_three_keeps_its_body_and_env(self) -> None:
+		step = heal_12288_part3_step()
+		self.assertEqual(step["run"], heal_9045_step()["run"])
+		self.assertEqual({key: str(value) for key, value in step["env"].items()}, {"CI_HEAL_PART": "3"})
+		self.assertNotIn("continue-on-error", step)
+
+	def test_guard_is_the_negation_of_run_all_parts(self) -> None:
+		step = heal_12288_part3_step()
+		self.assertEqual(step.get("if"), HEAL_12288_PART3_GUARD)
+		run_all = str(heal_9045_step()["env"]["CI_HEAL_RUN_ALL_PARTS"])
+		condition = HEAL_12288_PART3_GUARD[len("!(") : -1]
+		self.assertEqual(run_all, f"${{{{ ({condition}) && 'true' || 'false' }}}}")
+
+	def test_group_zero_guards_no_step(self) -> None:
+		source_guard = f"strategy.job-index == {HEAL_12288_SOURCE_GROUP}"
+		guarded = [step.get("name") for step in load_poll_job()["steps"] if str(step.get("if", "")) == source_guard]
+		self.assertEqual(guarded, [])
+		self.assertEqual([name for name, group in GROUP_PINNED_STEPS.items() if group == HEAL_12288_SOURCE_GROUP], [])
+		self.assertNotIn(HEAL_12288_PART3_STEP, [step.get("name") for step in load_poll_job()["steps"]])
+
+	def test_budgets_and_matrix_are_unchanged(self) -> None:
+		jobs = self.jobs()
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
+		self.assertEqual(hosted_timeout_minutes(jobs[HEAL_9045_JOB_ID].get("timeout-minutes")), HEAL_9045_TIMEOUT_MINUTES)
+		self.assertNotIn("strategy", jobs[HEAL_9045_JOB_ID])
 
 
 class PromoteCycleStepContractTest(unittest.TestCase):
@@ -7510,7 +7589,8 @@ class MovedPollGroupZero10261StepsContractTest(unittest.TestCase):
 		# step in workflow order; #10695 moved it on to tests-system-python
 		# leg 16. #11196 moved the fast-fail step itself to
 		# tests-system-python leg 4, so group 0 then guarded no step. #11763
-		# added heal part 3 to group 0 on purpose.
+		# added heal part 3 to group 0 on purpose; #12288 moved it on to
+		# tests-heal-plan-and-validation.
 		source_guard = f"strategy.job-index == {POLL_GROUP_ZERO_10261_SOURCE_GROUP}"
 		group_zero_guarded = [
 			step.get("name")
@@ -9676,7 +9756,8 @@ class MovedPollGroupZero10695StepsContractTest(unittest.TestCase):
 			if str(step.get("if", "")) == source_guard
 		]
 		# #11196 moved the fast-fail step on to tests-system-python leg 4, so
-		# group 0 then guarded no step. #11763 added heal part 3 on purpose.
+		# group 0 then guarded no step. #11763 added heal part 3 on purpose;
+		# #12288 moved it on to tests-heal-plan-and-validation.
 		self.assertEqual(group_zero_guarded, heal_11763_parts_in_group(POLL_GROUP_ZERO_10695_SOURCE_GROUP))
 		self.assertEqual(
 			[name for name, group in GROUP_PINNED_STEPS.items() if group == POLL_GROUP_ZERO_10695_SOURCE_GROUP],
@@ -10916,7 +10997,8 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		# POLL_OFFLOAD_11155_POLL_STEP_NAMES stays as the #11155 record; #11181
 		# moved group 2's three pinned steps out of the poll job, and #11196
 		# moved group 0's fast-fail step. #11763 appended the two moved heal
-		# parts at the end of the job on purpose.
+		# parts at the end of the job on purpose; #12288 moved part 3 on to
+		# tests-heal-plan-and-validation, so only part 2 is appended now.
 		self.assertEqual(
 			[step.get("name") for step in poll_job["steps"]],
 			[
@@ -11290,7 +11372,8 @@ class MovedPollGroupZero11196FastFailContractTest(unittest.TestCase):
 			for step in self.jobs()[POLL_JOB_ID]["steps"]
 			if str(step.get("if", "")) == source_guard
 		]
-		# #11763 added heal part 3 to group 0 on purpose.
+		# #11763 added heal part 3 to group 0 on purpose; #12288 moved it on to
+		# tests-heal-plan-and-validation.
 		self.assertEqual(group_zero_guarded, heal_11763_parts_in_group(POLL_GROUP_ZERO_11196_SOURCE_GROUP))
 		self.assertEqual(
 			[name for name, group in GROUP_PINNED_STEPS.items() if group == POLL_GROUP_ZERO_11196_SOURCE_GROUP],

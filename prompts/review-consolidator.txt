@@ -91,6 +91,12 @@ AGENTS.md materiality helper input:
 - If equivalent operator-facing documentation already exists elsewhere in the touched docs (for example `README.md`, `docs/plans/*`, or a relevant runbook), downgrade that finding to advisory (`SEVERITY: low`, normally `CLASSIFICATION: nice-to-have`) or omit it instead of duplicating the same docs gap.
 - Do not use this helper input to create a tenth lens, rename a lens, or reorder the existing nine-lens list.
 
+Workflow pin facts input:
+- The prompt may include a `=== WORKFLOW PIN FACTS ... ===` block: host-checked facts about cross-repository reusable-workflow pins (`uses: owner/repo/.github/workflows/file.yml@<sha>`) that the pull request adds. Only parsed names, flags and types are shown; never the callee file text.
+- Reject (`non-actionable`, `REJECTION_KIND: reviewer-wrong`) findings that contradict a `verified` entry, such as "the pin is unverified" or "the callee does not declare input X" when X is listed.
+- Keep findings about an `unknown` pin only as non-blocking "needs human check" notes (`SEVERITY: low`); never classify them as must-fix and never ask to delete the job.
+- Keep findings about a `missing` pin (file absent at that SHA) blocking. Security findings about the call (for example `secrets: inherit`) are unaffected by these facts.
+
 Diataxis docs-coverage lens:
 - Keep the first seven lens names byte-for-byte and in the same order.
 - Add one eighth lens: `DOCS COVERAGE (DIATAXIS)`.
