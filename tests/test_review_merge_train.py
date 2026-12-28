@@ -2589,8 +2589,8 @@ def test_scheduled_cancel_sweep_lists_unlinked_runs_safely(tmp_path: Path) -> No
 
 	workflow = (REPO_ROOT / ".github" / "workflows" / "cancel_on_pr_close.yml").read_text(encoding="utf-8")
 	assert (
-		'echo "::warning::Scheduled close cleanup preserved ${unlinked_active_run_count}'
-		' active run(s) without pull-request linkage."'
+		'echo "::warning::Scheduled close cleanup found ${unlinked_active_run_count}'
+		' active run(s) without pull-request linkage; matching them to closed PRs by branch."'
 	) in workflow
 	assert (
 		'jq -r --argjson unlinked_run_listing_max 10 "${unlinked_run_listing_jq}" "${active_runs_file}"'
