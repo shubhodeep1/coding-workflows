@@ -451,6 +451,62 @@ gh_pat_budget end orchestrate_poll poll "{tmp_path / 'snap'}"
 	assert out[-1] == "GH_PAT_STEP_CALLS job=poll top=process_tracking:2,unknown:1"
 
 
+_CORE_HEADER_GH_BODY = (
+	'if [ "${1:-} ${2:-} ${3:-}" = "api -i repos/o/r" ]; then\n'
+	'  printf "HTTP/2.0 %s OK\\r\\nx-ratelimit-resource: core\\r\\nx-ratelimit-remaining: 120\\r\\n'
+	'x-ratelimit-reset: 2000\\r\\n\\r\\n{}\\n" "${HDR_STATUS:-200}"\n'
+	'  exit 0\n'
+	'fi\n'
+	'if [ "${1:-} ${2:-} ${3:-}" = "api -i rate_limit" ]; then\n'
+	'  printf "HTTP/2.0 200 OK\\r\\n\\r\\n{\\"resources\\":{\\"core\\":{\\"remaining\\":900,\\"reset\\":1000}}}\\n"\n'
+	'  exit 0\n'
+	'fi\n'
+	'exit 1\n'
+)
+
+
+def test_gh_pat_budget_end_prefers_core_headers(tmp_path: Path) -> None:
+	"""Issue #12355: the end line shows the core headers' count, not /rate_limit's."""
+	bin_dir = tmp_path / "bin"
+	_fake_gh(bin_dir, body=_CORE_HEADER_GH_BODY)
+	snap = tmp_path / "snap"
+	# Same reset as the header value: used_in_job still stays unknown, since the
+	# start snapshot came from /rate_limit.
+	snap.write_text("130 2000\n")
+	env = _base_env(tmp_path, bin_dir, GH_TOKEN="x", GITHUB_REPOSITORY="o/r", REAL_CALLS=str(tmp_path / "real"))
+	result = _run(f'source "{HELPERS}"\ngh_pat_budget end orchestrate_poll poll "{snap}"\n', env)
+	assert result.returncode == 0, result.stderr
+	out = result.stdout.splitlines()
+	assert out[0] == (
+		f"GH_PAT_BUDGET phase=end workflow=orchestrate_poll job=poll remaining=120 reset=2000 used_in_job=unknown {UNKNOWN}"
+	)
+	assert out[1] == "GH_PAT_STEP_CALLS job=poll top=unknown"
+	assert "GH_CORE_BUDGET_READ outcome=ok" in result.stderr
+	# The /rate_limit read is skipped when the headers answer.
+	assert (tmp_path / "real").read_text().splitlines() == ["real:api -i repos/o/r"]
+
+
+def test_gh_pat_budget_end_header_failure_keeps_rate_limit_line(tmp_path: Path) -> None:
+	bin_dir = tmp_path / "bin"
+	_fake_gh(bin_dir, body=_CORE_HEADER_GH_BODY)
+	snap = tmp_path / "snap"
+	snap.write_text("950 1000\n")
+	env = _base_env(tmp_path, bin_dir, GH_TOKEN="x", GITHUB_REPOSITORY="o/r", HDR_STATUS="500")
+	result = _run(f'source "{HELPERS}"\ngh_pat_budget end orchestrate_poll poll "{snap}"\n', env)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.splitlines()[0] == (
+		f"GH_PAT_BUDGET phase=end workflow=orchestrate_poll job=poll remaining=900 reset=1000 used_in_job=50 {UNKNOWN}"
+	)
+	assert "GH_CORE_BUDGET_READ outcome=fallback reason=status_500" in result.stderr
+	# The start phase never uses the header read.
+	start = _run(f'source "{HELPERS}"\ngh_pat_budget start orchestrate_poll poll "{snap}"\n',
+		{**env, "HDR_STATUS": "200"})
+	assert start.stdout.strip() == (
+		"GH_PAT_BUDGET phase=start workflow=orchestrate_poll job=poll remaining=900 reset=1000 used_in_job=unknown"
+	)
+	assert snap.read_text() == "900 1000\n"
+
+
 def test_summary_reports_unknown_without_log(tmp_path: Path) -> None:
 	result = _run([str(SUMMARY)], {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(tmp_path / "none")})
 	assert result.returncode == 0 and result.stdout == f"{UNKNOWN}\n"
