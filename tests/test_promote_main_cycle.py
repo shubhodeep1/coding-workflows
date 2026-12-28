@@ -2767,6 +2767,13 @@ def test_stable_branch_divergence_emits_the_forward_merge_output() -> None:
 	assert "ref=heads/stable" in proc.stdout
 	assert "stable_branch_diverged=true\n" in final["github_output"]
 	assert "outcome=skipped:base_not_ancestor\n" in final["github_output"]
+	# The release tag main lacks is the same case one guard earlier: right after
+	# a release the tag is the stable branch tip, so the tag compare skips first.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"], status="diverged")}})
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert f"PROMOTE_CYCLE_SKIPPED reason=base_not_ancestor base={TAG_COMMIT} head={TIP} status=diverged" in proc.stdout
+	assert "stable_branch_diverged=true\n" in final["github_output"]
 	# The failed-head base_not_ancestor skip is not a forward-merge case.
 	failed_head = "4" * 40
 	runs = [{"id": 2, "status": "completed", "event": "schedule", "conclusion": "failure", "head_sha": failed_head, "created_at": "2026-09-18T00:00:00Z"}]

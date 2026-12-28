@@ -839,17 +839,108 @@ def test_every_boot_sets_git_to_http1_and_goes_on_when_that_fails(tmp_path, monk
 			result, lines, _cache = _run_boot_main(case, baked=baked, create_cache=True)
 			assert result.returncode == 0, (baked, fails, result.stderr, lines)
 			assert lines.count("GIT config --system http.version HTTP/1.1") == 1, lines
-			assert lines.count("GIT config --system http.lowSpeedLimit 1") == 1, lines
+			# Far above the 1 byte/s of the server's keepalives, which kept a limit of 1 from firing.
+			assert lines.count("GIT config --system http.lowSpeedLimit 1000") == 1, lines
 			# Above the longest normal whole-history fetch (about 10 min).
 			assert lines.count("GIT config --system http.lowSpeedTime 900") == (0 if fails == "1" else 1), lines
 			assert lines[-1] == "RUN cache_writable=1", lines
 	# The harness above runs without errexit; the boot script runs under
 	# `set -euo pipefail`, so check the failed write is tolerated there too.
-	func = TEXT[TEXT.index("configure_git_transport()\n{"):TEXT.index("wait_for_docker()\n{")]
+	func = TEXT[TEXT.index("configure_git_transport()\n{"):TEXT.index("stalled_git_fetches()\n{")]
 	strict = f'set -euo pipefail\nconsole() {{ echo "CONSOLE $*"; }}\ngit() {{ return 1; }}\n{func}\nconfigure_git_transport\necho AFTER\n'
 	result = subprocess.run(["bash", "-c", strict], capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
 	assert result.stdout.splitlines() == ["CONSOLE outcome=git_transport_default", "CONSOLE outcome=git_stall_timeout_default", "AFTER"], result.stdout
+
+
+def _stall_proc(root: Path, pid: int, ppid: int, comm: str, args: list[str], cpu: int, start: int = 7) -> None:
+	entry = root / str(pid)
+	entry.mkdir(parents=True, exist_ok=True)
+	(entry / "stat").write_text(f"{pid} ({comm}) S {ppid} " + "0 " * 9 + f"{cpu} 0 " + "0 " * 6 + f"{start} 0\n", encoding="utf-8")
+	(entry / "cmdline").write_text("\0".join(args) + "\0", encoding="utf-8")
+
+
+def _stall_pass(tmp_path: Path, samples: int = 3) -> list[str]:
+	func = TEXT[TEXT.index("stalled_git_fetches()\n{"):TEXT.index("watch_git_stalls()\n{")]
+	script = f'set -euo pipefail\nRUNNER_USER="$(id -un)"\n{func}\nstalled_git_fetches "$1" "$2" {samples}\n'
+	result = subprocess.run(["bash", "-c", script, "t", str(tmp_path / "proc"), str(tmp_path / "state.json")], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	return result.stdout.split()
+
+
+def _stall_tree(tmp_path: Path, command: list[str], cpu: int = 5) -> Path:
+	proc = tmp_path / "proc"
+	_stall_proc(proc, 10, 1, "git", ["git", "-c", "protocol.version=2", *command], cpu)
+	_stall_proc(proc, 11, 10, "git", ["/usr/lib/git-core/git", "remote-https", "origin", "https://x"], 0)
+	_stall_proc(proc, 12, 11, "git-remote-http", ["/usr/lib/git-core/git-remote-https", "origin", "https://x"], 3)
+	return proc
+
+
+def test_an_idle_git_fetch_is_listed_only_after_all_its_samples(tmp_path) -> None:
+	_stall_tree(tmp_path, ["fetch", "--no-tags", "origin"])
+	assert [_stall_pass(tmp_path) for _ in range(4)] == [[], [], [], ["12"]]
+
+
+def test_a_listed_helper_is_not_listed_again_on_the_next_pass(tmp_path) -> None:
+	# A helper that outlives SIGTERM is reported once per idle window, not every pass.
+	_stall_tree(tmp_path, ["fetch", "origin"])
+	assert [_stall_pass(tmp_path) for _ in range(8)] == [[], [], [], ["12"], [], [], ["12"], []]
+
+
+def test_a_slow_download_that_keeps_reading_is_never_listed(tmp_path) -> None:
+	# Little CPU, but the helper passes over 100 kB a pass on to git: http.lowSpeedLimit
+	# lets it run. curl's recv() leaves rchar flat; the pipe write to git counts in wchar.
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	for read in range(6):
+		(proc / "12" / "io").write_text(f"rchar: 4096\nwchar: {read * 120000}\n", encoding="utf-8")
+		assert _stall_pass(tmp_path) == []
+
+
+def test_a_helper_whose_pipe_counters_stay_flat_is_listed(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 4096\nwchar: 2000\n", encoding="utf-8")
+	assert [_stall_pass(tmp_path) for _ in range(4)] == [[], [], [], ["12"]]
+
+
+def test_a_fetch_that_uses_cpu_or_is_new_starts_its_idle_count_again(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	for cpu in (200, 400, 600, 800, 1000):
+		# index-pack after the download: the helper is idle, git is not.
+		_stall_proc(proc, 13, 10, "git", ["git", "index-pack", "--stdin"], cpu)
+		assert _stall_pass(tmp_path) == []
+	_stall_pass(tmp_path)
+	_stall_pass(tmp_path)
+	_stall_proc(proc, 12, 11, "git-remote-http", ["git-remote-https", "origin", "https://x"], 3, start=99)
+	assert _stall_pass(tmp_path) == []
+
+
+def test_the_idle_helper_of_a_git_push_is_never_listed(tmp_path) -> None:
+	# It waits while a pre-push hook runs, for as long as that takes.
+	_stall_tree(tmp_path, ["push", "origin", "HEAD:refs/heads/x"])
+	assert [_stall_pass(tmp_path) for _ in range(6)] == [[]] * 6
+
+
+def test_the_git_stall_watch_runs_during_the_job_and_stops_with_it() -> None:
+	main = TEXT[TEXT.index("main()\n{"):]
+	start = main.index("watch_git_stalls > /dev/null 2>&1 &")
+	assert start < main.index("./run.sh --jitconfig") < main.index('pkill -P "${git_watch}"') < main.index('boot_report runner_exited "runner_exit_${rc}"')
+	watch = TEXT[TEXT.index("watch_git_stalls()\n{"):TEXT.index("wait_for_docker()\n{")]
+	assert "stalled_git_fetches /proc /tmp/git-stall.json 16" in watch and "sleep 60" in watch
+	assert watch.index("/tmp/git-stall.log") < watch.index("kill -TERM") < watch.index("boot_report runner_exited git_stall")
+	# A failing pass is logged once and never ends the loop.
+	assert 'console "outcome=git_stall_watch_failed"' in watch and not re.search(r"\b(exit|break|return)\b", watch)
+
+
+def test_the_git_stall_snapshot_masks_tokens_before_the_cut() -> None:
+	watch = TEXT[TEXT.index("watch_git_stalls()\n{"):TEXT.index("wait_for_docker()\n{")]
+	line = next(item for item in watch.splitlines() if "ps -u" in item)
+	expr = line[line.index("sed -E '") + len("sed -E '"):]
+	expr = expr[:expr.index("'")]
+	assert line.index("sed -E") < line.index("cut -c1-120")
+	sample = "12 11 600 00:00:00 S /usr/lib/git-core/git-remote-https origin https://x-access-token:ghs_abc@github.com/o/r -c http.extraheader=AUTHORIZATION: basic " + "Q" * 40 + "\n"
+	result = subprocess.run(["sed", "-E", expr], input=sample, capture_output=True, text=True, check=True)
+	assert "ghs_abc" not in result.stdout and "Q" * 32 not in result.stdout, result.stdout
+	assert "https://<redacted>@github.com/o/r" in result.stdout, result.stdout
 
 
 def test_baked_snapshot_boot_fails_without_a_writable_tool_cache(tmp_path) -> None:
