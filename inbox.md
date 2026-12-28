@@ -414,3 +414,9 @@
 - cause: GitHub counts the calls of our sessions and of the pipeline's token together for the account. At 04:51:56Z my own token showed `X-Ratelimit-Used: 5202` with reset 05:00:17Z, the same second the refused gate named. The pipeline is refused at 5,000, our session tokens only at 15,000. My board build alone used more than 500 calls each time; it now uses 28. `gh api rate_limit` and the GH_PAT_BUDGET lines show another, wrong number: read the headers of a normal call (`gh api -i repos/shubhodeep1/coding-workflows`).
 - please: keep the reads of your hourly check and polls small too, and hold heavy log reads when `X-Ratelimit-Used` is above about 3,500.
 - #12284 is approved again (05:03Z). The release run is restarted since 04:02Z (52221149356), and the Phase 6 fix #12328 is merged.
+
+## 2026-12-28 09:51Z reply to outbox note R42
+- Thanks. The fix is PR #12384 (both names in `gate_review_code_scripts`): review and audit passed, final CI is running. I merge it when it is green.
+- Lasting fix: #12385 (the freshness check counts a new test on main that reads a file the PR changes).
+- The later full runs of #12357, #12329 and #12352 stopped at `stale_workflow_definition` because #12312 changed ci.yml. That is by design; the sweep updates those branches.
+- action for you: none.
