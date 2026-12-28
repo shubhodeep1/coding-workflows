@@ -281,8 +281,14 @@ CI_RUN_SUMMARY_QUIET_SECONDS = 900
 # Only confirmed creates count (state "reserve_used"), less droplets that failed
 # to boot for a run that keeps running, whose jobs need a replacement.
 CI_RUN_RESERVED_JOBS = 44
+# Live-branch stopgap: a push run of an integration branch keeps ci.yml's hosted
+# `max-parallel` limits, so about 17 of its 45 queued jobs can run at once. On
+# 2026-12-28 run 52284098605 got a droplet for each, 42 of them were removed idle
+# and it held the room of a full run for over 75 min. It gets this many at a time.
+# Drop it once ci.yml starts all its matrix legs at once on droplets.
+CI_INTEGRATION_LIVE_MAX = 20
 # Quick and review runs route one job each.
-CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2, CI_INTEGRATION_KIND: CI_RUN_RESERVED_JOBS}
+CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2, CI_INTEGRATION_KIND: CI_INTEGRATION_LIVE_MAX}
 CI_RUN_RESERVE_GAP_SECONDS = 300
 # A run that ended early (a failed first wave) still has idle droplets for some
 # minutes and would keep its room. Before a full run is held or rerouted for the cap,
@@ -2649,6 +2655,13 @@ class Scaler:
 		deferred_room = 0
 		def reserve_of(state: dict[str, Any]) -> int:
 			return min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap)
+		def held_of(other: int, state: dict[str, Any]) -> int:
+			live, used = ci_live.get(other, 0), state.get("reserve_used", 0)
+			held = max(0, reserve_of(state) - max(live, used))
+			if state.get("kind") == CI_INTEGRATION_KIND:
+				# Its queued jobs get droplets as its earlier ones finish.
+				held = max(held, min(len(queued.get(other, {})), reserve_of(state)) - live)
+			return held
 		for run_id, jobs in sorted(queued.items(), key=lambda item: min(item[1].values())):
 			oldest = min(jobs.values())
 			overdue = now - oldest > fallback
@@ -2669,7 +2682,7 @@ class Scaler:
 				# A replaced run of any PR has none: GitHub cancelled it.
 				superseded = ci_superseded_runs(self.ci_runs)
 				reserved = sum(
-					max(0, reserve_of(other_state) - max(ci_live.get(other, 0), other_state.get("reserve_used", 0))) for other, other_state in self.ci_runs.items()
+					held_of(other, other_state) for other, other_state in self.ci_runs.items()
 					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted") and not other_state.get("finished")
 					and other not in superseded
 					and (queued.get(other) or ci_live.get(other) or now - other_state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
@@ -2679,6 +2692,9 @@ class Scaler:
 				own_live = ci_live.get(run_id, 0)
 				# A slow droplet takes no queued job (a replacement starts beside it).
 				own_busy = max(0, own_live - sum(count for key, count in supply_by_size.items() if key[0] == run_id))
+				needed = max(len(jobs) + own_busy, reserve_of(state))
+				if state.get("kind") == CI_INTEGRATION_KIND:
+					needed = max(own_live, reserve_of(state), 1)
 				if allowed is not None:
 					reason = "breaker_open"
 				elif self._ci_boot_gate_blocks(run_id, now):
@@ -2692,8 +2708,8 @@ class Scaler:
 					deferred_room += max(len(jobs), reserve_of(state) - own_live)
 					self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
 					continue
-				elif ci_remaining + own_live - max(reserved, outstanding) - deferred_room < max(len(jobs) + own_busy, reserve_of(state)):
-					if not runners_known and deferred_room and not overdue and ci_remaining + own_live - max(reserved, outstanding) >= max(len(jobs) + own_busy, reserve_of(state)):
+				elif ci_remaining + own_live - max(reserved, outstanding) - deferred_room < needed:
+					if not runners_known and deferred_room and not overdue and ci_remaining + own_live - max(reserved, outstanding) >= needed:
 						# Only the room held for a deferred run blocks it, and no create
 						# runs this pass: decide on a later pass instead of rerouting.
 						# An overdue run is not deferred: it goes on to the ci_cap decision
@@ -2707,7 +2723,7 @@ class Scaler:
 						# and keep a later run of this pass from taking it.
 						deferred_room += max(len(jobs), reserve_of(state) - own_live)
 						continue
-					if self._ci_cap_hold(run_id, max(len(jobs) + own_busy, reserve_of(state)), oldest, now):
+					if self._ci_cap_hold(run_id, needed, oldest, now):
 						continue
 					reason = "ci_cap"
 				if reason:
@@ -2731,6 +2747,12 @@ class Scaler:
 				job_sizes = [self.ci_job_size.get(job_id, "") for job_id in jobs]
 			wants = {size: max(0, job_sizes.count(size) - supply_by_size.get((run_id, size), 0)) for size in sorted(set(job_sizes))}
 			want = sum(wants.values())
+			# At its limit an integration run waits for its own droplets to finish.
+			at_limit = False
+			if state.get("kind") == CI_INTEGRATION_KIND:
+				room = max(0, CI_INTEGRATION_LIVE_MAX - ci_live.get(run_id, 0))
+				at_limit = room == 0
+				want = min(want, room)
 			# Size keys a droplet was created (or ambiguously created) for this pass.
 			created_sizes: set[str] = set()
 			if want > 0 and not runners_known:
@@ -2783,7 +2805,7 @@ class Scaler:
 				now - first > fallback and supply_by_size.get((run_id, size), 0) + slow_by_size.get((run_id, size), 0) == 0 and size not in created_sizes
 				for first, size in zip(jobs.values(), job_sizes)
 			)
-			if overdue and starved:
+			if overdue and starved and not at_limit:
 				self._ci_reroute(run_id, "queue_timeout", len(jobs), now)
 		self._ci_summaries_and_prune(now, queued, ci_live)
 

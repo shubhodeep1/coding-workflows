@@ -2613,9 +2613,9 @@ def test_an_integration_branch_push_ci_run_is_admitted_without_a_pr() -> None:
 
 
 @pytest.mark.usefixtures("_no_short_cap_hold")
-def test_an_integration_push_run_reserves_the_cap_room_of_a_full_run() -> None:
-	h = _ci_harness(INTEGRATION_RUN, ci_max_droplets=43)
-	assert reconcile_module.CI_RUN_KIND_RESERVE["integration"] == reconcile_module.CI_RUN_RESERVED_JOBS
+def test_an_integration_push_run_reserves_its_cap_room() -> None:
+	h = _ci_harness(INTEGRATION_RUN, ci_max_droplets=39)
+	assert reconcile_module.CI_RUN_KIND_RESERVE["integration"] == reconcile_module.CI_INTEGRATION_LIVE_MAX == 20
 	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901}
 	_ci_queue(h, 1)
 	event = _ci_event("queued", 2)
@@ -2624,6 +2624,36 @@ def test_an_integration_push_run_reserves_the_cap_room_of_a_full_run() -> None:
 	h.scaler.reconcile()
 	assert [fields["run"] for fields in h.outcomes("ci_admitted")] == [CI_RUN]
 	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 1}]
+
+
+def test_an_integration_run_gets_at_most_its_limit_of_droplets_at_once() -> None:
+	h = _ci_harness(INTEGRATION_RUN, max_droplets=100, ci_max_droplets=64, full_scan_seconds=86400)
+	_ci_queue(h, *range(1, 46))
+	h.scaler.reconcile()
+	names = h.do.names()
+	assert len(names) == 20
+	for name in names:
+		h.github.register(CI_REPO, name, busy=True)
+	for number, name in enumerate(names, start=1):
+		h.scaler.handle_event("workflow_job", _ci_event("in_progress", number, runner_name=name))
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 20
+	# Its queued jobs keep only its own 20 places: a full pull request run (44) fits beside it.
+	h.github.pulls[43] = h.github.pulls[42]
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "event": "workflow_dispatch", "display_title": "CI [pr:43]", "head_branch": "ai/issue-7", "status": "in_progress"}
+	_queue_full_run(h, 901, 101)
+	h.scaler.reconcile()
+	assert [line["run"] for line in h.outcomes("ci_admitted")] == [CI_RUN, 901]
+	# Overdue jobs behind its own busy droplets are not sent to hosted runners.
+	h.clock.advance(3600)
+	h.scaler.reconcile()
+	assert CI_RUN not in [line["run"] for line in h.outcomes("ci_rerouted")]
+	# A finished job's droplet is replaced.
+	h.scaler.handle_event("workflow_job", _ci_event("completed", 1, runner_name=names[0]))
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	live = [name for name in h.do.names() if "-900-" in name]
+	assert len(live) == 20 and names[0] not in live
 
 
 @pytest.mark.parametrize(("run_overrides", "detail"), [
