@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12229,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12229\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12321\",\"pr_number\":12321,\"branch\":\"ai/issue-12229\",\"run_id\":\"52190829957\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52190829957\",\"changed_files\":[\"agents.d/12155-stale-ci-definition-any-attempt.md\",\"changelog.d/12155-stale-ci-definition-any-attempt.md\",\"scripts/ci_cancelled_rerun.py\",\"scripts/review_final_ci_failed.sh\",\"tests/test_ci_cancelled_rerun.py\",\"tests/test_review_final_ci.py\"]}",
+  "fingerprint": "543be4b37bcb2e98caef7ded1e2c2b648f9659f8dfcf9953efe49d58e5013eb1",
+  "lineage": {
+    "issue_number": 12229,
+    "parent_ids": [],
+    "pr_number": 12321,
+    "run_id": "52190829957",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52190829957",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12321"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261228003800_01d38f4c84",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12229,
+    "level": "run",
+    "pr_number": 12321,
+    "run_id": "52190829957"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12229: https://github.com/shubhodeep1/coding-workflows/pull/12321",
+  "timestamps": {
+    "created_at": "2026-12-28T00:38:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
