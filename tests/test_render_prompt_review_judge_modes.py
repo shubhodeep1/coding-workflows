@@ -213,7 +213,7 @@ STALL_JUDGE_DONE_CHECK_CONTEXT_SENTINEL = "- `done_check_on_base` (when present)
 STALL_JUDGE_DONE_CHECK_RULE_SENTINELS = (
 	"- When `done_check_on_base.all_pass_on_base` is `true`, the planned work is probably already on the base: do not\n"
 	"  choose `close_and_reissue`.",
-	"Prefer `retrigger_plan` when the phase is `ai:planning` or `ai:awaiting-approval`;\n  otherwise prefer `escalate_human`.",
+	"Prefer `retrigger_plan` when the phase is `ai:planning` or `ai:awaiting-approval`;\n  otherwise prefer `escalate_human` unless an earlier rule forbids it.",
 	"Never reissue the same plan text verbatim, and name `done_check_on_base` in\n  the justification.",
 )
 

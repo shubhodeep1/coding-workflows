@@ -29653,6 +29653,10 @@ _plan_wip_held_stale_replan()
     wsr_age="${PIPELINE_WIP_STALE_PLAN_AGE_HOURS:-unknown}"
     if [ "${wsr_max}" = "0" ]; then
       echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=disabled issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=0"
+    elif [ "${wsr_age}" = "unknown" ]; then
+      # The age could not be measured (no trusted plan, bad or future time,
+      # parse error): approve as today, but do not report it as fresh.
+      echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=age_unknown issue=${wsr_issue} age_hours=unknown max_age_hours=${wsr_max}"
     else
       echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=fresh issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
     fi
@@ -29834,9 +29838,6 @@ _plan_auto_approval_gate()
       return 1
     fi
   fi
-  # Issue #10944: plan_drift_hold holds an issue whose plan changed until it
-  # is re-planned against the new text. Uses the comments already passed in;
-  # fails open when the helper is not defined in this shell.
   # Issue #12365: a plan that waited behind the work-in-progress cap for at
   # least WIP_HELD_PLAN_MAX_AGE_HOURS (default 48) is re-planned once against
   # the current base instead of approved; plan.yml reports nothing to
@@ -29849,6 +29850,9 @@ _plan_auto_approval_gate()
       return 1
     fi
   fi
+  # Issue #10944: plan_drift_hold holds an issue whose plan changed until it
+  # is re-planned against the new text. Uses the comments already passed in;
+  # fails open when the helper is not defined in this shell.
   declare -F _plan_drift_hold_gate >/dev/null 2>&1 || _plan_drift_hold_gate() { return 0; }
   if ! _plan_drift_hold_gate "${issue_num}" "${comments_json:-[]}" "${phase}"; then
     return 1
@@ -34634,6 +34638,8 @@ invoke_stall_judge() {
     _sj_done_pass="$(printf '%s' "${_sj_done_check}" | jq -r '.passes_on_base' 2>/dev/null | tr -cd '0-9')"
     if printf '%s' "${_sj_done_check}" | jq -e '.all_pass_on_base == true' >/dev/null 2>&1; then
       _sj_done_outcome="all_pass_on_base"
+    elif [ "${_sj_done_pass:-0}" = "0" ]; then
+      _sj_done_outcome="none_pass_on_base"
     else
       _sj_done_outcome="partial"
     fi

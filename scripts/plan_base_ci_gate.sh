@@ -425,9 +425,12 @@ red_base_approval_hold_comment()
 # marker for the same issue that is older than the current hold marker, and
 # when its held_at is a valid UTC ISO-8601 time earlier than that hold marker,
 # queues the issue at held_at, so the re-plan keeps its original FIFO place.
-# A missing or invalid held_at keeps the hold marker's time. No extra read.
+# A missing or invalid held_at keeps the hold marker's time. No extra read, so
+# the place is kept only while the re-plan marker is among the issue's last 40
+# comments (the queue query's window); a marker followed by a trusted
+# /approved before the current hold belongs to an earlier cycle and is ignored.
 # Log line (stable prefix PIPELINE_WIP_CAP_STALE_PLAN, printed by the poller):
-#   PIPELINE_WIP_CAP_STALE_PLAN outcome=<replan|fresh|disabled|already_replanned|
+#   PIPELINE_WIP_CAP_STALE_PLAN outcome=<replan|fresh|age_unknown|disabled|already_replanned|
 #     phase_capped|replan_label_failed|replan_comment_failed|replan_comment_confirmed>
 #     issue=<n> age_hours=<n|unknown> max_age_hours=<n>
 
@@ -754,7 +757,9 @@ _pipeline_wip_cap_load_queue()
 	# other offsets are not parsed here and grant no exemption (legacy hold).
 	# #12365: a trusted stale re-plan marker of the same issue, older than the
 	# current hold marker, keeps the issue's original queue place (held_at)
-	# when held_at is a valid UTC time earlier than that hold marker.
+	# when held_at is a valid UTC time earlier than that hold marker, no trusted
+	# /approved lies between the two, and the marker is still within the
+	# comments(last: 40) window.
 	wq_parsed="$(printf '%s' "${wq_raw}" | jq -c --arg repo "${wq_repo}" --arg marker "${PIPELINE_WIP_CAP_HOLD_MARKER}" \
 		--arg stale_prefix "${PIPELINE_WIP_STALE_PLAN_MARKER_PREFIX}" \
 		--argjson paused "${PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON}" "${PIPELINE_WIP_TRUSTED_JQ_DEFS}"'
@@ -766,6 +771,9 @@ _pipeline_wip_cap_load_queue()
 				([ $c_all[]
 					| select(.body | contains($stale_prefix + "issue=\($n) "))
 					| select(event_key < ($mark | event_key))
+					| . as $s
+					| select((any($c_all[]; is_approved and (event_key > ($s | event_key))
+						and (event_key < ($mark | event_key)))) | not)
 					| ((.body | capture("<!-- ai:wip-held-stale-replan:v1 issue=(?<i>[0-9]{1,10}) held_at=(?<h>[0-9T:.Z+-]{1,40}) -->")?) // null)
 					| select(. != null and .i == ($n | tostring))
 					| (.h | iso_epoch)
