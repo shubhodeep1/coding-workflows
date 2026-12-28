@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12369,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12369\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12390\",\"pr_number\":12390,\"branch\":\"ai/issue-12369\",\"run_id\":\"52275012521\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52275012521\",\"changed_files\":[\"README.md\",\"agents.d/12369-plan-autopilot-tracker-label.md\",\"changelog.d/12369-plan-autopilot-tracker-label.md\",\"scripts/issue_pr_audit.py\",\"tests/test_issue_pr_audit.py\"]}",
+  "fingerprint": "853f6d414b466310da6fe824c02bb6046cd9e2a24d71ae37de9e484182a86f8c",
+  "lineage": {
+    "issue_number": 12369,
+    "parent_ids": [],
+    "pr_number": 12390,
+    "run_id": "52275012521",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52275012521",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12390"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261228104632_f1ad2afdb7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12369,
+    "level": "run",
+    "pr_number": 12390,
+    "run_id": "52275012521"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12369: https://github.com/shubhodeep1/coding-workflows/pull/12390",
+  "timestamps": {
+    "created_at": "2026-12-28T10:46:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
