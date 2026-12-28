@@ -4917,7 +4917,21 @@ jq -e 'type == "array" and length <= 8 and all(.[]; type == "string")' <<< "${SU
 #   filtered job logs (${LOG_DIR}/run-<id>-job-<job>.txt) only rank the trusted
 #   candidates; no gh or API call. Logs one `WORKFLOW_HEAL scope_step_helpers
 #   added=<n> skipped=<reason>` line for a consumer report only.
+#   Script closure (P2, #12242): with WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED on
+#   (default "true"; unset, empty or "true", any case, is on; "false" is off; any
+#   other value is off with one ::warning::) a self-repo report's step scripts
+#   also lead to the top-level scripts they source, run or import, breadth-first
+#   to depth 3 with at most 200 `git show` reads at the same scope commit, in the
+#   same Python call. Only runs that are not pull-request runs, whose head is not
+#   a fork and whose head branch is the default branch, stable or
+#   promote-candidate seed it. Sets CLOSURE_SCOPE_JSON (at most 20 paths) and
+#   CLOSURE_SCOPE_RESERVE (WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE, default 10,
+#   clamped to 0-20; a non-number is 10 with one ::warning::), and logs one
+#   `WORKFLOW_HEAL scope_closure outcome=<added|none|disabled|skipped> count=<n>
+#   reads=<n> reason=<token>` line for a self-repo report. No gh or API call.
 STEP_SCRIPTS_SCOPE_JSON='[]'
+CLOSURE_SCOPE_JSON='[]'
+CLOSURE_SCOPE_RESERVE=10
 _heal_scope_source_step_scripts()
 {
 	local step_scripts_switch="${HEAL_SCOPE_STEP_SCRIPTS_ENABLED:-true}"
@@ -4928,11 +4942,38 @@ _heal_scope_source_step_scripts()
 	local step_helpers_switch="${HEAL_SCOPE_STEP_HELPERS_ENABLED:-true}" step_helpers_consumer=false
 	local step_helpers_log="" step_helpers_added=0 step_helpers_skipped="none"
 	local -a step_helpers_logs=() step_helpers_args=()
+	local script_closure_switch="${WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED:-true}"
+	local script_closure_reserve="${WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE:-10}"
+	local script_closure_on=true script_closure_self=false script_closure_paths='[]' script_closure_count=0
+	local script_closure_reads=0 script_closure_reason="none" script_closure_outcome="none"
+	local script_closure_default_branch="${PROVENANCE_DEFAULT_BRANCH:-${WORKFLOW_HEAL_DEFAULT_BRANCH:-}}"
+	# The closure applies to self-repo reports only, so only they warn about its settings.
+	local script_closure_warn=false
+	if [ -n "${step_scripts_self_repo}" ] && [ "${step_scripts_source_repo,,}" = "${step_scripts_self_repo,,}" ]; then script_closure_warn=true; fi
 	STEP_SCRIPTS_SCOPE_JSON='[]'
+	CLOSURE_SCOPE_JSON='[]'
+	CLOSURE_SCOPE_RESERVE=10
 	if [ "${step_scripts_switch,,}" = "false" ]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=disabled count=0"
 		return 0
 	fi
+	# Script closure (#12242): the helper carries its own defaults (CLAUDE.md §8).
+	case "${script_closure_switch,,}" in
+		true) ;;
+		false) script_closure_on=false ;;
+		*)
+			script_closure_on=false
+			[ "${script_closure_warn}" != true ] || echo "::warning::WORKFLOW_HEAL scope_closure outcome=disabled reason=invalid_switch: WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED is neither true nor false, so the script closure is off." >&2
+			;;
+	esac
+	if ! [[ "${script_closure_reserve}" =~ ^[0-9]{1,3}$ ]]; then
+		[ "${script_closure_warn}" != true ] || [ "${script_closure_on}" != true ] || echo "::warning::WORKFLOW_HEAL scope_closure reason=invalid_reserve: WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE is not a whole number from 0 to 20, so 10 is used." >&2
+		script_closure_reserve=10
+	fi
+	script_closure_reserve=$((10#${script_closure_reserve}))
+	[ "${script_closure_reserve}" -gt 20 ] && script_closure_reserve=20
+	CLOSURE_SCOPE_RESERVE="${script_closure_reserve}"
+	script_closure_default_branch="$(printf '%s' "${script_closure_default_branch}" | tr -cd 'A-Za-z0-9._/-' | head -c 255)"
 	if [ -z "${step_scripts_self_repo}" ] || [ -z "${step_scripts_source_repo}" ]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
 		return 0
@@ -4945,6 +4986,8 @@ _heal_scope_source_step_scripts()
 			return 0
 		fi
 		step_helpers_consumer=true
+	else
+		script_closure_self=true
 	fi
 	# The verified runs' cached run and jobs JSON; none means no ref fetch either.
 	for step_scripts_verified in "${LOG_DIR:-}"/*.verified; do
@@ -4966,6 +5009,7 @@ _heal_scope_source_step_scripts()
 	if [ "${#step_scripts_pairs[@]}" -eq 0 ]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
 		if [ "${step_helpers_consumer}" = true ]; then log "scope_step_helpers added=0 skipped=no_cached_run" || true; fi
+		if [ "${script_closure_self}" = true ]; then log "scope_closure outcome=$([ "${script_closure_on}" = true ] && echo none || echo disabled) count=0 reads=0 reason=$([ "${script_closure_on}" = true ] && echo no_cached_run || echo disabled)" || true; fi
 		return 0
 	fi
 	# The same ref choice as _open_issue's checkout_ref (the scope commit).
@@ -4989,9 +5033,14 @@ _heal_scope_source_step_scripts()
 	if ! [[ "${step_scripts_sha}" =~ ^[0-9a-f]{40}$ ]]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
 		if [ "${step_helpers_consumer}" = true ]; then log "scope_step_helpers added=0 skipped=ref_unresolved" || true; fi
+		if [ "${script_closure_self}" = true ]; then log "scope_closure outcome=$([ "${script_closure_on}" = true ] && echo none || echo disabled) count=0 reads=0 reason=$([ "${script_closure_on}" = true ] && echo ref_unresolved || echo disabled)" || true; fi
 		return 0
 	fi
 	step_helpers_args=(--helpers-enabled "${step_helpers_switch}")
+	# Script closure (#12242): self-repo reports only; the Python side ignores it for a consumer.
+	if [ "${script_closure_self}" = true ] && [ "${script_closure_on}" = true ]; then
+		step_helpers_args+=(--closure-enabled true --default-branch "${script_closure_default_branch}")
+	fi
 	if [ "${#step_helpers_logs[@]}" -gt 0 ]; then
 		step_helpers_args+=(--log-files "${step_helpers_logs[@]}")
 	fi
@@ -5001,6 +5050,16 @@ _heal_scope_source_step_scripts()
 			"${step_scripts_pairs[@]}" "${step_helpers_args[@]}" 2>/dev/null)" \
 		&& jq -e '(.outcome | type == "string") and (.paths | type == "array") and (.paths | length) <= 4 and all(.paths[]; type == "string")' <<< "${step_scripts_out}" >/dev/null 2>&1; then
 		step_scripts_paths="$(jq -c '.paths' <<< "${step_scripts_out}" 2>/dev/null || echo '[]')"
+		if [ "${script_closure_self}" = true ] && [ "${script_closure_on}" = true ]; then
+			script_closure_paths="$(jq -c '(.closure // []) | if type == "array" and length <= 20 and all(.[]; type == "string") then . else [] end' <<< "${step_scripts_out}" 2>/dev/null || echo '[]')"
+			script_closure_reads="$(jq -r '(.closure_reads // 0) | tostring' <<< "${step_scripts_out}" 2>/dev/null || true)"
+			script_closure_reason="$(jq -r '(.closure_skipped // "none") | tostring' <<< "${step_scripts_out}" 2>/dev/null || true)"
+			if ! [[ "${script_closure_reads}" =~ ^[0-9]+$ ]] || ! [[ "${script_closure_reason}" =~ ^[a-z_]+$ ]]; then
+				script_closure_paths='[]'
+				script_closure_reads=0
+				script_closure_reason="helper_failed"
+			fi
+		fi
 		if [ "${step_helpers_consumer}" = true ]; then
 			step_helpers_added="$(jq -r '(.helpers_added // 0) | tostring' <<< "${step_scripts_out}" 2>/dev/null || true)"
 			step_helpers_skipped="$(jq -r '(.helpers_skipped // "none") | tostring' <<< "${step_scripts_out}" 2>/dev/null || true)"
@@ -5015,6 +5074,7 @@ _heal_scope_source_step_scripts()
 		log "step_scripts outcome=partial reason=helper_failed" || true
 		step_helpers_added=0
 		step_helpers_skipped="helper_failed"
+		script_closure_reason="helper_failed"
 	fi
 	if [ "${step_helpers_consumer}" = true ]; then
 		log "scope_step_helpers added=${step_helpers_added} skipped=${step_helpers_skipped}" || true
@@ -5024,10 +5084,33 @@ _heal_scope_source_step_scripts()
 	[ "${step_scripts_count}" -gt 0 ] && step_scripts_outcome="added"
 	STEP_SCRIPTS_SCOPE_JSON="${step_scripts_paths}"
 	echo "HEAL_SCOPE_STEP_SCRIPTS outcome=${step_scripts_outcome} count=${step_scripts_count}"
+	if [ "${script_closure_self}" = true ]; then
+		if [ "${script_closure_on}" != true ]; then
+			script_closure_outcome="disabled"
+			script_closure_reason="disabled"
+		else
+			script_closure_count="$(jq 'length' <<< "${script_closure_paths}" 2>/dev/null || echo 0)"
+			[[ "${script_closure_count}" =~ ^[0-9]+$ ]] || { script_closure_paths='[]'; script_closure_count=0; }
+			if [ "${script_closure_count}" -gt 0 ]; then
+				script_closure_outcome="added"
+			else
+				case "${script_closure_reason}" in
+					pr_scope|branch_untrusted|run_info_unavailable) script_closure_outcome="skipped" ;;
+					*) script_closure_outcome="none" ;;
+				esac
+			fi
+			CLOSURE_SCOPE_JSON="${script_closure_paths}"
+		fi
+		log "scope_closure outcome=${script_closure_outcome} count=${script_closure_count} reads=${script_closure_reads} reason=${script_closure_reason}" || true
+	fi
 	return 0
 }
-_heal_scope_source_step_scripts || { STEP_SCRIPTS_SCOPE_JSON='[]'; echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"; }
+_heal_scope_source_step_scripts || { STEP_SCRIPTS_SCOPE_JSON='[]'; CLOSURE_SCOPE_JSON='[]'; echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"; }
 jq -e 'type == "array" and length <= 4 and all(.[]; type == "string")' <<< "${STEP_SCRIPTS_SCOPE_JSON:-[]}" >/dev/null 2>&1 || STEP_SCRIPTS_SCOPE_JSON='[]'
+# Script closure (#12242): the same revalidation; a bad value adds no closure path.
+jq -e 'type == "array" and length <= 20 and all(.[]; type == "string")' <<< "${CLOSURE_SCOPE_JSON:-[]}" >/dev/null 2>&1 || CLOSURE_SCOPE_JSON='[]'
+if ! [[ "${CLOSURE_SCOPE_RESERVE:-}" =~ ^[0-9]{1,2}$ ]] || [ "$((10#${CLOSURE_SCOPE_RESERVE}))" -gt 20 ]; then CLOSURE_SCOPE_RESERVE=10; fi
+CLOSURE_SCOPE_RESERVE="$((10#${CLOSURE_SCOPE_RESERVE}))"
 
 # In the freeze program below, 20 is the explicit-path cap of render_heal_scope_marker
 # and 8 is HEAL_SCOPE_SUBJECT_RESERVE (scripts/workflow_failure_heal.py); change them
@@ -5036,6 +5119,10 @@ jq -e 'type == "array" and length <= 4 and all(.[]; type == "string")' <<< "${ST
 # The step_scripts `4` (and the `length <= 4` checks above) is HEAL_SCOPE_STEP_SCRIPTS_MAX
 # in the same file; step scripts take their slots out of $linked_room, ahead of the
 # linked paths, so the subject reserve and the 20 cap still hold.
+# The closure_paths `[:20]` (and the `length <= 20` checks above) is
+# HEAL_SCOPE_CLOSURE_MAX_PATHS (#12242); closure_paths and closure_reserve are
+# written only when the closure is non-empty, so with the switch off or an empty
+# closure the snapshot is byte-identical. The renderer applies the reserve.
 jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	--argjson failing_tests "${FAILING_TESTS_JSON}" \
 	--argjson engine_runs "${ENGINE_SCOPE_RUNS_JSON:-[]}" \
@@ -5045,6 +5132,8 @@ jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	--argjson linked_paths "${LINKED_SCOPE_PATHS_JSON:-[]}" \
 	--argjson suspect_files "${SUSPECT_SCOPE_PATHS_JSON:-[]}" \
 	--argjson step_scripts "${STEP_SCRIPTS_SCOPE_JSON:-[]}" \
+	--argjson closure_paths "${CLOSURE_SCOPE_JSON:-[]}" \
+	--argjson closure_reserve "${CLOSURE_SCOPE_RESERVE:-10}" \
 	--argjson runs "$(_heal_slurp_verified_runs '[.[] | select(.run_id != null) | "'"${SOURCE_REPO}"'" + ":" + (.run_id | tostring)] | unique')" \
 	--argjson self_workflows "$(_heal_slurp_verified_runs '[.[] | .referenced_paths[]?] | unique')" \
 	--argjson consumer_workflows "$(_heal_slurp_verified_runs '[.[] | .path | select(type == "string" and . != "")] | unique')" \
@@ -5055,6 +5144,7 @@ jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	| ([$linked_room - ($step_kept | length), 0] | max) as $linked_room
 	| ($linked_paths - $step_kept) as $linked_paths
 	| (if ($step_kept | length) > 0 then {step_scripts: $step_kept} else {} end)
+	+ ((($ARGS.named.closure_paths // []) - $base - [$crash] - $step_kept)[:20] as $cp | if ($cp | length) > 0 then {closure_paths: $cp, closure_reserve: ($ARGS.named.closure_reserve // 10)} else {} end)
 	+ (($ARGS.named.suspect_files // [])[:8] as $sf | if ($sf | length) > 0 then {suspect_files: $sf} else {} end)
 	+ {crash_file: $crash, runs: (($runs + $engine_runs + $blocker_runs) | unique), self_workflows: ($base + (($linked_paths - $base)[:$linked_room])), consumer_workflows: $consumer_workflows, changed_files: $changed, failing_tests: $failing_tests}' > "${SCOPE_INPUTS_FROZEN}" \
 	&& jq -e '(.runs | type == "array") and (.changed_files | type == "array") and (.self_workflows | type == "array") and (.consumer_workflows | type == "array")' "${SCOPE_INPUTS_FROZEN}" >/dev/null 2>&1 \
@@ -7004,10 +7094,11 @@ _open_issue()
 	fi
 	# A missing pre-diagnosis snapshot leaves the scope unresolved (fail closed).
 	if [ -n "${scope_ref}" ] && [ -s "${SCOPE_INPUTS_FROZEN:-}" ] && git -C "${scope_checkout}" rev-parse --verify "${scope_ref}^{commit}" >/dev/null 2>&1; then
-		# suspect_files (P4) and step_scripts (AUD-003) feed a self-repo scope only; a consumer scope never gets them.
+		# suspect_files (P4), step_scripts (AUD-003) and closure_paths (#12242) feed a self-repo scope only; a consumer scope never gets them.
 		jq --arg key "${scope_workflows_key}" '{crash_file: .crash_file, runs: .runs, workflow_paths: .[$key], changed_files: .changed_files, failing_tests: (.failing_tests // {names: [], files: []})}
 			+ (if $key == "self_workflows" and ((.suspect_files // []) | length) > 0 then {suspect_files: .suspect_files} else {} end)
-			+ (if $key == "self_workflows" and ((.step_scripts // []) | length) > 0 then {step_scripts: .step_scripts} else {} end)' \
+			+ (if $key == "self_workflows" and ((.step_scripts // []) | length) > 0 then {step_scripts: .step_scripts} else {} end)
+			+ (if $key == "self_workflows" and ((.closure_paths // []) | length) > 0 then {closure_paths: .closure_paths, closure_reserve: (.closure_reserve // 0)} else {} end)' \
 			"${SCOPE_INPUTS_FROZEN}" > "${RUNTIME_DIR}/scope_inputs.json"
 		python3 "${HEAL_PY}" heal-scope render --input-json "${RUNTIME_DIR}/scope_inputs.json" --checkout "${scope_checkout}" --ref "${scope_ref}" > "${scope_marker_file}" || : > "${scope_marker_file}"
 	fi
@@ -7171,7 +7262,7 @@ _open_issue()
 		return 1
 	fi
 	NEW_ISSUE_URL="${issue_url}"
-	if [ "${HEAL_PRIORITY}" = "default_branch_ci" ] && printf '%s\n' "${label_args[@]}" | grep -Fxq -- "${HEAL_PRIORITY_LABEL}"; then
+	if [ "${HEAL_PRIORITY}" = "default_branch_ci" ] && grep -Fxq -- "${HEAL_PRIORITY_LABEL}" <<<"$(printf '%s\n' "${label_args[@]}")"; then
 		log "heal_priority_label outcome=applied_at_create priority=${HEAL_PRIORITY} repo=${repo} issue_url=${issue_url}"
 	fi
 	if [ "${HEAL_SCOPE_RECOVERY_ACTIVE}" = "true" ]; then
