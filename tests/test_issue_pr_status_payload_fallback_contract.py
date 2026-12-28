@@ -287,7 +287,7 @@ def test_orchestrator_tracking_issues_are_skipped_in_label_close_loop() -> None:
 	# and continue (skip) before touching the label or issue state.
 	assert (
 		'if [ -n "${TRACKING_ISSUES}" ] && '
-		'printf \'%s\\n\' "${TRACKING_ISSUES}" | grep -qxF "${issue_number}"; then'
+		'grep -qxF "${issue_number}" <<<"${TRACKING_ISSUES}"; then'
 	) in text, "Expected TRACKING_ISSUES skip gate inside the label/close loop"
 
 	# Detection block must precede the label/close loop.
@@ -359,7 +359,7 @@ def test_orchestrator_managed_children_are_relabeled_and_closed_on_pr_merge() ->
 	assert "is_managed_child=false" in text, "Default is_managed_child must be false"
 	assert (
 		'if [ -n "${MANAGED_ISSUES}" ] && '
-		'printf \'%s\\n\' "${MANAGED_ISSUES}" | grep -qxF "${issue_number}"; then'
+		'grep -qxF "${issue_number}" <<<"${MANAGED_ISSUES}"; then'
 	) in text, "Loop must consult MANAGED_ISSUES for the current issue"
 	assert "is_managed_child=true" in text, "Loop must flip is_managed_child when matched"
 
