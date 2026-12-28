@@ -97,6 +97,14 @@
       "reason": "rollout_flag: default-off staged rollout switch read by implement.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },
     {
+      "variable": "GH_APP_READ_ENABLED",
+      "reason": "rollout_flag: owner-controlled rollout switch, turned on per repository only after the App is created and the broker is configured (plan Rollout)"
+    },
+    {
+      "variable": "GH_RETRY_READ_ROUTING_ENABLED",
+      "reason": "rollout_flag: owner-controlled rollout switch, turned on per repository only after the App is created and the broker is configured (plan Rollout)"
+    },
+    {
       "variable": "JUDGE_INTERIM_ENABLED",
       "reason": "rollout_flag: default-off staged rollout switch read by review_autofix.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },

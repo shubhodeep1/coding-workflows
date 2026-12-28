@@ -1660,6 +1660,11 @@ gh_review_pr_state()
 # The job-token call carries GH_CALL_COUNTER_TOKEN_KIND=github_token, so the
 # call counter (issue #9887) does not count it as GH_PAT use; the PAT retry
 # after a fallback still counts as pat.
+# Result-token marker (issue #12407): _gh_read_run sets the shell global
+# _GH_READ_RESULT_TOKEN_KIND to the token whose answer it returned:
+# `pat` (the PAT, or no job-token call made) or `github_token` (the job
+# token's output or error). The App phase adds `app`. gh_retry reads it so a
+# rate limit on a token other than the PAT never trips the GH_PAT breaker.
 # The token value is never printed: xtrace is off while it is in use.
 # ---------------------------------------------------------------
 _gh_read_args_are_read()
@@ -1826,6 +1831,7 @@ gh_read()
 
 _gh_read_run()
 {
+	_GH_READ_RESULT_TOKEN_KIND=pat
 	local same_repo_only=0
 	if [ "${1:-}" = "--same-repo-only" ]; then
 		same_repo_only=1
@@ -1869,6 +1875,7 @@ _gh_read_run()
 	esac
 	{ set +x; } 2>/dev/null
 	GH_CALL_COUNTER_TOKEN_KIND=github_token GH_TOKEN="${GH_READ_TOKEN}" GITHUB_TOKEN="${GH_READ_TOKEN}" gh "$@" >"${out_file}" 2>"${err_file}" || rc=$?
+	_GH_READ_RESULT_TOKEN_KIND=github_token
 	if [ "${xtrace_was_on}" = "1" ]; then
 		set -x
 	fi
@@ -1915,6 +1922,7 @@ _gh_read_run()
 	echo "GH_READ_FALLBACK reason=${reason} caller=$(_gh_read_caller)" >&2
 	if [ "${reason}" != "error" ]; then
 		rm -f "${out_file}" "${err_file}"
+		_GH_READ_RESULT_TOKEN_KIND=pat
 		gh "$@"
 		return $?
 	fi
@@ -1931,6 +1939,7 @@ _gh_read_run()
 	# is valid too, so it is returned with its own rc like a success.
 	if [ "${pat_rc}" -eq 0 ] || { [ "${1:-} ${2:-}" = "pr checks" ] && { [ "${pat_rc}" -eq 8 ] || { [ "${pat_rc}" -eq 1 ] && [ -s "${out_file}" ]; }; }; }; then
 		local pat_replay_rc="${pat_rc}"
+		_GH_READ_RESULT_TOKEN_KIND=pat
 		( cat "${out_file}" ) || pat_replay_rc=$?
 		cat "${err_file}" >&2 2>/dev/null || true
 		rm -f "${out_file}" "${err_file}"
@@ -1940,6 +1949,7 @@ _gh_read_run()
 	pat_err_text="$(cat "${err_file}" 2>/dev/null || true)"
 	rm -f "${out_file}" "${err_file}"
 	if ! _is_gh_rate_limit "${pat_err_text}" && _is_gh_permanent_failure "${pat_err_text}"; then
+		_GH_READ_RESULT_TOKEN_KIND=pat
 		printf '%s\n' "${pat_err_text}" >&2
 		return "${pat_rc}"
 	fi
@@ -3603,6 +3613,118 @@ gh_api_retry()
 }
 
 # ---------------------------------------------------------------
+# gh_retry read routing (issue #12407; Refs #12405, plan
+# docs/plans/github-app-read-allowance-plan.md Phase 2 step 8).
+#
+# GH_RETRY_READ_ROUTING_ENABLED (default false here in the helper, because
+# scripts are staged from a git ref): only the exact value `true` turns it
+# on. Then gh_retry sends a plain read through `gh_read --same-repo-only`,
+# so a same-repo read spends the job token first and falls back to the PAT
+# the way gh_read does; a cross-repo read, or one with no target repo, runs
+# on the PAT with no extra call. Everything else keeps today's command and
+# token: writes, any method other than GET/HEAD, fields without an explicit
+# GET, --input, GraphQL, `gh api user`, `rate_limit`, repository variables
+# and secrets, header reads (-i/--include, which measure the caller's own
+# budget), and any call that names its own token: a GH_TOKEN=/GITHUB_TOKEN=
+# argument, an Authorization header, a GH_TOKEN/GITHUB_TOKEN other than the
+# one seen when this helper was sourced, or a set GH_PAT that differs from
+# GH_TOKEN. Anything uncertain (no sha256sum, no snapshot) is not routed.
+#
+# Breaker rule: a rate limit reaches the alert and the GH_PAT breaker only
+# when the PAT was the token refused (_GH_READ_RESULT_TOKEN_KIND=pat). A
+# routed read refused on another token logs one warning, trips nothing and
+# backs off (60 s for a secondary limit); breaker names, file and lines are
+# unchanged.
+#
+# The source-time snapshot _GH_RETRY_READ_ROUTE_TOKEN_SUM is a sha256 of
+# GH_TOKEN and GITHUB_TOKEN, never exported and never printed; xtrace is
+# off whenever a token is read. With the switch off none of this runs.
+# ---------------------------------------------------------------
+# Prints the sha256 of GH_TOKEN and GITHUB_TOKEN; callers turn xtrace off.
+_gh_retry_read_route_token_sum()
+{
+	command -v sha256sum >/dev/null 2>&1 || return 1
+	local _ghrr_sum=""
+	_ghrr_sum="$(printf '%s\n%s' "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" | sha256sum 2>/dev/null | cut -c1-64)" || return 1
+	[[ "${_ghrr_sum}" =~ ^[0-9a-f]{64}$ ]] || return 1
+	printf '%s' "${_ghrr_sum}"
+}
+
+if [ "${GH_RETRY_READ_ROUTING_ENABLED:-false}" = "true" ] && [ -z "${_GH_RETRY_READ_ROUTE_TOKEN_SUM+x}" ]; then
+	_gh_retry_read_route_snapshot_xtrace=0
+	case "$-" in
+		*x*) _gh_retry_read_route_snapshot_xtrace=1 ;;
+	esac
+	{ set +x; } 2>/dev/null
+	_GH_RETRY_READ_ROUTE_TOKEN_SUM="$(_gh_retry_read_route_token_sum || true)"
+	if [ "${_gh_retry_read_route_snapshot_xtrace}" = "1" ]; then
+		unset _gh_retry_read_route_snapshot_xtrace
+		set -x
+	else
+		unset _gh_retry_read_route_snapshot_xtrace
+	fi
+fi
+
+# _gh_retry_read_route_check <full command…>; xtrace must already be off.
+_gh_retry_read_route_check()
+{
+	[ "${1:-}" = "gh" ] || return 1
+	shift
+	_gh_read_args_are_read "$@" || return 1
+	local _ghrr_arg="" _ghrr_lc=""
+	for _ghrr_arg in "$@"; do
+		case "${_ghrr_arg}" in
+			GH_TOKEN=*|GITHUB_TOKEN=*|GH_ENTERPRISE_TOKEN=*|GITHUB_ENTERPRISE_TOKEN=*) return 1 ;;
+		esac
+		_ghrr_lc="${_ghrr_arg,,}"
+		case "${_ghrr_lc}" in
+			authorization:*|--header=authorization*|-hauthorization*) return 1 ;;
+		esac
+	done
+	if [ "${1:-}" = "api" ]; then
+		for _ghrr_arg in "${@:2}"; do
+			case "${_ghrr_arg}" in
+				-i|--include) return 1 ;;
+			esac
+		done
+		local _ghrr_ep=""
+		_ghrr_ep="$(_gh_api_endpoint "${@:2}")"
+		_ghrr_ep="${_ghrr_ep#/}"
+		_ghrr_ep="${_ghrr_ep%%\?*}"
+		case "${_ghrr_ep}" in
+			""|user|user/*|rate_limit|secrets|secrets/*|variables|variables/*|*/secrets|*/secrets/*|*/variables|*/variables/*) return 1 ;;
+		esac
+	fi
+	[ -n "${_GH_RETRY_READ_ROUTE_TOKEN_SUM:-}" ] || return 1
+	local _ghrr_now=""
+	_ghrr_now="$(_gh_retry_read_route_token_sum)" || return 1
+	[ "${_ghrr_now}" = "${_GH_RETRY_READ_ROUTE_TOKEN_SUM}" ] || return 1
+	if [ -n "${GH_PAT:-}" ] && [ "${GH_PAT}" != "${GH_TOKEN:-}" ]; then
+		return 1
+	fi
+	return 0
+}
+
+# _gh_retry_read_route_ok <full command…> — 0 when gh_retry may send the
+# command through gh_read. Prints nothing; xtrace is off while it runs.
+_gh_retry_read_route_ok()
+{
+	[ "${GH_RETRY_READ_ROUTING_ENABLED:-false}" = "true" ] || return 1
+	local _ghrr_xtrace=0 _ghrr_rc=1
+	case "$-" in
+		*x*) _ghrr_xtrace=1 ;;
+	esac
+	{ set +x; } 2>/dev/null
+	if _gh_retry_read_route_check "$@" >/dev/null 2>&1; then
+		_ghrr_rc=0
+	fi
+	if [ "${_ghrr_xtrace}" = "1" ]; then
+		set -x
+	fi
+	return "${_ghrr_rc}"
+}
+
+# ---------------------------------------------------------------
 # gh_retry — Execute a gh CLI command with automatic retry.
 #
 # Rate-limit errors  → wait until X-RateLimit-Reset, retry (up to max_attempts).
@@ -3665,10 +3787,23 @@ gh_retry()
 		rm -f "${stderr_file}"
 		return 1
 	fi
+	# Issue #12407: with GH_RETRY_READ_ROUTING_ENABLED=true a plain read goes
+	# through gh_read; the original argv still drives the bucket, the hook,
+	# cache eviction and every log line. Switch off: no fork, today's call.
+	local _ghr_read_route=0
+	if _gh_retry_read_route_ok "$@"; then
+		_ghr_read_route=1
+	fi
 
 	while [ "${attempt}" -le "${max_attempts}" ]; do
 		local _gh_retry_cmd_rc=0
+		if [ "${_ghr_read_route}" = "1" ]; then
+			_GH_READ_RESULT_TOKEN_KIND=pat
+			gh_read --same-repo-only "${@:2}" >"${stdout_file}" 2>"${stderr_file}" || _gh_retry_cmd_rc=$?
+		else
+		# Unrouted: today's command line, kept byte-identical (issue #12407).
 		"$@" >"${stdout_file}" 2>"${stderr_file}" || _gh_retry_cmd_rc=$?
+		fi
 		# Issue #9928: a PR write evicts the run-local read cache, whatever
 		# its status (a failed attempt may still have been applied).
 		_gh_pr_cache_evict_for_cmd "$@" || true
@@ -3718,6 +3853,30 @@ gh_retry()
 			fi
 			rm -f "${stderr_file}" "${stdout_file}"
 			return 1
+		fi
+
+		# Issue #12407: a routed read refused on a token other than the PAT
+		# trips neither the alert nor the GH_PAT breaker. A secondary limit
+		# waits 60 s (the secondary branch of _gh_rate_limit_wait_for, which
+		# touches no breaker); otherwise the usual backoff, since the next
+		# attempt's gh_read falls back to the PAT on its own.
+		if [ "${_ghr_read_route}" = "1" ] && [ "${_GH_READ_RESULT_TOKEN_KIND:-pat}" != "pat" ] && _is_gh_rate_limit "${stderr_content}"; then
+			local _ghr_read_route_kind="${_GH_READ_RESULT_TOKEN_KIND//[^a-z_]/}"
+			local _ghr_read_route_wait=$(( 2 ** (attempt - 1) )) _ghr_read_route_secondary=0
+			if grep -qiE 'secondary rate|abuse detection' <<<"${stderr_content}"; then
+				_ghr_read_route_secondary=1
+				_ghr_read_route_wait=60
+			fi
+			echo "::warning::gh_retry: rate limit on the ${_ghr_read_route_kind:-unknown} token (attempt ${attempt}/${max_attempts}); GH_PAT breaker left closed, retrying in ${_ghr_read_route_wait}s" >&2
+			if [ "${attempt}" -lt "${max_attempts}" ]; then
+				if [ "${_ghr_read_route_secondary}" = "1" ]; then
+					_gh_rate_limit_wait_for "${stderr_content}" "$@"
+				else
+					sleep "${_ghr_read_route_wait}"
+				fi
+			fi
+			attempt=$(( attempt + 1 ))
+			continue
 		fi
 
 		if _is_gh_rate_limit "${stderr_content}"; then
