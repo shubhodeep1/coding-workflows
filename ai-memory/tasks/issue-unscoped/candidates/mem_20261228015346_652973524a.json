@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_evaluate_gate.sh:472-481 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `gate_mergeable_retry_useful` condition skips the null-`mergeable` re-read for `pull_request` `reopened` and `synchronize` but not for `opened`, so a newly opened PR with `mergeable=null` still sleeps twice (10 s) and makes two extra `GET pulls/{n}` reads whose result cannot change any decision.\n  WHY: A freshly opened PR has no `review-autofix-clean:v1` marker for its head and the terminal same-head skip runs only on `workflow_dispatch`, so each such run wastes about 10 s and 2 API calls; all four reviewers rated it SEVERITY: NIT (shown here as low because the format has no NIT level), and they put it under different categories (opus/sonnet/luna: PERFORMANCE & RESOURCE USE; glm: CORRECTNESS & LOGIC).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_autofix_step_evaluate_gate.sh:Null mergeable re-read block, the condition that sets gate_mergeable_retry_useful: `&& ! { [ \"${EVENT_NAME:-}\" = \"pull_request\" ] && [ \"${EVENT_ACTION:-}\" = \"reopened\" ]; } && ! { [ \"${EVENT_NAME:-}\" = \"pull_request\" ] && [ \"${EVENT_ACTION:-}\" = \"synchronize\" ]; }; then gate_mergeable_retry_useful=\"true\"` | severity=NIT | confidence=4\n  PROBLEM: The re-read is stopped on `pull_request` `synchronize` but not on `opened`, even though an opened PR has no `review-autofix-clean:v1` marker for its head and the terminal skip runs only on `workflow_dispatch`.\n  WHY: An opened PR often has `mergeable=null`, so each run does `sleep 5` twice and two extra `GET pulls/{n}` reads, and the clean check still ends with `no_marker`, costing about 10 s and 2 API calls; the fix is one more `! { ... \"opened\"; }` clause; reviewer agrees with the pass-1 finding.\n- HARDENING: tests/test_review_autofix_clean_same_head_gate.py:test_gate_rereads_null_mergeable, the loop under \"# No same-head check could use the value: no re-read.\" | HARDENING_RISK_SCORE=1\n  PROBLEM: No test covers the re-read skip on `pull_request` `synchronize` that the last run added.\n  WHY: A later edit could bring back the two extra reads and 10 s of sleep on every push without any test failing; the fix is to add `{\"EVENT_NAME\": \"pull_request\", \"EVENT_ACTION\": \"synchronize\"}` (and `opened` if the NIT is fixed) to the env tuple, an estimated 1 line.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_autofix_step_evaluate_gate.sh:`gate_mergeable_retry_useful` condition, about lines 472-476 | severity=NIT | confidence=4\n  PROBLEM: The condition excludes `pull_request` `reopened` and `synchronize` but not `opened`, so a freshly opened PR with `mergeable=null` still sleeps twice (10 s) and makes two extra `GET pulls/{n}` reads.\n  WHY: On `opened` there is normally no clean marker and the terminal skip runs only on `workflow_dispatch`, so the 10 s and 2 API calls (\u00a714) cannot change the decision; this is minor waste and does not affect correctness.\n- HARDENING: tests/test_review_autofix_clean_same_head_gate.py:`test_gate_rereads_null_mergeable`, the \"No same-head check could use the value\" loop | HARDENING_RISK_SCORE=1\n  PROBLEM: No test covers the null-`mergeable` re-read skip on `pull_request` `synchronize`.\n  WHY: A later edit could bring back the two extra reads and 10 s of sleep on every push without any test failing; the fix is to add the `synchronize` env tuple and assert that `AUTOFIX_GATE_MERGEABLE_RETRY` is absent and `_pr_reads(calls) == 1`, an estimated 1 line.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_evaluate_gate.sh:472-481, `gate_mergeable_retry_useful` | severity=NIT | confidence=4\n  PROBLEM: The retry filter excludes `pull_request` actions `reopened` and `synchronize`, but not `opened`.\n  WHY: A newly opened PR with `mergeable=null` is read again up to twice with 5 s sleeps, but it has no prior clean marker and the terminal skip is limited to `workflow_dispatch`, so the retry adds up to 10 s and two PR API reads that cannot affect either skip decision.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_evaluate_gate.sh:472-478 (null-mergeable re-read gating, `gate_mergeable_retry_useful`) | severity=NIT | confidence=4\n  PROBLEM: The usefulness filter excludes `pull_request` `reopened` and `synchronize` but not `opened`, so a freshly opened PR with `mergeable=null` still sleeps twice (10 s) and makes two extra `GET /pulls/{n}` reads that no same-head check can use.\n  WHY: The reasoning that justifies excluding `synchronize` (comment at line 476) applies equally to `opened`, and the extra 10 s and 2 API calls contradict the issue's cost budget (\"at most two PR reads only when `mergeable` is null\").\n- HARDENING: tests/test_review_autofix_clean_same_head_gate.py:test_gate_rereads_null_mergeable, the \"No same-head check could use the value\" loop (line 1885-1889) | HARDENING_RISK_SCORE=1\n  PROBLEM: No test covers the `synchronize` re-read skip (scripts/review_autofix_step_evaluate_gate.sh:475); the loop only exercises the env switches `AUTOFIX_SKIP_CLEAN_SAME_HEAD`/`AUTOFIX_SKIP_TERMINAL_SAME_HEAD` and `FORCE_RB_JUDGE`.\n  WHY: A later edit could restore the two extra reads and 10 s of sleep on every push without any test failing; the fix is to add `{\"EVENT_NAME\": \"pull_request\", \"EVENT_ACTION\": \"synchronize\"}` to the env tuples, an estimated 1 line.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9ebf97a3887bb0404f80d8f9562a54bd270334c4a9d924c0a29272cd82560a4e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12317,
+    "run_id": "52202838730",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52202838730",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228015346_652973524a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12317,
+    "run_id": "52202838730"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T01:53:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
