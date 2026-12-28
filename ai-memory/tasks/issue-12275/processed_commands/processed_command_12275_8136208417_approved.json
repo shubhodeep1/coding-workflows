@@ -5,13 +5,27 @@
   "entry_id": "processed_command_12275_8136208417_approved",
   "issue_number": 12275,
   "metadata": {
+    "branch": "ai/issue-12275",
+    "changed_files": [
+      "agents.d/12275-final-ci-rule-gaps.md",
+      "changelog.d/12275-final-ci-rule-gaps.md",
+      "scripts/pr_checks_lib.sh",
+      "scripts/review_final_ci_sweep.sh",
+      "scripts/review_merge_train.sh",
+      "tests/test_review_final_ci.py"
+    ],
+    "issue_number": 12275,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12275",
+    "pr_number": 12336,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12336",
+    "run_attempt": "1",
+    "run_id": "52206467594",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52206467594"
   },
   "run_attempt": 1,
   "run_id": "52206467594",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-28T02:05:47Z",
+  "status": "completed",
+  "timestamp": "2026-12-28T03:26:26Z",
   "workflow": "implement"
 }
