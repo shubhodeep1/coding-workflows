@@ -280,8 +280,9 @@ CI_RUN_RESERVED_JOBS = 44
 # Quick and review runs route one job each.
 CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2, CI_INTEGRATION_KIND: CI_RUN_RESERVED_JOBS}
 CI_RUN_RESERVE_GAP_SECONDS = 300
-# A full CI run the CI cap has no room for waits up to CI_CAP_HOLD_SECONDS for
-# room instead of going to GitHub-hosted runners, while those are busy: the
+# A full CI run the CI cap has no room for waits CI_CAP_HOLD_MIN_SECONDS for
+# room instead of going to GitHub-hosted runners, and up to CI_CAP_HOLD_SECONDS
+# while those are busy: the
 # overflow is on, or another full run was sent there for the cap within
 # CI_CAP_HOLD_AFTER_REROUTE_SECONDS (one full run fills the account's hosted job
 # limit; on 2026-12-28 four sent there within 10 min waited over an hour).
@@ -289,6 +290,10 @@ CI_RUN_RESERVE_GAP_SECONDS = 300
 # a release is skipped while any job has been queued that long.
 CI_CAP_HOLD_SECONDS = 1200
 CI_CAP_HOLD_AFTER_REROUTE_SECONDS = 2700
+# Even with GitHub-hosted runners idle it waits this long first: on 2026-12-28
+# a held run got its droplets after 2.5 min, while one sent to idle hosted runners
+# half a minute earlier still had 20 of its 44 jobs queued 21 min later.
+CI_CAP_HOLD_MIN_SECONDS = 600
 # CI droplet boot failures never feed the shared breaker (a CI-only image gap
 # such as a missing tool-cache Node must not stop the consumers' droplets).
 # Each one reroutes its run to GitHub-hosted runners; after this many in a row
@@ -871,7 +876,8 @@ class Scaler:
 		report = {"result": str(payload["result"]), "reason": reason, "exit_code": exit_code, "diag": diag}
 		# job_resources and job_log_unuploaded follow the runner_exited report and
 		# are logged whole below: they must not replace the exit reason in the store.
-		if reason not in ("job_resources", "job_log_unuploaded"):
+		# git_stall arrives while the job still runs.
+		if reason not in ("job_resources", "job_log_unuploaded", "git_stall"):
 			with self._lock:
 				if droplet not in self.boot_reports and len(self.boot_reports) >= MAX_BOOT_REPORTS:
 					self.boot_reports.pop(next(iter(self.boot_reports)))
@@ -883,6 +889,12 @@ class Scaler:
 			fields = {key: value for key, _, value in (item.partition("=") for item in diag.split()) if key in JOB_RESOURCE_KEYS}
 			self.log("job_resources", droplet=droplet, **fields)
 			self._ci_note_oom(droplet, fields)
+		if reason == "git_stall":
+			# A stalled git download the droplet ended (runner-boot.sh watch_git_stalls).
+			# Its first lines (wait state, socket) are the evidence: not the 1500-character tail.
+			stall = " ".join(str(payload.get("diag") or "").split())[-JOB_LOG_TAIL_CHARS:]
+			for index in range(0, len(stall), JOB_LOG_TAIL_PART_CHARS):
+				self.log("git_stall", droplet=droplet, part=index // JOB_LOG_TAIL_PART_CHARS + 1, text=stall[index:index + JOB_LOG_TAIL_PART_CHARS])
 		if reason == "job_log_unuploaded":
 			# The only copy of a cancelled job's last output and process snapshot
 			# (runner-boot.sh): log all of it, in parts the log's 200-character
@@ -1949,7 +1961,7 @@ class Scaler:
 		state = self.ci_runs[run_id]
 		if state.get("kind") not in full_kinds or need > self.config.ci_cap or now - oldest > CI_CAP_HOLD_SECONDS:
 			return False
-		if not self.ci_overflow_on and not any(
+		if now - oldest > CI_CAP_HOLD_MIN_SECONDS and not self.ci_overflow_on and not any(
 			now - at <= CI_CAP_HOLD_AFTER_REROUTE_SECONDS and (self.ci_runs.get(other) or {}).get("kind") in full_kinds
 			for other, at in self.ci_cap_reroutes.items()
 		):
@@ -2122,7 +2134,7 @@ class Scaler:
 			self.log("rerun", reason="ci_rerouted", repo=repo, run=run_id)
 
 	def _ci_on_list_failure(self, now: float) -> None:
-		"""Droplet list failed: reroute validated CI runs not yet admitted, and admitted runs that are overdue."""
+		"""Droplet list failed: reroute validated CI runs that are overdue, and those not yet admitted once the failure persists."""
 		with self._lock:
 			queued = {run_id: dict(jobs) for run_id, jobs in self.ci_queued.items() if jobs}
 		fallback = self.config.ci_queue_fallback_minutes * 60
@@ -2133,7 +2145,10 @@ class Scaler:
 			if self._ci_validate_run(run_id, now) != "ok":
 				continue
 			state = self.ci_runs[run_id]
-			if not state.get("admitted") or now - min(jobs.values()) > fallback:
+			overdue = now - min(jobs.values()) > fallback
+			# One failed list is usually a network blip that the next pass (~15 s)
+			# gets past, so a waiting run keeps its place until it persists.
+			if overdue or (not state.get("admitted") and self.do_list_failures >= DO_LIST_FAILURES_BEFORE_ALERT):
 				self._ci_reroute(run_id, "do_api_error", len(jobs), now)
 
 	def _full_scan_ci(self, now: float) -> None:

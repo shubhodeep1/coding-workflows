@@ -383,6 +383,30 @@ def test_pr_mode_selects_only_what_the_pr_changes(repo: Repo) -> None:
 	assert merge != pr_head
 
 
+def test_pr_mode_select_in_a_depth_two_clone_matches_a_full_clone(repo: Repo) -> None:
+	"""Issue #12302: the PR-delta checkout fetches depth 2; select must not need more."""
+	pr_head, merge = _pr_merge(repo)
+	proc, outputs = repo.run("select", CI_MAIN_DELTA_PR_MODE="true", CI_MAIN_DELTA_HEAD_SHA=pr_head)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	full_listed = repo.listed()
+	assert "outcome=ok reason=selected" in _terminal(proc)
+	clone = repo.tmp / "shallow"
+	subprocess.run(
+		["git", "clone", "-q", "--depth", "2", "--no-local", f"file://{repo.root}", str(clone)],
+		env=repo.env, check=True, capture_output=True, text=True,
+	)
+	repo.root = clone
+	assert repo.git("rev-parse", "--is-shallow-repository") == "true"
+	assert repo.git("rev-parse", "HEAD") == merge
+	repo.tests_file.write_text("", encoding="utf-8")
+	shallow_proc, shallow_outputs = repo.run("select", CI_MAIN_DELTA_PR_MODE="true", CI_MAIN_DELTA_HEAD_SHA=pr_head)
+	assert shallow_proc.returncode == 0, shallow_proc.stdout + shallow_proc.stderr
+	assert shallow_outputs == outputs == UNSHARDED
+	assert repo.listed() == full_listed == ["tests/test_a.py", "tests/test_ci_job_split_contract.py"]
+	assert "outcome=ok reason=selected" in _terminal(shallow_proc)
+	assert repo.gh_log.read_text(encoding="utf-8") == ""
+
+
 def test_pr_mode_refuses_a_merge_ref_that_does_not_carry_the_certified_head(repo: Repo) -> None:
 	pr_head, _merge = _pr_merge(repo)
 	main_parent = repo.git("rev-parse", "HEAD^1")
@@ -1597,8 +1621,13 @@ def test_delta_job_wiring() -> None:
 	assert job["outputs"]["full_required"] == "${{ steps.main_delta_select.outputs.full_required == 'true' || steps.main_delta_run.outputs.full_required == 'true' }}"
 	steps = {step.get("name"): step for step in job["steps"]}
 	assert job["steps"][0]["name"] == "Checkout repository"
-	assert job["steps"][0]["with"]["fetch-depth"] == 0
+	# Issue #12302: depth 2 for the PR-delta dispatch, the pushed ref's whole
+	# history otherwise; never depth 0 (every branch and tag), and a hung
+	# download fails after 5 minutes.
+	assert job["steps"][0]["with"]["fetch-depth"] == "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && 2 || 1000000 }}"
+	assert job["steps"][0]["timeout-minutes"] == 5
 	assert job["steps"][0]["with"]["persist-credentials"] is False
+	assert steps["Verify the final-CI merge ref is current"]["run"] == "bash scripts/ci_final_merge_ref_fresh.sh --depth 2"
 	for key in ("shard_count", "shard_indexes", "shard_tests"):
 		assert job["outputs"][key] == f"${{{{ steps.main_delta_select.outputs.{key} }}}}"
 	select = steps["Select the delta tests"]
