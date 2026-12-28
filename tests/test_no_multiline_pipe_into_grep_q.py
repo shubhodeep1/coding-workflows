@@ -19,29 +19,13 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # printf '%s\n' "<one quoted word>" | grep <flags> with a quiet flag.
 RACY = re.compile(r"""printf\s+(['"])%s\\n\1\s+"[^"]*"\s*\|\s*grep(\s+-[A-Za-z]+|\s+--)*?\s+-[A-Za-z]*q""")
+# The same printf feeding a later quiet grep through other stages (tr, sed, head, grep -v).
+# Only a single `|` is a pipe stage; `||` (logical or) is not.
+RACY_MULTI = re.compile(r"""printf\s+(['"])%s\\n\1\s+"[^"]*"\s*\|(?!\|).*(?<!\|)\|\s*grep(\s+-[A-Za-z]+|\s+--)*?\s+-[A-Za-z]*q""")
 
 # Racy lines left in files this issue did not convert. Lower a count when a
 # line is converted; delete the entry at 0.
-BASELINE: dict[str, int] = {
-	".github/workflows/clarify.yml": 1,
-	".github/workflows/issue_pr_status.yml": 4,
-	".github/workflows/workflow-log-analysis.yml": 1,
-	"scripts/detect_editor_changes_lost.sh": 1,
-	"scripts/forward_merge_lease_check.sh": 1,
-	"scripts/install_semble.sh": 1,
-	"scripts/promote_main_cycle.sh": 3,
-	"scripts/review_apply_fixes.sh": 2,
-	"scripts/review_autofix_step_editor_uncommitted_changes.sh": 13,
-	"scripts/review_autofix_step_post_editor_summary.sh": 1,
-	"scripts/review_autofix_step_prepush_test_gate.sh": 2,
-	"scripts/review_commit_changes.sh": 2,
-	"scripts/review_conflict_resolve.sh": 2,
-	"scripts/review_final_ci_sweep.sh": 1,
-	"scripts/review_rb_judge_security_pass.sh": 1,
-	"scripts/review_single_issue_security_pass.sh": 2,
-	"scripts/setup_serena.sh": 1,
-	"scripts/workflow_failure_heal_intake.sh": 1,
-}
+BASELINE: dict[str, int] = {}
 
 # Entries checked as an upper bound only (path -> reason), for a file another
 # open PR is known to convert, so whichever PR merges second stays green.
@@ -65,12 +49,17 @@ def _racy_lines(text: str) -> list[int]:
 	lines = text.splitlines()
 
 	def racy(index: int, line: str) -> bool:
-		if RACY.search(line):
+		if RACY.search(line) or RACY_MULTI.search(line):
 			return True
 		# A pipe continued onto the next line (`... |` or `... \`) is racy too;
 		# a next line that matches on its own is already counted there.
 		nxt = lines[index + 1] if index + 1 < len(lines) else ""
-		return line.rstrip().endswith(("|", "\\")) and not RACY.search(nxt) and bool(RACY.search(line.rstrip().rstrip("\\") + " " + nxt))
+		joined = line.rstrip().rstrip("\\") + " " + nxt
+		return (
+			line.rstrip().endswith(("|", "\\"))
+			and not (RACY.search(nxt) or RACY_MULTI.search(nxt))
+			and bool(RACY.search(joined) or RACY_MULTI.search(joined))
+		)
 
 	return [number for number, line in enumerate(lines, start=1) if not line.lstrip().startswith("#") and racy(number - 1, line)]
 
@@ -113,17 +102,22 @@ def test_pattern_matches_racy_forms_only() -> None:
 		"""printf '%s\\n' "${x}" | grep -Eq -- "${p}" || rc=$?""",
 		"""printf '%s\\n' "${x}" | grep -Fxiq -f <(printf '%s\\n' "${l}") 2>/dev/null""",
 		"""&& ! printf "%s\\n" "$x" | grep -Fxq y""",
+		"""if ! printf '%s\\n' "${b}" | tr -d '\\r' | sed 's/ *$//' | grep -Fqx -- "${m}"; then""",
+		"""printf '%s\\n' "${x}" | grep -viE 'a' | grep -qiE "${r}"; then""",
 	]
 	for line in racy:
 		assert _racy_lines(line) == [1], line
 	assert _racy_lines("""printf '%s\\n' "${x}" |\n\tgrep -Fxq -- "${y}" """) == [1]
 	assert _racy_lines("""printf '%s\\n' "${x}" \\\n\t| grep -qF "${y}" """) == [1]
+	assert _racy_lines("""printf '%s\\n' "${x}" \\\n\t| tr -d '\\r' | grep -qF "${y}" """) == [1]
 	safe = [
 		"""if grep -Fxq -- "${y}" <<<"${x}"; then""",
 		"""printf ',%s,' "${labels}" | grep -Fq ",ai:blocked," """,
 		"""printf '%s\\n' "${x}" | grep -c .""",
 		"""# printf '%s\\n' "${x}" | grep -Fxq -- "${y}" """,
 		"""\t\t# printf '%s\\n' "${x}" | grep -q y""",
+		"""if grep -Eq '^a' <<<"$(printf '%s\\n' "${x}" | tr ',' '\\n' | sed 's/ //')"; then""",
+		"""if [ "$(printf '%s\\n' "${p}" | wc -l | tr -d ' ')" -gt 2 ] \\\n\t\t|| grep -q -e '^x' <<<"${p}"; then""",
 	]
 	for line in safe:
 		assert _racy_lines(line) == [], line
