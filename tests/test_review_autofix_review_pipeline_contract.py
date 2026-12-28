@@ -677,6 +677,7 @@ def _run_restore_same_head_resume_step(
 	review_max_resume_rounds: str = "3",
 	runtime_dir: Path | None = None,
 	reviews_dir: Path | None = None,
+	gate_rearm_reason: str = "",
 ) -> dict[str, object]:
 	restore_script = _step_run_script("Restore same-head partial resume state")
 	effective_runtime_dir = runtime_dir or (repo / "runtime")
@@ -695,6 +696,8 @@ def _run_restore_same_head_resume_step(
 			"REVIEW_MAX_RESUME_ROUNDS": review_max_resume_rounds,
 			"PREVIOUS_REVIEWS_DIR": str(effective_reviews_dir),
 			"RUNTIME_DIR": str(effective_runtime_dir),
+			# Issue #12039: the gate's terminal_rearm_reason via the step env.
+			"AUTOFIX_GATE_TERMINAL_REARM_REASON": gate_rearm_reason,
 			"PYTHONDONTWRITEBYTECODE": "1",
 		}),
 		check=True,
@@ -1661,6 +1664,16 @@ def _run_prepare_reviewer_scope_harness(*, last_run_changed_text: str, ledger_te
 			"semble_query": files["semble_query"].read_text(encoding="utf-8"),
 			"scoped_active": files["scoped_active"].read_text(encoding="utf-8").strip(),
 		}
+
+
+def _write_bash_harness_script(path: Path, script: str) -> str:
+	# The joined extracted blocks of scripts/review_run_reviewers.sh exceed
+	# the Linux single-argument limit (MAX_ARG_STRLEN, 128 KiB) of `bash -c`
+	# (E2BIG, issue #11862), so harnesses run the script from a file.
+	path.write_text(script, encoding="utf-8")
+	return str(path)
+
+
 def _run_reviewer_failback_harness() -> dict[str, object]:
 	partial_finalize_budget_helper_block = _reviewer_partial_finalize_budget_helper_block()
 	helper_block = _reviewer_failback_helper_block()
@@ -1730,7 +1743,8 @@ def _run_reviewer_failback_harness() -> dict[str, object]:
 		result = subprocess.run(
 			[
 				"bash",
-				"-c",
+				_write_bash_harness_script(
+					tmp / "failback_harness.sh",
 				"set -euo pipefail\n"
 				f"{partial_finalize_budget_helper_block}\n"
 				f"{helper_block}\n"
@@ -1774,6 +1788,9 @@ def _run_reviewer_failback_harness() -> dict[str, object]:
 				"get_active_reviewer_models_text() {\n"
 				"\tprintf 'x-ai/grok-4.20\\n'\n"
 				"}\n"
+				# Issue #11862: run_reviewer_pass calls the sole-luna rescue, defined
+				# outside the extracted blocks; no slot here is a lone gpt-6-luna.
+				"reviewer_run_sole_luna_alternate() { :; }\n"
 				"prepare_reviewer_prompt_for_model() {\n"
 				"\tprintf '%s\\n' \"${2:-}\"\n"
 				"}\n"
@@ -1797,6 +1814,7 @@ def _run_reviewer_failback_harness() -> dict[str, object]:
 				"\tprintf 'ATTEMPT_LOG_FILE=%s\\n' \"${ATTEMPT_LOG_FILE}\"\n"
 				"\tprintf 'CACHED_SUCCESSES=%s\\n' \"${cached_successes}\"\n"
 				"} > \"${STATE_FILE}\"\n",
+				),
 			],
 			cwd=str(REPO_ROOT),
 			env=env,
@@ -2491,6 +2509,7 @@ def _run_restore_same_head_resume_harness(
 	markers: list[dict[str, object]],
 	review_max_resume_rounds: str = "3",
 	artifacts_by_round: dict[int, dict[str, dict[str, str]]] | None = None,
+	gate_rearm_reason: str = "",
 ) -> dict[str, object]:
 	with tempfile.TemporaryDirectory(prefix="review-resume-restore-") as td:
 		tmp = Path(td)
@@ -2523,10 +2542,16 @@ def _run_restore_same_head_resume_harness(
 			review_max_resume_rounds=review_max_resume_rounds,
 			runtime_dir=tmp / "runtime_restored",
 			reviews_dir=tmp / "reviews_restored",
+			gate_rearm_reason=gate_rearm_reason,
 		)
 		return {
 			**result,
 			"head_sha": head_sha,
+			"remaining_round_dirs": sorted(child.name for child in marker_root.iterdir() if child.is_dir()),
+			"marker_payloads": {
+				marker_path.parent.name: json.loads(marker_path.read_text(encoding="utf-8"))
+				for marker_path in sorted(marker_root.glob("round-*/partial_finalize.json"))
+			},
 		}
 
 
@@ -2641,6 +2666,7 @@ def _run_partial_finalize_step(
 			"AUTOFIX_RESUME_PROGRESS_FINGERPRINT": resume_env.get("AUTOFIX_RESUME_PROGRESS_FINGERPRINT", ""),
 			"AUTOFIX_RESUME_HEAD_SHA": resume_env.get("AUTOFIX_RESUME_HEAD_SHA", str(context["head_sha"])),
 			"AUTOFIX_RESUME_ROUND_LIMIT": resume_env.get("AUTOFIX_RESUME_ROUND_LIMIT", review_max_resume_rounds),
+			"AUTOFIX_RESUME_REARM_REASON": resume_env.get("AUTOFIX_RESUME_REARM_REASON", ""),
 			"PYTHONDONTWRITEBYTECODE": "1",
 		}),
 		check=True,
@@ -2713,6 +2739,9 @@ def _run_reviewer_resume_cached_success_harness() -> dict[str, object]:
 				"set -euo pipefail\n"
 				"emit_run_budget_gate_note() { :; }\n"
 				"reviewer_circuit_breaker_enabled() { return 1; }\n"
+				# Issue #11862: run_reviewer_pass calls the sole-luna rescue, defined
+				# outside the extracted blocks; no slot here is a lone gpt-6-luna.
+				"reviewer_run_sole_luna_alternate() { :; }\n"
 				f"{partial_finalize_budget_helper_block}\n"
 				f"{run_reviewer_pass_block}\n"
 				"run_reviewer() {\n"
@@ -4801,6 +4830,7 @@ def test_lite_mistral_context_overflow_retries_with_live_larger_window_reviewer(
 		reviewer_write_model_list_file() { printf '%s\\n' "${@:2}" > "$1"; }
 		reviewer_resume_should_reuse_success_slot() { return 1; }
 		reviewer_circuit_breaker_enabled() { [ -n "${TEST_HEALTH_DECISION:-}" ]; }
+		reviewer_run_sole_luna_alternate() { :; }
 		reviewer_health_dispatch_prepare() {
 		  REVIEWER_HEALTH_DISPATCH_DECISION=run
 		  if [ "$1" = 'mistralai/mistral-small-2603' ]; then
@@ -6868,6 +6898,413 @@ def test_same_head_partial_resume_restore_rehydrates_cached_artifacts_and_preser
 	assert second["marker_payload"]["progress_fingerprint"] == first["marker_payload"]["progress_fingerprint"]
 
 
+def _terminal_rearm_marker(round_value: int, *, head_sha: str = "__HEAD__", rearm_reason: object = None, resumable: bool = False) -> dict[str, object]:
+	marker: dict[str, object] = {
+		"resume_round": round_value,
+		"head_sha": head_sha,
+		"resume_state": "resumable" if resumable else "no_progress",
+		"resume_should_continue": resumable,
+		"completed_scope": ["reviewers", "consolidator", "parser", "ledger"],
+		"incomplete_scope": ["editor"],
+		"progress_fingerprint": f"fp-{round_value}",
+		"reason": "recoverable_failure",
+		"phase": "editor",
+		"comment_posted": True,
+	}
+	if rearm_reason is not None:
+		marker["rearm_reason"] = rearm_reason
+	return marker
+
+
+_TERMINAL_REARM_ARTIFACTS = {
+	2: {
+		"previous_reviews": {"review_model_one.txt": "failed reviewer output\n"},
+		"runtime": {"editor_summary.txt": "failed editor summary\n"},
+	},
+}
+
+
+@pytest.mark.parametrize("rearm_reason", ["force_review", "final_ci_failed", "stall_retrigger"])
+def test_same_head_partial_resume_rearm_starts_fresh_round_for_terminal_state(rearm_reason: str) -> None:
+	markers = [
+		_terminal_rearm_marker(1, head_sha="other-head", resumable=False),
+		_terminal_rearm_marker(2),
+	]
+	result = _run_restore_same_head_resume_harness(
+		markers=markers,
+		artifacts_by_round=_TERMINAL_REARM_ARTIFACTS,
+		gate_rearm_reason=rearm_reason,
+	)
+	github_env = result["github_env"]
+	assert github_env["AUTOFIX_RESUME_STATE"] == "fresh"
+	assert github_env["AUTOFIX_RESUME_TERMINAL"] == "false"
+	assert github_env["AUTOFIX_RESUME_ROUND"] == "0"
+	assert github_env["AUTOFIX_RESUME_RESTORED"] == "false"
+	assert github_env["AUTOFIX_RESUME_SHOULD_CONTINUE"] == "false"
+	assert github_env["AUTOFIX_RESUME_PROGRESS_FINGERPRINT"] == ""
+	assert github_env["AUTOFIX_RESUME_MARKER_FILE"] == ""
+	assert github_env["AUTOFIX_RESUME_HEAD_SHA"] == result["head_sha"]
+	assert github_env["AUTOFIX_RESUME_REARM_REASON"] == rearm_reason
+	# The failed reviewer and editor outputs are not reused.
+	assert result["restored_runtime_files"] == {}
+	assert result["restored_review_files"] == {}
+	# Nothing is deleted at restore time: the selected marker records the
+	# used re-arm before any work runs, so a run that never reaches partial
+	# finalize cannot re-arm the head again. The other head is untouched.
+	assert result["remaining_round_dirs"] == ["round-1", "round-2"]
+	assert result["marker_payloads"]["round-2"]["rearm_reason"] == rearm_reason
+	assert result["marker_payloads"]["round-2"]["resume_state"] == "no_progress"
+	assert "rearm_reason" not in result["marker_payloads"]["round-1"]
+	rearm_lines = [line for line in result["stdout"].splitlines() if line.startswith("AUTOFIX_RESUME_REARM ")]
+	assert rearm_lines == [
+		f"AUTOFIX_RESUME_REARM pr=123 head_sha={result['head_sha']} reason={rearm_reason} outcome=fresh_round "
+		"previous_state=no_progress previous_round=2"
+	]
+	assert f"Started a fresh round for re-armed terminal HEAD={result['head_sha']}." in result["stdout"]
+	assert "No cached same-head partial resume state matched" not in result["stdout"]
+	# The log line must not leak into GITHUB_ENV.
+	assert not any(key.startswith("AUTOFIX_RESUME_REARM ") for key in github_env)
+
+
+def test_same_head_partial_resume_terminal_state_without_rearm_stays_terminal() -> None:
+	result = _run_restore_same_head_resume_harness(
+		markers=[_terminal_rearm_marker(2)],
+		artifacts_by_round=_TERMINAL_REARM_ARTIFACTS,
+	)
+	github_env = result["github_env"]
+	assert github_env["AUTOFIX_RESUME_RESTORED"] == "true"
+	assert github_env["AUTOFIX_RESUME_TERMINAL"] == "true"
+	assert github_env["AUTOFIX_RESUME_STATE"] == "no_progress"
+	assert github_env["AUTOFIX_RESUME_ROUND"] == "2"
+	assert github_env["AUTOFIX_RESUME_REARM_REASON"] == ""
+	assert result["remaining_round_dirs"] == ["round-2"]
+	assert "AUTOFIX_RESUME_REARM " not in result["stdout"]
+
+
+def test_same_head_partial_resume_unknown_gate_reason_fails_closed() -> None:
+	result = _run_restore_same_head_resume_harness(
+		markers=[_terminal_rearm_marker(2)],
+		gate_rearm_reason="always",
+	)
+	github_env = result["github_env"]
+	assert github_env["AUTOFIX_RESUME_TERMINAL"] == "true"
+	assert github_env["AUTOFIX_RESUME_STATE"] == "no_progress"
+	assert result["remaining_round_dirs"] == ["round-2"]
+	assert "::warning::Ignoring an unknown terminal re-arm reason" in result["stderr"]
+	assert "always" not in result["stderr"]
+
+
+def test_same_head_partial_resume_force_review_already_used_stays_terminal() -> None:
+	used = _run_restore_same_head_resume_harness(
+		markers=[_terminal_rearm_marker(2, rearm_reason="force_review")],
+		artifacts_by_round=_TERMINAL_REARM_ARTIFACTS,
+		gate_rearm_reason="force_review",
+	)
+	github_env = used["github_env"]
+	assert github_env["AUTOFIX_RESUME_RESTORED"] == "true"
+	assert github_env["AUTOFIX_RESUME_TERMINAL"] == "true"
+	assert github_env["AUTOFIX_RESUME_STATE"] == "no_progress"
+	assert github_env["AUTOFIX_RESUME_ROUND"] == "2"
+	assert github_env["AUTOFIX_RESUME_REARM_REASON"] == "force_review"
+	assert used["remaining_round_dirs"] == ["round-2"]
+	assert used["restored_runtime_files"]["editor_summary.txt"] == "failed editor summary\n"
+	assert (
+		f"AUTOFIX_RESUME_REARM pr=123 head_sha={used['head_sha']} reason=force_review_already_used outcome=terminal_restore"
+		in used["stdout"].splitlines()
+	)
+
+	# final_ci_failed and stall_retrigger are one re-arm per new marker in the
+	# gate, so a chain force_review already re-armed still gets a fresh round.
+	# The recorded force_review stays recorded (marker and exported reason),
+	# so a later force_review dispatch on this head is still refused.
+	for other_reason in ("final_ci_failed", "stall_retrigger"):
+		other = _run_restore_same_head_resume_harness(
+			markers=[_terminal_rearm_marker(2, rearm_reason="force_review")],
+			gate_rearm_reason=other_reason,
+		)
+		assert other["github_env"]["AUTOFIX_RESUME_STATE"] == "fresh"
+		assert other["github_env"]["AUTOFIX_RESUME_TERMINAL"] == "false"
+		assert other["github_env"]["AUTOFIX_RESUME_REARM_REASON"] == "force_review"
+		assert other["remaining_round_dirs"] == ["round-2"]
+		assert other["marker_payloads"]["round-2"]["rearm_reason"] == "force_review"
+		assert f"reason={other_reason} outcome=fresh_round" in other["stdout"]
+
+	# An unknown stored value counts as not re-armed.
+	unknown = _run_restore_same_head_resume_harness(
+		markers=[_terminal_rearm_marker(2, rearm_reason="bogus")],
+		gate_rearm_reason="force_review",
+	)
+	assert unknown["github_env"]["AUTOFIX_RESUME_STATE"] == "fresh"
+	assert unknown["github_env"]["AUTOFIX_RESUME_TERMINAL"] == "false"
+	assert unknown["github_env"]["AUTOFIX_RESUME_REARM_REASON"] == "force_review"
+
+
+def test_same_head_partial_resume_resumable_state_restored_with_and_without_rearm() -> None:
+	results = {
+		reason: _run_restore_same_head_resume_harness(
+			markers=[_terminal_rearm_marker(1, resumable=True, rearm_reason="stall_retrigger")],
+			artifacts_by_round={1: _TERMINAL_REARM_ARTIFACTS[2]},
+			gate_rearm_reason=reason,
+		)
+		for reason in ("", "force_review", "final_ci_failed", "stall_retrigger")
+	}
+	baseline = results[""]["github_env"]
+	assert baseline["AUTOFIX_RESUME_RESTORED"] == "true"
+	assert baseline["AUTOFIX_RESUME_TERMINAL"] == "false"
+	assert baseline["AUTOFIX_RESUME_STATE"] == "resumable"
+	assert baseline["AUTOFIX_RESUME_ROUND"] == "1"
+	assert baseline["AUTOFIX_RESUME_REARM_REASON"] == "stall_retrigger"
+	for reason, result in results.items():
+		github_env = dict(result["github_env"])
+		assert github_env.pop("AUTOFIX_RESUME_HEAD_SHA") == result["head_sha"]
+		assert github_env.pop("AUTOFIX_RESUME_MARKER_FILE").endswith("round-1/partial_finalize.json")
+		expected = dict(baseline)
+		expected.pop("AUTOFIX_RESUME_HEAD_SHA")
+		expected.pop("AUTOFIX_RESUME_MARKER_FILE")
+		assert github_env == expected, reason
+		assert result["remaining_round_dirs"] == ["round-1"]
+		assert result["restored_runtime_files"]["editor_summary.txt"] == "failed editor summary\n"
+		assert "AUTOFIX_RESUME_REARM " not in result["stdout"]
+
+
+def test_rearmed_round_marker_wins_next_selection() -> None:
+	with tempfile.TemporaryDirectory(prefix="partial-finalize-rearm-") as td:
+		root = Path(td)
+		context = _build_partial_finalize_step_context(root)
+		repo = Path(context["repo"])
+		head_sha = str(context["head_sha"])
+		marker_root = repo / ".ai" / "review_runtime" / "pr-123"
+		old_dir = marker_root / "round-2"
+		old_dir.mkdir(parents=True)
+		(old_dir / "partial_finalize.json").write_text(
+			json.dumps({**_terminal_rearm_marker(2), "head_sha": head_sha, "base_ref": "main"}),
+			encoding="utf-8",
+		)
+		restored_runtime = root / "runtime_restored"
+		restored_reviews = root / "reviews_restored"
+		restore = _run_restore_same_head_resume_step(
+			repo,
+			runtime_dir=restored_runtime,
+			reviews_dir=restored_reviews,
+			gate_rearm_reason="force_review",
+		)
+		assert restore["github_env"]["AUTOFIX_RESUME_STATE"] == "fresh"
+		# The old marker stays until partial finalize, marked as re-armed.
+		assert json.loads((old_dir / "partial_finalize.json").read_text(encoding="utf-8"))["rearm_reason"] == "force_review"
+		partial = _run_partial_finalize_step(context, previous_env=restore["github_env"])
+		assert not old_dir.exists()
+		assert (
+			f"AUTOFIX_RESUME_REARM pr=123 head_sha={head_sha} reason=force_review outcome=superseded_pruned "
+			"superseded_markers=1 prune_failed=false"
+		) in partial["stdout"].splitlines()
+		assert partial["github_env"]["AUTOFIX_PARTIAL_MARKER_FILE"].endswith("pr-123/round-1/partial_finalize.json")
+		assert partial["marker_payload"]["resume_round"] == 1
+		assert partial["marker_payload"]["rearm_reason"] == "force_review"
+		# Force the re-armed chain terminal, as a second no-progress run would.
+		new_marker = marker_root / "round-1" / "partial_finalize.json"
+		payload = json.loads(new_marker.read_text(encoding="utf-8"))
+		payload.update({"resume_state": "no_progress", "resume_should_continue": False})
+		new_marker.write_text(json.dumps(payload), encoding="utf-8")
+		again = _run_restore_same_head_resume_step(
+			repo,
+			runtime_dir=root / "runtime_again",
+			reviews_dir=root / "reviews_again",
+			gate_rearm_reason="force_review",
+		)
+
+	assert again["github_env"]["AUTOFIX_RESUME_MARKER_FILE"].endswith("round-1/partial_finalize.json")
+	assert again["github_env"]["AUTOFIX_RESUME_TERMINAL"] == "true"
+	assert again["github_env"]["AUTOFIX_RESUME_STATE"] == "no_progress"
+	assert "reason=force_review_already_used outcome=terminal_restore" in again["stdout"]
+
+
+def test_rearmed_run_without_finalize_does_not_rearm_force_review_again() -> None:
+	# A re-armed run that ends clean, cancelled or timed out never reaches
+	# partial finalize; the cache still holds the marker the restore marked.
+	with tempfile.TemporaryDirectory(prefix="restore-rearm-no-finalize-") as td:
+		root = Path(td)
+		repo = root / "repo"
+		repo.mkdir()
+		head_sha = _init_git_repo(repo)
+		old_dir = repo / ".ai" / "review_runtime" / "pr-123" / "round-2"
+		old_dir.mkdir(parents=True)
+		(old_dir / "partial_finalize.json").write_text(
+			json.dumps({**_terminal_rearm_marker(2), "head_sha": head_sha, "base_ref": "main"}),
+			encoding="utf-8",
+		)
+		first = _run_restore_same_head_resume_step(
+			repo, runtime_dir=root / "rt1", reviews_dir=root / "rv1", gate_rearm_reason="force_review",
+		)
+		second = _run_restore_same_head_resume_step(
+			repo, runtime_dir=root / "rt2", reviews_dir=root / "rv2", gate_rearm_reason="force_review",
+		)
+		third = _run_restore_same_head_resume_step(
+			repo, runtime_dir=root / "rt3", reviews_dir=root / "rv3", gate_rearm_reason="stall_retrigger",
+		)
+		fourth = _run_restore_same_head_resume_step(
+			repo, runtime_dir=root / "rt4", reviews_dir=root / "rv4", gate_rearm_reason="force_review",
+		)
+	assert first["github_env"]["AUTOFIX_RESUME_STATE"] == "fresh"
+	assert second["github_env"]["AUTOFIX_RESUME_TERMINAL"] == "true"
+	assert second["github_env"]["AUTOFIX_RESUME_STATE"] == "no_progress"
+	assert "reason=force_review_already_used outcome=terminal_restore" in second["stdout"]
+	# stall_retrigger and final_ci_failed are one re-arm per new marker in the gate.
+	assert third["github_env"]["AUTOFIX_RESUME_STATE"] == "fresh"
+	# ...but they keep the recorded force_review, so force_review stays used.
+	assert fourth["github_env"]["AUTOFIX_RESUME_TERMINAL"] == "true"
+	assert "reason=force_review_already_used outcome=terminal_restore" in fourth["stdout"]
+
+
+def test_same_head_partial_resume_rearm_mark_failure_keeps_terminal_restore() -> None:
+	with tempfile.TemporaryDirectory(prefix="restore-rearm-mark-fail-") as td:
+		root = Path(td)
+		repo = root / "repo"
+		repo.mkdir()
+		head_sha = _init_git_repo(repo)
+		real_marker = root / "outside.json"
+		real_marker.write_text(
+			json.dumps({**_terminal_rearm_marker(2), "head_sha": head_sha, "base_ref": "main"}),
+			encoding="utf-8",
+		)
+		marker_dir = repo / ".ai" / "review_runtime" / "pr-123" / "round-2"
+		marker_dir.mkdir(parents=True)
+		(marker_dir / "partial_finalize.json").symlink_to(real_marker)
+		result = _run_restore_same_head_resume_step(
+			repo, runtime_dir=root / "rt", reviews_dir=root / "rv", gate_rearm_reason="force_review",
+		)
+		outside_payload = json.loads(real_marker.read_text(encoding="utf-8"))
+	assert result["github_env"]["AUTOFIX_RESUME_TERMINAL"] == "true"
+	assert result["github_env"]["AUTOFIX_RESUME_STATE"] == "no_progress"
+	assert "rearm_reason" not in outside_payload
+	assert (
+		f"AUTOFIX_RESUME_REARM pr=123 head_sha={head_sha} reason=force_review outcome=terminal_restore mark_failed=true"
+		in result["stdout"].splitlines()
+	)
+	assert "::warning::Could not record the terminal re-arm" in result["stderr"]
+
+
+def test_partial_finalize_continuation_round_keeps_rearmed_chain_folders() -> None:
+	with tempfile.TemporaryDirectory(prefix="partial-finalize-rearm-continue-") as td:
+		context = _build_partial_finalize_step_context(Path(td))
+		repo = Path(context["repo"])
+		round_one = repo / ".ai" / "review_runtime" / "pr-123" / "round-1"
+		round_one.mkdir(parents=True)
+		(round_one / "partial_finalize.json").write_text(
+			json.dumps({**_terminal_rearm_marker(1, resumable=True), "head_sha": str(context["head_sha"])}),
+			encoding="utf-8",
+		)
+		result = _run_partial_finalize_step(
+			context,
+			previous_env={"AUTOFIX_RESUME_ROUND": "1", "AUTOFIX_RESUME_REARM_REASON": "force_review"},
+		)
+		assert round_one.is_dir()
+	assert result["marker_payload"]["resume_round"] == 2
+	assert result["marker_payload"]["rearm_reason"] == "force_review"
+	assert "outcome=superseded_pruned" not in result["stdout"]
+
+
+def test_partial_finalize_head_change_drops_rearm_reason() -> None:
+	# Issue #12039: the editor committed during a re-armed run, so HEAD moved.
+	# The new head was never re-armed: no rearm_reason and no same-head prune.
+	with tempfile.TemporaryDirectory(prefix="partial-finalize-rearm-head-change-") as td:
+		context = _build_partial_finalize_step_context(Path(td))
+		result = _run_partial_finalize_step(
+			context,
+			previous_env={
+				"AUTOFIX_RESUME_HEAD_SHA": "old-head-sha",
+				"AUTOFIX_RESUME_REARM_REASON": "force_review",
+			},
+		)
+	assert result["marker_payload"]["resume_round"] == 1
+	assert result["marker_payload"]["rearm_reason"] == ""
+	assert "outcome=superseded_pruned" not in result["stdout"]
+
+
+def test_partial_finalize_persists_rearm_reason() -> None:
+	cases = {
+		"force_review": "force_review",
+		"final_ci_failed": "final_ci_failed",
+		"stall_retrigger": "stall_retrigger",
+		"": "",
+		"not-a-reason": "",
+	}
+	for given, expected in cases.items():
+		with tempfile.TemporaryDirectory(prefix="partial-finalize-rearm-reason-") as td:
+			context = _build_partial_finalize_step_context(Path(td))
+			result = _run_partial_finalize_step(
+				context,
+				previous_env={"AUTOFIX_RESUME_REARM_REASON": given},
+			)
+		assert "rearm_reason" in result["marker_payload"], given
+		assert result["marker_payload"]["rearm_reason"] == expected, given
+		assert "rearm_reason" not in result["latest_comment"]
+
+
+def _gate_terminal_rearm_reason_function() -> str:
+	gate_text = (REPO_ROOT / "scripts" / "review_autofix_step_evaluate_gate.sh").read_text(encoding="utf-8")
+	match = re.search(r"^gate_terminal_rearm_reason\(\)\n\{\n.*?^\}\n", gate_text, re.S | re.M)
+	assert match, "gate_terminal_rearm_reason helper not found in the gate script"
+	return match.group(0)
+
+
+def test_gate_terminal_rearm_reason_helper() -> None:
+	function_text = _gate_terminal_rearm_reason_function()
+	cases = [
+		(("true", "", "", ""), "force_review"),
+		(("true", "true", "true", "true"), "force_review"),
+		(("false", "false", "true", "false"), "final_ci_failed"),
+		(("false", "false", "false", "true"), "stall_retrigger"),
+		(("false", "false", "true", "true"), "final_ci_failed"),
+		(("false", "", "true", ""), "final_ci_failed"),
+		(("false", "true", "true", "true"), ""),
+		(("false", "false", "false", "false"), ""),
+		(("false", "", "", ""), ""),
+	]
+	for args, expected in cases:
+		result = subprocess.run(
+			["bash", "-c", f'set -euo pipefail\n{function_text}\ngate_terminal_rearm_reason "$@"', "gate", *args],
+			check=True,
+			capture_output=True,
+			text=True,
+		)
+		assert result.stdout == expected, args
+
+	gate_text = (REPO_ROOT / "scripts" / "review_autofix_step_evaluate_gate.sh").read_text(encoding="utf-8")
+	force_branch = gate_text.index("reason=force_review_marker")
+	assert gate_text.index('TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason true "" "" "")"', force_branch) < gate_text.index("elif [ \"${pr_mergeable}\" != \"true\" ]; then", force_branch)
+	assert 'TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason false "${terminal_same_head}" "${terminal_final_ci_failed}" "${terminal_stall_retrigger}")"' in gate_text
+	assert gate_text.index('TERMINAL_REARM_REASON=""\n') < gate_text.index("# ----- Terminal same-head skip (workflow_dispatch only) -----")
+	output_line = 'echo "terminal_rearm_reason=${TERMINAL_REARM_REASON}" >> "${GITHUB_OUTPUT}"'
+	clear_block = 'if [ "${SHOULD_RUN}" != "true" ]; then\n  TERMINAL_REARM_REASON=""\nfi\n'
+	assert output_line in gate_text
+	assert gate_text.index(clear_block) < gate_text.index(output_line)
+	assert gate_text.index('echo "should_run=${SHOULD_RUN}" >> "${GITHUB_OUTPUT}"') < gate_text.index(output_line)
+
+
+def test_terminal_rearm_reason_is_wired_from_gate_to_restore_step() -> None:
+	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")) or {}
+	jobs = workflow.get("jobs") or {}
+	gate_outputs = (jobs.get("gate") or {}).get("outputs") or {}
+	assert gate_outputs.get("terminal_rearm_reason") == "${{ steps.evaluate.outputs.terminal_rearm_reason }}"
+	steps = {
+		step.get("name"): step
+		for step in (jobs.get("codex-agent") or {}).get("steps") or []
+		if isinstance(step, dict)
+	}
+	restore = steps["Restore same-head partial resume state"]
+	assert (restore.get("env") or {}).get("AUTOFIX_GATE_TERMINAL_REARM_REASON") == "${{ needs.gate.outputs.terminal_rearm_reason }}"
+	assert "review_autofix_step_restore_partial_resume.sh" in restore.get("run", "")
+	# Requirement 5: the final-CI hand-back keeps its repair-only route.
+	repair = steps["Integration post-sync test repair"]
+	assert "needs.gate.outputs.final_ci_repair == 'true'" in repair.get("if", "")
+	assert "env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true'" in _step_block("Apply fixes with editor model")
+	restore_script = (REPO_ROOT / "scripts" / "review_autofix_step_restore_partial_resume.sh").read_text(encoding="utf-8")
+	assert 'GATE_REARM_REASON="${AUTOFIX_GATE_TERMINAL_REARM_REASON:-}"' in restore_script
+	partial_script = (REPO_ROOT / "scripts" / "review_autofix_step_partial_finalize.sh").read_text(encoding="utf-8")
+	assert 'rearm_reason_for_marker="${AUTOFIX_RESUME_REARM_REASON:-}"' in partial_script
+	assert 'REARM_REASON_VALUE="${rearm_reason_for_marker}"' in partial_script
+
+
 def test_push_step_exports_edits_pushed_sentinel_for_summary_contract() -> None:
 	block = _step_block("Push all pending commits")
 	assert 'echo "AUTOFIX_EDITS_PUSHED=true" >> "$GITHUB_ENV"' in block
@@ -8190,13 +8627,16 @@ def test_identical_failure_fingerprint_marker_on_every_failure_comment() -> None
 	inline_steps = {
 		"Post editor summary comment": 1,
 		"Telegram editor-changes-lost warning": 1,
-		"Telegram editor-noop-suspicious warning": 3,
+		# Refusal, infra failure (issue #11528), recoverable failure, generic.
+		"Telegram editor-noop-suspicious warning": 4,
 	}
 	for name, posts in inline_steps.items():
 		block = _step_block(name)
 		assert "autofix-failure-fingerprint" in block, name
 		assert '--head-sha "${AUTOFIX_FAILURE_HEAD_SHA:-}"' in block, name
 		assert block.count('BODY+="${AUTOFIX_FAILURE_MARKER_SUFFIX}"') == posts, name
+	# An infra-only editor failure's marker uses a reason the cap never counts.
+	assert "autofix_failure_reason_args=(--failure-reason editor_infra_failed)" in _step_block("Telegram editor-noop-suspicious warning")
 	post_summary = _step_block("Post editor summary comment")
 	assert '--failure-reason "${autofix_empty_failure_reason}"' in post_summary
 	# The reviewer step failing (the editor never ran) names the failure
@@ -9536,6 +9976,7 @@ def test_review_isolation_transfer_failure_evidence() -> None:
 			("::error::Review isolation snapshot or transfer rejected (ValueError) reason=unsafe_directory category=forged depth=2\n", "unknown"),
 			("::error::Review isolation snapshot or transfer rejected (ValueError) reason=unsafe_directory category=symlink depth=4\n", "unknown"),
 			("::error::Review isolation snapshot or transfer rejected (ValueError) reason=admitted_inventory_missing\n", "admitted_inventory_missing"),
+			("::error::Review isolation snapshot or transfer rejected (ValueError) reason=env_template_rejected\n", "env_template_rejected"),
 			(None, "unknown"),
 			("::error::Review isolation snapshot or transfer rejected (ValueError) reason=forged\n", "unknown"),
 			(valid_reason + "secret second line\n", "unknown"),
@@ -10334,8 +10775,106 @@ def test_review_isolation_reports_snapshot_refresh_and_transfer_reasons() -> Non
 						contextlib.redirect_stderr(error_output), pytest.raises(SystemExit) as error:
 					workspace_module.main()
 				assert error.value.code == 1
-				assert error_output.getvalue() == "::error::Review isolation snapshot or transfer rejected (ValueError) reason=size_limit\n"
+				expected_stderr = "::error::Review isolation snapshot or transfer rejected (ValueError) reason=size_limit\n"
+				if action == "snapshot":
+					# Issue #11779: counts only, on a separate line after the unchanged one.
+					expected_stderr += "REVIEW_ISOLATION_LIMIT action=snapshot reason=size_limit limit=bytes files=1/5000 bytes=6/0\n"
+				# The transfer reason file stays one whole line for its three parsers.
+				assert error_output.getvalue() == expected_stderr
 		assert (host / "a.py").read_bytes() == b"before"
+
+
+def _review_isolation_main_stderr(workspace_module, argv: list[str], **limits: int) -> str:
+	error_output = io.StringIO()
+	with contextlib.ExitStack() as stack:
+		for limit_name, limit_value in limits.items():
+			stack.enter_context(mock.patch.object(workspace_module, limit_name, limit_value))
+		stack.enter_context(mock.patch.object(sys, "argv", argv))
+		stack.enter_context(contextlib.redirect_stderr(error_output))
+		with pytest.raises(SystemExit) as error:
+			workspace_module.main()
+	assert error.value.code == 1
+	return error_output.getvalue()
+
+
+def test_review_isolation_snapshot_limit_names_counts_without_paths() -> None:
+	# Issue #11779: the job log names the limit that was hit and the counts,
+	# and never a repository path.
+	workspace_helper = REPO_ROOT / "scripts/review_untrusted_workspace.py"
+	spec = importlib.util.spec_from_file_location("workspace_limit_detail_test", workspace_helper)
+	assert spec and spec.loader
+	workspace_module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(workspace_module)
+	distinctive = ("zz_distinctive_alpha.py", "zz_distinctive_beta.py")
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		host, source, manifest = _review_transfer_fixture(root, {distinctive[0]: b"alpha", distinctive[1]: b"beta-data"})
+		files_source = root / "files-source"
+		files_source.mkdir()
+		files_stderr = _review_isolation_main_stderr(workspace_module,
+			[str(workspace_helper), "snapshot", str(host), str(files_source), str(root / "files-manifest.json")], MAX_FILES=1)
+		assert files_stderr.splitlines() == [
+			"::error::Review isolation snapshot or transfer rejected (ValueError) reason=size_limit",
+			"REVIEW_ISOLATION_LIMIT action=snapshot reason=size_limit limit=files files=2/1 bytes=14/268435456",
+		]
+		bytes_source = root / "bytes-source"
+		bytes_source.mkdir()
+		bytes_stderr = _review_isolation_main_stderr(workspace_module,
+			[str(workspace_helper), "snapshot", str(host), str(bytes_source), str(root / "bytes-manifest.json")], MAX_TOTAL=6)
+		assert bytes_stderr.splitlines() == [
+			"::error::Review isolation snapshot or transfer rejected (ValueError) reason=size_limit",
+			"REVIEW_ISOLATION_LIMIT action=snapshot reason=size_limit limit=bytes files=2/5000 bytes=14/6",
+		]
+		entries_stderr = _review_isolation_main_stderr(workspace_module,
+			[str(workspace_helper), "refresh", str(host), str(source), str(manifest)], MAX_ENTRIES=0)
+		entries_lines = entries_stderr.splitlines()
+		assert entries_lines[0] == "::error::Review isolation snapshot or transfer rejected (ValueError) reason=unknown"
+		assert re.fullmatch(r"REVIEW_ISOLATION_LIMIT action=refresh reason=entry_limit limit=entries entries=[1-9][0-9]*/0", entries_lines[1])
+		assert len(entries_lines) == 2
+		# Transfer keeps its single reason line even for an entry limit.
+		transfer_stderr = _review_isolation_main_stderr(workspace_module,
+			[str(workspace_helper), "transfer", str(host), str(source), str(manifest)], MAX_ENTRIES=0)
+		assert transfer_stderr == "::error::Review isolation snapshot or transfer rejected (ValueError) reason=entry_limit\n"
+		for stderr_text in (files_stderr, bytes_stderr, entries_stderr, transfer_stderr):
+			for name in distinctive:
+				assert name not in stderr_text
+				assert name.removesuffix(".py") not in stderr_text
+			assert str(host) not in stderr_text
+
+
+def test_review_isolation_limit_line_pattern_matches_in_both_relays() -> None:
+	# Issue #11779: both shell relays pass on only lines matching the same
+	# anchored pattern, and the pattern accepts every line the helper emits.
+	pattern_re = re.compile(r"grep -m1 -E -x '(\^REVIEW_ISOLATION_LIMIT [^']+)'")
+	patterns = []
+	for script in ("scripts/review_run_reviewers.sh", "scripts/summarize_reviewer_consensus.sh"):
+		found = pattern_re.findall((REPO_ROOT / script).read_text(encoding="utf-8"))
+		assert len(found) == 1, script
+		patterns.append(found[0])
+	assert patterns[0] == patterns[1]
+	shell_pattern = re.compile(patterns[0])
+	workspace_helper = REPO_ROOT / "scripts/review_untrusted_workspace.py"
+	spec = importlib.util.spec_from_file_location("workspace_limit_pattern_test", workspace_helper)
+	assert spec and spec.loader
+	workspace_module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(workspace_module)
+	limit_error = workspace_module.WorkspaceLimitExceeded
+	samples = [
+		(limit_error("snapshot size limit exceeded", "size_limit", "files", files=5001, total_bytes=10), "snapshot"),
+		(limit_error("snapshot size limit exceeded", "size_limit", "bytes", files=3, total_bytes=268435457), "snapshot"),
+		(limit_error("workspace size limit exceeded", "size_limit", "bytes", files=3, total_bytes=268435457), "refresh"),
+		(limit_error("workspace entry limit exceeded", "entry_limit", "entries", entries=10001), "refresh"),
+	]
+	for exc, action in samples:
+		line = workspace_module._limit_detail_line(exc, action)
+		assert line is not None and shell_pattern.fullmatch(line), line
+		assert str(exc).endswith("limit exceeded")
+	# Never for transfer, a non-limit error, a bool or a negative count.
+	assert workspace_module._limit_detail_line(samples[0][0], "transfer") is None
+	assert workspace_module._limit_detail_line(ValueError("snapshot size limit exceeded"), "snapshot") is None
+	assert workspace_module._limit_detail_line(limit_error("x", "size_limit", "files", files=True, total_bytes=1), "snapshot") is None
+	assert workspace_module._limit_detail_line(limit_error("x", "entry_limit", "entries", entries=-1), "refresh") is None
+	assert workspace_module._limit_detail_line(limit_error("x", "other", "files", files=1, total_bytes=1), "snapshot") is None
 
 
 def test_review_isolation_snapshot_accepts_a_consumer_over_64_mib() -> None:
@@ -12141,7 +12680,8 @@ def _run_reviewer_panel_memory_limit_harness() -> dict[str, object]:
 		result = subprocess.run(
 			[
 				"bash",
-				"-c",
+				_write_bash_harness_script(
+					tmp / "panel_memory_limit_harness.sh",
 				"set -euo pipefail\n"
 				f"{partial_finalize_budget_helper_block}\n"
 				f"{helper_block}\n"
@@ -12171,6 +12711,12 @@ def _run_reviewer_panel_memory_limit_harness() -> dict[str, object]:
 				"get_active_reviewer_models_text() {\n"
 				"\tcat \"${REVIEWER_ACTIVE_MODELS_FILE}\"\n"
 				"}\n"
+				# Issue #11862: run_reviewer_pass calls the sole-luna rescue, defined
+				# outside the extracted blocks; no slot here is a lone gpt-6-luna.
+				"reviewer_run_sole_luna_alternate() { :; }\n"
+				# run_reviewer's non-retryable branch logs the #11862 detail line
+				# through a helper that also lives outside the extracted blocks.
+				"reviewer_log_non_retryable_detail() { :; }\n"
 				"reviewer_is_chatgpt_slot() {\n"
 				"\treturn 1\n"
 				"}\n"
@@ -12179,6 +12725,7 @@ def _run_reviewer_panel_memory_limit_harness() -> dict[str, object]:
 				"}\n"
 				"reviewers_successful=\"$(run_reviewer_pass \"review\" \"${PROMPT_FILE}\" \"xhigh\")\"\n"
 				f"{guard_block}\n",
+				),
 			],
 			cwd=str(REPO_ROOT),
 			env=env,

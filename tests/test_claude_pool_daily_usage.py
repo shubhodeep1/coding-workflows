@@ -400,6 +400,12 @@ def test_orchestrate_poll_wiring() -> None:
 	assert send["run"] == "bash scripts/claude_pool_daily_usage.sh send"
 	assert send["env"]["CLAUDE_POOL_PROBES"] == "${{ steps.claude_pool.outputs.probes || '[]' }}"
 	assert save["if"] == "steps.pool_daily_send.outputs.sent == 'true'"
+	# GH_TOKEN lets a relay-fallback report be captured (#11951).
+	assert send["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
+	assert "ALERT_INBOX_CAPTURE_OPT_OUT" not in send["env"]
+	others = [step for step in job["steps"] if step is not send and "uses" not in step]
+	for step in others:
+		assert "GH_TOKEN" not in (step.get("env") or {}), step.get("name")
 	# Deferral window (issue #9990): the send step reads the slot hour and retry hours.
 	assert send["env"]["CLAUDE_POOL_DAILY_USAGE_HOUR_UTC"] == "${{ vars.CLAUDE_POOL_DAILY_USAGE_HOUR_UTC || '0' }}"
 	assert send["env"]["CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS"] == "${{ vars.CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS || '2' }}"

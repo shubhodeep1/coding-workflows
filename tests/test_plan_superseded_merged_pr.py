@@ -515,6 +515,32 @@ def test_not_planned_option_text_needs_a_bounded_positive_no_work_phrase():
 			assert result["reason"] == "option_not_no_work", (option_text, result)
 
 
+def test_not_planned_accepts_the_clarify_prompt_no_work_sentence():
+	# Issue #11930: the clarify prompt tells the model to start a no-work
+	# option with this exact sentence and a past-tense reason. The option
+	# texts of #11916, #11920 and #11922 stay refused, and a reason that uses
+	# a work word as a noun ("with no code change") is refused too.
+	for option_text, expected in (
+		("Build nothing; close this issue as not planned. Already delivered by #10454.", "not_planned"),
+		("Build nothing; close this issue as not planned. Already fixed by AUD-004 / #10722.", "not_planned"),
+		("Change nothing. Keep #10564's design as it is.", "plan"),
+		("Nothing. Close it as already done by #10454, with no code change.", "plan"),
+		("Nothing more: close the issue as already fixed by AUD-004 / #10722, with no code change.", "plan"),
+		("Build nothing; close this issue as not planned. Already delivered by #10454, with no code change.", "plan"),
+	):
+		questions = NP_QUESTIONS.replace(
+			"Keep the decision. Build nothing here and close this issue as not planned", option_text, 1)
+		assert option_text in questions
+		thread = np_thread()
+		thread[0] = dict(thread[0], body=questions)
+		result = psm.not_planned_decision(NP_OUTPUT, thread, np_meta(), PIPELINE, REPO)
+		assert result["outcome"] == expected, (option_text, result)
+		if expected == "plan":
+			assert result["reason"] == "option_not_no_work", (option_text, result)
+		else:
+			assert result["option_text"].startswith("Build nothing; close this issue as not planned."), result
+
+
 def test_not_planned_reports_the_answer_id_and_refuses_without_one():
 	result = psm.not_planned_decision(NP_OUTPUT, np_thread(), np_meta(), PIPELINE, REPO)
 	assert result["answer_id"] == "12"

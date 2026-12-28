@@ -807,7 +807,14 @@ def main() -> int:
 		args.header_text,
 		semble_bin=args.semble_bin,
 		semble_index=args.semble_index,
-		semble_query_text=_read_optional_query_text(args.semble_query_from) or (plan_text.strip() or None),
+		# Use the plan text as a fallback Semble query only when an index was
+		# passed. Without one, `_run_semble_query` can only return
+		# `binary-unavailable` / `index-unavailable`, so the plan text never
+		# became a real query; it only produced false `SEMBLE_FALLBACK
+		# reason=binary-unavailable target=overflow` lines in implement runs
+		# that never opted in (wfopt 2026-12-26 R2). An explicit
+		# `--semble-query-from` is still honoured ungated.
+		semble_query_text=_read_optional_query_text(args.semble_query_from) or ((plan_text.strip() or None) if args.semble_index else None),
 		semble_max_chunks=args.semble_max_chunks,
 		semble_fallback=args.semble_fallback,
 	)

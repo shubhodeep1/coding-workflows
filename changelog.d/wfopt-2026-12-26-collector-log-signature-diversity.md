@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- **The workflow log collector now spreads log downloads across distinct failures.** When choosing failed runs for log download, the collector gives each distinct failure signature (repository, workflow family, and failing step or job) a slot before it takes repeats of the same signature, so a burst of identical failures no longer takes every slot from other failing workflows. Repeats keep their newest-first order, and job-less 0-second runs still sort last. Slot counts and API calls are unchanged, and there is nothing to configure. Refs #12071.

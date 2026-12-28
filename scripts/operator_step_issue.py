@@ -305,6 +305,19 @@ one and closed, one PATCH each. The body PATCH is not
 atomic; the re-listing narrows the window but does not close it. The unblock scan's search (30 items, lagging index) and the
 staged-support sweep's listing (source repo only, PRs dropped) were audited
 and cannot answer the prune question.
+
+Marking named entries done in one dispatch (issue #11772, Refs #11183):
+
+  operator_step_issue.py done-batch --requests-file PATH --registry PATH
+      --library-repo OWNER/REPO
+
+Run by .github/workflows/operator-step-done.yml. The file is a JSON array of
+1 to 50 `{"repo", "key", "head", "reason"}` string objects; each `repo` is the
+library repository or listed in the registry (.github/ai/consumer_repos.json).
+The whole list is validated before any API call (exit 1, nothing written),
+then `done` runs once per entry with one shared identity read. Output: one
+JSON line per entry (`repo`, `issue`, `key`, `outcome`); exit 0 only when
+every outcome is done or already_done, else exit 2.
 """
 
 from __future__ import annotations
@@ -972,6 +985,131 @@ def done(repo: str, key: str, head: str, reason: str, trusted_login: str | None 
 				result["outcome"] = "done"
 	print(f"OPERATOR_STEP_DONE key={key} outcome={result['outcome']} head={head[:12]} reason={reason}", file=sys.stderr)
 	return result
+
+
+# --- done-batch: several named entries in one dispatch (issue #11772) ---------
+
+DONE_BATCH_MAX_ENTRIES = 50
+DONE_BATCH_FIELDS = ("repo", "key", "head", "reason")
+DONE_BATCH_MAX_FILE_BYTES = 65536
+DONE_BATCH_SUCCESS = frozenset({"done", "already_done"})
+DONE_BATCH_OUTCOMES = ("done", "already_done", "unverified", "no_entry", "no_tracker", "error")
+
+
+def _load_done_batch_registry(registry_path: str) -> set[str]:
+	"""Lower-cased `owner/name` entries of consumer_repos.json; fail closed on any doubt."""
+	try:
+		raw = Path(registry_path).read_text(encoding="utf-8")
+		registry = json.loads(raw)
+	except (OSError, UnicodeError, ValueError):
+		raise UsageError("--registry is unreadable or not JSON") from None
+	if not isinstance(registry, list) or any(not isinstance(entry, str) for entry in registry):
+		raise UsageError("--registry must be a JSON array of strings")
+	return {entry.strip().lower() for entry in registry if REPO_RE.match(entry.strip())}
+
+
+def _load_done_batch_requests(path: str, registry_path: str, library_repo: str) -> list[dict]:
+	"""Validate the whole request list before any API call; raise UsageError (exit 1).
+
+	Error messages name only the index and the field, never the raw value, so
+	a hostile or token-bearing input never reaches the log.
+	"""
+	if not isinstance(library_repo, str) or not REPO_RE.match(library_repo):
+		raise UsageError("--library-repo must be OWNER/REPO")
+	allowed = _load_done_batch_registry(registry_path) | {library_repo.lower()}
+	try:
+		request_path = Path(path)
+		if request_path.stat().st_size > DONE_BATCH_MAX_FILE_BYTES:
+			raise UsageError(f"--requests-file is larger than {DONE_BATCH_MAX_FILE_BYTES} bytes")
+		raw = request_path.read_text(encoding="utf-8")
+	except UsageError:
+		raise
+	except (OSError, UnicodeError):
+		raise UsageError("--requests-file is unreadable") from None
+	try:
+		requests = json.loads(raw)
+	except ValueError:
+		raise UsageError("--requests-file is not valid JSON") from None
+	if not isinstance(requests, list):
+		raise UsageError("requests must be a JSON array")
+	if not 1 <= len(requests) <= DONE_BATCH_MAX_ENTRIES:
+		raise UsageError(f"requests must hold 1 to {DONE_BATCH_MAX_ENTRIES} entries, got {len(requests)}")
+	checks = (("repo", REPO_RE), ("key", KEY_RE), ("head", SHA_RE), ("reason", DONE_REASON_RE))
+	seen: set[tuple[str, str]] = set()
+	validated: list[dict] = []
+	for index, item in enumerate(requests):
+		if not isinstance(item, dict):
+			raise UsageError(f"requests[{index}] must be an object")
+		if set(item) != set(DONE_BATCH_FIELDS):
+			raise UsageError(f"requests[{index}] must have exactly the keys {', '.join(DONE_BATCH_FIELDS)}")
+		for field, pattern in checks:
+			value = item[field]
+			if not isinstance(value, str):
+				raise UsageError(f"requests[{index}].{field} must be a string")
+			if not pattern.match(value):
+				raise UsageError(f"requests[{index}].{field} is malformed")
+		identity = (item["repo"].lower(), item["key"])
+		if identity in seen:
+			raise UsageError(f"requests[{index}] repeats an earlier repo and key")
+		seen.add(identity)
+		if item["repo"].lower() not in allowed:
+			raise UsageError(f"requests[{index}].repo is neither the library repository nor a registered consumer")
+		validated.append({field: item[field] for field in DONE_BATCH_FIELDS})
+	return validated
+
+
+def done_batch(requests_file: str, registry: str, library_repo: str) -> tuple[list[dict], int]:
+	"""Mark several named entries done, each with the unchanged `done` logic (issue #11772).
+
+	The daily activation audit has no AI_COMMENT_SIGNING_SECRET, so it cannot
+	verify an entry the pipeline posted with a signed job-token comment;
+	.github/workflows/operator-step-done.yml runs this with the secret and
+	GH_PAT, for this repository and its registered consumers.
+
+	Batching contract (CLAUDE.md §15):
+	- Input: a JSON array of 1 to DONE_BATCH_MAX_ENTRIES objects with exactly
+		the string keys repo, key, head and reason; the whole list is validated
+		(REPO_RE, KEY_RE, SHA_RE, DONE_REASON_RE, no duplicate repo + key, repo
+		is the library or in the registry) before any API call.
+	- Output: one JSON line per entry on stdout (`repo`, `issue`, `key`,
+		`outcome`), and `OPERATOR_STEP_DONE_BATCH repo= key= outcome=` per entry
+		plus one `op=summary` line with counts on stderr.
+	- Calls: 1 `GET /user` per run. Per entry, as `done`: 1 issue listing,
+		1 paginated comments read and at most 1 comment POST.
+	- Errors: an API error on one entry is recorded as outcome=error (its text
+		is never printed: gh stderr could carry anything) and the batch goes on.
+		A failed identity read raises ApiError before any write (exit 2).
+	Returns the results and the exit code: 0 when every outcome is done or
+	already_done, else 2. A repeat dispatch is safe: finished entries answer
+	already_done.
+	"""
+	requests = _load_done_batch_requests(requests_file, registry, library_repo)
+	try:
+		login = _gh(["api", "user", "--jq", ".login"]).strip()
+	except ApiError:
+		login = ""
+	if not login:
+		raise ApiError("operator-step done-batch identity is unavailable")
+	results: list[dict] = []
+	for request in requests:
+		try:
+			single = done(request["repo"], request["key"], request["head"], request["reason"], trusted_login=login)
+			entry = {"repo": request["repo"], "issue": single.get("issue"), "key": request["key"],
+				"outcome": str(single.get("outcome"))}
+		except ApiError:
+			entry = {"repo": request["repo"], "issue": None, "key": request["key"], "outcome": "error"}
+		results.append(entry)
+		print(json.dumps(entry), flush=True)
+		print(f"OPERATOR_STEP_DONE_BATCH repo={entry['repo']} key={entry['key']} outcome={entry['outcome']}",
+			file=sys.stderr, flush=True)
+	counts = {outcome: sum(1 for entry in results if entry["outcome"] == outcome) for outcome in DONE_BATCH_OUTCOMES}
+	print(
+		f"OPERATOR_STEP_DONE_BATCH op=summary total={len(results)} "
+		+ " ".join(f"{outcome}={count}" for outcome, count in counts.items()),
+		file=sys.stderr, flush=True,
+	)
+	code = 0 if all(entry["outcome"] in DONE_BATCH_SUCCESS for entry in results) else 2
+	return results, code
 
 
 # --- daily observable tick (pipeline-human-wait-elimination Phase 9, #10118) ---
@@ -2219,6 +2357,10 @@ def main(argv: list[str] | None = None) -> int:
 	done_cmd.add_argument("--head", required=True)
 	done_cmd.add_argument("--reason", required=True)
 	done_cmd.add_argument("--trusted-login", default="")
+	done_batch_cmd = sub.add_parser("done-batch")
+	done_batch_cmd.add_argument("--requests-file", required=True)
+	done_batch_cmd.add_argument("--registry", required=True)
+	done_batch_cmd.add_argument("--library-repo", required=True)
 	digest_cmd = sub.add_parser("needs-human")
 	digest_sub = digest_cmd.add_subparsers(dest="digest_command", required=True)
 	park_cmd = digest_sub.add_parser("park")
@@ -2255,6 +2397,10 @@ def main(argv: list[str] | None = None) -> int:
 			result = needs_human_alert_confirm(args.repo, args.item, args.parking, args.comment_id, args.message_id)
 		elif args.command == "needs-human" and args.digest_command == "prune":
 			result = needs_human_prune(args.repo, args.trusted_login or None)
+		elif args.command == "done-batch":
+			# Prints its own JSON line per entry; exit 0 or 2 (issue #11772).
+			_batch_results, batch_code = done_batch(args.requests_file, args.registry, args.library_repo)
+			return batch_code
 		elif args.command == "done":
 			result = done(args.repo, args.key, args.head, args.reason, args.trusted_login or None)
 		elif args.command == "resolve":

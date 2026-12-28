@@ -635,6 +635,31 @@ flag_enabled() {
   esac
 }
 
+review_rb_judge_lessons_stderr_category() {
+  # Classify the captured lessons-learned writer output into one fixed
+  # token. Mirrors _memory_stderr_category in scripts/memory_helpers.sh
+  # (same regexes, same order) but takes text instead of a file path.
+  # Never prints its input: the output can carry remote URLs or tokens.
+  local captured_text="${1:-}"
+
+  if [[ -z "${captured_text}" ]]; then
+    printf '%s\n' none
+    return 0
+  fi
+  if LC_ALL=C grep -qE 'non-fast-forward|\[rejected\]|failed to push' <<<"${captured_text}" 2>/dev/null; then
+    printf '%s\n' push_rejected
+  elif LC_ALL=C grep -qE 'Authentication failed|([Ee]rror|[Hh][Tt][Tt][Pp][/0-9.]*|[Ss]tatus|code)[: ]*403([^0-9]|$)|(^|[^0-9])403 [Ff]orbidden|could not read Username' <<<"${captured_text}" 2>/dev/null; then
+    printf '%s\n' auth
+  elif LC_ALL=C grep -qE 'Could not resolve host|timed out|Connection reset' <<<"${captured_text}" 2>/dev/null; then
+    printf '%s\n' network
+  elif LC_ALL=C grep -qE 'MemoryValidationError|^AI_MEMORY_ERROR: ([^:]*( is required| must (be|include|contain|define|match)| cannot be empty| requires | escapes repository root)|Unsupported |Unknown |Schema validation failed|Missing schema file|Refusing to overwrite|Retrieval profiles not found)' <<<"${captured_text}" 2>/dev/null; then
+    printf '%s\n' validation
+  else
+    printf '%s\n' other
+  fi
+  return 0
+}
+
 emit_review_rb_lessons_learned_records() {
   local issue_number="${1:-}"
   local pr_number="${2:-}"
@@ -727,7 +752,13 @@ print(json.dumps(telemetry, ensure_ascii=True, sort_keys=True))
 PY
   } 2>&1)" || {
     echo "::warning::review_rb_judge lessons-learned write failed; continuing fail-open" >&2
-    echo 'AI_MEMORY_TELEMETRY: {"count":0,"fail_open":true,"ok":false,"op":"write_lessons_learned","phase":"judge","source":"review_rb_judge"}' >&2
+    local lessons_fail_open_category=""
+    lessons_fail_open_category="$(review_rb_judge_lessons_stderr_category "${telemetry_json}")" || lessons_fail_open_category=other
+    case "${lessons_fail_open_category}" in
+      push_rejected|auth|network|validation|other|none) ;;
+      *) lessons_fail_open_category=other ;;
+    esac
+    printf 'AI_MEMORY_TELEMETRY: {"count":0,"fail_open":true,"ok":false,"op":"write_lessons_learned","phase":"judge","source":"review_rb_judge","stderr_category":"%s"}\n' "${lessons_fail_open_category}" >&2
     return 0
   }
 
@@ -2736,6 +2767,171 @@ rb_judge_final_ci_handover_posted()
   scan="$(rb_judge_red_check_scan "${RB_JUDGE_RED_CHECK_PIPELINE_LOGIN}")" || return 1
   trusted="$(rb_judge_red_check_field "${scan}" handover_trusted)"
   [ "${trusted:-0}" -gt 0 ] 2>/dev/null
+}
+
+# Issue #11754: merge-conflict hand-over to the unblock judge.
+#
+# rb_judge_merge_conflict_scan <login>: reads PR_COMMENTS (already loaded; no
+# API call) and prints one line:
+#   stop=<trusted|head_mismatch|untrusted|none> kind=<no_progress|exhausted|none>
+#   handover=<0|1> untrusted=<n>
+# A marker is trusted only from the Actions bot or <login> (the same author
+# rule as rb_judge_red_check_scan). `stop=trusted` means a trusted
+# ai:resolver-stop:v1 marker names this PR and the judged head; `untrusted`
+# counts markers for the judged head from another author, so the caller can
+# authenticate the pipeline login once and scan again.
+rb_judge_merge_conflict_scan()
+{
+  local login="${1:-}"
+  printf '%s' "${PR_COMMENTS:-[]}" | RB_MC_PR="${PR_NUMBER:-}" RB_MC_HEAD="${RB_JUDGED_HEAD_SHA:-}" RB_MC_LOGIN="${login}" \
+    PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import json, os, re, sys
+pr = (os.environ.get("RB_MC_PR") or "").strip()
+head = (os.environ.get("RB_MC_HEAD") or "").strip().lower()
+login = (os.environ.get("RB_MC_LOGIN") or "").strip().lower()
+if not re.fullmatch(r"[1-9][0-9]*", pr) or not re.fullmatch(r"[0-9a-f]{40}", head):
+    raise SystemExit(2)
+try:
+    comments = json.load(sys.stdin)
+except ValueError:
+    raise SystemExit(2)
+if not isinstance(comments, list):
+    raise SystemExit(2)
+stop_re = re.compile(r"<!-- ai:resolver-stop:v1 pr=" + re.escape(pr) + r" head=([0-9a-f]{40}) kind=(no_progress|exhausted) -->")
+handover_re = re.compile(r"<!-- ai:merge-conflict-handover:v1 pr=" + re.escape(pr) + " head=" + re.escape(head) + r" ")
+BOT_AUTHORS = ("github-actions[bot]", "github-actions", "app/github-actions")
+trusted_any = False
+kind = ""
+handover = 0
+untrusted = 0
+for comment in comments:
+    if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+        continue
+    body = comment["body"]
+    author = comment.get("author")
+    if isinstance(author, dict):
+        author = author.get("login")
+    author = str(author or comment.get("author_login") or "").strip().lower()
+    is_trusted = author in BOT_AUTHORS or (bool(login) and author == login)
+    if handover_re.search(body):
+        if is_trusted:
+            handover = 1
+        else:
+            untrusted += 1
+    for match in stop_re.finditer(body):
+        if not is_trusted:
+            if match.group(1) == head:
+                untrusted += 1
+            continue
+        trusted_any = True
+        if match.group(1) == head:
+            kind = match.group(2)
+if kind:
+    stop = "trusted"
+elif trusted_any:
+    stop = "head_mismatch"
+elif untrusted:
+    stop = "untrusted"
+else:
+    stop = "none"
+print("stop=%s kind=%s handover=%d untrusted=%d" % (stop, kind or "none", handover, untrusted))
+' 2>/dev/null
+}
+
+rb_judge_merge_conflict_field()
+{
+  printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=\\([a-z0-9_]*\\)$/\\1/p" | tail -n 1
+}
+
+# rb_judge_merge_conflict_handover: called on the mergeable=false skip path.
+# When the conflict resolver stopped on no progress or ran out of attempts on
+# the judged head (trusted ai:resolver-stop:v1 marker), post one
+# ai:merge-conflict-handover:v1 comment on the PR and add ai:needs-human to
+# the linked issues (the PR when there is none), so the unblock judge can
+# check whether the base already delivers the change. Anything missing,
+# untrusted or for another head changes nothing: judge_skip_reason stays
+# merge_conflict and the item stays ai:review-blocked. Never closes anything.
+# RB_JUDGE_MERGE_CONFLICT_HANDOVER_ENABLED=false turns it off (default true).
+rb_judge_merge_conflict_handover()
+{
+  local enabled="" head="${RB_JUDGED_HEAD_SHA:-}" scan="" stop="" kind="none" handover="" untrusted="" base_ref="" body="" outcome="skipped" reason="none"
+  local labelled="false" issue_number="" label_write_failed="false"
+  [[ "${head}" =~ ^[0-9a-f]{40}$ ]] || head="unknown"
+  enabled="$(printf '%s' "${RB_JUDGE_MERGE_CONFLICT_HANDOVER_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  if [ "${enabled}" = "false" ]; then
+    reason="disabled"
+  elif [ "${head}" = "unknown" ] || ! [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then
+    reason="no_resolver_state"
+  else
+    scan="$(rb_judge_merge_conflict_scan "${RB_JUDGE_RED_CHECK_PIPELINE_LOGIN:-}")" || scan=""
+    untrusted="$(rb_judge_merge_conflict_field "${scan}" untrusted)"
+    if [ -n "${untrusted}" ] && [ "${untrusted}" != "0" ] && [ -z "${RB_JUDGE_RED_CHECK_PIPELINE_LOGIN:-}" ]; then
+      # One GET /user, only when another author left a matching marker.
+      RB_JUDGE_RED_CHECK_PIPELINE_LOGIN="$(gh api user --jq '.login // ""' 2>/dev/null || true)"
+      if [ -n "${RB_JUDGE_RED_CHECK_PIPELINE_LOGIN}" ]; then
+        scan="$(rb_judge_merge_conflict_scan "${RB_JUDGE_RED_CHECK_PIPELINE_LOGIN}")" || scan=""
+      fi
+    fi
+    stop="$(rb_judge_merge_conflict_field "${scan}" stop)"
+    handover="$(rb_judge_merge_conflict_field "${scan}" handover)"
+    kind="$(rb_judge_merge_conflict_field "${scan}" kind)"
+    case "${kind}" in no_progress|exhausted) ;; *) kind="none" ;; esac
+    if [ "${handover}" = "1" ]; then
+      outcome="already_posted"
+    else
+      case "${stop}" in
+        trusted) ;;
+        head_mismatch) reason="head_mismatch" ;;
+        untrusted) reason="untrusted" ;;
+        *) reason="no_resolver_state" ;;
+      esac
+      if [ "${stop}" = "trusted" ] && [ "${kind}" != "none" ]; then
+        base_ref="${PR_BASE_REF:-}"
+        if ! [[ "${base_ref}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] || [[ "${base_ref}" == *..* ]]; then
+          base_ref="unknown"
+        fi
+        body="$(printf '**The conflict resolver stopped on head `%s` (%s), so this PR is handed to the unblock judge.**\n\nThe merge with the base branch conflicts and the resolver could not resolve it. A conflict that does not resolve can mean the base branch already delivers this change through another merged pull request. The unblock judge compares the commits on the base that touch the conflicted files with the linked issue and records the result. It never closes this PR or the issue; a person decides.\n\nA new push to the branch starts the pipeline again.\n\n<!-- ai:merge-conflict-handover:v1 pr=%s head=%s base=%s kind=%s -->' \
+          "${head:0:12}" "${kind}" "${PR_NUMBER}" "${head}" "${base_ref}" "${kind}")"
+        # The labels go first and the marker comment only after every label
+        # write succeeded: a posted marker makes later passes take
+        # already_posted, so a failed label write must leave no marker and the
+        # next pass retries the whole hand-over (both writes are idempotent).
+        # Canonical ai:needs-human metadata (scripts/label_helpers.sh).
+        gh label create "ai:needs-human" --repo "${REPOSITORY}" --color "e11d48" --description "Escalated for human intervention; autonomous stall recovery is paused" >/dev/null 2>&1 || true
+        while IFS= read -r issue_number; do
+          [[ "${issue_number}" =~ ^[1-9][0-9]*$ ]] || continue
+          labelled="true"
+          if ! gh_retry gh issue edit "${issue_number}" --repo "${REPOSITORY}" --add-label "ai:needs-human" >/dev/null 2>&1; then
+            echo "::warning::Could not add ai:needs-human to issue #${issue_number}."
+            label_write_failed="true"
+          fi
+        done <<< "${ISSUE_NUMBERS:-}"
+        if [ "${labelled}" != "true" ] \
+          && ! gh_retry gh issue edit "${PR_NUMBER}" --repo "${REPOSITORY}" --add-label "ai:needs-human" >/dev/null 2>&1; then
+          echo "::warning::Could not add ai:needs-human to PR #${PR_NUMBER}."
+          label_write_failed="true"
+        fi
+        if [ "${label_write_failed}" = "true" ]; then
+          echo "::warning::Review-blocked judge did not post the merge-conflict hand-over on PR #${PR_NUMBER} because a label write failed; the next pass retries it."
+          reason="label_failed"
+        elif ! rb_judge_post_issue_comment -f body="${body}" >/dev/null 2>&1; then
+          echo "::warning::Review-blocked judge could not post the merge-conflict hand-over on PR #${PR_NUMBER}; the next pass retries it."
+          reason="post_failed"
+        else
+          outcome="handed_over"
+        fi
+      fi
+    fi
+  fi
+  echo "RB_JUDGE_MERGE_CONFLICT_HANDOVER pr=${PR_NUMBER:-unknown} head=${head} kind=${kind} outcome=${outcome} reason=${reason}"
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    if [ "${outcome}" = "handed_over" ] || [ "${outcome}" = "already_posted" ]; then
+      echo "merge_conflict_handover=true" >> "${GITHUB_OUTPUT}" 2>/dev/null || true
+    else
+      echo "merge_conflict_handover=false" >> "${GITHUB_OUTPUT}" 2>/dev/null || true
+    fi
+  fi
+  return 0
 }
 
 rb_judge_red_check_failure_list()
@@ -6086,6 +6282,8 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
       elif [ "${PR_STATE}" = "open" ] && [ "${PR_MERGEABLE}" = "false" ]; then
         echo "::warning::PR #${PR_NUMBER} has merge conflicts (mergeable=false); judge cannot merge as-is. Leaving linked issues in ai:review-blocked so the follow-up is not opened against unmerged code."
         echo "judge_skip_reason=merge_conflict" >> "$GITHUB_OUTPUT"
+        # Issue #11754: hand a resolver-stopped head to the unblock judge.
+        rb_judge_merge_conflict_handover || true
       else
         if [ -z "${PR_STATE}" ] && [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
           # Issue #10260: the PR read failed (rate limit, 5xx); nothing merges.

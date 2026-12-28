@@ -290,3 +290,64 @@ def test_label_helper_reports_outcome_without_changing_return_code(tmp_path: Pat
 	assert _label_outcome(tmp_path, "5 ai:review-blocked") == (0, "applied")
 	assert _label_outcome(tmp_path, "5 ai:review-blocked", FAKE_POST="fail") == (0, "failed")
 	assert _label_outcome(tmp_path, "''") == (0, "skipped")
+
+
+# --- Issue #12038: Claude key broker outage ------------------------------------
+
+
+def test_rb_judge_classifies_broker_outage_from_the_pool_reason() -> None:
+	judge = _step(REVIEW, "Review-blocked judge decision")
+	assert '--pool-reason-file "${CLAUDE_POOL_REASON_FILE:-${RUNNER_TEMP:-/tmp}/claude-pool-reason}"' in judge
+	assert 'echo "rb_judge_provider=${rb_judge_outage_provider}"' in judge
+	assert '[[ "${rb_judge_outage_provider}" =~ ^[a-z0-9_-]{1,40}$ ]] || rb_judge_outage_provider="openrouter"' in judge
+	marker = _step(REVIEW, "Mark outage-caused review-blocked labels (autofix exhaustion)")
+	assert "RB_JUDGE_PROVIDER: ${{ steps.rb_judge.outputs.rb_judge_provider }}" in marker
+	assert '--provider "${outage_provider}"' in marker and "--provider openrouter" not in marker
+
+
+def test_marker_step_opens_the_broker_tracker(tmp_path: Path) -> None:
+	calls, _ = _run_marker(tmp_path, REVIEW_BLOCKED_LABELLED_ISSUES="12", REVIEW_BLOCKED_LABELLED_RESOLVED="true", RB_JUDGE_PROVIDER="claude-broker", RB_JUDGE_PROVIDER_STATUS="broker_429")
+	assert any(call.startswith("open ") and "--provider claude-broker --status broker_429" in call for call in calls)
+	second = tmp_path / "second"
+	second.mkdir()
+	calls, _ = _run_marker(second, REVIEW_BLOCKED_LABELLED_ISSUES="12", REVIEW_BLOCKED_LABELLED_RESOLVED="true", RB_JUDGE_PROVIDER="bad;value")
+	assert any(call.startswith("open ") and "--provider openrouter" in call for call in calls)
+
+
+def _run_handover(tmp_path: Path, provider_unavailable: str) -> tuple[str, list[str]]:
+	tmp_path.mkdir()
+	bindir = tmp_path / "bin"
+	bindir.mkdir()
+	log = tmp_path / "gh.log"
+	gh = bindir / "gh"
+	gh.write_text(f'#!/usr/bin/env bash\necho "$*" >> {str(log)!r}\nexit 0\n', encoding="utf-8")
+	gh.chmod(0o755)
+	support = tmp_path / "support"
+	support.mkdir()
+	env = {
+		"PATH": f"{bindir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+		"HOME": str(tmp_path),
+		"SUPPORT_SCRIPTS_DIR": str(support),
+		"PR_NUMBER": "77",
+		"JUDGE_SKIP_REASON": "llm_failed",
+		"RB_JUDGE_STATUS": "failed",
+		"RB_JUDGE_PROVIDER_UNAVAILABLE": provider_unavailable,
+		"AUTOFIX_STEP_REPOSITORY": "o/r",
+		"AUTOFIX_STEP_RUN_ID": "1",
+		"MAX_AUTOFIX_ITERATIONS": "5",
+		"AUTOFIX_ITERATION": "5",
+		"GITHUB_OUTPUT": str(tmp_path / "out"),
+	}
+	script = REPO_ROOT / "scripts" / "review_autofix_step_post_review_blocked_comment.sh"
+	result = subprocess.run(["bash", "-c", f'source "{script}"'], env=env, capture_output=True, text=True, check=False, timeout=60)
+	assert result.returncode == 0, result.stderr
+	return result.stdout, log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+def test_rb_judge_broker_outage_skips_needs_human_handover(tmp_path: Path) -> None:
+	out, calls = _run_handover(tmp_path / "outage", "true")
+	assert not any("labels[]=ai:needs-human" in call for call in calls)
+	assert "UNBLOCK_HANDOVER pr=77 stop=rb_judge reason=llm_failed outcome=skipped skip_reason=provider_unavailable" in out
+	out, calls = _run_handover(tmp_path / "real", "")
+	assert any("issues/77/labels" in call and "labels[]=ai:needs-human" in call for call in calls)
+	assert "UNBLOCK_HANDOVER pr=77 stop=rb_judge reason=llm_failed outcome=labelled" in out

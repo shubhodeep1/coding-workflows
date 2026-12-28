@@ -57,6 +57,20 @@
 # Fail-open: a failed listing or status read skips that PR this tick.
 # Logs: one `REVIEW_FINAL_CI_SWEEP outcome=... ` summary line, plus the
 # helper's `REVIEW_FINAL_CI` lines.
+# Rotation (issue #12216). The cap used to go to the same newest PRs every
+# tick (the snapshot lists newest first), so with ~50 approved heads the
+# older ones were never reached; a head answered only `merge_lease_held` /
+# `ci_wiring_behind` still spent its slot and was asked again next tick.
+# The non-priority heads whose gate is known as success, and separately the
+# non-priority heads whose gate still needs a read (or is known non-success),
+# are each walked from offset `(slot * cap) mod n`, wrapping around, where
+# `slot` is the current 30-minute slot (epoch / 1800, read once through
+# review_final_ci_sweep_now_epoch) and `n` is that group's size. Only a
+# group larger than the cap rotates; priority heads keep coming first in
+# snapshot order, and the order between groups is unchanged. An unreadable
+# or invalid clock means slot 0, offset 0 (the old order). The done line's
+# trailing `rotate_offset=<k>` field is the known-success group's offset
+# (0 when it does not rotate). No API call and no stored state.
 #
 # Base sync after a failed final CI run (final-CI self-heal, 2026-11-17).
 # A head whose only verdict is a failed CI run never gets another one:
@@ -469,6 +483,28 @@ review_final_ci_sweep_base_sync()
 	return 0
 }
 
+# `review_final_ci_sweep_now_epoch`: the rotation's single clock read
+# (issue #12216). Tests source this script and redefine it.
+review_final_ci_sweep_now_epoch()
+{
+	date -u +%s 2>/dev/null
+}
+
+# `review_final_ci_sweep_rotate_slot`: prints the current 30-minute slot
+# (epoch / 1800), or 0 when the clock is empty, unreadable or not a plain
+# integer (offset 0, the old order). Always returns 0.
+review_final_ci_sweep_rotate_slot()
+{
+	local fci_rot_epoch
+	fci_rot_epoch="$(review_final_ci_sweep_now_epoch 2>/dev/null || true)"
+	if [[ "${fci_rot_epoch}" =~ ^[0-9]{1,12}$ ]]; then
+		echo "$(( 10#${fci_rot_epoch} / 1800 ))"
+	else
+		echo 0
+	fi
+	return 0
+}
+
 review_final_ci_sweep_main()
 {
 	local helpers_dir wf max listing candidates count checked=0 ensured=0 skipped_gate=0 number sha ref state known_state fci_known_ci_final
@@ -477,6 +513,8 @@ review_final_ci_sweep_main()
 	local fci_lane_on=false fci_lane_hold=false fci_lane_deferred=0 fci_lane_rows="" fci_lane_n fci_lane_p fci_lane_u
 	local fci_lane_since="" fci_lane_done fci_lane_sorted fci_lane_first fci_lane_rest fci_lane_qline
 	local fci_lane_holders=""
+	# Rotation (issue #12216; header).
+	local fci_rot_slot=0 fci_rot_offset=0 fci_rot_meta=""
 	local -A fci_lane_prio=() fci_lane_updated=()
 	wf="${REVIEW_FINAL_CI_WORKFLOW:-}"
 	if [ -z "${wf}" ]; then
@@ -495,6 +533,8 @@ review_final_ci_sweep_main()
 	max="${FINAL_CI_SWEEP_MAX_PER_TICK:-10}"
 	{ [[ "${max}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${max}))" -ge 1 ] && [ "$((10#${max}))" -le 50 ]; } || max=10
 	max=$((10#${max}))
+	fci_rot_slot="$(review_final_ci_sweep_rotate_slot)"
+	[[ "${fci_rot_slot}" =~ ^[0-9]{1,12}$ ]] || fci_rot_slot=0
 
 	helpers_dir="${FINAL_CI_SWEEP_HELPERS_DIR:-${FINAL_CI_SWEEP_SCRIPT_DIR}}"
 	# shellcheck source=/dev/null
@@ -548,7 +588,13 @@ review_final_ci_sweep_main()
 	# Candidates: snapshot heads with no run of the workflow in the listing
 	# (a run that is only cancelled / timed out / startup_failure does not
 	# count), outside orchestrator/project-*, matching HEAD_REF_FILTER.
-	candidates="$(jq -r --slurpfile listing <(printf '%s' "${listing}") --arg filter "${HEAD_REF_FILTER:-}" --argjson lane_on "${fci_lane_on}" '
+	# Rotation (issue #12216): the non-priority groups start at
+	# (slot * cap) mod n when larger than the cap. The first output line is
+	# `rotate_offset <k>`, removed below before the rows are counted.
+	candidates="$(jq -r --slurpfile listing <(printf '%s' "${listing}") --arg filter "${HEAD_REF_FILTER:-}" --argjson lane_on "${fci_lane_on}" \
+		--argjson rot_slot "${fci_rot_slot}" --argjson rot_max "${max}" '
+		def fci_rotate_offset: if length > $rot_max then (($rot_slot * $rot_max) % length) else 0 end;
+		def fci_rotate: fci_rotate_offset as $o | .[$o:] + .[:$o];
 		([$listing[0].workflow_runs[]
 			| select((.status // "") != "completed" or ((.conclusion // "") | IN("success", "failure")))
 			| .head_sha] | unique) as $covered
@@ -568,14 +614,29 @@ review_final_ci_sweep_main()
 			# Priority heads whose gate still needs a read come before other
 			# heads too (issue #10048), so a non-priority head cannot take the
 			# tick slot first; known non-success heads cost no slot anywhere.
-			(map(select(.known_gate == "success" and .priority_lane == true))
-				+ map(select(.known_gate != "success" and .priority_lane == true))
-				+ map(select(.known_gate == "success" and .priority_lane != true))
-				+ map(select(.known_gate != "success" and .priority_lane != true)))
+			map(select(.known_gate == "success" and .priority_lane != true)) as $known_rest
+			| {offset: ($known_rest | fci_rotate_offset),
+				rows: (map(select(.known_gate == "success" and .priority_lane == true))
+					+ map(select(.known_gate != "success" and .priority_lane == true))
+					+ ($known_rest | fci_rotate)
+					+ (map(select(.known_gate != "success" and .priority_lane != true)) | fci_rotate))}
 		else
-			(map(select(.known_gate == "success")) + map(select(.known_gate != "success")))
+			map(select(.known_gate == "success")) as $known_all
+			| {offset: ($known_all | fci_rotate_offset),
+				rows: (($known_all | fci_rotate) + (map(select(.known_gate != "success")) | fci_rotate))}
 		end
-		| .[] | "\(.number) \(.head_sha) \(.known_gate) \(.known_ci_final) \(.head_ref // "")"' "${FINAL_CI_SWEEP_PR_SNAPSHOT}" 2>/dev/null || true)"
+		| "rotate_offset \(.offset)",
+			(.rows[] | "\(.number) \(.head_sha) \(.known_gate) \(.known_ci_final) \(.head_ref // "")")' "${FINAL_CI_SWEEP_PR_SNAPSHOT}" 2>/dev/null || true)"
+	# Strip the rotation meta line (parameter expansion, no grep pipe).
+	fci_rot_meta="${candidates%%$'\n'*}"
+	if [[ "${fci_rot_meta}" =~ ^rotate_offset\ ([0-9]+)$ ]]; then
+		fci_rot_offset="${BASH_REMATCH[1]}"
+		if [ "${fci_rot_meta}" = "${candidates}" ]; then
+			candidates=""
+		else
+			candidates="${candidates#*$'\n'}"
+		fi
+	fi
 	count=0
 	[ -n "${candidates}" ] && count="$(printf '%s\n' "${candidates}" | grep -c .)"
 	while read -r number sha known_state fci_known_ci_final ref; do
@@ -655,7 +716,7 @@ review_final_ci_sweep_main()
 			base_sync_queue+="${number} ${sha} ${ref:--} ${PR_FINAL_CI_FAILED_AT:--}"$'\n'
 		fi
 	done <<< "${candidates}"
-	echo "REVIEW_FINAL_CI_SWEEP outcome=done candidates=${count} checked=${checked} gate_not_success=${skipped_gate} ensured=${ensured} cap=${max} deferred_priority_lane=${fci_lane_deferred}"
+	echo "REVIEW_FINAL_CI_SWEEP outcome=done candidates=${count} checked=${checked} gate_not_success=${skipped_gate} ensured=${ensured} cap=${max} deferred_priority_lane=${fci_lane_deferred} rotate_offset=${fci_rot_offset}"
 
 	# Base-sync pass (header: "Base sync after a failed final CI run").
 	base_sync_switch="$(printf '%s' "${FINAL_CI_SWEEP_BASE_SYNC_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"

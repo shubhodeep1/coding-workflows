@@ -19,7 +19,7 @@ the inputs and executes the closes; this script only decides.
          [--parents-file PATH] [--max 5] [--grace-minutes 60] [--pr-parents]
   sweep-select --issues-file PATH --trusted-login LOGIN --now ISO8601
          [--parents-file PATH] [--closed-heals-file PATH] [--grace-minutes 60]
-         [--findings-merged-hours 24]
+         [--findings-merged-hours 24] [--comments-file PATH]
   timeline-check --timeline-file PATH [--require-no-linked-pr]
 
 `select` inputs:
@@ -108,6 +108,45 @@ from the same open-issue list (it also needs `title` and `id`):
     branch left alive after its final merge (branch deletion failed) keeps
     its findings issues skipped until the branch is deleted, and a branch
     deleted without landing (abandoned project) reroutes as before #11010.
+    Issue #12092: a findings issue whose full body (`route_body`, which the
+    poller fills only when the body carries the route marker) has the
+    `<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=<n> route=pr_branch blocking=<k> -->`
+    marker for its own PR <n> (scripts/dependency_wait_resume.py
+    `_routed_body`, #11514) is routed: it never reaches the rule above (a
+    marker for another PR skips as `route_marker_mismatch`). Labels must sit
+    in ROUTED_IDLE_LABELS (the `ai:engine-claude` latch does not skip it). An
+    open PR skips as `parent_open`. A PR merged (on the default branch, as
+    above) or closed unmerged at least --grace-minutes ago needs the issue's
+    comments: an issue missing from --comments-file (a JSON object mapping
+    the issue number string to `[{author, association, body}]`, oldest first)
+    joins `need_comments` (at most SWEEP_MAX_COMMENT_LOOKUPS, the rest skip as
+    `comments_cap`) and skips as `comments_unknown`; a thread longer than the
+    lookup read (`{"truncated": true}`) skips the closed path as
+    `comments_truncated`. A pipeline-login comment carrying
+    `<!-- ai:issue-orphan-sweep:v1 rule=findings_routed_parent_... issue=<n> `
+    skips as `already_handled`, except on a merge whose pipeline pair is still
+    in the body (an undo restored it after the comment landed): that reroute
+    carries `comment_done: true` (only for a `findings_routed_parent_merged`
+    marker, the one the `/reclarify` comment carries) and posts no comment. A
+    truncated thread may carry `nodes` (the newest comments read); a trusted
+    replacement line among them still decides the closed path. Merged:
+    `reroute_route_ended` (rule `findings_routed_parent_merged`) with
+    `body_new`, the body without the pipeline's exact
+    `- **Target branch:** `<head>`` line and the marker line right after it
+    (plus the pipeline routing sentence and blank lines around the pair),
+    `body_old`, `remove_labels` (ROUTED_REMOVE_LABELS present) and
+    `latch_present`; no exact single pair skips as
+    `route_line_not_pipeline`, and another `Target branch:` / `Integration
+    branch:` line (a person's) as `branch_line_conflict`. Closed:
+    `close_not_planned` (rule `findings_routed_parent_closed`), unless the
+    newest trusted comment (pipeline login, or OWNER / MEMBER / COLLABORATOR)
+    has a line `Replacement pull request: #<r>` outside code fences; then <r>
+    joins `need_parents` (`replacement_unknown`), an open <r> skips as
+    `replacement_open`, a merged <r> reroutes as above with `replacement`,
+    and a closed <r> closes with `replacement`. Routed parents and
+    replacements also go into `need_routed_parents`, the only numbers the
+    poller's extra routed rounds look up (plain parents past its first
+    batches never use those rounds' slots or calls).
   - heals: an `ai:workflow-heal` issue in `ai:awaiting-approval` or
     `ai:blocked` is `close_duplicate` (rule `heal_superseded`) when a newer
     open pipeline heal has the same fingerprint (`match=fingerprint`), else the
@@ -120,8 +159,9 @@ from the same open-issue list (it also needs `title` and `id`):
     line (the pipeline's heal header) count, as candidates and as newer heals.
   Only issues by --trusted-login count, and SWEEP_PROTECTED_LABELS are never
   acted on. Output: `{"actions": [...], "need_parents": [n],
-  "need_closed_heals": bool, "skip": [{"number", "rule", "reason"}]}`; the
-  poller applies ISSUE_ORPHAN_SWEEP_MAX_ACTIONS.
+  "need_closed_heals": bool, "skip": [{"number", "rule", "reason"}],
+  "need_comments": [n], "need_routed_parents": [n]}`; the poller applies
+  ISSUE_ORPHAN_SWEEP_MAX_ACTIONS.
 
 No GitHub API calls and no network (CLAUDE.md §15). Exit 0 ok, 1 bad
 arguments, 2 unreadable input.
@@ -187,8 +227,50 @@ FINDINGS_TITLE_RE = re.compile(r"^Review findings the autofix editor cannot reac
 REFS_LINE_RE = re.compile(r"^Refs #([1-9][0-9]{0,9})[ \t]*$")
 HEAL_FP_LINE_RE = re.compile(r"^<!-- workflow-failure-heal:fp=([0-9a-f]{64}) -->[ \t]*$")
 HEAL_TITLE_RE = re.compile(r"^Workflow heal: (?P<w>.{1,120}) failed on (?P<b>\S{1,255})$")
-SWEEP_RULE_ORDER = {"findings_parent_closed": 0, "findings_parent_merged": 1, "heal_superseded": 2}
+SWEEP_RULE_ORDER = {
+	"findings_parent_closed": 0,
+	"findings_routed_parent_closed": 1,
+	"findings_parent_merged": 2,
+	"findings_routed_parent_merged": 3,
+	"heal_superseded": 4,
+}
 SWEEP_MAX_ACTIONS = 100
+
+# Issue #12092: findings issues routed to their pull request's head branch
+# (scripts/dependency_wait_resume.py `_routed_body`, #11514). Copies of the
+# patterns there (not imported: the poller runs this file as `python3 -I`); a
+# test keeps them equal.
+ROUTE_MARKER_RE = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=([1-9][0-9]{0,9}) route=pr_branch blocking=([0-9]{1,6}) -->")
+INTEGRATION_BRANCH_LINE_RE = re.compile(
+	r"^\s*(?:-\s*)?(?:\*\*Integration branch:\*\*|Integration branch:)\s*`?\s*([^`\n]+?)\s*`?\s*$",
+	re.MULTILINE,
+)
+TARGET_BRANCH_LINE_RE = re.compile(
+	r"^\s*(?:-\s*)?(?:\*\*Target branch:\*\*|Target branch:)\s*(?:`\s*([^`\n]+?)\s*`(?:\s.*)?|([^`\s]+))\s*$",
+	re.MULTILINE,
+)
+# The exact `Target branch` line `_routed_body` writes right before the route marker.
+PIPELINE_TARGET_LINE_RE = re.compile(r"^- \*\*Target branch:\*\* `([^`\n]+)`$")
+# The routing sentence both writers (`_routed_body` and scripts/review_apply_fixes.sh)
+# put, followed by a blank line, right before that `Target branch` line.
+ROUTED_SENTENCE_RE = re.compile(
+	r"This follow-up holds [0-9]{1,6} finding\(s\) that keep PR #([1-9][0-9]{0,9}) blocked, so it is fixed on that PR's "
+	r"head branch\. Do not wait for PR #([1-9][0-9]{0,9}) to merge\."
+)
+REPLACEMENT_LINE_RE = re.compile(r"^Replacement pull request: #([1-9][0-9]{0,9})[ \t]*$")
+TRUSTED_ASSOCIATIONS = frozenset(("OWNER", "MEMBER", "COLLABORATOR"))
+# A failed routed implement run leaves ai:implementation-failed; the routed run
+# itself may carry the engine labels, so they do not mean "already re-routed".
+# The routed resume is an answer flow (scripts/dependency_wait_resume.py
+# `resume_pr_branch`), so a follow-up can wait at ai:awaiting-approval with a
+# plan for the ended head branch; the reroute takes that stale gate off too.
+ROUTED_IDLE_LABELS = FINDINGS_IDLE_LABELS | frozenset((REROUTE_LATCH_LABEL, "ai:codex", "ai:implementation-failed", "ai:awaiting-approval"))
+ROUTED_REMOVE_LABELS = ("ai:blocked", "ai:waiting-on-dependency", "ai:implementation-failed", "ai:awaiting-approval")
+ROUTED_DONE_MARKER_RE = re.compile(r"<!-- ai:issue-orphan-sweep:v1 rule=findings_routed_parent_(?:merged|closed) issue=([1-9][0-9]{0,9}) ")
+# Only the merged rule's marker rides on the `/reclarify` comment, so only it
+# means that comment is already posted (`comment_done`); a close marker does not.
+ROUTED_RECLARIFY_MARKER_RE = re.compile(r"<!-- ai:issue-orphan-sweep:v1 rule=findings_routed_parent_merged issue=([1-9][0-9]{0,9}) ")
+SWEEP_MAX_COMMENT_LOOKUPS = 20
 
 
 class UsageError(Exception):
@@ -402,6 +484,112 @@ def _issue_id(value: object) -> int | None:
 	return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
+def route_markers(body: object) -> set[int]:
+	"""Pull request numbers named by the routed-follow-up markers in *body* (issue #12092)."""
+	if not isinstance(body, str):
+		return set()
+	return {int(match.group(1)) for match in ROUTE_MARKER_RE.finditer(body)}
+
+
+def route_pair(body: object, pr: int) -> tuple[str | None, str]:
+	"""(body without the pipeline's route pair, "") or (None, reason); issue #12092.
+
+	The pair is the exact `- **Target branch:** `<head>`` line directly followed
+	by the route marker line for *pr*, as `_routed_body` writes it. Zero or
+	several pairs, a route marker left behind, or any other `Target branch:` /
+	`Integration branch:` line (one a person wrote) leaves the body alone. The
+	pipeline's routing sentence for *pr* and the blank line after it, directly
+	above the pair, go too (it points at the ended head branch), and so does
+	the blank line after the marker; a sentence a person reworded stays.
+	"""
+	if not isinstance(body, str):
+		return None, "route_line_not_pipeline"
+	lines = body.split("\n")
+	stripped = [line.rstrip("\r") for line in lines]
+	pairs = []
+	for index in range(len(stripped) - 1):
+		if not PIPELINE_TARGET_LINE_RE.match(stripped[index]):
+			continue
+		marker = ROUTE_MARKER_RE.fullmatch(stripped[index + 1])
+		if marker and int(marker.group(1)) == pr:
+			pairs.append(index)
+	if len(pairs) != 1:
+		return None, "route_line_not_pipeline"
+	index = pairs[0]
+	rest = "\n".join(stripped[:index] + stripped[index + 2 :])
+	if ROUTE_MARKER_RE.search(rest):
+		return None, "route_line_not_pipeline"
+	if TARGET_BRANCH_LINE_RE.search(rest) or INTEGRATION_BRANCH_LINE_RE.search(rest):
+		return None, "branch_line_conflict"
+	start, end = index, index + 2
+	sentence = ROUTED_SENTENCE_RE.fullmatch(stripped[index - 2]) if index >= 2 and stripped[index - 1] == "" else None
+	if sentence and int(sentence.group(1)) == pr and int(sentence.group(2)) == pr:
+		start = index - 2
+		if end < len(stripped) and stripped[end] == "":
+			end += 1
+	return "\n".join(lines[:start] + lines[end:]), ""
+
+
+def _lines_outside_fences(text: str) -> list[str]:
+	"""Lines of *text* outside fenced code blocks (copy of scripts/dependency_wait_resume.py's helper)."""
+	kept: list[str] = []
+	fence = ""
+	for line in text.split("\n"):
+		stripped = line.strip()
+		match = re.match(r"^(`{3,}|~{3,})", stripped)
+		if fence:
+			if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and stripped == match.group(1):
+				fence = ""
+			continue
+		if match:
+			fence = match.group(1)
+			continue
+		kept.append(line)
+	return kept
+
+
+def routed_comment_state(comments: object, trusted_login: str, issue_number: int, pr: int) -> tuple[str, int | None]:
+	"""("already_handled" or "", replacement pull request or None); issue #12092.
+
+	*comments* are oldest first: `{author, association, body}`. Only a comment
+	by the pipeline login counts as the once-only marker. A replacement line
+	counts from the pipeline login or an OWNER / MEMBER / COLLABORATOR, outside
+	code fences, and must name neither *pr* nor the issue itself; the newest wins.
+	The replacement is read past the marker too, so a reroute whose marker
+	comment landed can be finished without a second comment.
+	"""
+	replacement = None
+	handled = ""
+	for comment in comments if isinstance(comments, list) else []:
+		if not isinstance(comment, dict):
+			continue
+		author = comment.get("author")
+		body = comment.get("body")
+		if not isinstance(body, str):
+			continue
+		if author == trusted_login:
+			for match in ROUTED_DONE_MARKER_RE.finditer(body):
+				if int(match.group(1)) == issue_number:
+					handled = "already_handled"
+		if author != trusted_login and comment.get("association") not in TRUSTED_ASSOCIATIONS:
+			continue
+		for line in _lines_outside_fences(body):
+			found = REPLACEMENT_LINE_RE.match(line.rstrip("\r"))
+			if found and int(found.group(1)) not in (pr, issue_number):
+				replacement = int(found.group(1))
+	return handled, replacement
+
+
+def routed_reclarify_posted(comments: object, trusted_login: str, issue_number: int) -> bool:
+	"""True when a pipeline-login comment carries the merged rule's marker for *issue_number* (issue #12092)."""
+	for comment in comments if isinstance(comments, list) else []:
+		if not isinstance(comment, dict) or comment.get("author") != trusted_login or not isinstance(comment.get("body"), str):
+			continue
+		if any(int(match.group(1)) == issue_number for match in ROUTED_RECLARIFY_MARKER_RE.finditer(comment["body"])):
+			return True
+	return False
+
+
 def sweep_select(
 	issues: object,
 	parents: object,
@@ -410,6 +598,7 @@ def sweep_select(
 	now: dt.datetime,
 	grace: dt.timedelta,
 	merged_age: dt.timedelta,
+	comments: object = None,
 ) -> dict:
 	"""Rules 2 (findings on merged / closed pull requests) and 3 (superseded heals); see the docstring."""
 	issues = [item for item in issues if isinstance(item, dict) and isinstance(item.get("number"), int)] if isinstance(issues, list) else []
@@ -423,9 +612,140 @@ def sweep_select(
 		skips.append({"number": number, "rule": rule, "reason": reason})
 
 	def action(number: int, rule: str, kind: str, **extra: object) -> None:
-		row = {"number": number, "rule": rule, "action": kind, "parent": None, "newer": None, "newer_id": None, "match": None, "require_no_linked_pr": False, "remove_labels": []}
+		row = {"number": number, "rule": rule, "action": kind, "parent": None, "newer": None, "newer_id": None, "match": None, "require_no_linked_pr": False, "remove_labels": [], "replacement": None, "body_new": None, "body_old": None}
 		row.update(extra)
 		actions.append(row)
+
+	comments = comments if isinstance(comments, dict) else None
+	need_comments: list[int] = []
+	# Issue #12092: the subset of need_parents the routed rounds look up.
+	need_routed_parents: set[int] = set()
+
+	def merged_ready(info: dict) -> str:
+		""""" when a merged pull request is on the default branch and past the grace window, else a skip reason."""
+		base_ref = info.get("base_ref")
+		default_branch = info.get("default_branch")
+		if isinstance(base_ref, str) and isinstance(default_branch, str) and base_ref and default_branch \
+			and base_ref != default_branch and info.get("base_ref_exists") is True:
+			return "parent_on_project_branch"
+		merged_at = _time(info.get("merged_at")) or _time(info.get("closed_at"))
+		if merged_at is None or now - merged_at < grace:
+			return "merged_recently"
+		return ""
+
+	def routed(issue: dict, number: int, pr: int, labels: set[str]) -> None:
+		"""Issue #12092: a findings issue routed to PR <pr>'s head branch whose PR has ended."""
+		merged_rule = "findings_routed_parent_merged"
+		closed_rule = "findings_routed_parent_closed"
+		if labels & SWEEP_PROTECTED_LABELS:
+			skip(number, merged_rule, "protected")
+			return
+		# The latch and the engine labels can come from the routed implement
+		# run; the once-only marker comment below decides instead.
+		if not labels <= ROUTED_IDLE_LABELS:
+			skip(number, merged_rule, "in_flight")
+			return
+		info = parents.get(str(pr))
+		if not isinstance(info, dict):
+			need_parents.add(pr)
+			need_routed_parents.add(pr)
+			skip(number, merged_rule, "parent_unknown")
+			return
+		if info.get("type") != "PullRequest":
+			skip(number, merged_rule, "parent_not_pr")
+			return
+		state = str(info.get("state", "")).upper()
+		merged = state == "MERGED" or info.get("merged") is True
+		body_new = None
+		if merged:
+			rule = merged_rule
+			why = merged_ready(info)
+			if not why:
+				body_new, why = route_pair(issue.get("route_body"), pr)
+			if why:
+				skip(number, rule, why)
+				return
+		elif state == "CLOSED":
+			rule = closed_rule
+			closed_at = _time(info.get("closed_at"))
+			if closed_at is None or now - closed_at < grace:
+				skip(number, rule, "parent_closed_recently")
+				return
+		else:
+			skip(number, merged_rule, "parent_open")
+			return
+		thread = comments.get(str(number)) if comments is not None else None
+		truncated = False
+		if isinstance(thread, dict) and thread.get("truncated") is True:
+			# More comments than the lookup reads: `nodes` holds the newest ones
+			# read (`comments(last: 100)`). They carry the newest trusted
+			# replacement line and a recent once-only marker; with no
+			# replacement among them the closed path decides nothing below,
+			# since an older replacement line could be hidden.
+			truncated = True
+			nodes = thread.get("nodes")
+			thread = nodes if isinstance(nodes, list) else []
+		if not isinstance(thread, list):
+			if len(need_comments) >= SWEEP_MAX_COMMENT_LOOKUPS:
+				skip(number, rule, "comments_cap")
+			else:
+				need_comments.append(number)
+				skip(number, rule, "comments_unknown")
+			return
+		handled, replacement = routed_comment_state(thread, trusted_login, number, pr)
+		remove = [label for label in ROUTED_REMOVE_LABELS if label in labels]
+
+		def reroute(replacement_pr: int | None, new_body: str) -> None:
+			# A marker with the pipeline pair still in the body: an earlier
+			# `/reclarify` landed but was reported failed, and the undo put the
+			# body back. Redo only the body and labels (`comment_done`), never the comment.
+			action(
+				number, merged_rule, "reroute_route_ended", parent=pr, replacement=replacement_pr, remove_labels=remove,
+				body_new=new_body, body_old=issue.get("route_body"), latch_present=REROUTE_LATCH_LABEL in labels,
+				comment_done=routed_reclarify_posted(thread, trusted_login, number),
+			)
+
+		if merged:
+			reroute(None, body_new)
+			return
+		if replacement is None:
+			if truncated:
+				skip(number, closed_rule, "comments_truncated")
+				return
+			if handled:
+				skip(number, closed_rule, handled)
+				return
+			action(number, closed_rule, "close_not_planned", parent=pr)
+			return
+		rinfo = parents.get(str(replacement))
+		if not isinstance(rinfo, dict):
+			need_parents.add(replacement)
+			need_routed_parents.add(replacement)
+			skip(number, closed_rule, "replacement_unknown")
+			return
+		if rinfo.get("type") != "PullRequest":
+			skip(number, closed_rule, "replacement_not_pr")
+			return
+		rstate = str(rinfo.get("state", "")).upper()
+		if rstate == "MERGED" or rinfo.get("merged") is True:
+			why = merged_ready(rinfo)
+			if not why:
+				body_new, why = route_pair(issue.get("route_body"), pr)
+			if why:
+				skip(number, merged_rule, why)
+				return
+			reroute(replacement, body_new)
+		elif rstate == "CLOSED":
+			closed_at = _time(rinfo.get("closed_at"))
+			if closed_at is None or now - closed_at < grace:
+				skip(number, closed_rule, "parent_closed_recently")
+				return
+			if handled:
+				skip(number, closed_rule, handled)
+				return
+			action(number, closed_rule, "close_not_planned", parent=pr, replacement=replacement)
+		else:
+			skip(number, closed_rule, "replacement_open")
 
 	# Rule 2: findings issues the autofix editor could not reach.
 	for issue in issues:
@@ -437,6 +757,14 @@ def sweep_select(
 			skip(number, "findings_parent_merged", "untrusted_author")
 			continue
 		labels = _label_names(issue)
+		markers = route_markers(issue.get("route_body"))
+		if markers:
+			# Issue #12092: routed follow-ups never fall through to the rule below.
+			if pr in markers:
+				routed(issue, number, pr, labels)
+			else:
+				skip(number, "findings_parent_merged", "route_marker_mismatch")
+			continue
 		if labels & SWEEP_PROTECTED_LABELS:
 			skip(number, "findings_parent_merged", "protected")
 			continue
@@ -541,7 +869,7 @@ def sweep_select(
 				action(number, "heal_superseded", "close_duplicate", newer=best[0], newer_id=best[2], match="workflow_branch_merged_fix", require_no_linked_pr=True)
 
 	actions.sort(key=lambda row: (SWEEP_RULE_ORDER.get(row["rule"], 9), row["number"]))
-	return {"actions": actions[:SWEEP_MAX_ACTIONS], "need_parents": sorted(need_parents), "need_closed_heals": need_closed_heals, "skip": skips}
+	return {"actions": actions[:SWEEP_MAX_ACTIONS], "need_parents": sorted(need_parents), "need_closed_heals": need_closed_heals, "skip": skips, "need_comments": sorted(need_comments), "need_routed_parents": sorted(need_routed_parents)}
 
 
 def timeline_check(timeline: object, require_no_linked_pr: bool = False) -> dict:
@@ -606,6 +934,7 @@ def build_parser() -> argparse.ArgumentParser:
 	orphan.add_argument("--now", required=True)
 	orphan.add_argument("--grace-minutes", type=int, default=60)
 	orphan.add_argument("--findings-merged-hours", type=int, default=24)
+	orphan.add_argument("--comments-file")
 	check = sub.add_parser("timeline-check")
 	check.add_argument("--timeline-file", required=True)
 	check.add_argument("--require-no-linked-pr", action="store_true")
@@ -636,6 +965,7 @@ def run(argv: list[str] | None = None) -> dict:
 			now,
 			dt.timedelta(minutes=args.grace_minutes),
 			dt.timedelta(hours=args.findings_merged_hours),
+			_read_json(args.comments_file, "--comments-file", None) if args.comments_file else None,
 		)
 	return select(
 		issues,

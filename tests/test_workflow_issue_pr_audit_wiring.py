@@ -76,6 +76,8 @@ def test_secrets_are_step_scoped() -> None:
 	assert steps["Deliver issue and PR audit report"]["env"]["REPORT_PUSH_TOKEN"] == "${{ secrets.GH_PAT }}"
 	telegram = steps["Send issue and PR audit Telegram report"]["env"]
 	assert "GH_TOKEN" not in telegram and not any("GH_PAT" in str(value) for value in telegram.values())
+	# Report text can name private consumer repositories: never captured (#11951).
+	assert telegram["ALERT_INBOX_CAPTURE_OPT_OUT"] == "true"
 	assert telegram["TG_BOT_SECRET"] == "${{ secrets.TG_BOT_SECRET }}"
 	for name in ("Collect issue and PR audit data", "Deliver issue and PR audit report", "File issue and PR audit fix issues"):
 		assert "TG_BOT_SECRET" not in steps[name]["env"], name
@@ -93,6 +95,8 @@ def test_act_issues_step_contract() -> None:
 	assert env["ISSUE_PR_AUDIT_ENABLED"] == "${{ vars.ISSUE_PR_AUDIT_ENABLED || 'true' }}"
 	assert env["ISSUE_PR_AUDIT_ACT_ENABLED"] == "${{ vars.ISSUE_PR_AUDIT_ACT_ENABLED || 'true' }}"
 	assert env["ISSUE_PR_AUDIT_ACT_MAX_ISSUES"] == "${{ vars.ISSUE_PR_AUDIT_ACT_MAX_ISSUES || '10' }}"
+	# #11929: the open audit-fix backlog limit.
+	assert env["ISSUE_PR_AUDIT_ACT_MAX_OPEN"] == "${{ vars.ISSUE_PR_AUDIT_ACT_MAX_OPEN || '10' }}"
 	assert "REPORT_PUSH_TOKEN" not in env and "AI_COMMENT_SIGNING_SECRET" not in env
 	assert "GH_PAT" not in json.dumps(_steps()["Run issue and PR audit model pass"])
 

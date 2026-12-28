@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- The web egress review and Claude pool daily usage report steps now pass `GH_TOKEN`, so a report that falls back past the alert relay is captured into `ai/alert-inbox` at level `REPORT`. The issue/PR audit and OpenRouter spend reports stay uncaptured on purpose and set `ALERT_INBOX_CAPTURE_OPT_OUT: "true"`: the audit text can name private consumer repositories, and the spend text names OpenRouter keys with their dollar spend, neither of which may reach the public branch. Refs #11951, refs #11335.

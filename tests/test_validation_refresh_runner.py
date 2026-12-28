@@ -1423,7 +1423,154 @@ def test_format_command_failure_reports_self_test_timeout() -> None:
 	message = refresh_runner._format_command_failure(
 		"self_test", _self_test_failure(stderr=_SANDBOX_OK_STDERR, returncode=124), timeout_secs=900
 	)
-	assert message == "self_test_failed(exit=124): timeout_secs=900"
+	assert message == "self_test_failed(exit=124): timeout_secs=900 | running_phase=unknown running_test=none"
+
+
+def test_command_executor_timeout_keeps_bytes_output() -> None:
+	# #11768: TimeoutExpired carries bytes output on POSIX even with text=True;
+	# the executor used to drop it and report only "timeout_expired".
+	script = (
+		"import sys, time\n"
+		"print('stdout-marker-11768', flush=True)\n"
+		"sys.stderr.write('stderr-marker-11768\\n'); sys.stderr.flush()\n"
+		"time.sleep(30)\n"
+	)
+	try:
+		refresh_runner.CommandExecutor().run([sys.executable, "-c", script], timeout=2)
+	except refresh_runner.CommandFailure as failure:
+		assert failure.returncode == 124
+		assert failure.stderr.splitlines()[0] == "timeout_expired"
+		assert "stderr-marker-11768" in failure.stderr
+		assert "stdout-marker-11768" in failure.stdout
+	else:
+		raise AssertionError("expected CommandFailure on timeout")
+
+
+def test_decode_timeout_output_handles_str_bytes_and_none() -> None:
+	assert refresh_runner._decode_timeout_output("text") == "text"
+	assert refresh_runner._decode_timeout_output(b"caf\xc3\xa9 \xff") == "caf\u00e9 \ufffd"
+	assert refresh_runner._decode_timeout_output(None) == ""
+
+
+def test_format_command_failure_self_test_timeout_names_running_phase_and_test() -> None:
+	stderr = (
+		"timeout_expired\n"
+		+ _SANDBOX_OK_STDERR
+		+ "VALIDATE_DRIVER_PROGRESS phase=health test=none\n"
+		"compose build step 3\n"
+		"VALIDATE_DRIVER_PROGRESS phase=tests test=40_repo_checks.sh\n"
+		"::set-env name=X::y\n"
+	)
+	stdout = "1..3\nok 1 - first\n::add-mask::leak\nstill running test two\n"
+	message = refresh_runner._format_command_failure(
+		"self_test", _self_test_failure(stdout=stdout, stderr=stderr, returncode=124), timeout_secs=900
+	)
+	assert message.startswith(
+		"self_test_failed(exit=124): timeout_expired | timeout_secs=900 | "
+		"running_phase=tests running_test=40_repo_checks.sh | stderr_tail="
+	)
+	# Phase and test come before the tails; marker and sandbox-ok lines are dropped.
+	assert message.index("running_phase=") < message.index("stderr_tail=") < message.index("output_tail=")
+	assert "VALIDATE_DRIVER_PROGRESS" not in message
+	assert "VALIDATION_HARNESS_SANDBOX" not in message
+	assert "compose build step 3" in message
+	assert "still running test two" in message
+	# Workflow commands in consumer output are neutralised.
+	assert "[workflow-command-neutralised] ::set-env" in message
+	assert "[workflow-command-neutralised] ::add-mask::leak" in message
+	assert " ::set-env" not in message.replace("[workflow-command-neutralised] ::set-env", "")
+
+	# No marker: the timeout hit before the driver started, or none arrived.
+	no_marker = refresh_runner._format_command_failure(
+		"self_test",
+		_self_test_failure(stdout="", stderr="timeout_expired\nstaging copy\n", returncode=124),
+		timeout_secs=900,
+	)
+	assert no_marker == (
+		"self_test_failed(exit=124): timeout_expired | timeout_secs=900 | "
+		"running_phase=unknown running_test=none | stderr_tail=staging copy"
+	)
+
+	# A forged marker outside the strict pattern is not trusted.
+	forged = refresh_runner._format_command_failure(
+		"self_test",
+		_self_test_failure(stderr="timeout_expired\nVALIDATE_DRIVER_PROGRESS phase=tests test=a b\n", returncode=124),
+		timeout_secs=900,
+	)
+	assert "running_phase=unknown running_test=none" in forged
+
+	# The total size stays capped, and phase/test survive the cut.
+	huge = refresh_runner._format_command_failure(
+		"self_test",
+		_self_test_failure(
+			stdout="\n".join("y" * 400 for _ in range(200)),
+			stderr="timeout_expired\nVALIDATE_DRIVER_PROGRESS phase=startup test=none\n"
+			+ "\n".join("x" * 400 for _ in range(200)),
+			returncode=124,
+		),
+		timeout_secs=900,
+	)
+	assert len(huge) <= refresh_runner.FAILURE_DETAIL_MAX_CHARS + len("self_test_failed(exit=124): ")
+	assert "running_phase=startup running_test=none" in huge
+
+	# Other stages keep their shape on a timeout.
+	other = refresh_runner._format_command_failure(
+		"lint",
+		refresh_runner.CommandFailure(
+			command=("python3", "x"), cwd=None, returncode=124, stdout="", stderr="timeout_expired"
+		),
+		timeout_secs=60,
+	)
+	assert other == "lint_failed(exit=124): timeout_expired | timeout_secs=60"
+
+
+def test_validate_driver_emits_progress_markers() -> None:
+	import re as _re
+
+	source = (REPO_ROOT / "scripts" / "validate_driver.sh").read_text(encoding="utf-8")
+	assert "\ndriver_progress()\n{" in source
+	body = source.split("\ndriver_progress()\n{", 1)[1].split("\n}\n", 1)[0]
+	assert "VALIDATE_DRIVER_PROGRESS phase=%s test=%s" in body
+	assert ">&2" in body
+	assert "tr -c '[:alnum:]._-' '_'" in body and "cut -c1-120" in body
+
+	def _function_body(name: str) -> str:
+		marker = f"\n{name}()\n{{"
+		assert marker in source, name
+		return source.split(marker, 1)[1].split("\n}\n", 1)[0]
+
+	for function_name, call in (
+		("run_preflight_checks", 'driver_progress "preflight"'),
+		("start_compose", 'driver_progress "startup"'),
+		("wait_for_health", 'driver_progress "health"'),
+		("discover_tests", 'driver_progress "test_discovery"'),
+		("run_single_test", 'driver_progress "tests" "${test_name}"'),
+		("teardown", 'driver_progress "teardown"'),
+	):
+		assert call in _function_body(function_name), function_name
+
+	# The driver's own output for a hostile name matches the runner's pattern.
+	proc = subprocess.run(
+		[
+			"bash",
+			"-c",
+			'eval "$(sed -n "/^driver_progress()/,/^}/p" "$0")"; driver_progress tests "a b;\\$(x).sh"; driver_progress health',
+			str(REPO_ROOT / "scripts" / "validate_driver.sh"),
+		],
+		text=True,
+		capture_output=True,
+		check=True,
+	)
+	assert proc.stdout == ""
+	lines = proc.stderr.splitlines()
+	assert lines == [
+		"VALIDATE_DRIVER_PROGRESS phase=tests test=a_b___x_.sh",
+		"VALIDATE_DRIVER_PROGRESS phase=health test=none",
+	]
+	for line in lines:
+		assert refresh_runner._DRIVER_PROGRESS_LINE_RE.match(line)
+	assert refresh_runner._last_driver_progress("\n".join(lines)) == ("health", "none")
+	assert _re.fullmatch(r"[A-Za-z0-9._-]+", lines[0].rsplit("test=", 1)[1])
 
 
 def _run_self_test_failure_pipeline(
@@ -1552,7 +1699,10 @@ def test_self_test_timeout_exit_124_reports_configured_seconds() -> None:
 		)
 		with _patched_env(VALIDATION_REFRESH_SELF_TEST_TIMEOUT_SECONDS="1500"):
 			result = _make_runner(executor, branch).process_repository("octo/demo-repo", workspace)
-		assert "self_test_failed(exit=124): timeout_expired | timeout_secs=1500" in result.diagnostics
+		assert (
+			"self_test_failed(exit=124): timeout_expired | timeout_secs=1500 | "
+			"running_phase=unknown running_test=none"
+		) in result.diagnostics
 
 
 def test_process_repository_drift_with_nothing_tracked_reports_assets_not_committed() -> None:
@@ -1675,7 +1825,6 @@ def _sweep_pr_list_json(entries: list[tuple[int, str]]) -> str:
 				"url": f"https://github.com/octo/demo-repo/pull/{number}",
 				"headRefName": branch,
 				"title": SWEEP_SEED_TITLE,
-				"commits": SWEEP_BOT_COMMITS,
 			}
 			for number, branch in entries
 		]

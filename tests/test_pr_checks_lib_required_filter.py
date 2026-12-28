@@ -643,7 +643,8 @@ def test_required_names_uses_env_default_when_unset() -> None:
 		"Lint plan-archival completeness,"
 		"Lint PR body for auto-close keywords against orchestrator-tracking issues,"
 		"pr-body-lint,"
-		"review / gate"
+		"review / gate,"
+		"quick / static-checks"
 	)
 
 
@@ -685,6 +686,100 @@ def test_library_default_matches_orchestrator_default() -> None:
 		f"  lib   : {lib_m.group(1)!r}\n"
 		f"  poller: {poller_m.group(1)!r}"
 	)
+	# Issue #11919: the unblock judge's inline fallback is a third copy.
+	unblock_text = (REPO_ROOT / "scripts" / "unblock_judge.sh").read_text(encoding="utf-8")
+	unblock_m = re.search(
+		r'ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:-([^}]*)\}', unblock_text
+	)
+	assert unblock_m, "unblock_judge.sh must keep its inline ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT fallback"
+	assert unblock_m.group(1) == lib_m.group(1), (
+		"ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT drifted between "
+		"pr_checks_lib.sh and unblock_judge.sh:\n"
+		f"  lib    : {lib_m.group(1)!r}\n"
+		f"  unblock: {unblock_m.group(1)!r}"
+	)
+
+
+# ---------------------------------------------------------------------------
+# Issue #11919: the CI quick check-run `quick / static-checks` is in the
+# default required set, so a red quick check blocks on an unprotected base
+# even while the full `lint` aggregate has not run yet.
+# ---------------------------------------------------------------------------
+
+
+def _quick_runs(quick_conclusion: str) -> str:
+	return _page([
+		{"id": 1, "name": "quick / static-checks", "status": "completed", "conclusion": quick_conclusion,
+			"details_url": "https://github.com/owner/repo/actions/runs/801/job/1"},
+		{"id": 2, "name": "Integration PR readiness check", "status": "completed", "conclusion": "success"},
+		{"id": 3, "name": "review / gate", "status": "completed", "conclusion": "success",
+			"details_url": "https://github.com/owner/repo/actions/runs/802/job/3"},
+		{"id": 4, "name": "pr-body-lint", "status": "completed", "conclusion": "success",
+			"details_url": "https://github.com/owner/repo/actions/runs/803/job/4"},
+	])
+
+
+def test_default_required_set_blocks_failing_quick_static_checks() -> None:
+	"""An unprotected base (no branch protection) with a failed CI quick
+	check and no `lint` run yet must block under the default set (#10085
+	merged red because it did not)."""
+	args = '5 "abc1234" "orchestrator/project-42"'
+	rc, reason = _gate(runs_json=_quick_runs("failure"), args=args, env=REPO_ENV)
+	assert rc == 1 and reason == "blocking", (rc, reason)
+	rc, reason = _gate(runs_json=_quick_runs("success"), args=args, env=REPO_ENV)
+	assert rc == 0 and reason == "ok", (rc, reason)
+
+
+def test_protected_base_ignores_failing_quick_static_checks() -> None:
+	"""Classic branch protection contexts still win: a protected base that
+	requires only `lint` is unchanged by the new default member."""
+	runs = _page([
+		{"id": 1, "name": "lint", "status": "completed", "conclusion": "success"},
+		{"id": 2, "name": "quick / static-checks", "status": "completed", "conclusion": "failure"},
+	])
+	prot = json.dumps({"required_status_checks": {"contexts": ["lint"]}})
+	rc, reason = _gate(runs_json=runs, args='5 "abc1234" "main"', prot_json=prot, env=REPO_ENV)
+	assert rc == 0 and reason == "ok", (rc, reason)
+
+
+def test_superseded_cancelled_quick_static_checks_does_not_block() -> None:
+	runs = _page([
+		{"id": 1, "name": "quick / static-checks", "status": "completed", "conclusion": "cancelled"},
+		{"id": 2, "name": "quick / static-checks", "status": "completed", "conclusion": "success"},
+	])
+	rc, reason = _gate(runs_json=runs, args='5 "abc1234" "orchestrator/project-42"', env=REPO_ENV)
+	assert rc == 0 and reason == "ok", (rc, reason)
+
+
+def test_quick_static_checks_default_name_matches_ci_pr_quick() -> None:
+	"""The default names the check-run the workflows really produce:
+	`<ci_pr_quick.yml caller job id> / static-checks`, with no `name:` on
+	the ci.yml job. Renaming either reopens the #11919 gap."""
+	import re
+
+	import yaml
+
+	workflows = REPO_ROOT / ".github" / "workflows"
+	quick = yaml.safe_load((workflows / "ci_pr_quick.yml").read_text(encoding="utf-8"))
+	ci = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))
+	callers = [job_id for job_id, job in (quick.get("jobs") or {}).items()
+		if isinstance(job, dict) and job.get("uses") == "./.github/workflows/ci.yml"]
+	assert len(callers) == 1, callers
+	# A display name on the caller job replaces its id in the check-run name.
+	caller_job = quick["jobs"][callers[0]]
+	assert "name" not in caller_job, caller_job.get("name")
+	static_job = ci["jobs"]["static-checks"]
+	assert "name" not in static_job, static_job.get("name")
+	# A matrix would suffix the check-run name with its leg values.
+	assert "strategy" not in static_job, static_job.get("strategy")
+	# A matrix on the reusable-workflow caller suffixes its part too.
+	assert "strategy" not in caller_job, caller_job.get("strategy")
+	lib_m = re.search(
+		r'ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:=([^}]*)\}', LIB.read_text(encoding="utf-8")
+	)
+	assert lib_m
+	names = [n.strip() for n in lib_m.group(1).split(",")]
+	assert f"{callers[0]} / static-checks" in names, names
 
 
 def test_orchestrator_rb_gates_pass_base_ref() -> None:

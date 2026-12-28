@@ -827,6 +827,11 @@ def test_orchestrate_poll_wiring():
 		assert f"steps.{seen['id']}.outcome == 'success'" in due
 		assert f"steps.{seen['id']}.outputs.cache-hit != 'true'" in due
 	assert run["env"]["OPENROUTER_SPEND_ALERT_MARKER_DIR"] == "${{ runner.temp }}/openrouter-spend-alert"
+	# The report names keys with their spend: never captured onto the public
+	# ai/alert-inbox branch (#11951), so no step holds GH_TOKEN and the run opts out.
+	assert run["env"]["ALERT_INBOX_CAPTURE_OPT_OUT"] == "true"
+	for step in (slot, run):
+		assert "GH_TOKEN" not in step["env"] and "GH_PAT" not in json.dumps(step["env"]), step["id"]
 
 
 @pytest.mark.skipif(yaml is None, reason="PyYAML unavailable")

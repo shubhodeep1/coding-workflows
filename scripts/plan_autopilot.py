@@ -1565,6 +1565,16 @@ def finish_audit(state: dict[str, Any], rc: int, output: Path, plans: list[str] 
 		for error in errors[:10]:
 			print(f"::warning::plan audit result invalid: {_one_line(error, 200)}")
 		return _audit_fail(state, "result_invalid")
+	# Audit size for cost-per-plan accounting (issue #12060): integer counts
+	# only, printed only once the result has validated. A new prefix, so the
+	# PLAN_AUTOPILOT outcome= lines and their parsers stay unchanged.
+	audit_plan_count = str(len(plans)) if plans is not None else "unknown"
+	print(
+		f"PLAN_AUTOPILOT_AUDIT_SIZE plans={audit_plan_count}"
+		f" classified={len(result.get('classification') or [])}"
+		f" archived={len(result.get('archived') or [])}"
+		f" refreshed={len(result.get('refreshed') or [])}"
+	)
 	state["audit"] = {"completed": True, "result": result}
 	save_state(state)
 	write_outputs({"completed": "true", "capacity_wait": "false"})

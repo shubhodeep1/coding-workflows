@@ -18,6 +18,14 @@ if ! [[ "${resume_round_limit}" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 resume_env_file="$(mktemp)"
+# Issue #12039: log lines from the heredoc go here, because its stdout is
+# the GITHUB_ENV payload.
+resume_log_file="$(mktemp)"
+# Issue #12039: the gate's terminal_rearm_reason, passed through the step's
+# env: block. Empty default: main's YAML running a PR-head copy of this helper
+# does not set it, which keeps today's restore.
+GATE_REARM_REASON="${AUTOFIX_GATE_TERMINAL_REARM_REASON:-}" \
+RESUME_LOG_FILE="${resume_log_file}" \
 CURRENT_HEAD_SHA="${current_head_sha}" \
 CURRENT_BASE_REF="${RETARGETED_BASE_REF:-}" \
 CURRENT_BASE_UPDATED_AT="${RETARGETED_BASE_UPDATED_AT:-}" \
@@ -30,9 +38,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
+
+# Issue #12039: the reasons the review gate re-arms a terminal head for one
+# more review. Anything else is treated as no re-arm (fail closed).
+ALLOWED_REARM_REASONS = ("force_review", "final_ci_failed", "stall_retrigger")
 
 
 def bool_to_env(value: bool) -> str:
@@ -101,6 +114,61 @@ def restore_cached_artifacts(source_dir: Path | None, destination_dir: Path | No
     return restored
 
 
+def payload_rearm_reason(payload: dict[str, object]) -> str:
+    # Markers written before issue #12039 have no rearm_reason: not re-armed.
+    value = payload.get("rearm_reason")
+    if isinstance(value, str) and value.strip() in ALLOWED_REARM_REASONS:
+        return value.strip()
+    return ""
+
+
+def log_token(value: object) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", str(value))[:80] or "unknown"
+
+
+def mark_rearm_used(marker_path: Path, payload: dict[str, object], reason: str) -> bool:
+    """Write the gate's re-arm reason into the selected marker in place.
+
+    This runs before any review work, so the record that the re-arm was used
+    survives a re-armed run that never reaches partial finalize (a clean
+    "not-edited" run, a cancellation, a timeout, a hard failure): the
+    always() ledger cache save keeps the marked marker, and a later or queued
+    force_review dispatch then sees force_review_already_used. The old
+    same-head round folders are pruned only by partial finalize, when the
+    re-armed run writes its own round-1 marker. Returns False on any error,
+    and the caller then keeps the terminal restore (fail closed).
+    """
+    updated = dict(payload)
+    updated["rearm_reason"] = reason
+    tmp_path = marker_path.with_name(marker_path.name + ".rearm.tmp")
+    try:
+        if marker_path.is_symlink() or marker_path.parent.is_symlink():
+            raise OSError("marker or its folder is a symlink")
+        tmp_path.unlink(missing_ok=True)
+        tmp_path.write_text(json.dumps(updated, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, marker_path)
+    except OSError as exc:
+        print(
+            f"::warning::Could not record the terminal re-arm in {marker_path}; keeping the cached terminal state: {exc}",
+            file=sys.stderr,
+        )
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+    return True
+
+
+log_lines: list[str] = []
+gate_rearm_reason = os.environ.get("GATE_REARM_REASON", "").strip()
+if gate_rearm_reason and gate_rearm_reason not in ALLOWED_REARM_REASONS:
+    print(
+        "::warning::Ignoring an unknown terminal re-arm reason from the review gate; a cached terminal state stays terminal.",
+        file=sys.stderr,
+    )
+    gate_rearm_reason = ""
+
 current_head_sha = os.environ.get("CURRENT_HEAD_SHA", "").strip()
 current_base_ref = os.environ.get("CURRENT_BASE_REF", "").strip()
 current_base_updated_at = os.environ.get("CURRENT_BASE_UPDATED_AT", "").strip()
@@ -159,6 +227,7 @@ exports = {
     "AUTOFIX_RESUME_COMMENT_POSTED": "false",
     "AUTOFIX_RESUME_MARKER_FILE": "",
     "AUTOFIX_RESUME_RESTORED_ARTIFACT_COUNT": "0",
+    "AUTOFIX_RESUME_REARM_REASON": "",
 }
 
 if selected_payload is not None and selected_marker is not None:
@@ -170,6 +239,53 @@ if selected_payload is not None and selected_marker is not None:
         selected_payload.get("resume_should_continue"),
         default=(resume_state == "resumable"),
     )
+    # Issue #12039: decide the re-arm before any cached artifact is copied.
+    # A terminal state plus a gate re-arm reason starts a fresh round, except
+    # force_review on a chain that force_review already re-armed (one full
+    # review per head). Resumable states restore as before.
+    selected_rearm_reason = payload_rearm_reason(selected_payload)
+    force_review_already_used = (
+        gate_rearm_reason == "force_review"
+        and not resume_should_continue
+        and selected_rearm_reason == "force_review"
+    )
+    rearm_fresh = bool(gate_rearm_reason) and not resume_should_continue and not force_review_already_used
+    # A force_review already recorded for this head stays recorded: a later
+    # final_ci_failed or stall_retrigger re-arm must not erase it, or the
+    # next force_review dispatch would get a second full review.
+    effective_rearm_reason = "force_review" if selected_rearm_reason == "force_review" else gate_rearm_reason
+    # Record the re-arm before any work runs; if that fails, keep the
+    # terminal restore so a run that ends without finalize cannot re-arm again.
+    rearm_mark_failed = rearm_fresh and not mark_rearm_used(selected_marker, selected_payload, effective_rearm_reason)
+    if rearm_mark_failed:
+        rearm_fresh = False
+else:
+    rearm_fresh = False
+    force_review_already_used = False
+    rearm_mark_failed = False
+
+if selected_payload is not None and selected_marker is not None and rearm_fresh:
+    # Fresh round for this head: keep the default exports (fresh, round 0,
+    # not terminal, nothing restored) and copy no cached artifacts. The
+    # selected marker now carries rearm_reason; partial finalize prunes the
+    # old same-head round folders when it writes this run's round-1 marker.
+    exports["AUTOFIX_RESUME_REARM_REASON"] = effective_rearm_reason
+    log_lines.append(
+        f"AUTOFIX_RESUME_REARM pr={log_token(pr_number)} head_sha={log_token(current_head_sha)} "
+        f"reason={gate_rearm_reason} outcome=fresh_round previous_state={log_token(resume_state)} "
+        f"previous_round={sanitize_round(selected_payload.get('resume_round'))}"
+    )
+elif selected_payload is not None and selected_marker is not None:
+    if force_review_already_used:
+        log_lines.append(
+            f"AUTOFIX_RESUME_REARM pr={log_token(pr_number)} head_sha={log_token(current_head_sha)} "
+            "reason=force_review_already_used outcome=terminal_restore"
+        )
+    elif rearm_mark_failed:
+        log_lines.append(
+            f"AUTOFIX_RESUME_REARM pr={log_token(pr_number)} head_sha={log_token(current_head_sha)} "
+            f"reason={gate_rearm_reason} outcome=terminal_restore mark_failed=true"
+        )
     restored_artifact_count = 0
     selected_marker_root = selected_marker.parent
     restored_artifact_count += restore_cached_artifacts(
@@ -195,17 +311,35 @@ if selected_payload is not None and selected_marker is not None:
             "AUTOFIX_RESUME_COMMENT_POSTED": bool_to_env(parse_bool(selected_payload.get("comment_posted"))),
             "AUTOFIX_RESUME_MARKER_FILE": selected_marker.as_posix(),
             "AUTOFIX_RESUME_RESTORED_ARTIFACT_COUNT": str(restored_artifact_count),
+            # Issue #12039: carry the chain's re-arm reason forward so a
+            # continuation round's marker keeps it.
+            "AUTOFIX_RESUME_REARM_REASON": selected_rearm_reason,
         }
     )
 
 for key, value in exports.items():
     print(f"{key}={value}")
+
+resume_log_path = os.environ.get("RESUME_LOG_FILE", "").strip()
+if resume_log_path and log_lines:
+    try:
+        with open(resume_log_path, "a", encoding="utf-8") as handle:
+            for line in log_lines:
+                handle.write(line + "\n")
+    except OSError as exc:
+        print(f"::warning::Could not write the resume re-arm log line: {exc}", file=sys.stderr)
 PY
+
+cat "${resume_log_file}"
+rm -f "${resume_log_file}"
 
 cat "${resume_env_file}" >> "$GITHUB_ENV"
 
 if grep -q '^AUTOFIX_RESUME_RESTORED=true$' "${resume_env_file}"; then
   echo "Restored same-head partial resume state from $(awk -F= '$1 == "AUTOFIX_RESUME_MARKER_FILE" { print $2 }' "${resume_env_file}" | tail -n 1) with $(awk -F= '$1 == "AUTOFIX_RESUME_RESTORED_ARTIFACT_COUNT" { print $2 }' "${resume_env_file}" | tail -n 1) cached artifacts."
+elif grep -q '^AUTOFIX_RESUME_REARM_REASON=[a-z_][a-z_]*$' "${resume_env_file}"; then
+  # Issue #12039: a cached terminal state matched but was re-armed.
+  echo "Started a fresh round for re-armed terminal HEAD=${current_head_sha:-<unknown>}."
 else
   echo "No cached same-head partial resume state matched HEAD=${current_head_sha:-<unknown>}."
 fi

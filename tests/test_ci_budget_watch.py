@@ -149,10 +149,14 @@ def test_issue_text_names_the_fix_and_carries_the_marker() -> None:
 	assert "Do not raise `timeout-minutes`" in cbw.issue_body(dur, "u")
 
 
-def _fake_gh(tmp_path: Path, issues: list[dict], jobs: list[dict], closed: list[dict] | None = None,
-		gate_runs: list | None = None, gate_jobs: list[dict] | None = None) -> dict[str, str]:
+def _fake_gh(tmp_path: Path, issues: list[dict], jobs: list[dict] | None, closed: list[dict] | None = None,
+		gate_runs: list | None = None, gate_jobs: list[dict] | None = None,
+		prev_runs: list | None = None, prev_jobs_by_run: dict[int, list[dict]] | None = None) -> dict[str, str]:
 	# gate_runs None: the release-gate runs listing fails (exit 1), like any
 	# unknown path. The gate jobs read answers for the first listed run id.
+	# jobs None: this run's jobs read fails (exit 1).
+	# prev_runs None: the earlier ci.yml runs listing fails (exit 1, #12256);
+	# prev_jobs_by_run answers the jobs read of those earlier runs.
 	gate_id = gate_runs[0].get("id") if gate_runs and isinstance(gate_runs[0], dict) else None
 	bin_dir = tmp_path / "bin"
 	bin_dir.mkdir()
@@ -165,12 +169,18 @@ stdin = sys.stdin.read() if "--input" in args else ""
 with open({str(log)!r}, "a") as fh:
     fh.write(json.dumps({{"args": args, "stdin": stdin, "token": os.environ.get("GH_TOKEN", "")}}) + "\\n")
 path = args[1]
-if {gate_runs is not None!r} and "actions/workflows/test-and-mark-stable.yml/runs" in path:
+prev_jobs = json.loads({json.dumps({str(k): v for k, v in (prev_jobs_by_run or {}).items()})!r})
+prev_id = path.split("/runs/", 1)[1].split("/", 1)[0] if "/actions/runs/" in path else ""
+if {prev_runs is not None!r} and "actions/workflows/ci.yml/runs" in path:
+    print(json.dumps({{"workflow_runs": {json.dumps(prev_runs)}}}))
+elif prev_id in prev_jobs and path.endswith("/jobs?per_page=100"):
+    print(json.dumps({{"jobs": prev_jobs[prev_id]}}))
+elif {gate_runs is not None!r} and "actions/workflows/test-and-mark-stable.yml/runs" in path:
     print(json.dumps({{"workflow_runs": {json.dumps(gate_runs)}}}))
 elif {gate_id is not None!r} and path.endswith("/runs/{gate_id}/jobs?per_page=100"):
     print(json.dumps({{"jobs": {json.dumps(gate_jobs or [])}}}))
-elif path.endswith("/jobs?per_page=100"):
-    print(json.dumps({{"jobs": {json.dumps(jobs)}}}))
+elif {jobs is not None!r} and path.endswith("/jobs?per_page=100"):
+    print(json.dumps({{"jobs": {json.dumps(jobs or [])}}}))
 elif "issues?state=open" in path:
     print(json.dumps({json.dumps(issues)}))
 elif "issues?state=closed" in path and {closed is not None!r}:
@@ -300,12 +310,15 @@ def test_refile_cooldown_never_holds_back_a_workflow_size_finding(tmp_path: Path
 	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
 	closed_at = (cbw.datetime.now(cbw.timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 	closed = [{"number": 9447, "state": "closed", "closed_at": closed_at, "body": cbw.marker("workflow_size", ".github/workflows/big.yml") + "\nbody"}]
+	# tmp_path is not a git repository, so the HEAD commit time is unknown and
+	# the stale-measurement check (#12097) does not apply either.
 	env = _fake_gh(tmp_path, [], [], closed=closed)
 	result = _run(root, env)
 	assert result.returncode == 0, result.stderr
 	assert len(_created(env)) == 1, result.stdout
 	assert "CI_BUDGET_ISSUE kind=workflow_size subject=.github/workflows/big.yml action=opened number=77" in result.stdout
 	assert "action=cooldown" not in result.stdout
+	assert "action=stale_measurement" not in result.stdout
 
 
 def test_recently_closed_issue_ignores_malformed_entries() -> None:
@@ -355,6 +368,23 @@ def test_ci_wiring() -> None:
 	assert env["CI_RUNNER_LOAD_ENABLED"] == "${{ vars.CI_RUNNER_LOAD_ENABLED || 'true' }}"
 	assert env["CI_RUNNER_LOAD_REPORT_HOUR_UTC"] == f"${{{{ vars.CI_RUNNER_LOAD_REPORT_HOUR_UTC || '{cbw.DEFAULT_RUNNER_LOAD_REPORT_HOUR_UTC}' }}}}"
 	assert env["CI_RUNNER_LOAD_WARN_WAIT_MINUTES"] == f"${{{{ vars.CI_RUNNER_LOAD_WARN_WAIT_MINUTES || '{cbw.DEFAULT_RUNNER_LOAD_WARN_WAIT_MINUTES}' }}}}"
+	# Issue #11704: the schedule-only consumer step comes after the existing
+	# step (the `next` above finds the first), and only it holds GH_PAT.
+	names = [step.get("name") for step in job["steps"]]
+	consumer = next(step for step in job["steps"] if step.get("name") == "Check consumer review snapshot size and AI Validate time")
+	assert names.index(consumer["name"]) > names.index("Check workflow sizes and CI job durations against their budgets")
+	assert consumer["if"] == "github.event_name == 'schedule'"
+	assert consumer["continue-on-error"] is True
+	assert consumer["timeout-minutes"] == 3
+	assert job["timeout-minutes"] == 8
+	assert "--consumer-limits" in consumer["run"] and "pip install" not in consumer["run"]
+	consumer_env = consumer["env"]
+	assert consumer_env["CI_BUDGET_CONSUMER_READ_TOKEN"] == "${{ secrets.GH_PAT }}"
+	assert consumer_env["GH_TOKEN"] == "${{ github.token }}"
+	assert consumer_env["CI_BUDGET_REVIEW_SNAPSHOT_WARN_RATIO"] == f"${{{{ vars.CI_BUDGET_REVIEW_SNAPSHOT_WARN_RATIO || '{cbw.DEFAULT_REVIEW_SNAPSHOT_WARN_RATIO}' }}}}"
+	for key in ("CI_BUDGET_JOB_WARN_RATIO", "CI_BUDGET_REFILE_COOLDOWN_DAYS", "CI_BUDGET_REFILE_URGENT_RATIO", "CI_RUNNER_LOAD_REPORT_HOUR_UTC", "CI_BUDGET_ISSUE_TOKEN"):
+		assert consumer_env[key] == env[key], key
+	assert all("secrets.GH_PAT" not in json.dumps(step) for step in job["steps"] if step is not consumer)
 
 
 # ── Release gate (test-and-mark-stable.yml) job durations (#10220) ──
@@ -1353,3 +1383,947 @@ def test_ci_finding_is_dated_by_the_earliest_job_of_its_run() -> None:
 	jobs = [{**_job("early", 60), "created_at": "2026-10-09T09:00:00Z"}, {**_job("late", 19 * 60), "created_at": "2026-10-09T09:59:00Z"}]
 	findings = cbw.job_duration_findings(jobs, {"late": 20, "early": 20}, 0.75)
 	assert [(f["subject"], f["measured_at"]) for f in findings] == [("late", "2026-10-09T09:00:00Z")]
+
+
+# ── Consumer limits: review snapshot size and AI Validate time (#11704) ──
+
+CL_CONSUMER = "shubhodeep1/tele-funtoken-msg-scoring"
+CL_OTHER = "shubhodeep1/fun-token-multi-chain"
+CL_MIB = 1024 * 1024
+CL_ARGS = ["--repo", "o/r", "--run-id", "9", "--consumer-limits"]
+
+
+def _cl_root(tmp_path: Path, consumers: tuple[str, ...] = (CL_CONSUMER,), validate_minutes: int = 270) -> Path:
+	ai = tmp_path / ".github" / "ai"
+	ai.mkdir(parents=True)
+	(ai / "consumer_repos.json").write_text(json.dumps(list(consumers)), encoding="utf-8")
+	wf = tmp_path / ".github" / "workflows"
+	wf.mkdir(parents=True)
+	(wf / "validate.yml").write_text(yaml.safe_dump({"jobs": {"validate": {"timeout-minutes": validate_minutes}}}), encoding="utf-8")
+	(wf / "ci.yml").write_text(yaml.safe_dump(CI), encoding="utf-8")
+	return tmp_path
+
+
+def _cl_tree(total_bytes: int, *, truncated: bool = False, extra: tuple[dict, ...] = ()) -> dict:
+	entries = []
+	left = total_bytes
+	while left > 0:
+		size = min(left, 8 * CL_MIB)
+		entries.append({"path": f"src/f{len(entries)}.py", "type": "blob", "mode": "100644", "size": size})
+		left -= size
+	return {"tree": entries + list(extra), "truncated": truncated}
+
+
+def _cl_env(monkeypatch, token: str = "read-pat", event: str = "schedule") -> None:
+	for key in list(os.environ):
+		if key.startswith(("CI_BUDGET_", "CI_RUNNER_LOAD_", "GITHUB_")):
+			monkeypatch.delenv(key, raising=False)
+	monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+	# The daily slot runs 6 hours from the report hour; start it now.
+	monkeypatch.setenv("CI_RUNNER_LOAD_REPORT_HOUR_UTC", str(datetime.now(timezone.utc).hour))
+	if token:
+		monkeypatch.setenv("CI_BUDGET_CONSUMER_READ_TOKEN", token)
+
+
+def _cl_fake_gh(monkeypatch, responses: dict[str, object], open_issues: list[dict] | None = None) -> list[dict]:
+	calls: list[dict] = []
+
+	def fake(args, *, data=None, token=""):
+		path = args[0]
+		calls.append({"path": path, "data": data, "token": token, "write": "-X" in args})
+		if "issues?state=open" in path:
+			return list(open_issues or [])
+		if "issues?state=closed" in path:
+			return []
+		if path.endswith("/labels"):
+			return {"name": "ai:ci-budget"}
+		if path.endswith("/issues") and "-X" in args:
+			return {"number": 88}
+		value = responses.get(path)
+		if value is None:
+			raise RuntimeError("gh: Not Found (HTTP 404)")
+		if isinstance(value, Exception):
+			raise value
+		return value
+
+	monkeypatch.setattr(cbw, "_gh", fake)
+	return calls
+
+
+def _cl_tree_key(repo: str, ref: str = "HEAD") -> str:
+	return f"repos/{repo}/git/trees/{ref}?recursive=1"
+
+
+def _cl_runs_key(repo: str) -> str:
+	return f"repos/{repo}/actions/workflows/ai-validate.yml/runs?status=completed&per_page={cbw.CONSUMER_VALIDATE_LISTED_RUNS}"
+
+
+def _cl_validate_job(minutes: float, conclusion: str = "success", name: str = "validate / validate") -> dict:
+	start = datetime(2026, 12, 20, tzinfo=timezone.utc)
+	end = (start + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	return {"name": name, "conclusion": conclusion, "started_at": "2026-12-20T00:00:00Z", "completed_at": end,
+		"steps": [{"name": "Run validation", "started_at": "2026-12-20T00:00:00Z", "completed_at": end}]}
+
+
+@pytest.fixture
+def cl_ruw(monkeypatch):
+	ruw = cbw._load_sibling_module("review_untrusted_workspace")
+	# The limit tele-funtoken-msg-scoring hit on 2026-12-22 (PR #11700 later raised it).
+	monkeypatch.setattr(ruw, "MAX_TOTAL", 64 * CL_MIB)
+	return ruw
+
+
+def test_consumer_snapshot_near_limit_opens_one_issue(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch)
+	root = _cl_root(tmp_path)
+	calls = _cl_fake_gh(monkeypatch, {_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(int(63.94 * CL_MIB))})
+	assert cbw.main(["--root", str(root), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	created = [c for c in calls if c["write"] and c["path"].endswith("/issues")]
+	assert len(created) == 1, out
+	payload = created[0]["data"]
+	assert payload["labels"] == ["ai:ci-budget"]
+	assert payload["title"] == f"CI budget: review snapshot of {CL_CONSUMER} is 63.94 MiB of its 64 MiB limit"
+	assert payload["body"].startswith(cbw.marker("review_snapshot_bytes", CL_CONSUMER) + "\n")
+	assert CL_CONSUMER in payload["body"] and "MAX_TOTAL" in payload["body"] and "64 MiB limit" in payload["body"]
+	assert "reviewers_failed" in payload["body"] and "src/f0.py" not in payload["body"]
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=review_snapshot outcome=finding" in out
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=no_workflow" in out
+	assert "CI_BUDGET_CONSUMER outcome=done repos=2 read=2 unreadable=0 unknown=0 findings=1" in out
+	# Consumer reads use the read token; this repository's read and the writes do not.
+	assert all(c["token"] == "read-pat" for c in calls if CL_CONSUMER in c["path"])
+	assert all(c["token"] == "" for c in calls if CL_CONSUMER not in c["path"])
+
+
+def test_consumer_snapshot_second_run_opens_no_duplicate(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch)
+	root = _cl_root(tmp_path)
+	existing = [{"number": 88, "body": cbw.marker("review_snapshot_bytes", CL_CONSUMER) + "\nbody"}]
+	calls = _cl_fake_gh(monkeypatch, {_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(int(63.94 * CL_MIB))}, existing)
+	assert cbw.main(["--root", str(root), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	assert not [c for c in calls if c["write"]], out
+	assert f"CI_BUDGET_ISSUE kind=review_snapshot_bytes subject={CL_CONSUMER} action=exists" in out
+
+
+def test_consumer_validate_cancelled_run_counts(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	root = _cl_root(tmp_path)
+	responses = {
+		_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(1024),
+		_cl_runs_key(CL_CONSUMER): {"workflow_runs": [{"id": 501}, {"id": 502}]},
+		f"repos/{CL_CONSUMER}/actions/runs/501/jobs?per_page=100": {"jobs": [_cl_validate_job(0.9 * 270, "cancelled"), _cl_validate_job(200, name="prepare")]},
+		f"repos/{CL_CONSUMER}/actions/runs/502/jobs?per_page=100": {"jobs": [_cl_validate_job(120)]},
+	}
+	calls = _cl_fake_gh(monkeypatch, responses)
+	findings = cbw.consumer_limit_findings("o/r", root, 0.75, 0.75)
+	out = capsys.readouterr().out
+	assert [(f["kind"], f["subject"], f["value"], f["limit"]) for f in findings] == [("validate_job_time", CL_CONSUMER, int(0.9 * 270 * 60), 270 * 60)]
+	assert findings[0]["runs"] == [{"id": 501, "conclusion": "cancelled", "seconds": int(0.9 * 270 * 60)}, {"id": 502, "conclusion": "success", "seconds": 7200}]
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=finding value=14580 limit_value=16200" in out
+	assert all(c["token"] == "read-pat" for c in calls if CL_CONSUMER in c["path"])
+	title, body = cbw.issue_title(findings[0]), cbw.issue_body(findings[0], "https://github.com/o/r/actions/runs/9")
+	assert title == f"CI budget: AI Validate in {CL_CONSUMER} took 243m00s of its 270-minute timeout"
+	assert body.startswith(cbw.marker("validate_job_time", CL_CONSUMER))
+	assert f"https://github.com/{CL_CONSUMER}/actions/runs/501 (cancelled, 243m00s)" in body
+	assert "jobs.validate.timeout-minutes" in body and "prepare" not in body
+
+
+def test_consumer_truncated_tree_is_unknown(monkeypatch, capsys, cl_ruw) -> None:
+	outcome, found = cbw.review_snapshot_findings(CL_CONSUMER, _cl_tree(1024, truncated=True), 0.75)
+	out = capsys.readouterr().out
+	assert (outcome, found) == ("unknown", [])
+	assert "::warning::" in out and f"repo={CL_CONSUMER} limit=review_snapshot outcome=unknown reason=truncated" in out
+	assert "outcome=ok" not in out
+	# A lower bound already over the ratio is a finding, worded as a lower bound.
+	outcome, found = cbw.review_snapshot_findings(CL_CONSUMER, _cl_tree(int(60 * CL_MIB), truncated=True), 0.75)
+	capsys.readouterr()
+	assert outcome == "finding" and [f["kind"] for f in found] == ["review_snapshot_bytes"]
+	assert found[0]["lower_bound"] is True
+	assert "lower bound" in cbw.issue_body(found[0], "https://github.com/o/r/actions/runs/9")
+
+
+def test_consumer_unreadable_repo_warns_and_continues(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch)
+	root = _cl_root(tmp_path, consumers=(CL_CONSUMER, CL_OTHER))
+	responses = {
+		_cl_tree_key("o/r"): _cl_tree(1024),
+		_cl_tree_key(CL_CONSUMER): RuntimeError("gh: Server Error (HTTP 500)"),
+		_cl_runs_key(CL_CONSUMER): RuntimeError("gh: Server Error (HTTP 500)"),
+		_cl_tree_key(CL_OTHER): _cl_tree(1024),
+	}
+	calls = _cl_fake_gh(monkeypatch, responses)
+	assert cbw.main(["--root", str(root), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	assert f"::warning::ci_budget_watch: could not read {CL_CONSUMER} (gh: Server Error (HTTP 500))." in out
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=review_snapshot outcome=unreadable" in out
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=unreadable" in out
+	assert f"CI_BUDGET_CONSUMER repo={CL_OTHER} limit=review_snapshot outcome=ok" in out
+	assert "CI_BUDGET_CONSUMER outcome=done repos=3 read=2 unreadable=1 unknown=0 findings=0" in out
+	assert _cl_tree_key(CL_OTHER) in [c["path"] for c in calls]
+
+
+@pytest.mark.parametrize(("value", "expected"), [(47 * CL_MIB, 0), (48 * CL_MIB, 1), (49 * CL_MIB, 1)])
+def test_consumer_snapshot_bytes_ratio_boundaries(capsys, cl_ruw, value: int, expected: int) -> None:
+	outcome, found = cbw.review_snapshot_findings(CL_CONSUMER, _cl_tree(value), 0.75)
+	assert len(found) == expected and outcome == ("finding" if expected else "ok")
+
+
+@pytest.mark.parametrize(("files", "expected"), [(3749, 0), (3750, 1), (3751, 1)])
+def test_consumer_snapshot_files_ratio_boundaries(capsys, monkeypatch, files: int, expected: int) -> None:
+	ruw = cbw._load_sibling_module("review_untrusted_workspace")
+	monkeypatch.setattr(ruw, "MAX_FILES", 5000)
+	tree = {"tree": [{"path": f"a/f{i}.py", "type": "blob", "mode": "100644", "size": 1} for i in range(files)]}
+	_outcome, found = cbw.review_snapshot_findings(CL_CONSUMER, tree, 0.75)
+	assert [f["kind"] for f in found] == ["review_snapshot_files"] * expected
+	if expected:
+		assert cbw.issue_title(found[0]) == f"CI budget: review snapshot of {CL_CONSUMER} has {files:,} of its 5,000 files"
+
+
+@pytest.mark.parametrize(("minutes", "expected"), [(202, "ok"), (202.5, "finding"), (203, "finding")])
+def test_consumer_validate_time_ratio_boundaries(capsys, minutes: float, expected: str) -> None:
+	outcome, found = cbw.validate_time_findings(CL_CONSUMER, [{"id": 7}], {7: [_cl_validate_job(minutes)]}, 270 * 60, 0.75)
+	assert outcome == expected and len(found) == (expected == "finding")
+
+
+def test_consumer_validate_time_allowlists_conclusions_and_checks_run_ids(capsys) -> None:
+	runs = [{"id": True}, {"id": "8"}, {"id": 9}, {"id": 10}, {"id": 11}]
+	jobs = {9: [_cl_validate_job(250, "weird\nvalue")], 10: [_cl_validate_job(1, "skipped")], 11: [_cl_validate_job(260)]}
+	outcome, found = cbw.validate_time_findings(CL_CONSUMER, runs, jobs, 270 * 60, 0.75)
+	# Only the first CONSUMER_VALIDATE_RUNS runs are read, and only integer ids count.
+	assert outcome == "finding" and found[0]["runs"] == [{"id": 9, "conclusion": "other", "seconds": 15000}]
+	outcome, found = cbw.validate_time_findings(CL_CONSUMER, [], {}, 270 * 60, 0.75)
+	assert (outcome, found) == ("unknown", [])
+	assert "reason=no_measured_run" in capsys.readouterr().out
+
+
+def test_review_snapshot_measure_uses_the_real_snapshot_rules(cl_ruw) -> None:
+	entries = [
+		{"path": "src/app.py", "type": "blob", "mode": "100644", "size": 10},
+		{"path": "README.md", "type": "blob", "mode": "100644", "size": 5},
+		{"path": "node_modules/x/index.js", "type": "blob", "mode": "100644", "size": 1000},
+		{"path": ".env", "type": "blob", "mode": "100644", "size": 1000},
+		{"path": "link.py", "type": "blob", "mode": "120000", "size": 1000},
+		{"path": "big.py", "type": "blob", "mode": "100644", "size": cl_ruw.MAX_FILE + 1},
+		{"path": "src", "type": "tree", "mode": "040000"},
+		{"path": "image.png", "type": "blob", "mode": "100644", "size": 1000},
+		{"path": "odd.py", "type": "blob", "mode": "100644", "size": True},
+		{"path": 5, "type": "blob", "mode": "100644", "size": 1000},
+		"junk",
+	]
+	assert cbw.review_snapshot_measure(entries) == {"bytes": 15, "files": 2}
+
+
+@pytest.mark.parametrize(("event", "hour_offset", "reason"), [("push", 0, "not_schedule"), ("schedule", 6, "not_daily_slot")])
+def test_consumer_limits_skip_outside_the_daily_slot(tmp_path: Path, monkeypatch, capsys, event: str, hour_offset: int, reason: str) -> None:
+	_cl_env(monkeypatch, event=event)
+	monkeypatch.setenv("CI_RUNNER_LOAD_REPORT_HOUR_UTC", str((datetime.now(timezone.utc).hour - hour_offset) % 24))
+	calls = _cl_fake_gh(monkeypatch, {})
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	assert capsys.readouterr().out.strip() == f"CI_BUDGET_CONSUMER outcome=skipped reason={reason}"
+	assert calls == []
+
+
+def test_consumer_limits_without_a_read_token_check_this_repo_only(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch, token="")
+	calls = _cl_fake_gh(monkeypatch, {_cl_tree_key("o/r"): _cl_tree(1024)})
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	out = capsys.readouterr().out
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} outcome=skipped reason=no_token" in out
+	assert "CI_BUDGET_CONSUMER repo=o/r limit=review_snapshot outcome=ok" in out
+	assert [c["path"] for c in calls] == [_cl_tree_key("o/r")]
+
+
+def test_consumer_tree_falls_back_to_the_default_branch(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch)
+	responses = {_cl_tree_key("o/r"): _cl_tree(1024), f"repos/{CL_CONSUMER}": {"default_branch": "trunk"}, _cl_tree_key(CL_CONSUMER, "trunk"): _cl_tree(2048)}
+	_cl_fake_gh(monkeypatch, responses)
+	cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75)
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=review_snapshot outcome=ok value=2048" in capsys.readouterr().out
+	# An unsafe default branch never reaches an API path.
+	responses[f"repos/{CL_CONSUMER}"] = {"default_branch": "../x"}
+	calls = _cl_fake_gh(monkeypatch, responses)
+	cbw.consumer_limit_findings("o/r", _cl_root(tmp_path / "again"), 0.75, 0.75)
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=review_snapshot outcome=unreadable" in capsys.readouterr().out
+	assert not any("../x" in c["path"] for c in calls)
+
+
+def test_consumer_limits_reads_stop_at_the_deadline(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	monkeypatch.setattr(cbw, "CONSUMER_LIMITS_DEADLINE_SECONDS", -1)
+	calls = _cl_fake_gh(monkeypatch, {})
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	out = capsys.readouterr().out
+	assert calls == []
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=unreadable reason=deadline" in out
+	assert "outcome=done repos=2 read=0 unreadable=2" in out
+
+
+def test_consumer_limits_flag_skips_the_other_checks(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch)
+	root = _cl_root(tmp_path)
+	(root / ".github" / "workflows" / "big.yml").write_text("x" * 450_000, encoding="utf-8")
+	calls = _cl_fake_gh(monkeypatch, {_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(1024)})
+	assert cbw.main(["--root", str(root), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	assert "kind=workflow_size" not in out and "CI_BUDGET_GATE" not in out and "CI_RUNNER_LOAD" not in out
+	assert not any("/runs/9/jobs" in c["path"] for c in calls)
+	assert "CI_BUDGET findings=0" in out
+
+
+def test_consumer_limits_slot_follows_the_run_creation_time(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	monkeypatch.setenv("GITHUB_RUN_ID", "77")
+	# The step runs inside the slot, but the run was created 7 hours earlier.
+	created = (datetime.now(timezone.utc) - timedelta(hours=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	calls = _cl_fake_gh(monkeypatch, {"repos/o/r/actions/runs/77": {"created_at": created}})
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	assert capsys.readouterr().out.strip() == "CI_BUDGET_CONSUMER outcome=skipped reason=not_daily_slot"
+	assert [c["path"] for c in calls] == ["repos/o/r/actions/runs/77"]
+
+
+def test_consumer_limits_slot_falls_back_to_now_when_the_run_is_unreadable(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch, token="")
+	monkeypatch.setenv("GITHUB_RUN_ID", "77")
+	_cl_fake_gh(monkeypatch, {_cl_tree_key("o/r"): _cl_tree(1024)})
+	cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75)
+	out = capsys.readouterr().out
+	assert "::warning::ci_budget_watch: could not read this run's creation time" in out
+	assert "CI_BUDGET_CONSUMER repo=o/r limit=review_snapshot outcome=ok" in out
+
+
+def test_consumer_validate_timed_out_run_is_a_finding_below_the_ratio(capsys) -> None:
+	# A consumer pinned to a 180-minute timeout, measured against 270 minutes.
+	runs = [{"id": 7, "created_at": "2026-12-20T00:00:00Z"}, {"id": 8, "created_at": "2026-12-21T00:00:00Z"}]
+	jobs = {7: [_cl_validate_job(180, "timed_out")], 8: [_cl_validate_job(60)]}
+	outcome, found = cbw.validate_time_findings(CL_CONSUMER, runs, jobs, 270 * 60, 0.75)
+	assert outcome == "finding" and found[0]["value"] == 180 * 60
+	# measured_at is the newest qualifying run, not the newest run.
+	assert found[0]["measured_at"] == "2026-12-20T00:00:00Z"
+
+
+def _cl_cut_off_responses(annotation_message: str) -> dict:
+	job = {**_cl_validate_job(180, "cancelled"), "check_run_url": f"https://api.github.com/repos/{CL_CONSUMER}/check-runs/601"}
+	return {
+		_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(1024),
+		_cl_runs_key(CL_CONSUMER): {"workflow_runs": [{"id": 7, "conclusion": "cancelled", "created_at": "2026-12-20T00:00:00Z"}]},
+		f"repos/{CL_CONSUMER}/actions/runs/7/jobs?per_page=100": {"jobs": [job]},
+		f"repos/{CL_CONSUMER}/check-runs/601/annotations?per_page=100": [{"annotation_level": "failure", "message": annotation_message}],
+	}
+
+
+def test_consumer_validate_cancelled_at_its_time_limit_is_a_finding_below_the_ratio(tmp_path: Path, monkeypatch, capsys) -> None:
+	# GitHub reports a job stopped at `timeout-minutes` as `cancelled` with the
+	# runner's timeout annotation; 180 of 270 minutes is under the ratio.
+	_cl_env(monkeypatch)
+	calls = _cl_fake_gh(monkeypatch, _cl_cut_off_responses("The job running on runner r1 has exceeded the maximum execution time of 180 minutes."))
+	findings = cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75)
+	assert [(f["kind"], f["value"]) for f in findings] == [("validate_job_time", 180 * 60)]
+	assert findings[0]["runs"] == [{"id": 7, "conclusion": "cancelled", "seconds": 180 * 60, "cut_off": True}]
+	assert findings[0]["measured_at"] == "2026-12-20T00:00:00Z"
+	assert all(c["token"] == "read-pat" for c in calls if CL_CONSUMER in c["path"])
+	assert cbw.issue_title(findings[0]).endswith("of its 270-minute timeout (a run was stopped at its time limit)")
+	body = cbw.issue_body(findings[0], "https://github.com/o/r/actions/runs/9")
+	assert "stopped at its time limit" in body and body.startswith(cbw.marker("validate_job_time", CL_CONSUMER))
+
+
+def test_consumer_validate_cancelled_without_the_timeout_annotation_stays_under_the_ratio(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	_cl_fake_gh(monkeypatch, _cl_cut_off_responses("The operation was canceled."))
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=ok" in capsys.readouterr().out
+
+
+def test_consumer_validate_unreadable_annotations_fail_open(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	responses = _cl_cut_off_responses("unused")
+	responses[f"repos/{CL_CONSUMER}/check-runs/601/annotations?per_page=100"] = RuntimeError("gh: Server Error (HTTP 500)")
+	_cl_fake_gh(monkeypatch, responses)
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	out = capsys.readouterr().out
+	assert "could not read the annotations of a cancelled AI Validate run" in out
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=ok" in out
+	assert "unreadable=0" in out
+
+
+@pytest.mark.parametrize("payload", [{"not": "a list"}, [{"annotation_level": "notice", "message": "x"}] * 100, [{"annotation_level": 1, "message": "x"}]])
+def test_consumer_validate_incomplete_annotations_warn(tmp_path: Path, monkeypatch, capsys, payload) -> None:
+	# A non-list, a full page or a malformed item is unreadable, never an empty set.
+	_cl_env(monkeypatch)
+	responses = _cl_cut_off_responses("unused")
+	responses[f"repos/{CL_CONSUMER}/check-runs/601/annotations?per_page=100"] = payload
+	_cl_fake_gh(monkeypatch, responses)
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	out = capsys.readouterr().out
+	assert "could not read the annotations of a cancelled AI Validate run" in out
+	assert "run=7 check_run=601: annotations_unreadable" in out
+
+
+@pytest.mark.parametrize(("closed_at", "action"), [("2026-12-19T00:00:00Z", "opened"), ("2026-12-22T00:00:00Z", "stale_measurement")])
+def test_consumer_validate_cut_off_skips_the_cooldown_but_not_the_stale_guard(tmp_path: Path, monkeypatch, capsys, closed_at: str, action: str) -> None:
+	# A cut-off finding is below the urgent ratio by construction; it must not
+	# sit in the cooldown, and a run older than the close must not re-file.
+	_cl_env(monkeypatch)
+	# The fixed clock below is 00:00 UTC; keep it inside the daily slot.
+	monkeypatch.setenv("CI_RUNNER_LOAD_REPORT_HOUR_UTC", "0")
+	monkeypatch.setenv("CI_BUDGET_REFILE_COOLDOWN_DAYS", "90")
+	_cl_fake_gh(monkeypatch, _cl_cut_off_responses("The job running on runner r1 has exceeded the maximum execution time of 180 minutes."))
+	inner = cbw._gh
+	closed = [{"number": 41, "state_reason": "completed", "closed_at": closed_at, "body": cbw.marker("validate_job_time", CL_CONSUMER) + "\nbody"}]
+	monkeypatch.setattr(cbw, "_gh", lambda args, *, data=None, token="": closed if "issues?state=closed" in args[0] else inner(args, data=data, token=token))
+	monkeypatch.setattr(cbw, "datetime", type("FixedDatetime", (datetime,), {"now": classmethod(lambda cls, tz=None: datetime(2026, 12, 23, tzinfo=timezone.utc) if tz else datetime(2026, 12, 23))}))
+	assert cbw.main(["--root", str(_cl_root(tmp_path)), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	assert f"CI_BUDGET_ISSUE kind=validate_job_time subject={CL_CONSUMER} action={action}" in out, out
+	assert "action=cooldown " not in out
+
+
+@pytest.mark.parametrize(("state_reason", "closed_at"), [("not_planned", "2026-12-22T00:00:00Z"), ("completed", "2026-12-20T00:05:00Z")])
+def test_consumer_validate_cut_off_keeps_the_cooldown_after_a_close_newer_than_the_run(tmp_path: Path, monkeypatch, capsys, state_reason: str, closed_at: str) -> None:
+	# A not-planned close, or a close inside the stale-measurement grace, comes
+	# after the cut-off run: the same run must not re-file the issue every day.
+	_cl_env(monkeypatch)
+	# The fixed clock below is 00:00 UTC; keep it inside the daily slot.
+	monkeypatch.setenv("CI_RUNNER_LOAD_REPORT_HOUR_UTC", "0")
+	monkeypatch.setenv("CI_BUDGET_REFILE_COOLDOWN_DAYS", "90")
+	calls = _cl_fake_gh(monkeypatch, _cl_cut_off_responses("The job running on runner r1 has exceeded the maximum execution time of 180 minutes."))
+	inner = cbw._gh
+	closed = [{"number": 41, "state_reason": state_reason, "closed_at": closed_at, "body": cbw.marker("validate_job_time", CL_CONSUMER) + "\nbody"}]
+	monkeypatch.setattr(cbw, "_gh", lambda args, *, data=None, token="": closed if "issues?state=closed" in args[0] else inner(args, data=data, token=token))
+	monkeypatch.setattr(cbw, "datetime", type("FixedDatetime", (datetime,), {"now": classmethod(lambda cls, tz=None: datetime(2026, 12, 23, tzinfo=timezone.utc) if tz else datetime(2026, 12, 23))}))
+	assert cbw.main(["--root", str(_cl_root(tmp_path)), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	assert f"CI_BUDGET_ISSUE kind=validate_job_time subject={CL_CONSUMER} action=cooldown closed_issue=41" in out, out
+	assert "action=opened" not in out
+	assert not [c for c in calls if c["write"] and c["path"].endswith("/issues")]
+
+
+def test_consumer_validate_old_cut_off_run_with_a_newer_ratio_run_keeps_the_cooldown(tmp_path: Path, monkeypatch, capsys) -> None:
+	# The cut-off run predates the close; a newer run in the 0.75-0.9 band must
+	# not make it look newer than the close and re-file inside the cooldown.
+	_cl_env(monkeypatch)
+	monkeypatch.setenv("CI_RUNNER_LOAD_REPORT_HOUR_UTC", "0")
+	monkeypatch.setenv("CI_BUDGET_REFILE_COOLDOWN_DAYS", "90")
+	responses = _cl_cut_off_responses("The job running on runner r1 has exceeded the maximum execution time of 180 minutes.")
+	responses[_cl_runs_key(CL_CONSUMER)] = {"workflow_runs": [
+		{"id": 8, "conclusion": "success", "created_at": "2026-12-22T00:00:00Z"},
+		{"id": 7, "conclusion": "cancelled", "created_at": "2026-12-20T00:00:00Z"},
+	]}
+	responses[f"repos/{CL_CONSUMER}/actions/runs/8/jobs?per_page=100"] = {"jobs": [_cl_validate_job(0.8 * 270)]}
+	calls = _cl_fake_gh(monkeypatch, responses)
+	inner = cbw._gh
+	closed = [{"number": 41, "state_reason": "completed", "closed_at": "2026-12-21T00:00:00Z", "body": cbw.marker("validate_job_time", CL_CONSUMER) + "\nbody"}]
+	monkeypatch.setattr(cbw, "_gh", lambda args, *, data=None, token="": closed if "issues?state=closed" in args[0] else inner(args, data=data, token=token))
+	monkeypatch.setattr(cbw, "datetime", type("FixedDatetime", (datetime,), {"now": classmethod(lambda cls, tz=None: datetime(2026, 12, 23, tzinfo=timezone.utc) if tz else datetime(2026, 12, 23))}))
+	assert cbw.main(["--root", str(_cl_root(tmp_path)), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	assert f"CI_BUDGET_ISSUE kind=validate_job_time subject={CL_CONSUMER} action=stale_measurement closed_issue=41 measured_at=2026-12-20T00:00:00Z" in out, out
+	assert "cut_off_after_close" not in out and "action=opened" not in out
+	assert not [c for c in calls if c["write"] and c["path"].endswith("/issues")]
+
+
+def test_consumer_validate_finding_older_than_the_fix_is_stale() -> None:
+	finding = {"kind": "validate_job_time", "subject": CL_CONSUMER, "value": 16200, "limit": 16200, "measured_at": "2026-12-20T00:00:00Z"}
+	closed = [{"number": 41, "state_reason": "completed", "closed_at": "2026-12-22T00:00:00Z", "body": cbw.marker("validate_job_time", CL_CONSUMER) + "\nbody"}]
+	now = datetime(2026, 12, 23, tzinfo=timezone.utc)
+	assert cbw.closed_after_measurement(closed, finding, cooldown_days=7, now=now) == 41
+	assert cbw.closed_after_measurement(closed, {**finding, "measured_at": "2026-12-22T06:00:00Z"}, cooldown_days=7, now=now) is None
+
+
+def test_consumer_validate_skipped_runs_do_not_take_a_slot(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	responses = {
+		_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(1024),
+		_cl_runs_key(CL_CONSUMER): {"workflow_runs": [{"id": 1, "conclusion": "skipped"}, {"id": 2, "conclusion": "skipped"}, {"id": 3, "conclusion": "skipped"}, {"id": 4, "conclusion": "success"}]},
+		f"repos/{CL_CONSUMER}/actions/runs/4/jobs?per_page=100": {"jobs": [_cl_validate_job(250)]},
+	}
+	calls = _cl_fake_gh(monkeypatch, responses)
+	findings = cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75)
+	assert [f["kind"] for f in findings] == ["validate_job_time"]
+	assert not any("/runs/1/jobs" in c["path"] for c in calls)
+
+
+def test_review_snapshot_measure_counts_claude_inventory_paths(cl_ruw) -> None:
+	entries = [
+		{"path": ".claude/commands/plan.md", "type": "blob", "mode": "100644", "size": 7},
+		{"path": ".claude/docs/ref.md", "type": "blob", "mode": "100644", "size": 3},
+		{"path": ".claude/commands/nested/x.md", "type": "blob", "mode": "100644", "size": 100},
+	]
+	assert cbw.review_snapshot_measure(entries) == {"bytes": 10, "files": 2}
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(None, 0.75), ("0.5", 0.5), ("1", 0.75), ("x", 0.75)])
+def test_review_snapshot_warn_ratio_setting(tmp_path: Path, monkeypatch, capsys, raw: str | None, expected: float) -> None:
+	_cl_env(monkeypatch)
+	if raw is not None:
+		monkeypatch.setenv("CI_BUDGET_REVIEW_SNAPSHOT_WARN_RATIO", raw)
+	seen: list[float] = []
+	monkeypatch.setattr(cbw, "consumer_limit_findings", lambda repo, root, snapshot_ratio, job_ratio: seen.append(snapshot_ratio) or [])
+	assert cbw.main(["--root", str(_cl_root(tmp_path)), *CL_ARGS]) == 0
+	assert seen == [expected]
+
+
+# #11709: an open issue for one matrix leg must not hide another leg.
+SYSTEM_PYTHON_MARKER = cbw.marker("job_duration", "tests-system-python")
+
+
+def _open_leg_issue(number: int, job: str, *, legacy: bool = False) -> dict:
+	if legacy:
+		body = SYSTEM_PYTHON_MARKER + f"\nOpened automatically.\n\nCI job `{job}` in `.github/workflows/ci.yml` took 28m44s"
+	else:
+		body = SYSTEM_PYTHON_MARKER + "\n" + str(cbw.budget_job_marker(job)) + "\nbody"
+	return {"number": number, "body": body}
+
+
+def _cancelled_leg(name: str, seconds: int = 30 * 60) -> dict:
+	# Cancelled at its limit after its steps ran.
+	return {**_job(name, seconds, conclusion="cancelled"),
+		"steps": [{"name": "Run tests", "started_at": "2026-10-09T10:00:00Z", "completed_at": "2026-10-09T10:30:00Z"}]}
+
+
+def test_open_issue_for_another_leg_files_the_over_budget_leg(tmp_path: Path) -> None:
+	open_issues = [_open_leg_issue(11501, "tests-system-python (16)")]
+	root = _tree(tmp_path / "a", {}, SYSTEM_PYTHON_CI)
+	env = _fake_gh(tmp_path / "a", open_issues, [_cancelled_leg("tests-system-python (5)")], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	created = _created(env)
+	assert len(created) == 1, result.stdout
+	assert "::warning::CI_BUDGET kind=job_duration subject=tests-system-python value=1800 limit=1800" in result.stdout
+	assert 'CI_BUDGET_ISSUE kind=job_duration subject=tests-system-python action=exists_bypass reason=other_leg open_issue=11501 job="tests-system-python (5)"' in result.stdout
+	assert "action=opened number=77" in result.stdout
+	body = json.loads(created[0]["stdin"])["body"]
+	assert body.startswith(SYSTEM_PYTHON_MARKER + "\n<!-- ai:ci-budget:job:v1 job=tests-system-python (5) -->\n")
+	# No extra API call: one open listing; the closed listing (read for urgent
+	# findings since #11870) once.
+	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
+	assert len([c for c in calls if "issues?state=open" in c["args"][1]]) == 1
+	assert len([c for c in calls if "issues?state=closed" in c["args"][1]]) == 1
+	# A second run sees the new issue open and files nothing.
+	root_b = _tree(tmp_path / "b", {}, SYSTEM_PYTHON_CI)
+	env_b = _fake_gh(tmp_path / "b", [*open_issues, {"number": 77, "body": body}], [_cancelled_leg("tests-system-python (5)")], closed=[])
+	result_b = _run(root_b, env_b)
+	assert result_b.returncode == 0, result_b.stderr
+	assert _created(env_b) == [], result_b.stdout
+	assert "CI_BUDGET_ISSUE kind=job_duration subject=tests-system-python action=exists\n" in result_b.stdout
+
+
+@pytest.mark.parametrize("case", ["same_leg", "same_leg_legacy", "marker_only", "not_first", "repeated", "no_matrix"])
+def test_open_issue_for_the_same_leg_or_unreadable_leg_keeps_exists(tmp_path: Path, case: str) -> None:
+	ci, job, subject = SYSTEM_PYTHON_CI, _cancelled_leg("tests-system-python (5)"), "tests-system-python"
+	leg16 = str(cbw.budget_job_marker("tests-system-python (16)"))
+	bodies = {
+		"same_leg": _open_leg_issue(11501, "tests-system-python (5)")["body"],
+		"same_leg_legacy": _open_leg_issue(11501, "tests-system-python (5)", legacy=True)["body"],
+		"marker_only": SYSTEM_PYTHON_MARKER + "\nbody",
+		"not_first": "edited\n" + SYSTEM_PYTHON_MARKER + "\n" + leg16,
+		"repeated": SYSTEM_PYTHON_MARKER + "\n" + leg16 + "\n" + SYSTEM_PYTHON_MARKER,
+	}
+	if case == "no_matrix":
+		ci, job, subject = CI, _job("tests-a", 19 * 60), "tests-a"
+		body = cbw.issue_body({"kind": "job_duration", "subject": "tests-a", "value": 960, "limit": 1200, "job": "tests-a"}, "u")
+	else:
+		body = bodies[case]
+	root = _tree(tmp_path, {}, ci)
+	env = _fake_gh(tmp_path, [{"number": 11501, "body": body}], [job], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert _created(env) == [], result.stdout
+	assert f"CI_BUDGET_ISSUE kind=job_duration subject={subject} action=exists\n" in result.stdout
+	assert "exists_bypass" not in result.stdout
+
+
+def test_open_issue_for_another_leg_legacy_body(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {}, SYSTEM_PYTHON_CI)
+	env = _fake_gh(tmp_path, [_open_leg_issue(11501, "tests-system-python (16)", legacy=True)], [_cancelled_leg("tests-system-python (5)")], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1, result.stdout
+	assert "action=exists_bypass reason=other_leg open_issue=11501" in result.stdout
+
+
+def test_open_issue_other_leg_opens_one_issue_per_run(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {}, SYSTEM_PYTHON_CI)
+	jobs = [_cancelled_leg("tests-system-python (5)"), _cancelled_leg("tests-system-python (7)")]
+	env = _fake_gh(tmp_path, [_open_leg_issue(11501, "tests-system-python (16)")], jobs, closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1, result.stdout
+	assert "CI_BUDGET_ISSUE kind=job_duration subject=tests-system-python action=exists reason=opened_this_run" in result.stdout
+
+
+def test_open_issue_other_leg_unit() -> None:
+	finding = {"kind": "job_duration", "subject": "tests-system-python", "value": 1800, "limit": 1800, "job": "tests-system-python (5)"}
+	leg16 = _open_leg_issue(11501, "tests-system-python (16)")
+	leg7 = _open_leg_issue(11600, "tests-system-python (7)", legacy=True)
+	leg5 = _open_leg_issue(11400, "tests-system-python (5)")
+	unrelated = {"number": 1, "body": cbw.marker("job_duration", "tests-a") + "\nbody"}
+	assert cbw.open_issue_other_leg(None, finding) is None
+	assert cbw.open_issue_other_leg({"x": leg16}, finding) is None
+	assert cbw.open_issue_other_leg([leg16, SYSTEM_PYTHON_MARKER], finding) is None
+	assert cbw.open_issue_other_leg([leg16, {**leg7, "number": "11600"}], finding) is None
+	assert cbw.open_issue_other_leg([leg16, {**leg7, "number": True}], finding) is None
+	assert cbw.open_issue_other_leg([leg16], {**finding, "job": ""}) is None
+	assert cbw.open_issue_other_leg([leg16], {k: v for k, v in finding.items() if k != "job"}) is None
+	assert cbw.open_issue_other_leg([leg16, leg5], finding) is None
+	assert cbw.open_issue_other_leg([leg16, {"number": 3, "body": SYSTEM_PYTHON_MARKER + "\nbody"}], finding) is None
+	assert cbw.open_issue_other_leg([leg16, leg7, unrelated, "x"], finding) == 11600
+	assert cbw.open_issue_other_leg([unrelated], finding) is None
+	# A labelled pull request with the marker never decides the leg.
+	assert cbw.open_issue_other_leg([leg16, {**leg5, "pull_request": {}}], finding) == 11501
+	assert cbw.open_issue_other_leg([{**leg16, "pull_request": {}}], finding) is None
+
+
+# #12097: a workflow-size finding measured on a commit older than the last fix.
+SIZE_SUBJECT = ".github/workflows/big.yml"
+
+
+def _git_commit_at(root: Path, when: datetime) -> None:
+	"""Make `root` a git repository whose HEAD has committer time `when`, isolated from the caller's git setup."""
+	git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+	stamp = when.strftime("%Y-%m-%dT%H:%M:%S+00:00")
+	git_env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
+	base = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+	subprocess.run([*base, "init", "-q"], check=True, env=git_env, capture_output=True)
+	subprocess.run([*base, "commit", "-q", "--allow-empty", "-m", "c"], check=True, env=git_env, capture_output=True)
+
+
+def _size_closed(number: int, closed_at: datetime, **overrides: object) -> dict:
+	return {"number": number, "state": "closed", "state_reason": "completed", "closed_at": closed_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+		"body": cbw.marker("workflow_size", SIZE_SUBJECT) + "\nbody", **overrides}
+
+
+def _closed_listing_calls(env: dict[str, str]) -> list[dict]:
+	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
+	return [c for c in calls if "issues?state=closed" in c["args"][1]]
+
+
+@pytest.mark.parametrize("commit_offset_minutes, cooldown_days, held_back", [
+	(-60, None, True),
+	(60, None, False),
+	# Within the 15-minute grace: the commit may already contain the fix.
+	(-5, None, False),
+	(-60, "0", False),
+])
+def test_size_finding_waits_for_a_commit_newer_than_the_last_fix(tmp_path: Path, commit_offset_minutes: int, cooldown_days: str | None, held_back: bool) -> None:
+	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
+	closed_at = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)
+	_git_commit_at(root, closed_at + timedelta(minutes=commit_offset_minutes))
+	env = _fake_gh(tmp_path, [], [], closed=[_size_closed(10409, closed_at)])
+	if cooldown_days is not None:
+		env["CI_BUDGET_REFILE_COOLDOWN_DAYS"] = cooldown_days
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == (0 if held_back else 1), result.stdout
+	assert (f"CI_BUDGET_ISSUE kind=workflow_size subject={SIZE_SUBJECT} action=stale_measurement closed_issue=10409" in result.stdout) is held_back
+	if held_back:
+		assert "run_id=9" in result.stdout
+	if cooldown_days == "0":
+		assert _closed_listing_calls(env) == []
+
+
+def test_size_finding_with_unreadable_commit_time_opens_as_before(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
+	closed_at = datetime.now(timezone.utc) - timedelta(days=1)
+	env = _fake_gh(tmp_path, [], [], closed=[_size_closed(10409, closed_at)])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1, result.stdout
+	assert "action=stale_measurement" not in result.stdout
+	assert _closed_listing_calls(env) == []
+	assert cbw._head_commit_time(tmp_path) is None
+
+
+def test_closed_listing_is_read_once_for_size_and_duration_findings(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
+	_git_commit_at(root, datetime.now(timezone.utc) - timedelta(hours=1))
+	env = _fake_gh(tmp_path, [], [_job("tests-a", 16 * 60)], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_closed_listing_calls(env)) == 1, result.stdout
+	assert len(_created(env)) == 2, result.stdout
+
+
+def test_closed_after_measurement_handles_workflow_size_findings() -> None:
+	now = datetime(2026, 12, 2, 21, 0, tzinfo=timezone.utc)
+	closed_at = datetime(2026, 12, 2, 19, 38, tzinfo=timezone.utc)
+	finding = {"kind": "workflow_size", "subject": SIZE_SUBJECT, "value": 404_795, "limit": 480_000, "measured_at": "2026-12-02T18:00:00+00:00"}
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at), None, "x"], finding, cooldown_days=7, now=now) == 10409
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at)], {**finding, "subject": ".github/workflows/other.yml"}, cooldown_days=7, now=now) is None
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at, state_reason="not_planned")], finding, cooldown_days=7, now=now) is None
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at)], {**finding, "measured_at": "2026-12-02T19:30:00+00:00"}, cooldown_days=7, now=now) is None
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at)], finding, cooldown_days=0, now=now) is None
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at)], {**finding, "measured_at": None}, cooldown_days=7, now=now) is None
+	# A job-duration finding still needs its job.
+	duration = {**finding, "kind": "job_duration", "subject": "tests-a"}
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at, body=cbw.marker("job_duration", "tests-a") + "\nbody")], duration, cooldown_days=7, now=now) is None
+
+
+# #12036: when the HEAD commit time cannot be read (tmp_path is no git
+# repository), a size finding is dated by this run's earliest job created_at.
+def _run_job_created(created_at: datetime) -> dict:
+	return {**_job("tests-a", 60), "created_at": created_at.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+@pytest.mark.parametrize("run_offset_minutes, closed_overrides, held_back", [
+	(-60, {}, True),
+	(60, {}, False),
+	# Within the 15-minute grace: the run may already carry the fix.
+	(-5, {}, False),
+	(-60, {"state_reason": "not_planned"}, False),
+	(-60, {"body": cbw.marker("workflow_size", ".github/workflows/other.yml") + "\nbody"}, False),
+])
+def test_size_finding_waits_for_a_run_newer_than_the_last_fix(tmp_path: Path, run_offset_minutes: int, closed_overrides: dict, held_back: bool) -> None:
+	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
+	closed_at = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)
+	run_created = closed_at + timedelta(minutes=run_offset_minutes)
+	# A job behind `needs:` is created later; the earliest job dates the run.
+	jobs = [_run_job_created(run_created + timedelta(minutes=30)), _run_job_created(run_created)]
+	env = _fake_gh(tmp_path, [], jobs, closed=[_size_closed(10409, closed_at, **closed_overrides)])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert cbw._head_commit_time(tmp_path) is None
+	assert len(_created(env)) == (0 if held_back else 1), result.stdout
+	assert (f"CI_BUDGET_ISSUE kind=workflow_size subject={SIZE_SUBJECT} action=stale_measurement closed_issue=10409" in result.stdout) is held_back
+	if held_back:
+		assert f"measured_at={run_created.strftime('%Y-%m-%dT%H:%M:%SZ')} run_id=9" in result.stdout
+	assert len(_closed_listing_calls(env)) == 1, result.stdout
+
+
+def test_size_finding_is_filed_when_the_check_cannot_apply(tmp_path: Path) -> None:
+	# Neither the commit time nor this run's jobs can be read: filed as before,
+	# without reading the closed listing.
+	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
+	closed_at = datetime.now(timezone.utc) - timedelta(days=1)
+	env = _fake_gh(tmp_path, [], None, closed=[_size_closed(10409, closed_at)])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert "could not read this run's jobs" in result.stdout
+	assert len(_created(env)) == 1, result.stdout
+	assert "action=stale_measurement" not in result.stdout
+	assert _closed_listing_calls(env) == []
+
+
+def test_closed_after_measurement_matches_a_size_finding_on_its_marker() -> None:
+	now = datetime(2026, 12, 25, 21, 0, tzinfo=timezone.utc)
+	closed_at = datetime(2026, 12, 25, 20, 9, 31, tzinfo=timezone.utc)
+	jobs = [{"created_at": "2026-12-25T19:40:00Z"}, {"created_at": "2026-12-25T19:27:16Z"}, {"created_at": "bad"}, "x"]
+	measured_at = cbw._earliest_job_created_at(jobs)
+	assert measured_at == "2026-12-25T19:27:16Z"
+	assert cbw._earliest_job_created_at(None) is None and cbw._earliest_job_created_at([]) is None
+	finding = {"kind": "workflow_size", "subject": SIZE_SUBJECT, "value": 409_459, "limit": 480_000, "measured_at": measured_at}
+	assert cbw.closed_after_measurement([_size_closed(11460, closed_at)], finding, cooldown_days=7, now=now) == 11460
+	assert cbw.closed_after_measurement([_size_closed(11460, closed_at, body="x\n" + cbw.marker("workflow_size", SIZE_SUBJECT))], finding, cooldown_days=7, now=now) is None
+
+
+# #12256: tests-system-python legs are rebalanced through the leg-load table,
+# and a warning-level leg files only when it was over the line twice in a row.
+SHARD_STEP = cbw.SYSTEM_PYTHON_SHARD_STEP
+
+
+def _sp_leg(leg: int, shard_minutes: float, pinned_minutes: float, *, conclusion: str = "success", shard_skipped: bool = False) -> dict:
+	job = _job_with_steps(f"tests-system-python ({leg})", _serial_steps([("Set up job", 0.5), (SHARD_STEP, shard_minutes), ("Pinned step", pinned_minutes)]), conclusion=conclusion)
+	if shard_skipped:
+		job["steps"][1]["conclusion"] = "skipped"
+	return job
+
+
+def _sp_tree(tmp_path: Path, *, with_table: bool = True) -> Path:
+	root = _tree(tmp_path, {}, SYSTEM_PYTHON_CI)
+	if with_table:
+		(root / "tests").mkdir()
+		(root / "tests" / "ci_system_python_leg_load.json").write_text((REPO_ROOT / "tests" / "ci_system_python_leg_load.json").read_text(encoding="utf-8"), encoding="utf-8")
+	return root
+
+
+def _paths(env: dict[str, str]) -> list[str]:
+	return [json.loads(line)["args"][1] for line in Path(env["LOG"]).read_text().splitlines()]
+
+
+def _ci_runs_reads(env: dict[str, str]) -> list[str]:
+	return [path for path in _paths(env) if "actions/workflows/ci.yml/runs" in path]
+
+
+def _earlier_jobs_reads(env: dict[str, str]) -> list[str]:
+	return [path for path in _paths(env) if path.endswith("/jobs?per_page=100") and "/runs/" in path and "/runs/9/" not in path]
+
+
+def test_one_slow_system_python_run_opens_nothing(tmp_path: Path) -> None:
+	root = _sp_tree(tmp_path)
+	env = _fake_gh(tmp_path, [], [_sp_leg(25, 15, 7.5)], closed=[],
+		prev_runs=[{"id": 5, "event": "schedule"}], prev_jobs_by_run={5: [_sp_leg(25, 10, 4)]})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert _created(env) == [], result.stdout
+	assert "::warning::CI_BUDGET kind=job_duration subject=tests-system-python value=1380 limit=1800" in result.stdout
+	assert 'CI_BUDGET_LEG_REPEAT job="tests-system-python (25)" action=held reason=single_run previous_run=5 previous_seconds=870' in result.stdout
+	# Only scheduled runs are listed: they always run every leg (#12256).
+	assert _ci_runs_reads(env) == ["repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=schedule&status=completed&per_page=10"]
+	assert len(_earlier_jobs_reads(env)) == 1
+
+
+def test_same_leg_over_the_line_twice_opens_one_issue_with_the_table_row(tmp_path: Path) -> None:
+	root = _sp_tree(tmp_path)
+	env = _fake_gh(tmp_path, [], [_sp_leg(25, 15, 7.5)], closed=[],
+		prev_runs=[{"id": 6, "event": "workflow_dispatch"}, {"id": 5, "event": "schedule"}],
+		prev_jobs_by_run={5: [_sp_leg(25, 16, 7)], 6: [_sp_leg(25, 1, 1)]})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	created = _created(env)
+	assert len(created) == 1, result.stdout
+	assert 'CI_BUDGET_LEG_REPEAT job="tests-system-python (25)" action=file reason=repeated previous_run=5 previous_seconds=1410' in result.stdout
+	# A dispatch run on main (final CI) is never a candidate, so it is never read.
+	assert _earlier_jobs_reads(env) == ["repos/o/r/actions/runs/5/jobs?per_page=100"]
+	payload = json.loads(created[0]["stdin"])
+	body = payload["body"]
+	assert payload["title"] == "CI budget: CI job tests-system-python took 23m00s of its 30-minute timeout"
+	assert body.startswith(SYSTEM_PYTHON_MARKER + "\n<!-- ai:ci-budget:job:v1 job=tests-system-python (25) -->\nOpened automatically by the `budget-watch` job")
+	assert "Measured row: leg 25: pinned 480s, shard 900s, job 1380s, table value 456s." in body
+	assert "`tests/ci_system_python_leg_load.json`" in body
+	assert "Do not move steps between legs, do not edit `.github/workflows/ci.yml`" in body
+	assert "The same leg took 23m30s in the previous full CI run on main (run 5)." in body
+	assert "Move its slowest steps" not in body
+	assert "Headroom in this run" not in body
+	assert f"| {SHARD_STEP} | 15m00s |" in body
+	# One leg of 32 measured: no whole table in the issue.
+	assert "```json" not in body
+
+
+def test_cut_off_system_python_leg_files_at_once(tmp_path: Path) -> None:
+	root = _sp_tree(tmp_path)
+	env = _fake_gh(tmp_path, [], [_sp_leg(25, 22, 7.5, conclusion="cancelled")], closed=[],
+		prev_runs=[{"id": 5, "event": "schedule"}], prev_jobs_by_run={5: [_sp_leg(25, 10, 4)]})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1, result.stdout
+	assert 'CI_BUDGET_LEG_REPEAT job="tests-system-python (25)" action=file reason=cut_off' in result.stdout
+	assert _ci_runs_reads(env) == [] and _earlier_jobs_reads(env) == []
+
+
+def test_failed_system_python_leg_near_its_limit_is_not_a_cut_off(tmp_path: Path) -> None:
+	# A test failure near the limit is not a timeout: it goes through the two-run rule.
+	root = _sp_tree(tmp_path)
+	env = _fake_gh(tmp_path, [], [_sp_leg(25, 22, 7.5, conclusion="failure")], closed=[],
+		prev_runs=[{"id": 5, "event": "schedule"}], prev_jobs_by_run={5: [_sp_leg(25, 10, 4)]})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert _created(env) == [], result.stdout
+	assert 'CI_BUDGET_LEG_REPEAT job="tests-system-python (25)" action=held reason=single_run previous_run=5' in result.stdout
+
+
+@pytest.mark.parametrize("case, detail", [("list_failed", "list_failed"), ("jobs_failed", "jobs_failed"), ("empty", "no_full_run_in_window")])
+def test_unreadable_previous_run_files_as_before(tmp_path: Path, case: str, detail: str) -> None:
+	root = _sp_tree(tmp_path, with_table=False)
+	prev_runs = {"list_failed": None, "jobs_failed": [{"id": 5, "event": "schedule"}], "empty": []}[case]
+	env = _fake_gh(tmp_path, [], [_sp_leg(25, 15, 7.5)], closed=[], prev_runs=prev_runs)
+	if case == "jobs_failed":
+		# Run 5's jobs read must fail, not fall through to this run's jobs.
+		gh = Path(env["PATH"].split(":", 1)[0]) / "gh"
+		gh.write_text(gh.read_text().replace('path = args[1]\n', 'path = args[1]\nif "/runs/5/" in path:\n    sys.exit(1)\n', 1))
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1, result.stdout
+	assert f'CI_BUDGET_LEG_REPEAT job="tests-system-python (25)" action=file reason=previous_unreadable detail={detail}' in result.stdout
+	assert "table value unavailable" in json.loads(_created(env)[0]["stdin"])["body"]
+
+
+def test_delta_runs_are_passed_over_and_reads_stay_bounded(tmp_path: Path) -> None:
+	delta = [_sp_leg(25, 0, 3, shard_skipped=True)]
+	root = _sp_tree(tmp_path / "a")
+	env = _fake_gh(tmp_path / "a", [], [_sp_leg(25, 15, 7.5)], closed=[],
+		prev_runs=[{"id": 8, "event": "push"}, {"id": 7, "event": "push"}, {"id": 6, "event": "schedule"}, {"id": 12, "event": "schedule"}],
+		prev_jobs_by_run={8: delta, 7: delta, 6: [_sp_leg(25, 16, 7)], 12: [_sp_leg(25, 16, 7)]})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert "action=file reason=repeated previous_run=6 previous_seconds=1410" in result.stdout
+	# Push runs (mostly delta runs on main) are never candidates, and run 12 is
+	# not older than this run (9): one jobs read lands on the full run.
+	assert _earlier_jobs_reads(env) == ["repos/o/r/actions/runs/6/jobs?per_page=100"]
+	# Scheduled runs whose leg skipped its shard: files as before, never a fourth read.
+	root_b = _sp_tree(tmp_path / "b")
+	env_b = _fake_gh(tmp_path / "b", [], [_sp_leg(25, 15, 7.5)], closed=[],
+		prev_runs=[{"id": run, "event": "schedule"} for run in (8, 7, 6, 5)], prev_jobs_by_run={8: delta, 7: delta, 6: delta, 5: [_sp_leg(25, 16, 7)]})
+	result_b = _run(root_b, env_b)
+	assert result_b.returncode == 0, result_b.stderr
+	assert "action=file reason=previous_unreadable detail=no_full_run_in_window" in result_b.stdout
+	assert len(_earlier_jobs_reads(env_b)) == cbw.SYSTEM_PYTHON_PREVIOUS_RUN_READS == 3
+
+
+def test_two_system_python_legs_share_the_earlier_run_reads(tmp_path: Path) -> None:
+	root = _sp_tree(tmp_path)
+	env = _fake_gh(tmp_path, [], [_sp_leg(24, 15, 7.5), _sp_leg(25, 15, 7.5)], closed=[],
+		prev_runs=[{"id": 5, "event": "schedule"}], prev_jobs_by_run={5: [_sp_leg(24, 10, 4), _sp_leg(25, 10, 4)]})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert _created(env) == []
+	assert result.stdout.count("action=held reason=single_run previous_run=5") == 2
+	assert len(_ci_runs_reads(env)) == 1 and len(_earlier_jobs_reads(env)) == 1
+
+
+def test_other_jobs_never_read_earlier_runs(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {}, CI)
+	env = _fake_gh(tmp_path, [], [_job("orchestrate-poll (1)", 17 * 60)], closed=[], prev_runs=[{"id": 5, "event": "push"}], prev_jobs_by_run={5: []})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1
+	assert "CI_BUDGET_LEG_REPEAT" not in result.stdout
+	assert _ci_runs_reads(env) == [] and _earlier_jobs_reads(env) == []
+	assert "Move its slowest steps" in json.loads(_created(env)[0]["stdin"])["body"]
+
+
+def test_leg_load_report_prints_every_row_and_the_complete_table(tmp_path: Path, monkeypatch, capsys) -> None:
+	root = _sp_tree(tmp_path)
+	jobs = [_sp_leg(leg, 10, leg / 10) for leg in range(32)] + [_job("tests-a", 60)]
+	summary = tmp_path / "summary.md"
+	monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+	report = cbw.report_system_python_leg_load(jobs, root, "4242")
+	out = capsys.readouterr().out.splitlines()
+	rows = [line for line in out if line.startswith("CI_SYSTEM_PYTHON_LEG_LOAD leg=")]
+	assert len(rows) == 32
+	assert rows[3] == "CI_SYSTEM_PYTHON_LEG_LOAD leg=3 pinned_seconds=48 shard_seconds=600 job_seconds=648 conclusion=success"
+	summary_line = "CI_SYSTEM_PYTHON_LEG_LOAD_TABLE outcome=complete missing=none not_green=none"
+	table = json.loads(out[out.index(summary_line) + 1])
+	assert table["schema"] == "ci_system_python_leg_load.v1"
+	assert table["pinned_seconds"][3] == 48 and len(table["pinned_seconds"]) == 32
+	assert table["shard_seconds_total"] == 32 * 600
+	assert "4242" in table["source"]
+	assert report is not None and report["table_json"] == json.dumps(table)
+	# The printed table is one the shard script accepts.
+	table_path = tmp_path / "copied.json"
+	table_path.write_text(report["table_json"], encoding="utf-8")
+	assert cbw._load_sibling_module("ci_system_python_shard").load_table(table_path, 32)[1] == "ok"
+	text = summary.read_text(encoding="utf-8")
+	assert "| 3 | 48s | 600s | 648s | success |" in text and "```json" in text
+
+
+def test_leg_load_report_names_missing_and_not_green_legs(tmp_path: Path, capsys) -> None:
+	root = _sp_tree(tmp_path)
+	jobs = [_sp_leg(leg, 10, 1) for leg in range(32) if leg not in (4, 9)]
+	jobs[0] = _sp_leg(0, 10, 1, conclusion="failure")
+	jobs.append(_sp_leg(9, 0, 3, shard_skipped=True))
+	report = cbw.report_system_python_leg_load(jobs, root, "1")
+	out = capsys.readouterr().out
+	assert "CI_SYSTEM_PYTHON_LEG_LOAD_TABLE outcome=incomplete missing=4,9 not_green=0" in out
+	assert '"schema"' not in out
+	assert report is not None and report["table_json"] is None
+	assert cbw.report_system_python_leg_load([_job("tests-a", 60)], root)["rows"] == {}
+	assert "CI_SYSTEM_PYTHON_LEG_LOAD_TABLE outcome=no_legs missing=0," in capsys.readouterr().out
+
+
+def test_leg_load_report_comes_from_the_jobs_read_alone(tmp_path: Path) -> None:
+	root = _sp_tree(tmp_path)
+	env = _fake_gh(tmp_path, [], [_sp_leg(leg, 10, 1) for leg in range(32)], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.count("CI_SYSTEM_PYTHON_LEG_LOAD leg=") == 32
+	assert "CI_SYSTEM_PYTHON_LEG_LOAD_TABLE outcome=complete" in result.stdout
+	assert len([path for path in _paths(env) if "/jobs?per_page=100" in path]) == 1
+	assert _ci_runs_reads(env) == []
+
+
+def test_leg_load_report_fails_open(tmp_path: Path, monkeypatch, capsys) -> None:
+	def boom(_jobs: object) -> dict:
+		raise RuntimeError("bad")
+	monkeypatch.setattr(cbw, "system_python_leg_loads", boom)
+	assert cbw.report_system_python_leg_load([], tmp_path) is None
+	assert "::notice::ci_budget_watch: could not report the tests-system-python leg load (bad)." in capsys.readouterr().out

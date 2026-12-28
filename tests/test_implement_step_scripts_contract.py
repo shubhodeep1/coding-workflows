@@ -325,6 +325,14 @@ def test_editor_step_passes_the_dotfile_scope_only_to_this_step() -> None:
 	for line in script.splitlines():
 		if "GITHUB_ENV" in line:
 			assert "DOTFILE" not in line
+	# #11542: the scope also carries env templates, so either switch exports it.
+	assert '|| [ "$(printf \'%s\' "${CODEX_ENV_TEMPLATE_WRITE_ENABLED:-true}" | tr \'[:upper:]\' \'[:lower:]\')" = "true" ]; }' in script
+	for line in script.splitlines():
+		if "GITHUB_ENV" in line:
+			assert "ENV_TEMPLATE" not in line
+	# The targeted-context prompt guard stays blanket for every `.env*` name.
+	guard = script[script.index("  # BEGIN targeted-context credential guard"):script.index("  # END targeted-context credential guard")]
+	assert 'lower.startswith(".env")' in guard
 
 
 
@@ -375,6 +383,181 @@ def test_targeted_context_drops_inlined_credential_dotfiles() -> None:
 				assert "abc123secret" not in proc.stdout + proc.stderr
 			else:
 				assert context.read_text(encoding="utf-8") == text, text
+
+
+# --- IMPLEMENT_RUN_RESULT exit line (#12069) ---------------------------------
+
+RUN_SCRIPT = "implement_step_run_codex_implementation.sh"
+RUN_RESULT_FORMAT = (
+	"IMPLEMENT_RUN_RESULT outcome=%s stage=%s reason=%s attempts=%s engine=%s exit_code=%s"
+)
+RUN_RESULT_LINE_RE = re.compile(
+	r"^IMPLEMENT_RUN_RESULT outcome=(success|failure) stage=(pre_engine|engine|post_engine) "
+	r"reason=([a-z0-9_]{1,64}) attempts=([0-9]+) engine=([a-z0-9_-]{1,64}) exit_code=([0-9]+)$"
+)
+# (reason token, distinctive `::error::` text, number of sites)
+RUN_RESULT_ERROR_SITES = [
+	("support_missing", "::error::Missing required support script ${WATCHDOG_HELPERS}", 1),
+	("support_missing", "::error::Missing required support script ${CODEX_STALL_GUARD_HELPER}", 1),
+	("prompt_too_large", "over IMPLEMENT_PROMPT_MAX_BYTES (${IMPLEMENT_PROMPT_MAX_BYTES}); no engine call is made", 1),
+	("isolation_support_missing", "::error::CODEX_ISOLATION trusted support copy missing", 1),
+	("isolation_prepare_failed", "::error::CODEX_ISOLATION sandbox preparation failed", 1),
+	("blocked", 'attempt ${attempt}: $(_gh_actions_escape "${codex_blocked_reason}")', 2),
+	("blocked", "returned a deliberate BLOCKED verdict on attempt", 1),
+	("budget_exhausted", "::error::Insufficient remaining budget", 1),
+	("prompt_too_long_resumed", "the context overflowed in a resumed session on the last attempt", 1),
+	("prompt_too_long", "the prompt is too long for the model (tokens=", 1),
+	("request_user_input", "emitted request_user_input in exec mode", 1),
+	("empty_output_streak", "produced no actionable output ${empty_streak} attempts in a row", 1),
+	("diagnosed_failure", '::error::${diag_reason}.', 1),
+]
+
+
+def _run_script_text() -> str:
+	return (SCRIPTS_DIR / RUN_SCRIPT).read_text(encoding="utf-8")
+
+
+def _run_result_block() -> str:
+	text = _run_script_text()
+	start = text.index("# >>> IMPLEMENT_RUN_RESULT (#12069)")
+	end = text.index("# <<< IMPLEMENT_RUN_RESULT")
+	return text[start:end]
+
+
+def _run_result_lines(output: str) -> list[str]:
+	return [line for line in output.splitlines() if line.startswith("IMPLEMENT_RUN_RESULT")]
+
+
+def _clean_env() -> dict[str, str]:
+	drop = ("BASH_ENV", "ENV", "IMPLEMENT_STAGED_SUPPORT_RUN_DIR", "attempt", "implement_engine_name")
+	return {key: value for key, value in os.environ.items() if key not in drop}
+
+
+def test_run_result_line_on_real_support_missing_exit() -> None:
+	if shutil.which("bash") is None:
+		raise unittest.SkipTest("bash is not available")
+	import tempfile
+
+	with tempfile.TemporaryDirectory() as tmp:
+		run_dir = Path(tmp) / "run"
+		run_dir.mkdir()
+		shutil.copy2(SCRIPTS_DIR / RUN_SCRIPT, run_dir / RUN_SCRIPT)
+		proc = subprocess.run(
+			["bash", "-c", _wrapper(RUN_SCRIPT)],
+			env={**_clean_env(), "IMPLEMENT_STAGED_SUPPORT_RUN_DIR": str(run_dir)},
+			text=True, capture_output=True, check=False, cwd=tmp,
+		)
+	assert proc.returncode == 1, proc.stdout + proc.stderr
+	assert f"::error::Missing required support script {run_dir}/watchdog_helpers.sh" in proc.stdout
+	assert _run_result_lines(proc.stdout) == [
+		"IMPLEMENT_RUN_RESULT outcome=failure stage=pre_engine reason=support_missing attempts=0 engine=unknown exit_code=1"
+	]
+
+
+def test_run_result_trap_harness_preserves_exit_code() -> None:
+	if shutil.which("bash") is None:
+		raise unittest.SkipTest("bash is not available")
+	block = _run_result_block()
+	cases = [
+		# (prelude before the block, body after it, expected rc, expected reason, extra stdout)
+		("", "true", 0, "none", None),
+		("", "false", 1, "unclassified", None),
+		("", "implement_run_result_reason=blocked; exit 7", 7, "blocked", None),
+		("trap 'echo prev-ran rc=$?' EXIT", "implement_run_result_reason=budget_exhausted; exit 3", 3, "budget_exhausted", "prev-ran rc=3"),
+		("trap 'echo prev-ran rc=$?' EXIT", "true", 0, "none", "prev-ran rc=0"),
+		("", "trap 'echo helper-ran' EXIT; _implement_run_result_install_trap; exit 4", 4, "unclassified", "helper-ran"),
+		("", "_implement_run_result_install_trap; _implement_run_result_install_trap; exit 5", 5, "unclassified", None),
+		("", "implement_engine_name='Co/dex $(touch pwned) ::x'; attempt='2; rm'; implement_run_result_reason='Bad Reason::'; "
+			"implement_run_result_stage=engine; exit 2", 2, "unclassified", None),
+		("", "implement_engine_name=Claude; attempt=3; implement_run_result_stage=post_engine; (exit 0); x=$(echo sub); exit 9", 9, "unclassified", None),
+	]
+	import tempfile
+
+	for prelude, body, rc, reason, extra in cases:
+		script = f"set -euo pipefail\n{prelude}\n{block}\n{body}\n"
+		with tempfile.TemporaryDirectory() as tmp:
+			proc = subprocess.run(["bash", "-c", script], env=_clean_env(), text=True, capture_output=True, check=False, cwd=tmp)
+			assert not (Path(tmp) / "pwned").exists(), body
+		assert proc.returncode == rc, (body, proc.returncode, proc.stdout, proc.stderr)
+		lines = _run_result_lines(proc.stdout)
+		assert len(lines) == 1, (body, proc.stdout)
+		match = RUN_RESULT_LINE_RE.match(lines[0])
+		assert match, lines[0]
+		assert match.group(1) == ("success" if rc == 0 else "failure"), lines[0]
+		assert match.group(3) == reason, lines[0]
+		assert match.group(6) == str(rc), lines[0]
+		if extra is not None:
+			assert extra in proc.stdout.splitlines(), (body, proc.stdout)
+			assert proc.stdout.index(lines[0]) < proc.stdout.index(extra), proc.stdout
+	hostile = subprocess.run(
+		["bash", "-c", f"set -euo pipefail\n{block}\nimplement_engine_name='Co/dex $(x) ::x'; attempt='2; rm'; exit 2\n"],
+		env=_clean_env(), text=True, capture_output=True, check=False,
+	)
+	assert _run_result_lines(hostile.stdout) == [
+		"IMPLEMENT_RUN_RESULT outcome=failure stage=pre_engine reason=unclassified attempts=0 engine=codexxx exit_code=2"
+	]
+	claude = subprocess.run(
+		["bash", "-c", f"set -euo pipefail\n{block}\nimplement_engine_name=Claude; attempt=3; implement_run_result_stage=post_engine\n"],
+		env=_clean_env(), text=True, capture_output=True, check=False,
+	)
+	assert claude.returncode == 0
+	assert _run_result_lines(claude.stdout) == [
+		"IMPLEMENT_RUN_RESULT outcome=success stage=post_engine reason=none attempts=3 engine=claude exit_code=0"
+	]
+
+
+def test_run_result_reason_assigned_before_each_error_site() -> None:
+	lines = _run_script_text().split("\n")
+	for token, needle, count in RUN_RESULT_ERROR_SITES:
+		sites = [i for i, line in enumerate(lines) if needle in line and "::error::" in line]
+		assert len(sites) == count, (needle, sites)
+		for site in sites:
+			prev = site - 1
+			while prev >= 0 and (not lines[prev].strip() or lines[prev].lstrip().startswith("#")):
+				prev -= 1
+			previous = lines[prev].strip()
+			if token == "diagnosed_failure":
+				assert previous == (
+					'if [ "${implement_run_result_reason}" = "unclassified" ]; then implement_run_result_reason="diagnosed_failure"; fi'
+				), previous
+			else:
+				assert previous == f'implement_run_result_reason="{token}"', (needle, previous)
+
+
+def test_run_result_trap_has_no_exit_and_exact_format() -> None:
+	text = _run_script_text()
+	block = _run_result_block()
+	start = block.index("_implement_run_result_on_exit()\n{")
+	end = block.index("\n}\n", start)
+	body = block[start:end]
+	code = "\n".join(line for line in body.split("\n") if not line.lstrip().startswith("#"))
+	# No `exit` at all: `$?` for a chained trap is restored by
+	# _implement_run_result_status, which lives outside the trap body.
+	assert not re.search(r"(^|[\s;&|(])exit(\s|;|\)|$)", code), code
+	assert not re.search(r"\breturn\b", code), code
+	assert body.split("\n")[2].strip() == "local implement_run_result_rc=$?"
+	assert f"printf '{RUN_RESULT_FORMAT}\\n'" in block
+	assert '|| true' in body.split("printf", 1)[1].split("\n  if", 1)[0]
+	assert 'implement_run_result_stage="engine"\n  if [ "${HEAL_ROUTE:-false}" = true ]; then' in text
+	assert 'done\nif [ "${implement_run_result_stage}" = "engine" ]; then implement_run_result_stage="post_engine"; fi\n' in text
+	# Installed once in the block and again right before the attempt loop.
+	assert text.count("\n_implement_run_result_install_trap\n") == 1
+	assert "  _implement_run_result_install_trap\n  implement_engine_name=\"$(implement_engine_display_name)\"\n\n  for attempt in" in text
+	trap_lines = [line for line in text.split("\n") if re.search(r"^\s*trap\s+(?!-p\b).*\bEXIT\b", line)]
+	assert trap_lines == ["  trap '_implement_run_result_on_exit' EXIT"], trap_lines
+	# The sourced helpers set no EXIT trap at source time: the only one in
+	# codex_thread_reuse.sh lives inside codex_thread_reuse_wrapper_main.
+	for helper in ("gh_helpers.sh", "transcript_archive.sh", "watchdog_helpers.sh"):
+		helper_text = (SCRIPTS_DIR / helper).read_text(encoding="utf-8")
+		assert not re.search(r"^\s*trap\b.*\bEXIT\b", helper_text, re.M), helper
+	reuse = (SCRIPTS_DIR / "codex_thread_reuse.sh").read_text(encoding="utf-8")
+	reuse_lines = reuse.split("\n")
+	for index, line in enumerate(reuse_lines):
+		if re.search(r"^\s*trap\b.*\bEXIT\b", line):
+			opener = next(
+				reuse_lines[i] for i in range(index, -1, -1) if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*\(\)", reuse_lines[i])
+			)
+			assert opener.startswith("codex_thread_reuse_wrapper_main"), (index, opener)
 
 
 def main() -> int:

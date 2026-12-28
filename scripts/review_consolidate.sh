@@ -89,6 +89,32 @@ for raw_payload, object_key in (
 PY
 }
 
+review_consolidate_lessons_stderr_category()
+{
+	# Classify the captured lessons-learned writer output into one fixed
+	# token. Mirrors _memory_stderr_category in scripts/memory_helpers.sh
+	# (same regexes, same order) but takes text instead of a file path.
+	# Never prints its input: the output can carry remote URLs or tokens.
+	local captured_text="${1:-}"
+
+	if [[ -z "${captured_text}" ]]; then
+		printf '%s\n' none
+		return 0
+	fi
+	if LC_ALL=C grep -qE 'non-fast-forward|\[rejected\]|failed to push' <<<"${captured_text}" 2>/dev/null; then
+		printf '%s\n' push_rejected
+	elif LC_ALL=C grep -qE 'Authentication failed|([Ee]rror|[Hh][Tt][Tt][Pp][/0-9.]*|[Ss]tatus|code)[: ]*403([^0-9]|$)|(^|[^0-9])403 [Ff]orbidden|could not read Username' <<<"${captured_text}" 2>/dev/null; then
+		printf '%s\n' auth
+	elif LC_ALL=C grep -qE 'Could not resolve host|timed out|Connection reset' <<<"${captured_text}" 2>/dev/null; then
+		printf '%s\n' network
+	elif LC_ALL=C grep -qE 'MemoryValidationError|^AI_MEMORY_ERROR: ([^:]*( is required| must (be|include|contain|define|match)| cannot be empty| requires | escapes repository root)|Unsupported |Unknown |Schema validation failed|Missing schema file|Refusing to overwrite|Retrieval profiles not found)' <<<"${captured_text}" 2>/dev/null; then
+		printf '%s\n' validation
+	else
+		printf '%s\n' other
+	fi
+	return 0
+}
+
 emit_lessons_learned_records_from_consolidator_output()
 {
 	local issue_number=""
@@ -259,7 +285,13 @@ print(json.dumps(telemetry, ensure_ascii=True, sort_keys=True))
 PY
 	} 2>&1)" || {
 		printf '%s\n' '::warning::review_consolidate lessons-learned write failed; continuing fail-open' >&2
-		printf '%s\n' 'AI_MEMORY_TELEMETRY: {"count":0,"fail_open":true,"ok":false,"op":"write_lessons_learned","phase":"review_autofix","source":"review_consolidate"}' >&2
+		local lessons_fail_open_category=""
+		lessons_fail_open_category="$(review_consolidate_lessons_stderr_category "${telemetry_json}")" || lessons_fail_open_category=other
+		case "${lessons_fail_open_category}" in
+			push_rejected|auth|network|validation|other|none) ;;
+			*) lessons_fail_open_category=other ;;
+		esac
+		printf 'AI_MEMORY_TELEMETRY: {"count":0,"fail_open":true,"ok":false,"op":"write_lessons_learned","phase":"review_autofix","source":"review_consolidate","stderr_category":"%s"}\n' "${lessons_fail_open_category}" >&2
 		return 0
 	}
 

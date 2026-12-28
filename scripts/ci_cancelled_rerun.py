@@ -91,7 +91,8 @@ jobs=<names> issues=<numbers> source=classify_run|sweep [action=...]`.
 Annotation, issue body and workflow file text are never logged.
 Runner-loss text (issue #10458): besides the runner-shutdown annotation,
 GitHub's "The hosted runner lost communication with the server" and
-"The self-hosted runner: <name> lost communication with the server"
+"The self-hosted runner lost communication with the server" (or
+"The self-hosted runner: <name> lost communication with the server")
 annotations count wherever the shutdown text does (runner_loss_message).
 `review-runner-lost --repo <o/r>` (issue #10458) is the poller's fast path for
 review runs (ai-review.yml / internal-review.yml) that lost their runner: one
@@ -220,7 +221,11 @@ RUNNER_SHUTDOWN_PREFIX = "The runner has received a shutdown signal"
 RUNNER_LOST_HOSTED_PREFIX = "The hosted runner lost communication with the server"
 # GitHub also names the runner in the hosted form ("The hosted runner: <name>
 # lost communication ..."); accept that variant alongside the self-hosted one.
-RUNNER_LOST_SELF_HOSTED_PATTERN = re.compile(r"The self-hosted runner: .* lost communication with the server")
+# Issue #11893 (consumer run 51477978830): GitHub also words a lost
+# self-hosted runner without its name ("The self-hosted runner lost
+# communication with the server. ..."), so the name part is optional. The
+# pattern is still applied with .match, so it must start the annotation.
+RUNNER_LOST_SELF_HOSTED_PATTERN = re.compile(r"The self-hosted runner(?:: .*)? lost communication with the server")
 RUNNER_LOST_HOSTED_NAMED_PATTERN = re.compile(r"The hosted runner: .* lost communication with the server")
 # Action-resolution classification (issues #8470 / #8471, run 41054179361):
 # a job that failed before any step ran because GitHub could not resolve an
@@ -4035,6 +4040,8 @@ def review_dead_pr_cli(argv: list[str]) -> int:
 # (ci-final-pr-<n>, cancel-in-progress) also cancels a superseded head's
 # queued jobs, and an attempt 2 of that head would cancel the current head's
 # final CI. Without a fresh open-PR head map the completed arm sends nothing.
+# Each re-run is preceded by one fresh listing of the head's final CI runs
+# (_ci_backstop_rerun_blocker): a newer run there, or no answer, blocks it.
 # At most
 # CI_SELF_HOSTED_BACKSTOP_MAX_RUNS runs get a jobs read per tick. Only the
 # source repository runs it, and a dry run only logs.
@@ -4185,6 +4192,36 @@ def _ci_backstop_newer_run_on_head(run: dict, active: list, completed: list) -> 
 	return False
 
 
+def _ci_backstop_rerun_blocker(repo: str, run: dict) -> str:
+	"""Last check before a re-run, from a fresh per-head listing: "" to send it, else the reason not to.
+
+	The tick's listings cannot prove that no newer run exists: an active status
+	whose listing failed or was truncated is left out, and a run can start after
+	they were read. Sends one GET per re-run; an unreadable or incomplete
+	answer blocks the re-run, and the completed arm retries on the next tick.
+	"""
+	try:
+		result = subprocess.run(
+			["gh", "api", "-X", "GET", f"repos/{repo}/actions/workflows/ci.yml/runs",
+				"-f", f"head_sha={run['head_sha']}", "-f", "event=workflow_dispatch", "-f", "per_page=100"],
+			capture_output=True, text=True, timeout=30, check=False,
+		)
+		payload = json.loads(result.stdout) if result.returncode == 0 else None
+	except (ValueError, OSError, subprocess.TimeoutExpired):
+		payload = None
+	runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
+	# GitHub lists newest first, so a full page still holds every newer run. The
+	# run itself must be listed: an answer without it does not cover this head.
+	own = next((item for item in runs if isinstance(item, dict) and item.get("id") == run["id"]), None) \
+		if isinstance(runs, list) else None
+	if own is None:
+		return "newer_run_unreadable"
+	if own.get("run_attempt") != 1 or own.get("status") != "completed":
+		# Another actor re-ran it after the tick's listings were read.
+		return "already_rerun"
+	return "newer_run_on_head" if _ci_backstop_newer_run_on_head(run, runs, []) else ""
+
+
 def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch: int, dry_run: bool,
 		threshold_minutes: int, sleep=time.sleep, heads: dict | None = None) -> None:
 	if repo != SOURCE_REPO:
@@ -4238,7 +4275,7 @@ def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch:
 		title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run["display_title"])
 		current_head = heads is not None and title is not None and heads.get(int(title.group(1))) == run.get("head_sha") \
 			and not _ci_backstop_newer_run_on_head(run, active, completed)
-		if completed_now and current_head and rerun_failed_jobs(repo, run_id):
+		if completed_now and current_head and not _ci_backstop_rerun_blocker(repo, run) and rerun_failed_jobs(repo, run_id):
 			_ci_backstop_log(run_id, "rerouted", f"queue_timeout queued_jobs={len(stuck)}")
 		else:
 			# The completed arm below sends the re-run on a later tick.
@@ -4284,6 +4321,10 @@ def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch:
 			continue
 		if dry_run:
 			_ci_backstop_log(run_id, "skipped", "dry_run")
+			continue
+		blocker = _ci_backstop_rerun_blocker(repo, run)
+		if blocker:
+			_ci_backstop_log(run_id, "skipped", blocker)
 			continue
 		if rerun_failed_jobs(repo, run_id):
 			_ci_backstop_log(run_id, "rerun_sent", "cancelled_unserved")

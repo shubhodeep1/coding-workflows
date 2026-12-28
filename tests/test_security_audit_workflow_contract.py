@@ -8,6 +8,7 @@ import json
 import os
 import base64
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,7 @@ def _install_mock_gh(bin_dir: Path, state_file: Path) -> None:
 	gh_script = r'''#!/usr/bin/env python3
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -74,6 +76,25 @@ if args[:2] == ["issue", "list"]:
 	print(json.dumps(response))
 	sys.exit(0)
 
+issue_count_path = next(
+	(arg for arg in args[1:] if re.fullmatch(r"repos/[^/]+/[^/]+/issues/\d+", arg)),
+	"",
+)
+if args[:1] == ["api"] and issue_count_path and "--paginate" not in args:
+	# The tracker comment-count read (`gh api repos/<repo>/issues/<n> --jq
+	# .comments`, issue #12249) has its own route so it never consumes the
+	# ordered follow-up dedupe responses below.
+	state.setdefault("issue_count_reads", []).append(args)
+	if state.get("issue_count_fail_message"):
+		save()
+		print(state["issue_count_fail_message"], file=sys.stderr)
+		sys.exit(1)
+	issue_count_number = issue_count_path.rsplit("/", 1)[1]
+	issue_count = state.get("issue_comment_counts", {}).get(issue_count_number, 0)
+	save()
+	print(issue_count)
+	sys.exit(0)
+
 if args[:1] == ["api"]:
 	# The follow-up dedupe reads every `ai:security` issue with
 	# `gh api --paginate --slurp repos/<repo>/issues`; responses are lists of pages.
@@ -101,6 +122,17 @@ if args[:2] == ["issue", "create"]:
 	sys.exit(0)
 
 if args[:2] == ["issue", "comment"]:
+	comment_target = args[2] if len(args) > 2 else ""
+	if comment_target in [str(number) for number in state.get("full_issue_numbers", [])]:
+		state.setdefault("issue_comment_refused_args", []).append(args)
+		save()
+		print("GraphQL: Commenting is disabled on issues with more than 2500 comments (addComment)", file=sys.stderr)
+		sys.exit(1)
+	if state.get("comment_fail_message"):
+		state.setdefault("issue_comment_refused_args", []).append(args)
+		save()
+		print(state["comment_fail_message"], file=sys.stderr)
+		sys.exit(1)
 	state.setdefault("issue_comment_args", []).append(args)
 	body_file = first_value("--body-file")
 	if body_file:
@@ -4051,7 +4083,7 @@ def test_security_audit_workflow_wires_claude_engine_with_codex_kept() -> None:
 	assert "SECURITY_JUDGE RB_JUDGE SECURITY_AUDIT ACTIVATION_VERIFY; do" in poll
 	# Issue #7370: outside the hourly window an open capacity tracker makes
 	# the poller's Claude roles wait (all_gated) without probing the pool.
-	assert "CLAUDE_POOL_REASON: ${{ steps.claude_pool.outputs.reason || (steps.find_tracking.outputs.capacity_wait == 'true' && 'all_gated') || '' }}" in poll
+	assert "CLAUDE_POOL_REASON: ${{ steps.claude_pool.outputs.reason || (steps.find_tracking.outputs.pool_capacity_wait == 'true' && 'all_gated') || '' }}" in poll
 	process = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
 	assert 'AI_ENGINE_LABELS="${TRACKING_LABELS:-[]}" \\\n    env ${security_pass_engine_env[@]+"${security_pass_engine_env[@]}"} \\\n    bash "${security_pass_support_root}/scripts/codex_heartbeat.sh" \\\n      --phase "orchestrate-security-pass"' in process
 
@@ -5177,6 +5209,263 @@ def test_tracker_comment_posts_with_the_job_token_and_falls_back() -> None:
 	assert rc != 0 and calls == ["job"]
 	workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
 	assert "SECURITY_AUDIT_COMMENT_TOKEN: ${{ github.token }}" in workflow
+	# Issue #12249: GitHub's 2,500-comment refusal opens a successor tracker and
+	# the report is posted there once, with the same token.
+	assert _run_tracker_comment_sequence("job", [_COMMENT_LIMIT_ERROR, ""]) == (0, ["job:7", "rotate:7", "job:8"])
+	assert _run_tracker_comment_sequence("job", [_COMMENT_LIMIT_ERROR, _JOB_TOKEN_REFUSED, ""]) == (
+		0,
+		["job:7", "rotate:7", "job:8", "pat:8"],
+	)
+	assert _run_tracker_comment_sequence("job", [_JOB_TOKEN_REFUSED, _COMMENT_LIMIT_ERROR, ""]) == (
+		0,
+		["job:7", "pat:7", "rotate:7", "pat:8"],
+	)
+	assert _run_tracker_comment_sequence("", [_COMMENT_LIMIT_ERROR, ""]) == (0, ["pat:7", "rotate:7", "pat:8"])
+	# At most one move per run: a second refusal fails the run.
+	rc, calls = _run_tracker_comment_sequence("job", [_COMMENT_LIMIT_ERROR, _COMMENT_LIMIT_ERROR])
+	assert rc != 0 and calls == ["job:7", "rotate:7", "job:8"]
+	rc, calls = _run_tracker_comment_sequence("", [_COMMENT_LIMIT_ERROR, _COMMENT_LIMIT_ERROR])
+	assert rc != 0 and calls == ["pat:7", "rotate:7", "pat:8"]
+	# Other failures still fail the run without a move.
+	rc, calls = _run_tracker_comment_sequence("", ["HTTP 502: Bad Gateway"])
+	assert rc != 0 and calls == ["pat:7"]
+	rc, calls = _run_tracker_comment_sequence("job", [_COMMENT_LIMIT_ERROR, "HTTP 502: Bad Gateway"])
+	assert rc != 0 and calls == ["job:7", "rotate:7", "job:8"]
+
+
+_COMMENT_LIMIT_ERROR = "GraphQL: Commenting is disabled on issues with more than 2500 comments (addComment)"
+_JOB_TOKEN_REFUSED = "HTTP 403: Resource not accessible by integration"
+
+
+def _run_tracker_comment_sequence(job_token: str, errors: list[str]) -> tuple[int, list[str]]:
+	"""Run the tracker-comment block; the n-th gh_retry call fails with errors[n] ("" succeeds).
+
+	The successor-tracker helper is stubbed: it logs `rotate <old>` and moves to #8.
+	Returns the exit code and `<token>:<tracker>` per comment call.
+	"""
+	with tempfile.TemporaryDirectory(prefix="security-audit-tracker-rotate-") as tmp:
+		log = Path(tmp) / "gh.log"
+		script = "\n".join([
+			"set -euo pipefail",
+			"GITHUB_REPOSITORY=o/r",
+			"TRACKER_NUMBER=7",
+			"TRACKER_COMMENT_FILE=/dev/null",
+			"GH_TOKEN=pat",
+			f"SECURITY_AUDIT_COMMENT_TOKEN={shlex.quote(job_token)}",
+			"tracker_comment_errors=(" + " ".join(shlex.quote(error) for error in errors) + ")",
+			"tracker_comment_call=0",
+			"gh_retry() {",
+			'	local error="${tracker_comment_errors[${tracker_comment_call}]:-}"',
+			"	tracker_comment_call=$((tracker_comment_call + 1))",
+			f'	echo "${{GH_TOKEN}} $*" >> {shlex.quote(str(log))}',
+			'	if [ -n "${error}" ]; then echo "${error}" >&2; return 1; fi',
+			"	return 0",
+			"}",
+			"security_audit_open_successor_tracker() {",
+			f'	echo "rotate $*" >> {shlex.quote(str(log))}',
+			"	TRACKER_NUMBER=8",
+			"}",
+			_tracker_comment_block(),
+		])
+		proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+		calls = []
+		for line in log.read_text(encoding="utf-8").splitlines():
+			parts = line.split()
+			calls.append(f"rotate:{parts[1]}" if parts[0] == "rotate" else f"{parts[0]}:{parts[4]}")
+		return proc.returncode, calls
+
+
+def test_comment_time_move_points_followup_bodies_at_the_new_tracker() -> None:
+	"""Issue #12249: follow-up bodies are written before the report comment.
+
+	After a comment-time move their exact `Refs #<old>` line names the new
+	tracker; other lines are unchanged, and nothing changes without a move.
+	"""
+	text = SCRIPT_PATH.read_text(encoding="utf-8")
+	start = text.index("# The follow-up bodies were written before the report comment")
+	block = text[start:text.index("\nfi\n", start) + len("\nfi\n")]
+	original = "<!-- ai:security-finding:F1 -->\nRefs #9000\n\nSee Refs #9000 in prose.\n"
+	for rotated, expected_refs in (("true", "Refs #9100"), ("false", "Refs #9000")):
+		with tempfile.TemporaryDirectory(prefix="security-audit-followup-refs-") as tmp:
+			body = Path(tmp) / "followup-0.md"
+			body.write_text(original, encoding="utf-8")
+			script = "\n".join([
+				"set -euo pipefail",
+				f"FOLLOWUP_BODY_DIR={shlex.quote(tmp)}",
+				f"tracker_comment_rotated={rotated}",
+				"tracker_comment_original_number=9000",
+				"TRACKER_NUMBER=9100",
+				block,
+			])
+			proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+			assert proc.returncode == 0, proc.stderr
+			lines = body.read_text(encoding="utf-8").split("\n")
+			assert lines[1] == expected_refs
+			assert lines[0] == "<!-- ai:security-finding:F1 -->"
+			assert lines[3] == "See Refs #9000 in prose."
+
+
+def _rotation_tracker(*, body_extra: str = "", state: str = "OPEN") -> dict:
+	return {
+		"number": 9000,
+		"title": "AI Security Audit Tracker",
+		"body": "<!-- ai:security-audit-tracker:v1 -->\n# AI Security Audit Tracker\n" + body_extra,
+		"state": state,
+		"url": "https://github.com/owner/repo/issues/9000",
+	}
+
+
+def _tracker_numbers(arg_lists: list[list[str]]) -> list[str]:
+	return [args[2] for args in arg_lists if len(args) > 2]
+
+
+def test_security_audit_full_tracker_comment_refusal_opens_successor() -> None:
+	"""Issue #12249: tracker #3576 hit GitHub's 2,500-comment limit and every audit failed.
+
+	A refused tracker comment opens a successor tracker with the same title,
+	label and marker, carrying the last-audited commit, posts the report there
+	and the run passes. The full tracker is left untouched. Any other comment
+	failure still fails the run without opening a successor.
+	"""
+	with tempfile.TemporaryDirectory(prefix="security-audit-rotate-") as fixture_td:
+		repo_dir, first_sha, head_sha = _git_fixture_repo(Path(fixture_td))
+		last_sha_body = f"\n<!-- ai:security-audit-last-sha:{first_sha} -->\n"
+
+		def run(**state_extra) -> tuple[subprocess.CompletedProcess[str], dict]:
+			state = {
+				"issue_list_responses": [[_rotation_tracker(body_extra=last_sha_body)]],
+				"api_responses": [[[]]],
+				"next_issue_number": 9100,
+				**state_extra,
+			}
+			return _run_security_audit(
+				state,
+				extra_env={"SECURITY_AUDIT_SUPPORT_DIR": str(REPO_ROOT), "SECURITY_AUDIT_COMMENT_TOKEN": ""},
+				cwd=repo_dir,
+			)
+
+		proc, final_state = run(full_issue_numbers=[9000])
+		assert proc.returncode == 0, proc.stderr
+		creates = final_state.get("issue_create_args", [])
+		assert len(creates) == 1
+		assert creates[0][creates[0].index("--title") + 1] == "AI Security Audit Tracker"
+		assert creates[0][creates[0].index("--label") + 1] == "ai:security-audit"
+		successor_body = final_state["issue_create_bodies"][0]
+		assert "<!-- ai:security-audit-tracker:v1 -->" in successor_body
+		assert f"<!-- ai:security-audit-last-sha:{first_sha} -->" in successor_body
+		assert "ai:security-audit-partial-coverage" not in successor_body
+		assert _tracker_numbers(final_state.get("issue_comment_refused_args", [])) == ["9000"]
+		assert _tracker_numbers(final_state.get("issue_comment_args", [])) == ["9100"]
+		assert (
+			f"security-audit: tracker_rotated from=#9000 to=#9100 reason=comment_limit comments=unknown last_sha={first_sha}"
+			in proc.stdout
+		)
+		body_edits = [args for args in final_state.get("issue_edit_args", []) if "--body-file" in args]
+		assert _tracker_numbers(body_edits) == ["9100"]
+		assert f"<!-- ai:security-audit-last-sha:{head_sha} -->" in final_state["issue_edit_bodies"][-1]
+		assert final_state.get("issue_reopen_args", []) == []
+		assert "security-audit: tracker=#9100 findings=0" in proc.stdout
+
+		proc, final_state = run(comment_fail_message="HTTP 502: Bad Gateway")
+		assert proc.returncode != 0
+		assert final_state.get("issue_create_args", []) == []
+		assert final_state.get("issue_comment_args", []) == []
+		assert "tracker_rotated" not in proc.stdout
+		assert not [args for args in final_state.get("issue_edit_args", []) if "--body-file" in args]
+
+
+def test_security_audit_tracker_near_limit_rotates_before_comment() -> None:
+	"""Issue #12249: at SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS comments the run moves first.
+
+	A closed full tracker is replaced, not reopened, and the partial-coverage
+	marker carries over. Below the threshold, or with the early move off, the
+	selected tracker is used as before.
+	"""
+	def run(count, *, body_extra: str = "", tracker_state: str = "OPEN", extra_env: dict | None = None):
+		state = {
+			"issue_list_responses": [[_rotation_tracker(body_extra=body_extra, state=tracker_state)]],
+			"api_responses": [[[]]],
+			"issue_comment_counts": {"9000": count},
+			"next_issue_number": 9100,
+		}
+		return _run_security_audit(state, extra_env={"SECURITY_AUDIT_COMMENT_TOKEN": "", **(extra_env or {})})
+
+	proc, final_state = run(2400, body_extra="<!-- ai:security-audit-partial-coverage:v1 -->\n", tracker_state="CLOSED")
+	assert proc.returncode == 0, proc.stderr
+	assert len(final_state.get("issue_count_reads", [])) == 1
+	assert "security-audit: tracker_rotated from=#9000 to=#9100 reason=near_limit comments=2400 last_sha=none" in proc.stdout
+	creates = final_state.get("issue_create_args", [])
+	assert len(creates) == 1 and "ai:security-audit" in creates[0]
+	assert "<!-- ai:security-audit-partial-coverage:v1 -->" in final_state["issue_create_bodies"][0]
+	calls = final_state["calls"]
+	create_index = calls.index(creates[0])
+	dedupe_index = next(i for i, args in enumerate(calls) if args[:1] == ["api"] and "--paginate" in args)
+	assert create_index < dedupe_index
+	assert final_state.get("issue_reopen_args", []) == []
+	assert "9000" not in _tracker_numbers(final_state.get("issue_edit_args", []))
+	assert _tracker_numbers(final_state.get("issue_comment_args", [])) == ["9100"]
+	assert "security-audit: tracker=#9100 findings=0" in proc.stdout
+
+	proc, final_state = run(2399)
+	assert proc.returncode == 0, proc.stderr
+	assert final_state.get("issue_create_args", []) == []
+	assert "tracker_rotated" not in proc.stdout
+	assert _tracker_numbers(final_state.get("issue_comment_args", [])) == ["9000"]
+	assert "security-audit: tracker=#9000 findings=0" in proc.stdout
+
+	proc, final_state = run("not-a-number")
+	assert proc.returncode == 0, proc.stderr
+	assert "security-audit: tracker_comment_count tracker=#9000 count=unknown" in proc.stdout
+	assert final_state.get("issue_create_args", []) == []
+
+	# A failed count read fails open with one warning and no gh_retry error line.
+	proc, final_state = _run_security_audit(
+		{
+			"issue_list_responses": [[_rotation_tracker()]],
+			"api_responses": [[[]]],
+			"issue_count_fail_message": "HTTP 502: Bad Gateway %0A",
+		},
+		extra_env={"SECURITY_AUDIT_COMMENT_TOKEN": ""},
+	)
+	assert proc.returncode == 0, proc.stderr
+	assert "::warning::security-audit: could not read the comment count of tracker #9000: HTTP 502: Bad Gateway %250A" in proc.stderr
+	assert "::error::gh command failed" not in proc.stderr
+	assert "security-audit: tracker_comment_count tracker=#9000 count=unknown" in proc.stdout
+	assert final_state.get("issue_create_args", []) == []
+	assert _tracker_numbers(final_state.get("issue_comment_args", [])) == ["9000"]
+
+	proc, final_state = run(2400, extra_env={"SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS": "0"})
+	assert proc.returncode == 0, proc.stderr
+	assert final_state.get("issue_count_reads", []) == []
+	assert final_state.get("issue_create_args", []) == []
+	assert "security-audit: tracker=#9000 findings=0" in proc.stdout
+
+	# A failed early move keeps the selected tracker (it still takes comments
+	# below GitHub's limit) instead of failing the audit.
+	proc, final_state = _run_security_audit(
+		{
+			"issue_list_responses": [[_rotation_tracker()]],
+			"api_responses": [[[]]],
+			"issue_comment_counts": {"9000": 2400},
+			"next_issue_number": 9100,
+			"fail_create_once": True,
+		},
+		extra_env={"SECURITY_AUDIT_COMMENT_TOKEN": ""},
+	)
+	assert proc.returncode == 0, proc.stderr
+	assert "early tracker move failed; keeping #9000" in proc.stderr
+	assert "::warning::security-audit: could not open a successor tracker for #9000" in proc.stderr
+	assert "::error::security-audit: could not open a successor tracker" not in proc.stderr
+	# The early-move create bypasses gh_retry, whose final failure line is an error.
+	assert "::error::gh command failed" not in proc.stderr
+	assert "tracker_rotated" not in proc.stdout
+	assert _tracker_numbers(final_state.get("issue_comment_args", [])) == ["9000"]
+	assert "security-audit: tracker=#9000 findings=0" in proc.stdout
+
+	proc, final_state = run(0, extra_env={"SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS": "lots"})
+	assert proc.returncode != 0
+	assert "SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS must be a non-negative integer" in proc.stderr
+	assert final_state.get("issue_comment_args", []) == []
 
 
 def _similar_followup_issue(number: int, finding_id: str, *, state: str, line: int, category: str, file_path: str = "scripts/security_audit.sh") -> dict:

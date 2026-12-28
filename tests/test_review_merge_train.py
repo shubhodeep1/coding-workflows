@@ -3902,8 +3902,12 @@ def test_merge_lease_not_ready_class_table() -> None:
 	acc = "ai:acceptance-unmet"
 	cases = (
 		# labels, reason, state, head_repo, repo -> class
-		((f"{_ml.WAIT}\n{acc}", "final_ci_pending", "absent", "owner/repo", "owner/repo"), "acceptance_unmet"),
-		((f"{_ml.WAIT}\nAI:Acceptance-Unmet", "not_mergeable", "", "owner/repo", "owner/repo"), "acceptance_unmet"),
+		# Issue #11779: the ai:acceptance-unmet label is not a class; a labelled
+		# waiter is classified by its real reason.
+		((f"{_ml.WAIT}\n{acc}", "final_ci_pending", "absent", "owner/repo", "owner/repo"), "final_ci_missing"),
+		((f"{_ml.WAIT}\nAI:Acceptance-Unmet", "not_mergeable", "", "owner/repo", "owner/repo"), "conflict"),
+		((f"{_ml.WAIT}\n{acc}", "final_ci_pending", "failure", "owner/repo", "owner/repo"), "final_ci_failed"),
+		((f"{_ml.WAIT}\n{acc}", "final_ci_pending", "pending", "owner/repo", "owner/repo"), ""),
 		((f"{acc}-x", "final_ci_pending", "pending", "owner/repo", "owner/repo"), ""),
 		((_ml.WAIT, "not_mergeable", "success", "owner/repo", "owner/repo"), "conflict"),
 		((_ml.WAIT, "final_ci_pending", "failure", "owner/repo", "owner/repo"), "final_ci_failed"),

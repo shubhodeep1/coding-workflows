@@ -371,6 +371,19 @@ def test_consumer_sweep_job_uses_github_token_for_operations() -> None:
 	assert sweep["run"] == "PYTHONDONTWRITEBYTECODE=1 python3 .provider-outage-support/scripts/review_security_hold_sweep.py"
 
 
+def test_transient_retry_minutes_forwarded_from_repository_variable() -> None:
+	# Issue #11495: the repository variable reaches both sweeps.
+	yaml = pytest.importorskip("yaml")
+	expected = "${{ vars.SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES || '30' }}"
+	source = yaml.safe_load((ROOT / ".github" / "workflows" / "review_autofix_sweep.yml").read_text(encoding="utf-8"))
+	source_steps = {step.get("name"): step for step in source["jobs"]["sweep"]["steps"]}
+	assert source_steps["Re-dispatch stale security holds"]["env"]["SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES"] == expected
+	# The consumer sweep is the last step of provider-outage-resume (issue #11899).
+	template = yaml.safe_load((ROOT / "workflow-templates" / "ai-review.yml").read_text(encoding="utf-8"))
+	template_steps = {step.get("name"): step for step in template["jobs"]["provider-outage-resume"]["steps"]}
+	assert template_steps["Re-dispatch stale security holds"]["env"]["SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES"] == expected
+
+
 # --- Issue #11426: retry a transient (rate-limited) security-pass hold ---
 
 OTHER_HEAD = "b" * 40

@@ -2076,6 +2076,17 @@ def test_stage_copy_admits_env_templates_but_not_real_env_files(tmp_path: Path) 
 	assert "KEY=value" not in stderr, "logs must never carry file content"
 
 
+def test_stage_env_template_names_come_from_the_shared_constant() -> None:
+	"""#11542: one allow-list, owned by codex_isolated_workspace.py, not a literal copy."""
+	stage_py = subprocess.run(
+		["bash", "-c", f'source "{HELPER}"; printf "%s" "${{STAGE_PY}}"'],
+		capture_output=True, text=True, check=True,
+	).stdout
+	assert "from codex_isolated_workspace import readonly_allowed, ENV_TEMPLATE_NAMES" in stage_py
+	assert "STAGE_ENV_TEMPLATE_NAMES = ENV_TEMPLATE_NAMES" in stage_py
+	assert 'frozenset((".env.example"' not in stage_py
+
+
 def test_stage_copy_keeps_other_readonly_exclusions(tmp_path: Path) -> None:
 	helper_dir, workspace = _stage_workspace(tmp_path)
 	for name in ("certs/server.pem", "deploy.key", ".config/tool.json", "secrets/.env.example", ".npmrc/.env.example", "ok.txt"):

@@ -4447,6 +4447,25 @@ jobs:
             echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=untrusted_issue_author outcome=defer issue=${ISSUE_NUMBER}"
             exit 0
           fi
+          # Issue #11770: ai:owner-approval-required holds before every other
+          # hold (no grant write, no plan split, no WIP queue marker). Only the
+          # owner's own /approved starts implementation; implement.yml checks
+          # that. Read from CURRENT_ISSUE_JSON above, so no extra API call. A jq
+          # error holds too (fail closed); the poller re-checks on a later tick.
+          OWNER_APPROVAL_LABEL_RC=0
+          printf '%s' "${CURRENT_ISSUE_JSON}" | jq -e 'any(.labels[]?; (if type == "object" then (.name // "") else . end) == "ai:owner-approval-required")' >/dev/null 2>&1 || OWNER_APPROVAL_LABEL_RC=$?
+          if [ "${OWNER_APPROVAL_LABEL_RC}" -ne 1 ]; then
+            OWNER_APPROVAL_HOLD_REASON="owner_approval_required"
+            [ "${OWNER_APPROVAL_LABEL_RC}" -eq 0 ] || OWNER_APPROVAL_HOLD_REASON="owner_approval_label_unknown"
+            echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=${OWNER_APPROVAL_HOLD_REASON} outcome=defer issue=${ISSUE_NUMBER}"
+            echo "auto_approve_hold_reason=owner_approval_required" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Automatic approval held: owner approval required"
+              echo ""
+              echo "Issue #${ISSUE_NUMBER} carries \`ai:owner-approval-required\`, so no automatic \`/approved\` was posted. Only the repository owner's own \`/approved\` starts implementation."
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}" 2>/dev/null || true
+            exit 0
+          fi
 
           # Hold reporting for the automation-path plan gate (issue #6769, see
           # below). The gate sets these before calling automation_path_plan_hold.
@@ -5393,7 +5412,18 @@ jobs:
           MSG+=$'\n'
           MSG+="Run: ${RUN_URL}"
 
-          if printf '%s' "${ISSUE_BODY}" | grep -qF 'Managed by: AI Orchestrator'; then
+          if [ "${PLAN_AUTO_APPROVE_HOLD_REASON:-}" = "owner_approval_required" ]; then
+            # Issue #11770: no automation approves this plan, so a person must
+            # act on managed and standalone issues alike.
+            MSG="Plan awaiting approval for issue #${ISSUE_NUMBER}"
+            MSG+=$'\n'
+            MSG+="Issue: ${ISSUE_URL}"
+            MSG+=$'\n'
+            MSG+="Run: ${RUN_URL}"
+            MSG+=$'\n'
+            MSG+="This issue carries ai:owner-approval-required: only the repository owner's own /approved starts implementation."
+            tg_send_phase_tracked "${ISSUE_NUMBER}" "plan" "${MSG}" "CRITICAL"
+          elif printf '%s' "${ISSUE_BODY}" | grep -qF 'Managed by: AI Orchestrator'; then
             tg_send_tracked "${ISSUE_NUMBER}" "${MSG}" "DEBUG"
           elif [ "${PLAN_AUTO_APPROVE_HOLD_REASON:-}" = "base_ci_red" ]; then
             # Red-base approval hold (Refs #9421): stall recovery releases it, so

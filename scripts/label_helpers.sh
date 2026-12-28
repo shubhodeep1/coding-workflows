@@ -94,6 +94,7 @@ declare -A _AI_LABEL_COLORS=(
 	["ai:verify-pending"]="c5def5"
 	["ai:stable-hotfix"]="d93f0b"
 	["ai:audit-fix"]="0e8a16"
+	["ai:owner-approval-required"]="b60205"
 )
 
 declare -A _AI_LABEL_DESCS=(
@@ -170,6 +171,7 @@ declare -A _AI_LABEL_DESCS=(
 	["ai:verify-pending"]="Merged; waiting for the check after merge"
 	["ai:stable-hotfix"]="Alert self-fix cherry-pick of a merged main fix onto stable (fleet outage)"
 	["ai:audit-fix"]="Fix issue filed by the daily issue/PR audit"
+	["ai:owner-approval-required"]="Only the owner's own /approved starts implementation; automation never approves this plan"
 )
 
 _AI_PHASE_LABELS='["ai:done","ai:implementing","ai:awaiting-approval","ai:planning","ai:clarification","ai:validating","ai:validated","ai:validation-failed","ai:validation-fixing","ai:validation-recovery","ai:security-pass","ai:security-pass-fixing","ai:security-pass-failed","ai:ready-to-merge","ai:needs-human","ai:blocked","ai:waiting-on-dependency","ai:review-blocked","ai:implementation-failed","ai:merged","ai:closed"]'
