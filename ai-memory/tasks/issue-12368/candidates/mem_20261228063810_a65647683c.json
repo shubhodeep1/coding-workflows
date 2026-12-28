@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which change should this issue deliver, given that ranked mode already exists and the direct test is tagged `naming`/`changed_test`, not `explicit`/`tests_file`?\nChoices:\nA) In unranked mode, order entries tagged `explicit`/`tests_file` first, then `changed_test`/`naming`, then the rest, keeping the existing order within each group. Report a timeout of any of those entries as `timeout_direct` next to the existing `timeout` reason. Ranked mode stays as it is. (RECOMMENDED)\nB) Leave the run order alone, since ranked mode already runs naming-matched and changed tests at rank 0. Only add the `timeout_direct` report for `explicit`/`tests_file`/`changed_test`/`naming` entries that time out.\nC) Do exactly what the plan says: in unranked mode, move only `explicit`/`tests_file` entries first, and report `timeout_direct` only for those. **Note:** this does not move `tests/test_orchestrate_poll_process.py` (tagged `naming`), so the timeouts in the evidence would not change.\nD) Build nothing; close this issue as not planned. Already delivered by #12142 (issue #11935), whose ranked run order puts done-check targets and the direct test first whenever the gate has a diff.\nQ2: Open PRs #12304 (issue #12219), #12285 (#12238) and #12300 (#12199) all edit `workflow-templates/.claude/hooks/prepush_affected_tests.py`, its live copy and `tests/test_prepush_affected_tests.py`. How should this issue be sequenced against them?\nChoices:\nA) Plan and implement now, without waiting. The plan re-checks `plan_units` and the summary code on the current default branch, and any conflict is resolved when this PR's branch is updated. (RECOMMENDED)\nB) Wait until PR #12304 (issue #12219) merges, then plan on top of it, because the audit flagged it as a possible overlap.\nC) Build nothing; close this issue as not planned. Already tracked by #12219, whose PR #12304 covers the same hook and gate-runner files.",
+  "fingerprint": "0294e14c60572ed54728656508c9d89ec1fa61197981bda72a3b52da804587c3",
+  "lineage": {
+    "issue_number": 12368,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52240370884",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52240370884",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261228063810_a65647683c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12368,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52240370884"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12368 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-28T06:38:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
