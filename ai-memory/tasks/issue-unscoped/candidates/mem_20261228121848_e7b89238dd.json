@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): file: scripts/plan_autopilot.py | location: HUMAN_ONLY_GUARD_RE, line 227, the \"[\\s-]+routing\" part of the first alternative\n  ISSUE: The plural \"routings\" fails the closing \\b, so \"payment routings\" is not held, and no other alternative covers \"payment\". \"order routings\" and \"trade routings\" are still held through \"orders?\" and \"trad(...)\", and the model's human_only tag is unaffected. This is not a regression from the base.\n  SUGGESTED FIX: replace \"routing\" with \"routings?\" in the first alternative, and add one assertion for \"Add payment routings\" in test_guard_holds_money_qualified_routing (estimated lines changed: 2)\n  HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): File: `scripts/plan_autopilot.py` | Location: `HUMAN_ONLY_GUARD_RE`, the `[\\s-]+routing` part\n  ISSUE: The plural \"routings\" (for example \"payment routings\") fails the trailing `\\b`, so the guard does not hold it. No other term covers \"payment\". \"order routings\" and \"trade routings\" are still held through `orders?` and `trad(...)`. The model's `human_only` tag still covers the plural.\n  SUGGESTED FIX: Change `routing` to `routings?` (estimated lines changed: 1)\n  HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): File: scripts/plan_autopilot.py | Location: Line 227, `[\\s-]+routing`\n  ISSUE: The guard does not match the plural form \u201cpayment routings\u201d; the qualified alternative ends at singular \u201crouting\u201d.\n  SUGGESTED FIX: Match `routings?` at the end of the qualified alternative (estimated lines changed: 1)\n  HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): file: scripts/plan_autopilot.py | location: line 227 (`HUMAN_ONLY_GUARD_RE`, the `[\\s-]+routing` tail of the money-qualified alternative)\n  ISSUE: The plural \"routings\" (e.g. \"payment routings\") fails the trailing `\\b`, so that one form is not held. This is not a regression, because the pre-PR bare `routing\\b` did not match \"routings\" either. Order and trade forms with the plural \"routings\" are still held via `orders?`/`trad(...)`, and the model's `human_only` tag covers the remaining case.\n  SUGGESTED FIX: change `[\\s-]+routing` to `[\\s-]+routings?` (estimated lines changed: 1)\n  HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d2e1cb04f6ed2a8373031ad97df61a0c0762508ae847027a7e93c19356f23a37",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12397,
+    "run_id": "52290304148",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52290304148",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228121848_e7b89238dd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12397,
+    "run_id": "52290304148"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T12:18:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
