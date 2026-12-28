@@ -1389,7 +1389,8 @@ def test_ci_reroute_rerun_succeeds_once_the_run_completed() -> None:
 	h = _ci_harness(ci_max_droplets=0)
 	_ci_queue(h, 1)
 	h.scaler.reconcile()
-	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	# A cancelled run reads as failed until its re-run starts, so not 5 minutes.
+	h.clock.advance(30)
 	summary = h.scaler.reconcile()
 	assert summary["reruns"] == 1
 	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
