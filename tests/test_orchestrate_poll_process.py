@@ -38644,6 +38644,7 @@ def test_persist_budget_hooks_are_switch_gated_and_placed():
 # --- issue #12286: re-decide with --conflict-cleared when the PR is mergeable ---
 
 _CC_HEAD = "a" * 40
+_CC_BRANCH_PR = {"number": 77, "state": "OPEN", "head_ref": "ai/issue-12"}
 
 
 def _cc_linked(mergeable="MERGEABLE", merge_state="CLEAN", head=_CC_HEAD, count=1, state="OPEN") -> str:
@@ -38699,6 +38700,12 @@ def test_persist_budget_conflict_present_or_unknown_keeps_todays_behaviour():
 		({"linked": _cc_linked(state="CLOSED", count=0)}, 0),
 		({"linked": _cc_linked(count=2)}, 0),
 		({"linked": json.dumps({"linked_pr": None, "linked_open_pr_count": 0})}, 0),
+		# A Refs-linked or integration-branch PR (no willCloseTarget): the
+		# cache saw an open ai/issue-<n> PR, or could not tell, so one read
+		# by branch name decides (here: no open PR, today's behaviour).
+		({"linked": json.dumps({"linked_pr": None, "linked_open_pr_count": 0, "open_issue_branch_pr": _CC_BRANCH_PR})}, 1),
+		({"linked": json.dumps({"linked_pr": None, "linked_open_pr_count": 0, "open_issue_branch_pr": "unknown"})}, 1),
+		({"linked": json.dumps({"linked_pr": None, "linked_open_pr_count": 2, "open_issue_branch_pr": _CC_BRANCH_PR})}, 0),
 		({"linked": _cc_linked(), "cc_switch": "false"}, 0),
 		# Cache miss: one read by branch name; failure, none, two PRs or a
 		# conflicting PR keep today's behaviour.
@@ -38731,6 +38738,13 @@ def test_persist_budget_conflict_present_or_unknown_keeps_todays_behaviour():
 		assert proc.returncode == 0, proc.stderr
 		assert log.count("CALL gh pr list") == 1
 		assert "outcome=recheck reason=conflict_cleared" in proc.stderr and _pb_no_writes(log)
+	# A managed sub-issue PR into the integration branch (linked_pr null): one read, re-decides.
+	with tempfile.TemporaryDirectory() as tmp:
+		managed = json.dumps({"linked_pr": None, "linked_open_pr_count": 0, "open_issue_branch_pr": _CC_BRANCH_PR})
+		proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=_cc_second(), cc_switch="", linked=managed, pr_list=pr)
+		assert proc.returncode == 0, proc.stderr
+		assert log.count("CALL gh pr list") == 1
+		assert "outcome=recheck reason=conflict_cleared" in proc.stderr and _pb_no_writes(log)
 
 
 def test_persist_budget_conflict_recheck_reads_at_most_once():
@@ -38750,6 +38764,13 @@ def test_persist_budget_conflict_recheck_reads_at_most_once():
 		proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=_cc_second(), cc_switch="", linked="", pr_list="[]", calls_per_run=2)
 		assert proc.returncode == 0, proc.stderr
 		assert log.count("CALL gh pr list") == 1
+	# A mergeable read is remembered (`<n>:ok`): the second call re-decides without a second read.
+	with tempfile.TemporaryDirectory() as tmp:
+		pr = json.dumps([{"number": 77, "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "headRefOid": _CC_HEAD}])
+		proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=_cc_second(), cc_switch="", linked="", pr_list=pr, calls_per_run=2)
+		assert proc.returncode == 0, proc.stderr
+		assert log.count("CALL gh pr list") == 1 and log.count(" cc=1") == 2
+		assert proc.stderr.count("outcome=recheck reason=conflict_cleared issue=12") == 2
 
 
 def test_persist_budget_conflict_recheck_wiring():

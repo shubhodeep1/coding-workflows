@@ -32313,7 +32313,7 @@ PERSIST_POSTMERGE_EOF
 # (resolver_rounds_counted > 0), _persist_budget_conflict_cleared
 # checks whether the issue's single open linked PR is mergeable on its current
 # head; LINKED_PR_CACHE_JSON is the caller's
-# `{"linked_pr": ..., "linked_open_pr_count": ...}` slice of the
+# `{"linked_pr": ..., "linked_open_pr_count": ..., "open_issue_branch_pr": ...}` slice of the
 # _fetch_candidate_issue_details_graphql cache (empty: not cached); the
 # managed caller passes the same slice as a one-call
 # PERSIST_BUDGET_LINKED_PR_CACHE_JSON prefix, read when there is no 7th
@@ -32333,11 +32333,14 @@ PERSIST_BUDGET_LAST_BASIS=""
 # head; every other state (conflicting, unknown, null, no linked PR, more than
 # one, read failure) returns 1 so today's budget enforcement stands. Writes
 # nothing. CACHE_JSON is `{"linked_pr": <entry|null>, "linked_open_pr_count":
-# <n|null>}` from the _fetch_candidate_issue_details_graphql cache.
+# <n|null>, "open_issue_branch_pr": <entry|"unknown"|null>}` from the
+# _fetch_candidate_issue_details_graphql cache.
 # API budget (section 14): 0 calls when CACHE_JSON is an object; on a cache
 # miss (empty CACHE_JSON, or a cached linked_pr that is not open while
 # linked_open_pr_count is 1, because linked_pr is the newest closing PR of any
-# state) one `gh pr list --head ai/issue-<n>` read, memoised per issue per
+# state, or while open_issue_branch_pr is an object or "unknown" and at most
+# one open closing PR exists, because `Refs` links and sub-issue PRs into the
+# integration branch never set willCloseTarget) one `gh pr list --head ai/issue-<n>` read, memoised per issue per
 # tick in PERSIST_CONFLICT_RECHECK_READ_ISSUES (`<n>` read, `<n>:ok` read and
 # mergeable, so a repeat call returns the same answer). Audited:
 # STALL_MANAGED_LINKED_PR_CACHE has no mergeable or head SHA field, so the
@@ -32346,8 +32349,16 @@ PERSIST_CONFLICT_RECHECK_READ_ISSUES="${PERSIST_CONFLICT_RECHECK_READ_ISSUES:-}"
 _persist_budget_conflict_cleared() {
   local pcc_issue="$1" pcc_cache="${2:-}" pcc_entry="" pcc_list="" pcc_read=0
   [[ "${pcc_issue}" =~ ^[1-9][0-9]*$ ]] || return 1
-  if [ -n "${pcc_cache}" ] && printf '%s' "${pcc_cache}" | jq -e 'type == "object" and ((.linked_open_pr_count == 1
-      and ((.linked_pr | if type == "object" then .state else null end) // "" | tostring | ascii_downcase) != "open") | not)' >/dev/null 2>&1; then
+  # Cache miss when the cached linked_pr is not open and either exactly one
+  # open closing PR exists or (at most one open closing PR) the cache saw an
+  # open ai/issue-<n> PR, or could not tell (`open_issue_branch_pr` object or
+  # "unknown"): `Refs` links and sub-issue PRs into the integration branch
+  # never set willCloseTarget, so linked_pr stays null for them.
+  if [ -n "${pcc_cache}" ] && printf '%s' "${pcc_cache}" | jq -e 'type == "object" and ((
+      (((.linked_pr | if type == "object" then .state else null end) // "") | tostring | ascii_downcase) != "open"
+      and ((.linked_open_pr_count == 1)
+        or ((((.linked_open_pr_count | type) != "number") or .linked_open_pr_count <= 1)
+          and (((.open_issue_branch_pr | type) == "object") or .open_issue_branch_pr == "unknown")))) | not)' >/dev/null 2>&1; then
     pcc_entry="$(printf '%s' "${pcc_cache}" | jq -c '
       if (.linked_pr | type) != "object" then empty
       elif ((.linked_open_pr_count | type) == "number" and .linked_open_pr_count > 1) then empty
@@ -42523,7 +42534,7 @@ PY
       _pb_standalone_resume="$(printf '%s' "${updated_state}" | jq -r '.persist_budget_resume_at // "" | strings' 2>/dev/null || true)"
       persist_budget_govern_issue "${issue_num}" "${_pb_standalone_comments}" "${labels_json}" \
         "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_basis // ""' 2>/dev/null || true)" standalone "${_pb_standalone_resume}" \
-        "$(printf '%s' "${_candidate_details_json:-}" | jq -c --arg n "${issue_num}" 'if type == "object" and (.[$n] | type) == "object" then {linked_pr: (.[$n].linked_pr // null), linked_open_pr_count: (.[$n].linked_open_pr_count // null)} else empty end' 2>/dev/null || true)"
+        "$(printf '%s' "${_candidate_details_json:-}" | jq -c --arg n "${issue_num}" 'if type == "object" and (.[$n] | type) == "object" then {linked_pr: (.[$n].linked_pr // null), linked_open_pr_count: (.[$n].linked_open_pr_count // null), open_issue_branch_pr: (.[$n].open_issue_branch_pr // null)} else empty end' 2>/dev/null || true)"
       # Issue #11298: persist_budget_resume_at rides on this issue's existing
       # state writes (no new write here); an unsaved change is recomputed
       # next tick.
@@ -52464,7 +52475,7 @@ fi
           'if (.[$n].comments_available == true) and ((.[$n].comments | type) == "array") then .[$n].comments else empty end' 2>/dev/null || true)"
         # Issue #12286: only the linked-PR slice of the cache entry (no comment bodies).
         _pb_linked="$(printf '%s' "${_current_wave_details_json:-}" | jq -c --arg n "${_pb_issue}" \
-          'if type == "object" and (.[$n] | type) == "object" then {linked_pr: (.[$n].linked_pr // null), linked_open_pr_count: (.[$n].linked_open_pr_count // null)} else empty end' 2>/dev/null || true)"
+          'if type == "object" and (.[$n] | type) == "object" then {linked_pr: (.[$n].linked_pr // null), linked_open_pr_count: (.[$n].linked_open_pr_count // null), open_issue_branch_pr: (.[$n].open_issue_branch_pr // null)} else empty end' 2>/dev/null || true)"
         PERSIST_BUDGET_LINKED_PR_CACHE_JSON="${_pb_linked}" \
           persist_budget_govern_issue "${_pb_issue}" "${_pb_comments}" "${_pb_labels}" "${_pb_prior}" managed "${_pb_prior_resume}" < /dev/null
         if [ "${PERSIST_BUDGET_LAST_RESUME_AT:-}" != "${_pb_prior_resume}" ]; then
