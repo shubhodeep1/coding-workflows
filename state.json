@@ -4,30 +4,36 @@
     {
       "github_issue": 12275,
       "head_branch": "ai/issue-12275",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52248171649",
-      "issue_status": "done",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52258173612",
+      "issue_status": "merged",
       "local_id": "phase2-rule-gaps",
-      "phase": "ai:done",
-      "run_id": 52248171649,
+      "phase": "ai:merged",
+      "run_id": 52258173612,
       "run_status": "in_progress",
-      "started_at": "2026-12-28T07:29:07Z",
+      "started_at": "2026-12-28T08:36:57Z",
       "tracking_issue": 12239,
       "wave": 2,
-      "workflow": "CI [pr:12336] [delta]"
+      "workflow": "Internal: Issue-PR Status Sync"
     },
     {
-      "github_issue": 12362,
-      "head_branch": "ai/issue-12362",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52252771852",
+      "github_issue": 12378,
+      "head_branch": "ai/issue-12378",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52256096525",
       "issue_status": "done",
-      "local_id": "r1-resolver-gate-dir-log",
+      "local_id": "r1-push-not-attempted",
       "phase": "ai:done",
-      "run_id": 52252771852,
+      "run_id": 52256096525,
       "run_status": "in_progress",
-      "started_at": "2026-12-28T08:16:38Z",
-      "tracking_issue": 12360,
+      "started_at": "2026-12-28T08:23:19Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 6,
+        "output": 2374,
+        "total": 2380
+      },
+      "tracking_issue": 12377,
       "wave": 1,
-      "workflow": "CI [pr:12375] [delta]"
+      "workflow": "Internal: AI Review & Autofix"
     },
     {
       "github_issue": 12379,
@@ -48,17 +54,31 @@
       "tracking_issue": 12377,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12379,
+      "head_branch": "ai/issue-12379",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52256015880",
+      "issue_status": "done",
+      "local_id": "r3-collector-promote-envgap-class",
+      "phase": "ai:done",
+      "run_id": 52256015880,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T08:22:48Z",
+      "tracking_issue": 12377,
+      "wave": 1,
+      "workflow": "CI [pr:12381] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T08:31:41Z",
+  "tick_at": "2026-12-28T08:48:53Z",
   "totals": {
     "deferred": 0,
-    "running": 3,
+    "running": 4,
     "tokens": {
-      "input": 4,
-      "output": 2905,
-      "total": 2909
+      "input": 10,
+      "output": 5279,
+      "total": 5289
     },
     "tracking_issues": 4
   },
@@ -86,13 +106,13 @@
     },
     {
       "current_wave": 2,
-      "integration_ahead_by": "3",
+      "integration_ahead_by": "5",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 0,
+        "merged": 1,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -100,20 +120,20 @@
       },
       "number": 12239,
       "project_complete": false,
-      "status": "in-progress",
+      "status": "waiting",
       "title": "[Orchestrator] Merge queue controller: one owner for every approved PR until it merges",
       "total_waves": 3,
-      "wave_complete": false
+      "wave_complete": true
     },
     {
       "current_wave": 1,
-      "integration_ahead_by": "1",
+      "integration_ahead_by": "2",
       "issue_counts": {
         "closed": 0,
-        "done": 2,
+        "done": 1,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 0,
+        "merged": 1,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -131,9 +151,9 @@
       "integration_ahead_by": "0",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 2,
         "implementation_failed": 0,
-        "in_progress": 1,
+        "in_progress": 0,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
