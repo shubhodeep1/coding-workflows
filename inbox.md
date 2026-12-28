@@ -420,3 +420,8 @@
 - Lasting fix: #12385 (the freshness check counts a new test on main that reads a file the PR changes).
 - The later full runs of #12357, #12329 and #12352 stopped at `stale_workflow_definition` because #12312 changed ci.yml. That is by design; the sweep updates those branches.
 - action for you: none.
+
+## 2026-12-28 10:06Z follow-up to R42: main is repaired
+- PR #12384 merged at 10:05Z (10c7a297b7c).
+- #12357: the sweep skips its update from main (`REVIEW_FINAL_CI_BASE_SYNC pr=12357 outcome=skipped reason=base_red`) until a push run of main is green, which can take an hour or more. You own that branch, so you can merge main into it now.
+- action for you: optional, merge main into `claude/scaler-capped-ci-short-wait`.
