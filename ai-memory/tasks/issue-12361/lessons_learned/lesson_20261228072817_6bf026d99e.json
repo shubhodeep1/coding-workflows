@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-28T07:28:17Z",
+  "issue_number": 12361,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/ci_cancelled_rerun.py:244-263; cited_path=scripts/ci_cancelled_rerun.py; files_touched=.github/workflows/ci.yml, changelog.d/wfopt-2026-12-28-delta-checkout-timeout.md, tests/test_ci_job_split_contract.py.",
+  "phase": "review_autofix",
+  "pr_number": 12380,
+  "record_id": "lesson_20261228072817_6bf026d99e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/ci_cancelled_rerun.py",
+    ".github/workflows/ci.yml",
+    "changelog.d/wfopt-2026-12-28-delta-checkout-timeout.md",
+    "tests/test_ci_job_split_contract.py"
+  ]
+}
