@@ -3886,9 +3886,8 @@ gh_retry()
 		# PAT on its own. The last attempt waits for nothing.
 		if [ "${_ghr_read_route}" = "1" ] && [ "${_GH_READ_RESULT_TOKEN_KIND:-pat}" != "pat" ] && _is_gh_rate_limit "${stderr_content}"; then
 			local _ghr_read_route_kind="${_GH_READ_RESULT_TOKEN_KIND//[^a-z_]/}"
-			local _ghr_read_route_wait=$(( 2 ** (attempt - 1) )) _ghr_read_route_secondary=0
+			local _ghr_read_route_wait=$(( 2 ** (attempt - 1) ))
 			if grep -qiE 'secondary rate|abuse detection' <<<"${stderr_content}"; then
-				_ghr_read_route_secondary=1
 				_ghr_read_route_wait=60
 			fi
 			if [ "${attempt}" -lt "${max_attempts}" ]; then
