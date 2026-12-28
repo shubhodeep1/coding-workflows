@@ -139,7 +139,7 @@ if [ -z "${porcelain}" ] && [ -n "${COMMITTED_FILES_FILE:-}" ] && [ -s "${COMMIT
 			all_in_commit="true"
 			while IFS= read -r nar_path; do
 				[ -z "${nar_path}" ] && continue
-				if ! printf '%s\n' "${committed_paths}" | grep -qxF -- "${nar_path}"; then
+				if ! grep -qxF -- "${nar_path}" <<<"${committed_paths}"; then
 					all_in_commit="false"
 					break
 				fi

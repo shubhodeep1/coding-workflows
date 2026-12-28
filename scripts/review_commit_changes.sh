@@ -997,12 +997,12 @@ printf '%s\n' "${STAGED_FILES}" | sed '/^$/d; s/^/ - /' || true
 # threw away reviewer+editor work on what is usually a recoverable
 # condition.
 PROTECTED_LEAKED=false
-if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" != "true" ] && printf '%s\n' "${STAGED_FILES}" | grep -Eq '^\.github/(prompts|scripts)/'; then
+if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" != "true" ] && grep -Eq '^\.github/(prompts|scripts)/' <<<"${STAGED_FILES}"; then
   echo "::warning::.github/prompts or .github/scripts was staged in consumer repo; unstaging protected paths and continuing."
   git reset -q HEAD -- '.github/prompts' '.github/scripts' 2>/dev/null || true
   PROTECTED_LEAKED=true
 fi
-if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" != "true" ] && printf '%s\n' "${STAGED_FILES}" | grep -Eq '^(prompts/|\.github/scripts/|\.github/prompts/|ai-memory/|\.codex-workflow-src/|\.codex-workflow-src-main/)'; then
+if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" != "true" ] && grep -Eq '^(prompts/|\.github/scripts/|\.github/prompts/|ai-memory/|\.codex-workflow-src/|\.codex-workflow-src-main/)' <<<"${STAGED_FILES}"; then
   echo "::warning::workflow runtime/helper artifacts were staged in consumer repo; unstaging protected paths and continuing."
   git reset -q HEAD -- 'prompts' '.github/scripts' '.github/prompts' 'ai-memory' '.codex-workflow-src' '.codex-workflow-src-main' 2>/dev/null || true
   PROTECTED_LEAKED=true
