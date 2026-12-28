@@ -58071,16 +58071,22 @@ run_automerge_stall_pass || echo "AUTOMERGE_STALL_SCAN outcome=skip reason=error
 # Batching contract (CLAUDE.md §14), calls per tick:
 #   - one GraphQL request per 30 candidates (at most 4), none without
 #     candidates;
-#   - one GraphQL base read (one alias per distinct base, at most 10), only
-#     when some PR passed every PR-side check;
+#   - one GraphQL base read (one alias per distinct base, at most 10, the
+#     window rotating by GITHUB_RUN_NUMBER when more bases match; PRs on a
+#     base left out log base_cap), only when some PR passed every PR-side
+#     check;
 #   - per PR that is red on the base: one paginated comments read, one comment
-#     POST, the needs-human park, one Telegram send, and on a rollback one
-#     labels read and one single-attempt DELETE.
+#     POST, the needs-human park, one Telegram send, and after a failed park
+#     one labels read plus either one single-attempt DELETE (with a PATCH
+#     fallback that drops the marker) or one PATCH to held=0;
+#   - per PR whose marker is held=0: the park only, and one PATCH on success.
 #   Fail open: a failed batch or base read logs a skip and the next tick
 #   retries; nothing else in the sweep tail depends on this pass.
 # Marker (in the evidence comment, trusted login only):
-#   <!-- ai:base-red-check:v1 head=<sha> held=<1|2> -->; held=1 means the park
-#   ran, held=2 that the digest is off or the helper is missing.
+#   <!-- ai:base-red-check:v1 head=<sha> held=<0|1|2> -->; held=1 means the
+#   park ran, held=2 that the digest is off or the helper is missing, held=0
+#   that the alert went out but the park failed with ai:needs-human absent
+#   (later ticks retry the park only, then rewrite the marker).
 # Log: STALL_BASE_RED_CHECK pr=<n> head=<sha> outcome=<judge|skip>
 #   reason=<token> [extra fields]; outcome=judge means "handed to a person".
 # Kill switch: STALL_BASE_RED_CHECK_JUDGE_ENABLED (default true; false, 0, no
@@ -58220,6 +58226,23 @@ _stall_base_red_check_log() {
 	echo "STALL_BASE_RED_CHECK pr=${pr} head=${head} outcome=${outcome} reason=${reason}${extra:+ ${extra}}"
 }
 
+# _stall_base_red_check_park <repo> <pr> <reason> <link> <login>
+# Runs the needs-human park (stop id base-red-check, an idempotent upsert) and
+# prints ok, disabled (digest off), support_missing (no helper) or failed.
+_stall_base_red_check_park() {
+	if [ "${NEEDS_HUMAN_DIGEST_ENABLED:-true}" = "false" ]; then
+		echo "disabled"
+	elif [ ! -f scripts/operator_step_issue.py ]; then
+		echo "support_missing"
+	elif PYTHONDONTWRITEBYTECODE=1 python3 scripts/operator_step_issue.py needs-human park \
+		--repo "${1:-}" --item "${2:-}" --kind pr --stop base-red-check \
+		--reason "${3:-}" --link "${4:-}" --trusted-login "${5:-}" >/dev/null 2>&1; then
+		echo "ok"
+	else
+		echo "failed"
+	fi
+}
+
 # run_stall_base_red_check_pass: one pass per tick; always returns 0.
 run_stall_base_red_check_pass() {
 	local repo="${GITHUB_REPOSITORY:-}" login="" cand_lines num snap count=0 start=0 run_no sel_count
@@ -58228,8 +58251,9 @@ run_stall_base_red_check_pass() {
 	local base_aliases base_response base_node base_ref b_idx base_state names_json comments_json seen
 	local held park_state send_state park_reason park_link names tg_text inbox_mode msg_id
 	local post_response claim_id claim_url body base_oid nh_labels_json nh_label_state rolled_back outcome nfail
-	local -a sbrc_cands=() sbrc_selected=() sbrc_matches=() sbrc_bases=()
-	local -A sbrc_snap_head=() _sbrc_base_cache=()
+	local sbrc_nbases sbrc_bstart sbrc_pending_id sbrc_pending_body sbrc_new_held sbrc_marker_state sbrc_park_pending
+	local -a sbrc_cands=() sbrc_selected=() sbrc_matches=() sbrc_bases=() sbrc_all_bases=()
+	local -A sbrc_snap_head=() _sbrc_base_cache=() sbrc_base_requested=()
 	echo ""
 	echo "========================================"
 	echo "Base-red optional check pass"
@@ -58337,13 +58361,27 @@ run_stall_base_red_check_pass() {
 			base_ref="$(printf '%s' "${decision}" | jq -r '.base_ref // ""' 2>/dev/null || true)"
 			[[ "${base_ref}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || continue
 			seen="false"
-			for b_idx in "${!sbrc_bases[@]}"; do
-				[ "${sbrc_bases[${b_idx}]}" != "${base_ref}" ] || seen="true"
+			for b_idx in "${!sbrc_all_bases[@]}"; do
+				[ "${sbrc_all_bases[${b_idx}]}" != "${base_ref}" ] || seen="true"
 			done
 			[ "${seen}" = "false" ] || continue
-			[ "${#sbrc_bases[@]}" -lt "${STALL_BASE_RED_CHECK_BASE_CAP}" ] || continue
+			sbrc_all_bases+=("${base_ref}")
+		done
+		# At most STALL_BASE_RED_CHECK_BASE_CAP bases per tick. With more
+		# distinct bases the window rotates by GITHUB_RUN_NUMBER, so every base
+		# is read within a few ticks; PRs on a base left out log base_cap.
+		sbrc_nbases="${#sbrc_all_bases[@]}"
+		sbrc_bstart=0
+		if [ "${sbrc_nbases}" -gt "${STALL_BASE_RED_CHECK_BASE_CAP}" ]; then
+			run_no="${GITHUB_RUN_NUMBER:-0}"
+			[[ "${run_no}" =~ ^[0-9]{1,12}$ ]] || run_no=0
+			sbrc_bstart=$(( (10#${run_no} * STALL_BASE_RED_CHECK_BASE_CAP) % sbrc_nbases ))
+		fi
+		for (( i=0; i<sbrc_nbases && i<STALL_BASE_RED_CHECK_BASE_CAP; i++ )); do
+			base_ref="${sbrc_all_bases[$(( (sbrc_bstart + i) % sbrc_nbases ))]}"
 			base_aliases+="b${#sbrc_bases[@]}: ref(qualifiedName: \"refs/heads/${base_ref}\") { target { ... on Commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on StatusContext { context state createdAt targetUrl } ... on CheckRun { name status conclusion completedAt detailsUrl url } } } } } } } "
 			sbrc_bases+=("${base_ref}")
+			sbrc_base_requested["${base_ref}"]="1"
 		done
 		if [ -n "${base_aliases}" ]; then
 			query="query { repository(owner: \"${repo%%/*}\", name: \"${repo#*/}\") { ${base_aliases} } }"
@@ -58366,6 +58404,14 @@ run_stall_base_red_check_pass() {
 		base_ref="$(printf '%s' "${decision}" | jq -r '.base_ref // ""' 2>/dev/null || true)"
 		[[ "${num}" =~ ^[1-9][0-9]*$ ]] || continue
 		[[ "${d_head}" =~ ^[0-9a-f]{40}$ ]] || continue
+		if ! [[ "${base_ref}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]; then
+			_stall_base_red_check_log "${num}" "${d_head}" skip base_unreadable
+			continue
+		fi
+		if [ -z "${sbrc_base_requested[${base_ref}]+x}" ]; then
+			_stall_base_red_check_log "${num}" "${d_head}" skip base_cap
+			continue
+		fi
 		base_node="${_sbrc_base_cache[${base_ref}]:-}"
 		base_state=""
 		if [ -n "${base_node}" ]; then
@@ -58382,19 +58428,62 @@ run_stall_base_red_check_pass() {
 		fi
 		base_oid="$(printf '%s' "${base_state}" | jq -r '.oid // ""' 2>/dev/null || true)"
 		# Once per head: a trusted marker for this head means it was handled.
+		# held=1|2 is done; held=0 means the alert went out but the park failed
+		# with ai:needs-human absent, so only the park is retried (printed as
+		# pending:<comment id>).
 		# gh-loop-ok: one paginated comments read per PR that is red on its base
 		if ! comments_json="$(gh_retry gh api "repos/${repo}/issues/${num}/comments?per_page=100" --paginate 2>/dev/null)" ||
 			! seen="$(printf '%s' "${comments_json}" | jq -rs --arg login "${login}" --arg head "${d_head}" --arg tag "${STALL_BASE_RED_CHECK_MARKER_TAG}" '
+				def marker($h): (.body // "") | test("(?:\\A|\n)<!-- " + $tag + " head=" + $head + " held=" + $h + " -->(?=\r?\n|\\z)");
 				if (length > 0 and all(.[]; type == "array")) then
-					(add // []) | any(.[]; type == "object" and ((.user.login // "") == $login)
-						and ((.body // "") | test("(?:\\A|\n)<!-- " + $tag + " head=" + $head + " held=[12] -->(?=\r?\n|\\z)")))
+					[(add // [])[] | select(type == "object" and ((.user.login // "") == $login))] as $mine
+					| if any($mine[]; marker("[12]")) then "true"
+					else ([$mine[] | select(marker("0")) | .id | select(type == "number")] | last) as $p
+						| if $p == null then "false" else "pending:" + ($p | tostring) end end
 				else error("bad") end' 2>/dev/null)" ||
-			{ [ "${seen}" != "true" ] && [ "${seen}" != "false" ]; }; then
+			! [[ "${seen}" =~ ^(true|false|pending:[1-9][0-9]*)$ ]]; then
 			_stall_base_red_check_log "${num}" "${d_head}" skip comments_unavailable
 			continue
 		fi
 		if [ "${seen}" = "true" ]; then
 			_stall_base_red_check_log "${num}" "${d_head}" skip already_handled
+			continue
+		fi
+		names="$(printf '%s' "${decision}" | jq -r '[.failing[].name | gsub("[^A-Za-z0-9 _./:()-]"; "_") | .[0:100]] | join(",")' 2>/dev/null || true)"
+		# Cap the list so a large failing matrix cannot push the Telegram
+		# message past its 4096-character limit.
+		[ "${#names}" -le 300 ] || names="${names:0:300}..."
+		nfail="$(printf '%s' "${decision}" | jq -r '.failing | length' 2>/dev/null || echo 0)"
+		# Base first: operator_step_issue.py cuts --reason to 160 characters and
+		# logs its first word, so the check names go last.
+		park_reason="base-red-check ${base_ref}@${base_oid:0:7}: ${names} also fail on the base; a person decides the merge"
+		if [[ "${seen}" == pending:* ]]; then
+			# Park-only retry: the evidence comment and the Telegram alert are
+			# already out for this head. ai:needs-human is absent (the batch
+			# check above), so a person has not removed it after deciding.
+			sbrc_pending_id="${seen#pending:}"
+			park_state="$(_stall_base_red_check_park "${repo}" "${num}" "${park_reason}" \
+				"https://github.com/${repo}/pull/${num}#issuecomment-${sbrc_pending_id}" "${login}")"
+			sbrc_new_held=""
+			case "${park_state}" in
+				ok) sbrc_new_held="1" ;;
+				disabled|support_missing) sbrc_new_held="2" ;;
+			esac
+			sbrc_marker_state="kept"
+			if [ -n "${sbrc_new_held}" ]; then
+				sbrc_marker_state="failed"
+				sbrc_pending_body="$(printf '%s' "${comments_json}" | jq -rs --argjson id "${sbrc_pending_id}" \
+					'[(add // [])[] | select(type == "object" and .id == $id) | (.body // "")] | first // empty' 2>/dev/null || true)"
+				sbrc_pending_body="${sbrc_pending_body/ head=${d_head} held=0 -->/ head=${d_head} held=${sbrc_new_held} -->}"
+				if [ -n "${sbrc_pending_body}" ]; then
+					# gh-loop-ok: one marker update per park-only retry
+					if gh_retry gh api "repos/${repo}/issues/comments/${sbrc_pending_id}" -X PATCH -f body="${sbrc_pending_body}" >/dev/null 2>&1; then
+						sbrc_marker_state="held${sbrc_new_held}"
+					fi
+				fi
+			fi
+			[ "${park_state}" != "ok" ] || handed=$((handed + 1))
+			_stall_base_red_check_log "${num}" "${d_head}" judge park_retry "checks=${nfail} park=${park_state} send=skipped marker=${sbrc_marker_state}"
 			continue
 		fi
 		held="2"
@@ -58417,23 +58506,7 @@ run_stall_base_red_check_pass() {
 		if [[ "${claim_url}" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+#issuecomment-[0-9]+$ ]]; then
 			park_link="${claim_url}"
 		fi
-		names="$(printf '%s' "${decision}" | jq -r '[.failing[].name | gsub("[^A-Za-z0-9 _./:()-]"; "_") | .[0:100]] | join(",")' 2>/dev/null || true)"
-		# Cap the list so a large failing matrix cannot push the Telegram
-		# message past its 4096-character limit.
-		[ "${#names}" -le 300 ] || names="${names:0:300}..."
-		nfail="$(printf '%s' "${decision}" | jq -r '.failing | length' 2>/dev/null || echo 0)"
-		park_reason="${names} also fail on ${base_ref}@${base_oid:0:7}; a person decides the merge"
-		park_state="ok"
-		if [ "${NEEDS_HUMAN_DIGEST_ENABLED:-true}" = "false" ]; then
-			park_state="disabled"
-		elif [ ! -f scripts/operator_step_issue.py ]; then
-			park_state="support_missing"
-		elif ! PYTHONDONTWRITEBYTECODE=1 python3 scripts/operator_step_issue.py needs-human park \
-			--repo "${repo}" --item "${num}" --kind pr --stop base-red-check \
-			--reason "${park_reason}" --link "${park_link}" \
-			--trusted-login "${login}" >/dev/null 2>&1; then
-			park_state="failed"
-		fi
+		park_state="$(_stall_base_red_check_park "${repo}" "${num}" "${park_reason}" "${park_link}" "${login}")"
 		# Same send-state logic as run_automerge_stall_pass: tg_send_msg
 		# returns 0 without a message id when the message is filtered,
 		# unconfigured, routed or failed, so those are checked here.
@@ -58462,10 +58535,12 @@ run_stall_base_red_check_pass() {
 		# A failed park is retried only when Telegram reached nobody and
 		# ai:needs-human is not on the PR (the park adds the label first); a
 		# park that did not run only after a failed send. An unreadable label
-		# list keeps the claim (the label may be there).
+		# list keeps the claim (the label may be there). A failed park after a
+		# delivered alert, with the label absent, rewrites the marker to held=0
+		# so later ticks retry the park only (no second comment or alert).
 		nh_label_state="unknown"
-		if [ "${park_state}" = "failed" ] && [ "${send_state}" != "ok" ] && [ "${send_state}" != "routed" ]; then
-			# gh-loop-ok: one label read per hand-off whose park and send both failed
+		if [ "${park_state}" = "failed" ]; then
+			# gh-loop-ok: one label read per hand-off whose park failed
 			if nh_labels_json="$(gh_retry gh api "repos/${repo}/issues/${num}/labels?per_page=100" 2>/dev/null)" &&
 				printf '%s' "${nh_labels_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
 				nh_label_state="absent"
@@ -58477,12 +58552,28 @@ run_stall_base_red_check_pass() {
 		rolled_back="false"
 		if [[ "${claim_id}" =~ ^[1-9][0-9]*$ ]] && {
 			{ [ "${send_state}" = "failed" ] && { [ "${park_state}" = "disabled" ] || [ "${park_state}" = "support_missing" ]; }; } ||
-			{ [ "${park_state}" = "failed" ] && [ "${nh_label_state}" = "absent" ]; }; }; then
+			{ [ "${park_state}" = "failed" ] && [ "${nh_label_state}" = "absent" ] &&
+				[ "${send_state}" != "ok" ] && [ "${send_state}" != "routed" ]; }; }; then
 			# One attempt only: a retried DELETE whose first response was lost
 			# would 404 and leave the rollback looking failed.
 			# gh-loop-ok: one claim rollback per undelivered hand-off
 			if GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api "repos/${repo}/issues/comments/${claim_id}" -X DELETE >/dev/null 2>&1; then
 				rolled_back="true"
+			# Fallback when the delete failed: drop the marker so a later tick
+			# still retries (as run_automerge_stall_pass rewrites its marker).
+			# gh-loop-ok: rollback fallback when the delete failed
+			elif gh_retry gh api "repos/${repo}/issues/comments/${claim_id}" -X PATCH \
+				-f body="The hand-off of \`${d_head:0:7}\` to a person could not be delivered; the pipeline will retry." >/dev/null 2>&1; then
+				rolled_back="true"
+			fi
+		fi
+		sbrc_park_pending="false"
+		if [ "${rolled_back}" = "false" ] && [[ "${claim_id}" =~ ^[1-9][0-9]*$ ]] && [ "${park_state}" = "failed" ] &&
+			[ "${nh_label_state}" = "absent" ] && { [ "${send_state}" = "ok" ] || [ "${send_state}" = "routed" ]; }; then
+			# gh-loop-ok: one marker rewrite per delivered hand-off whose park failed
+			if gh_retry gh api "repos/${repo}/issues/comments/${claim_id}" -X PATCH \
+				-f body="${body/ head=${d_head} held=${held} -->/ head=${d_head} held=0 -->}" >/dev/null 2>&1; then
+				sbrc_park_pending="true"
 			fi
 		fi
 		[ "${rolled_back}" = "true" ] || handed=$((handed + 1))
@@ -58492,7 +58583,7 @@ run_stall_base_red_check_pass() {
 		elif [ "${park_state}" = "failed" ]; then
 			reason="park_failed"
 		fi
-		_stall_base_red_check_log "${num}" "${d_head}" judge "${reason}" "checks=${nfail} park=${park_state} send=${send_state} retry=${rolled_back}"
+		_stall_base_red_check_log "${num}" "${d_head}" judge "${reason}" "checks=${nfail} park=${park_state} send=${send_state} retry=${rolled_back}$([ "${sbrc_park_pending}" = "false" ] || printf ' park_pending=true')"
 	done
 	_stall_base_red_check_log none none skip done "candidates=${sel_count} handed=${handed}"
 	return 0

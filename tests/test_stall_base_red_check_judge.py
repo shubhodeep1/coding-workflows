@@ -133,8 +133,8 @@ def _base_node(states: dict[str, str], *, oid: str = BASE_OID) -> dict:
 	return {"target": {"oid": oid, "statusCheckRollup": {"contexts": {"totalCount": len(nodes), "nodes": nodes}}}}
 
 
-def _marker_comment(head: str = HEAD_A, author: str = LOGIN) -> dict:
-	return {"id": 77, "user": {"login": author}, "body": f"Evidence.\n\n<!-- ai:base-red-check:v1 head={head} held=1 -->"}
+def _marker_comment(head: str = HEAD_A, author: str = LOGIN, held: str = "1") -> dict:
+	return {"id": 77, "user": {"login": author}, "body": f"Evidence.\n\n<!-- ai:base-red-check:v1 head={head} held={held} -->"}
 
 
 def _run_pass(
@@ -149,6 +149,7 @@ def _run_pass(
 	comments_ok: bool = True,
 	marker_rc: int = 0,
 	park_rc: int = 0,
+	delete_rc: int = 0,
 	tg_ok: bool = True,
 	labels: tuple[str, ...] = (),
 	login: str = LOGIN,
@@ -190,6 +191,7 @@ def _run_pass(
 			f"COMMENTS_OK={'1' if comments_ok else '0'}",
 			f"CALL_DIR={shlex.quote(str(calls))}",
 			f"MARKER_RC={marker_rc}",
+			f"DELETE_RC={delete_rc}",
 			f"TG_OK={'1' if tg_ok else '0'}",
 			f"TG_LOG={shlex.quote(str(tmp_path / 'tg.log'))}",
 			f"export PARK_LOG={shlex.quote(str(tmp_path / 'park.log'))}",
@@ -208,7 +210,7 @@ def _run_pass(
 			"  case \"${2:-}\" in",
 			"    *'/comments?per_page=100') [ \"${COMMENTS_OK}\" = 1 ] || return 1; cat \"${COMMENTS_FILE}\"; return 0 ;;",
 			"    */labels*) printf '%s' \"${LABELS_OUT}\"; return 0 ;;",
-			"    */issues/comments/*) return 0 ;;",
+			"    */issues/comments/*) case \" $* \" in *' DELETE '*) return \"${DELETE_RC}\" ;; esac; return 0 ;;",
 			"    */comments) [ \"${MARKER_RC}\" = 0 ] || return \"${MARKER_RC}\"; printf '{\"id\": 555, \"html_url\": \"https://github.com/%s#issuecomment-555\"}' \"${2#repos/}\" | sed 's#/issues/\\([0-9]*\\)/comments#/pull/\\1#'; return 0 ;;",
 			"  esac",
 			"  return 0",
@@ -255,6 +257,7 @@ def _run_pass(
 		"base_reads": [call for call in graphql if "ref(qualifiedName" in call[-1]],
 		"posts": [call for call in gh_calls if call[1].endswith("/comments") and any(arg.startswith("body=") for arg in call)],
 		"deletes": [call for call in gh_calls if "DELETE" in call],
+		"patches": [call for call in gh_calls if "PATCH" in call],
 		"tg": tg,
 		"parks": parks,
 	}
@@ -293,10 +296,10 @@ def test_red_on_pr_and_base_hands_off_to_a_person_once() -> None:
 	assert park[park.index("--kind") + 1] == "pr"
 	assert park[park.index("--trusted-login") + 1] == LOGIN
 	assert park[park.index("--link") + 1] == "https://github.com/o/r/pull/1187#issuecomment-555"
-	assert f"{AUDIT} also fail on main@{BASE_OID[:7]}" in park[park.index("--reason") + 1]
+	assert park[park.index("--reason") + 1].startswith(f"base-red-check main@{BASE_OID[:7]}: {AUDIT} also fail")
 	assert len(run["tg"]) == 1 and run["tg"][0].startswith("WARNING\t")
 	assert "PR #1187" in run["tg"][0]
-	assert run["deletes"] == []
+	assert run["deletes"] == [] and run["patches"] == []
 	assert run["logs"][-1]["reason"] == "done"
 	assert run["logs"][-1]["extra"] == " candidates=1 handed=1"
 	_no_merge_calls(run)
@@ -395,6 +398,23 @@ def test_no_base_read_without_a_pr_side_match() -> None:
 	run = _run_pass([_row(1187)], [_pr_node(1187, gate=None)])
 	assert run["base_reads"] == []
 	assert [(e["outcome"], e["reason"]) for e in run["per_pr"]] == [("skip", "review_not_passed")]
+
+
+def test_bases_past_the_cap_log_base_cap_and_rotate() -> None:
+	rows = [_row(n) for n in range(1, 12)]
+	nodes = [_pr_node(n, base=f"rel/b{n}") for n in range(1, 12)]
+	run = _run_pass(rows, nodes)
+	assert len(run["base_reads"]) == 1
+	assert run["base_reads"][0][-1].count("ref(qualifiedName") == 10
+	reasons = {e["pr"]: (e["outcome"], e["reason"]) for e in run["per_pr"]}
+	assert reasons["11"] == ("skip", "base_cap")
+	assert reasons["1"] == ("judge", "none")
+	# The next tick's window starts at the base left out.
+	run = _run_pass(rows, nodes, env={"GITHUB_RUN_NUMBER": "1"})
+	assert 'b0: ref(qualifiedName: "refs/heads/rel/b11")' in run["base_reads"][0][-1]
+	reasons = {e["pr"]: (e["outcome"], e["reason"]) for e in run["per_pr"]}
+	assert reasons["11"] == ("judge", "none")
+	assert reasons["10"] == ("skip", "base_cap")
 
 
 def test_one_base_read_for_two_matches_on_the_same_base() -> None:
@@ -501,6 +521,42 @@ def test_failed_park_with_telegram_ok_keeps_the_claim() -> None:
 	assert run["deletes"] == []
 	entry = run["per_pr"][0]
 	assert entry["reason"] == "park_failed" and "park=failed send=ok" in entry["extra"]
+	# The marker is rewritten to held=0 so later ticks retry only the park.
+	assert entry["extra"].endswith(" park_pending=true")
+	assert len(run["patches"]) == 1
+	patch = run["patches"][0]
+	assert patch[1] == "repos/o/r/issues/comments/555"
+	assert f"<!-- ai:base-red-check:v1 head={HEAD_A} held=0 -->" in _body(patch)
+	assert "held=1" not in _body(patch)
+
+
+def test_held_0_marker_retries_only_the_park() -> None:
+	run = _run_pass([_row(1187)], [_pr_node(1187)], comments=[_marker_comment(held="0")])
+	assert run["posts"] == [] and run["tg"] == []
+	assert len(run["parks"]) == 1
+	park = run["parks"][0]
+	assert park[park.index("--link") + 1] == "https://github.com/o/r/pull/1187#issuecomment-77"
+	assert len(run["patches"]) == 1
+	assert run["patches"][0][1] == "repos/o/r/issues/comments/77"
+	assert f"head={HEAD_A} held=1 -->" in _body(run["patches"][0])
+	assert run["per_pr"] == [{
+		"pr": "1187", "head": HEAD_A, "outcome": "judge", "reason": "park_retry",
+		"extra": " checks=1 park=ok send=skipped marker=held1",
+	}]
+
+
+def test_held_0_marker_with_park_failing_again_keeps_the_marker() -> None:
+	run = _run_pass([_row(1187)], [_pr_node(1187)], comments=[_marker_comment(held="0")], park_rc=1)
+	assert run["posts"] == [] and run["tg"] == [] and run["patches"] == []
+	assert run["per_pr"][0]["extra"] == " checks=1 park=failed send=skipped marker=kept"
+
+
+def test_failed_delete_drops_the_marker_instead() -> None:
+	run = _run_pass([_row(1187)], [_pr_node(1187)], park_rc=1, tg_ok=False, delete_rc=1)
+	assert len(run["deletes"]) == 1
+	assert len(run["patches"]) == 1
+	assert "ai:base-red-check" not in _body(run["patches"][0])
+	assert "retry=true" in run["per_pr"][0]["extra"]
 
 
 def test_digest_off_marks_held_2_and_skips_park() -> None:
