@@ -155,3 +155,119 @@ def test_404_and_shard_summary_reads_have_no_early_exit_pipe() -> None:
 		lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
 		found = [n for n, line in enumerate(lines, start=1) if not line.lstrip().startswith("#") and early_exit(lines, n - 1)]
 		assert not found, f"{path}: use a here-string at lines {found}"
+
+
+# Issue #12309: the same early-exit race in every script and workflow, not just
+# the two files above (final CI of PR #12295, run 52174383176). A ratchet like
+# BASELINE: these are the lines each file still has, either because the text is
+# always one line (a title, a label name, a `head -n 1` result) or because the
+# file was outside #12309's scope. Lower a count when a line is converted to a
+# here-string; delete the entry at 0. A `printf '%s\n' ... | grep -q` line is
+# owned by BASELINE above and is not counted here.
+EARLY_EXIT_BASELINE: dict[str, int] = {
+	".github/workflows/forward-merge-stable-to-main.yml": 2,
+	".github/workflows/implement.yml": 3,
+	".github/workflows/orchestrate.yml": 1,
+	".github/workflows/orchestrate_clarify_respond.yml": 2,
+	".github/workflows/plan.yml": 1,
+	".github/workflows/review_autofix_sweep.yml": 1,
+	".github/workflows/test-and-mark-stable.yml": 1,
+	".github/workflows/workflow-log-analysis.yml": 1,
+	"scripts/ai_engine_fallback_report.sh": 1,
+	"scripts/auto_release_stable.sh": 1,
+	"scripts/codex_thread_reuse.sh": 1,
+	"scripts/forward_merge_main_sweep.sh": 1,
+	"scripts/implement_step_run_codex_implementation.sh": 3,
+	"scripts/orchestrate_poll_process.sh": 1,
+	"scripts/pr_checks_lib.sh": 1,
+	"scripts/promote_main_cycle.sh": 1,
+	"scripts/review_apply_fixes.sh": 4,
+	"scripts/review_autofix_step_evaluate_gate.sh": 5,
+	"scripts/review_autofix_step_fingerprint_cap_check_run.sh": 1,
+	"scripts/review_autofix_step_post_editor_summary.sh": 4,
+	"scripts/review_collect_pr_metadata.sh": 1,
+	"scripts/review_commit_changes.sh": 4,
+	"scripts/review_final_ci_failed.sh": 1,
+	"scripts/security_audit_upstream_report.sh": 1,
+	"scripts/stable_e2e_step_verify_cancel_on_close.sh": 1,
+	"scripts/unblock_judge.sh": 2,
+	"scripts/workflow_failure_heal_autofix_report.sh": 2,
+	"scripts/workflow_failure_heal_phase_report.sh": 2,
+	"scripts/workflow_failure_heal_report.sh": 1,
+}
+
+
+def _early_exit_lines(text: str) -> list[int]:
+	lines = text.splitlines()
+
+	def early_exit(index: int, line: str) -> bool:
+		if EARLY_EXIT_PIPE.search(line):
+			return True
+		# A pipe wrapped onto the next line (`... |` or `... \`), as in _racy_lines.
+		nxt = lines[index + 1] if index + 1 < len(lines) else ""
+		return (
+			line.rstrip().endswith(("|", "\\"))
+			and not EARLY_EXIT_PIPE.search(nxt)
+			and bool(EARLY_EXIT_PIPE.search(line.rstrip().rstrip("\\") + " " + nxt))
+		)
+
+	racy = set(_racy_lines(text))
+	return [
+		number
+		for number, line in enumerate(lines, start=1)
+		if not line.lstrip().startswith("#") and early_exit(number - 1, line) and number not in racy
+	]
+
+
+def _scanned_early_exit() -> dict[str, list[int]]:
+	paths = sorted([*ROOT.glob("scripts/*.sh"), *ROOT.glob(".github/workflows/*.yml")])
+	return {p.relative_to(ROOT).as_posix(): _early_exit_lines(p.read_text(encoding="utf-8", errors="replace")) for p in paths}
+
+
+def test_no_file_exceeds_its_early_exit_count() -> None:
+	over = []
+	for path, lines in _scanned_early_exit().items():
+		allowed = EARLY_EXIT_BASELINE.get(path, 0)
+		if len(lines) > allowed:
+			over.append(f"{path}: {len(lines)} > {allowed} at lines {lines}")
+	assert not over, (
+		"New `printf ... \"$x\" | grep -q` or `printf ... \"$x\" | head` lines (#12309: SIGPIPE + pipefail can "
+		"read a match as no match, or end the script with exit 141). Use a here-string instead, e.g. "
+		"`grep -Eq ... <<<\"$x\"` or `head -n 1 <<<\"$x\"`:\n" + "\n".join(over)
+	)
+
+
+def test_early_exit_counts_are_not_stale() -> None:
+	scanned = _scanned_early_exit()
+	stale = []
+	for path, recorded in EARLY_EXIT_BASELINE.items():
+		assert path in scanned, f"{path} is in EARLY_EXIT_BASELINE but no longer exists; remove its entry"
+		assert recorded > 0, f"{path}: delete EARLY_EXIT_BASELINE entries at 0"
+		actual = len(scanned[path])
+		if actual != recorded:
+			stale.append(f"{path}: recorded {recorded}, actual {actual}")
+	assert not stale, "Lower these EARLY_EXIT_BASELINE counts to the actual number (delete entries at 0):\n" + "\n".join(stale)
+
+
+def test_early_exit_pattern_matches_both_forms_only() -> None:
+	counted = [
+		"""if printf '%s' "${e}" | grep -Eq '404'; then""",
+		"""printf "%s" "${t}" | grep -Fq "[x]" """,
+		"""y="$(printf '%s\\n' "${x}" | head -n 1)" """,
+		"""printf '%s' "${x}" | head -c 10""",
+	]
+	for line in counted:
+		assert _early_exit_lines(line) == [1], line
+	assert _early_exit_lines("""if printf '%s' "${e}" |\n\tgrep -q 'Not Found'; then""") == [1]
+	assert _early_exit_lines("""x="$(printf '%s\\n' "${x}" \\\n\t| head -n 20)" """) == [1]
+	not_counted = [
+		"""grep -Eq '404' <<<"${e}" """,
+		"""head -n 1 <<<"${x}" """,
+		"""printf '%s' "${x}" | grep -c .""",
+		"""# printf '%s' "${x}" | grep -q y""",
+		"""\t\t# y="$(printf '%s\\n' "${x}" | head -n 1)" """,
+		# Owned by the RACY / BASELINE ratchet, not counted twice.
+		"""printf '%s\\n' "${x}" | grep -Fxq -- "${y}" """,
+	]
+	for line in not_counted:
+		assert _early_exit_lines(line) == [], line

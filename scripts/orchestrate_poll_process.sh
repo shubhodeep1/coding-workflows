@@ -9902,7 +9902,7 @@ external_finalize_delivery_check() {
               default_tree="$(git rev-parse --verify "refs/remotes/origin/${default_branch}^{tree}" 2>/dev/null || true)"
               merge_rc=0
               merge_out="$(git merge-tree --write-tree "refs/remotes/origin/${default_branch}" "${tip}" 2>/dev/null)" || merge_rc=$?
-              merged_tree="$(printf '%s\n' "${merge_out}" | head -n 1)"
+              merged_tree="$(head -n 1 <<<"${merge_out}")"
               if [ "${merge_rc}" -eq 0 ] && [ -n "${default_tree}" ] && [ "${merged_tree}" = "${default_tree}" ]; then
                 EXTFIN_DELIVERY_OUTCOME="delivered_by_content"
                 EXTFIN_DELIVERY_REASON="tip_content_on_default"
@@ -19413,7 +19413,7 @@ _final_pr_red_check_handle()
 
 	local final_red_check final_red_entry final_red_rid final_red_concl final_red_entries="" final_red_non_actions=false
 	local -a final_red_run_ids=()
-	final_red_check="$(printf '%s\n' "${PR_CHECKS_LAST_BLOCKING_NAMES:-}" | head -n1)"
+	final_red_check="$(head -n1 <<<"${PR_CHECKS_LAST_BLOCKING_NAMES:-}")"
 	final_red_check="${final_red_check%:*}"
 	final_red_check="$(printf '%s' "${final_red_check}" | tr ' ' '_' | tr -cd 'A-Za-z0-9._()-' | cut -c1-80)"
 	[ -n "${final_red_check}" ] || final_red_check="unknown"
@@ -20087,7 +20087,7 @@ Integration branch \`${integration_branch}\` was squash-merged into \`${default_
     merge_err_for_state="$(printf '%s\n' "${merge_err}" \
       | awk '{ line = $0; if (sub(/^::warning::[ \t]*stderr: /, "", line)) { gsub(/%0[AD]/, "\n", line); gsub(/%25/, "%", line) } print line }' \
       | head -c 5000)"
-    merge_err="$(printf '%s' "${merge_err}" | head -c 5000)"
+    merge_err="$(head -c 5000 <<<"${merge_err}")"
     jq --arg err "${merge_err_for_state}" '.final_merge_error = $err' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
   fi
@@ -20530,7 +20530,7 @@ poller_release_blocker_report() {
       local -a prb_wrap_args=(wrap-dispatch --payload-json "${prb_payload}")
       if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
         prb_identity_status="$(python3 "${RELEASE_BLOCKER_HEAL_PY}" request-report-identity --out "${prb_identity}" 2>/dev/null || echo "identity=absent reason=helper_failed")"
-        prb_identity_status="$(printf '%s' "${prb_identity_status}" | head -1 | tr -cd 'A-Za-z0-9_=. -')"
+        prb_identity_status="$(head -1 <<<"${prb_identity_status}" | tr -cd 'A-Za-z0-9_=. -')"
         echo "Release blocker report identity: ${prb_identity_status:-identity=absent reason=unknown} blocker=${prb_reason}"
         if [ -s "${prb_identity}" ]; then
           prb_wrap_args+=(--report-identity-file "${prb_identity}")
@@ -30958,7 +30958,7 @@ STALL_EOF
       local answer_body
       local _clarify_answer_out _clarify_answer_source
       _clarify_answer_out="$(stall_recovery_clarify_answer "${issue_num}")"
-      _clarify_answer_source="$(printf '%s\n' "${_clarify_answer_out}" | head -n 1)"
+      _clarify_answer_source="$(head -n 1 <<<"${_clarify_answer_out}")"
       recommended_answers="$(printf '%s\n' "${_clarify_answer_out}" | tail -n +2)"
       if [ "${_clarify_answer_source}" = "reasserted" ] && [ -n "${recommended_answers}" ]; then
         # The clarify-respond worker (or an earlier recovery) already decided
@@ -40079,7 +40079,7 @@ pipeline_watchdog_heal_report() {
     return 1
   fi
   identity_status="$( (umask 077; PYTHONDONTWRITEBYTECODE=1 python3 "${heal_py}" request-report-identity --out "${work_dir}/identity.jwt") 2>/dev/null || echo "identity=absent reason=helper_failed")"
-  identity_status="$(printf '%s' "${identity_status}" | head -1 | tr -cd 'A-Za-z0-9_=. -')"
+  identity_status="$(head -1 <<<"${identity_status}" | tr -cd 'A-Za-z0-9_=. -')"
   if [ ! -s "${work_dir}/identity.jwt" ]; then
     rm -rf "${work_dir}"
     echo "${log_prefix} outcome=skip reason=identity_unavailable ${identity_status:-identity=absent}"
@@ -43907,7 +43907,7 @@ STALL_EOF
         local answer_body
         local _std_clarify_answer_out _std_clarify_answer_source
         _std_clarify_answer_out="$(stall_recovery_clarify_answer "${issue_num}")"
-        _std_clarify_answer_source="$(printf '%s\n' "${_std_clarify_answer_out}" | head -n 1)"
+        _std_clarify_answer_source="$(head -n 1 <<<"${_std_clarify_answer_out}")"
         rec_answers="$(printf '%s\n' "${_std_clarify_answer_out}" | tail -n +2)"
         if [ "${_std_clarify_answer_source}" = "reasserted" ] && [ -n "${rec_answers}" ]; then
           # tele-funtoken-msg-scoring#4815: keep the worker's reasoned decision
