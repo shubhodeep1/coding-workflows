@@ -1,6 +1,0 @@
-<!-- changelog: fixed -->
-- **Judge verdicts whose text quotes code with a lone brace are no longer thrown away.** The four judge-output parsers in `scripts/review_rb_judge.sh` and `scripts/orchestrate_poll_process.sh` (the review-blocked judge, the poller's review-blocked judge, `extract_judge_json_with_status` and `_robust_parse_json_file`) now decode from each opening brace with the JSON parser itself instead of counting braces.
-
-The review-blocked judge for PR #11346 (run 49775985266) returned a valid `fix` verdict after one prose line, but its `fix_description` quoted a shell line with a lone closing brace. The old brace counter ignored JSON string boundaries, never found the object, and the run ended with `judge_skip_reason=json_parse_failed`, an `ai:needs-human` label and a false CRITICAL "judge LLM failed" alert. Each parser keeps its existing key check: the review-blocked parsers accept the first object with an `action`, `extract_judge_json_with_status` the first with a `status`, and `_robust_parse_json_file` the first object. Error texts and outputs are unchanged.
-
-What this means for operators: nothing to do. Judge answers that quote shell or JS fixes with unbalanced braces now reach their decision branch instead of parking the PR. Refs #11394.

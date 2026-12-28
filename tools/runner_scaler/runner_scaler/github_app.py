@@ -129,6 +129,15 @@ class GitHubApp:
 		runs = doc.get("workflow_runs") if isinstance(doc, dict) else None
 		return [item for item in runs or [] if isinstance(item, dict)]
 
+	def latest_push_run_id(self, repo: str, workflow: str, branch: str) -> int | None:
+		"""1 call. Id of the branch's newest push run of `workflow`, or None when it has none."""
+		if not re.fullmatch(r"[A-Za-z0-9_.-]+\.ya?ml", workflow):
+			raise ValueError("workflow must be a workflow file name")
+		doc = self.api("GET", repo, f"actions/workflows/{workflow}/runs", query={"branch": branch, "event": "push", "per_page": 1})
+		runs = doc.get("workflow_runs") if isinstance(doc, dict) else None
+		run_id = runs[0].get("id") if isinstance(runs, list) and runs and isinstance(runs[0], dict) else None
+		return run_id if isinstance(run_id, int) else None
+
 	def list_run_jobs(self, repo: str, run_id: int) -> list[dict[str, Any]]:
 		"""1 call (latest attempt, first 100 jobs)."""
 		doc = self.api("GET", repo, f"actions/runs/{int(run_id)}/jobs", query={"filter": "latest", "per_page": 100})

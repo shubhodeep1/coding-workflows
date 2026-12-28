@@ -2631,3 +2631,343 @@ def test_wrapper_leaves_the_diff_file_out_for_a_module_without_the_option(tmp_pa
 	for script, needle in (("review_conflict_prepare.sh", "(ap_left - 300) / 60"), ("heal_reproduce.sh", "now - 300) / 60"),
 			("heal_isolated_implement.sh", "-lt 870 ]")):
 		assert needle in (REPO_ROOT / "scripts" / script).read_text(encoding="utf-8")
+
+
+# --- issue #11935: rank the selected tests by the current round's diff ------
+
+ROUND_ENGINE = "def place_bet():\n\treturn 3\n\n\ndef settle():\n\treturn 2\n"
+ROUND_SETTLE_TEST = "from lib.engine import settle\n\n\ndef test_settle():\n\tassert settle() == 2\n"
+ROUND_PLACE_TEST = "from lib.engine import place_bet\n\n\ndef test_place_bet():\n\tassert place_bet() == 3\n"
+ROUND_DIFF_TEXT = (
+	"diff --git a/lib/engine.py b/lib/engine.py\n"
+	"--- a/lib/engine.py\n"
+	"+++ b/lib/engine.py\n"
+	"@@ -2 +2 @@ def place_bet():\n"
+	"-\treturn 1\n"
+	"+\treturn 3\n"
+)
+
+
+def _round_repo(tmp_path: Path, extra: dict[str, str] | None = None, changed: str = "M\tlib/engine.py\n") -> tuple[Path, Path]:
+	files = {
+		"lib/engine.py": ROUND_ENGINE,
+		"tests/test_alpha.py": ROUND_SETTLE_TEST,
+		"tests/test_beta.py": ROUND_SETTLE_TEST,
+		# Last by alphabet, and the only file naming the round's changed function.
+		"tests/test_zeta.py": ROUND_PLACE_TEST,
+	}
+	files.update(extra or {})
+	root = _repo(tmp_path, files)
+	changed_file = tmp_path / "changed.txt"
+	changed_file.write_text(changed, encoding="utf-8")
+	return root, changed_file
+
+
+def _round_diff(tmp_path: Path, text: str = ROUND_DIFF_TEXT) -> Path:
+	path = tmp_path / "round_diff.txt"
+	path.write_text(text, encoding="utf-8")
+	return path
+
+
+def _test_unit_ids(root: Path, selection: dict) -> list[str]:
+	units, _unverified = gate.plan_units(root, selection)
+	return [unit["id"] for unit in units if unit["kind"] == "test"]
+
+
+def test_round_diff_plans_the_function_naming_file_first(tmp_path, capsys):
+	root, changed = _round_repo(tmp_path)
+	today = _main_select(tmp_path, root, "--changed-files-file", str(changed))
+	assert _test_unit_ids(root, today) == ["tests/test_alpha.py", "tests/test_beta.py", "tests/test_zeta.py"]
+	capsys.readouterr()
+	ranked = _main_select(tmp_path, root, "--changed-files-file", str(changed), "--round-diff-file", str(_round_diff(tmp_path)))
+	assert ranked["ranked"] is True
+	assert {e["path"]: e["rank"] for e in ranked["affected_tests"]} == {"tests/test_alpha.py": 2, "tests/test_beta.py": 2, "tests/test_zeta.py": 1}
+	assert _test_unit_ids(root, ranked) == ["tests/test_zeta.py", "tests/test_alpha.py", "tests/test_beta.py"]
+	units, _ = gate.plan_units(root, ranked)
+	assert next(u for u in units if u["id"] == "tests/test_zeta.py")["rank"] == 1
+	err = capsys.readouterr().err
+	assert "PREPUSH_TEST_GATE phase=rank outcome=loaded function_names=1 rank0=0 rank1=1 rank2=2" in err
+	# Neither the path nor the content of the file is logged.
+	assert "round_diff.txt" not in err and "place_bet" not in err
+
+
+def test_round_diff_changed_test_ranks_before_function_match(tmp_path):
+	root, changed = _round_repo(tmp_path, {"tests/test_gamma.py": ROUND_SETTLE_TEST, "tests/test_engine.py": ROUND_SETTLE_TEST},
+		changed="M\tlib/engine.py\nM\ttests/test_gamma.py\n")
+	diff = _round_diff(tmp_path, ROUND_DIFF_TEXT + (
+		"diff --git a/tests/test_gamma.py b/tests/test_gamma.py\n"
+		"--- a/tests/test_gamma.py\n"
+		"+++ b/tests/test_gamma.py\n"
+		"@@ -5 +5 @@\n"
+		"-\tassert settle()\n"
+		"+\tassert settle() == 2\n"
+	))
+	ranked = _main_select(tmp_path, root, "--changed-files-file", str(changed), "--round-diff-file", str(diff))
+	ranks = {e["path"]: e["rank"] for e in ranked["affected_tests"]}
+	# Rank 0: a test file changed in this round, or matched by name to a changed file.
+	assert ranks["tests/test_gamma.py"] == 0 and ranks["tests/test_engine.py"] == 0
+	assert ranks["tests/test_zeta.py"] == 1
+	assert ranks["tests/test_alpha.py"] == 2 and ranks["tests/test_beta.py"] == 2
+	assert _test_unit_ids(root, ranked) == [
+		"tests/test_engine.py", "tests/test_gamma.py", "tests/test_zeta.py", "tests/test_alpha.py", "tests/test_beta.py"]
+
+
+def test_round_diff_keywords_never_rank_a_file(tmp_path, capsys):
+	root, changed = _round_repo(tmp_path)
+	text = (
+		"diff --git a/lib/engine.py b/lib/engine.py\n"
+		"--- a/lib/engine.py\n"
+		"+++ b/lib/engine.py\n"
+		"@@ -0,0 +1 @@ import os\n"
+		"+import sys\n"
+		"@@ -5 +6 @@ return value\n"
+		"-\treturn 1\n"
+		"+\treturn 2\n"
+		"+while ()\n"
+	)
+	assert {"import", "return", "while"} <= gate.changed_function_names(text)
+	capsys.readouterr()
+	ranked = _main_select(tmp_path, root, "--changed-files-file", str(changed), "--round-diff-file", str(_round_diff(tmp_path, text)))
+	assert {e["rank"] for e in ranked["affected_tests"]} == {2}
+	assert _test_unit_ids(root, ranked) == ["tests/test_alpha.py", "tests/test_beta.py", "tests/test_zeta.py"]
+	assert "phase=rank outcome=loaded function_names=0 rank0=0 rank1=0 rank2=3" in capsys.readouterr().err
+	assert gate.RANK_STOP_WORDS >= {"import", "return", "function", "self", "None"}
+
+
+def test_round_diff_keeps_the_selected_set(tmp_path, monkeypatch):
+	monkeypatch.setenv("PREPUSH_TEST_GATE_LARGE_FILE_TESTS", "2")
+	root, changed = _round_repo(tmp_path, {"tests/test_large.py": DIFF_FILE_LARGE_TEST.replace("lib.calc", "lib.engine").replace("compute_total", "place_bet")})
+	diff = tmp_path / "diff.txt"
+	diff.write_text(ROUND_DIFF_TEXT, encoding="utf-8")
+	round_diff = _round_diff(tmp_path)
+	for base_args in ((), ("--diff-file", str(diff))):
+		today = _main_select(tmp_path, root, "--changed-files-file", str(changed), *base_args)
+		ranked = _main_select(tmp_path, root, "--changed-files-file", str(changed), *base_args, "--round-diff-file", str(round_diff))
+		assert ranked.pop("ranked") is True
+		for entry in ranked["affected_tests"]:
+			assert entry.pop("rank") in (0, 1, 2)
+		assert ranked == today
+	assert _entry(today, "tests/test_large.py")["functions"] == ["test_one"]
+
+
+@pytest.mark.parametrize("kind,reason", [
+	("missing", "round_diff_file_missing"),
+	("symlink", "round_diff_file_missing"),
+	("directory", "round_diff_file_missing"),
+	("oversize", "round_diff_file_too_large"),
+	("empty", None),
+	("paths_file", None),
+])
+def test_round_diff_unusable_keeps_todays_order(tmp_path, capsys, kind, reason):
+	root, changed = _round_repo(tmp_path)
+	real = _round_diff(tmp_path)
+	diff = tmp_path / "bad_round_diff.txt"
+	if kind == "symlink":
+		diff.symlink_to(real)
+	elif kind == "directory":
+		diff.mkdir()
+	elif kind == "oversize":
+		diff.write_bytes(ROUND_DIFF_TEXT.encode("utf-8") + b"#" * gate.MAX_DIFF_FILE_BYTES)
+	elif kind == "empty":
+		diff.write_text("", encoding="utf-8")
+	elif kind == "paths_file":
+		diff = real
+	option = "--paths-file" if kind == "paths_file" else "--changed-files-file"
+	expected = _main_select(tmp_path, root, option, str(changed))
+	capsys.readouterr()
+	selection = _main_select(tmp_path, root, option, str(changed), "--round-diff-file", str(diff))
+	assert selection == expected and "ranked" not in selection
+	assert _test_unit_ids(root, selection) == ["tests/test_alpha.py", "tests/test_beta.py", "tests/test_zeta.py"]
+	err = capsys.readouterr().err
+	assert "phase=rank" not in err
+	if reason is None:
+		assert "phase=round_diff_file" not in err
+	else:
+		assert f"PREPUSH_TEST_GATE phase=round_diff_file outcome=warning reason={reason}" in err
+		assert str(diff) not in err
+
+
+def test_read_diff_file_label_keeps_the_default_reasons(tmp_path, capsys):
+	assert gate._read_diff_file(tmp_path / "absent") is None
+	assert "PREPUSH_TEST_GATE phase=diff_file outcome=warning reason=diff_file_missing" in capsys.readouterr().err
+
+
+def test_ranked_plan_puts_done_check_targets_first_and_keeps_indirect_last(tmp_path):
+	files = {f"tests/test_{n}.py": "def test_x():\n\tpass\n" for n in ("alpha", "beta", "zeta", "helped")}
+	root = _repo(tmp_path, files)
+	selection = {
+		"ranked": True,
+		"affected_tests": [
+			{"path": "tests/test_alpha.py", "reasons": ["stem_text"], "rank": 2},
+			{"path": "tests/test_beta.py", "reasons": ["stem_text"], "rank": 0},
+			{"path": "tests/test_helped.py", "reasons": ["helper:test_alpha"], "rank": 0},
+			{"path": "tests/test_zeta.py", "reasons": ["explicit"], "rank": 2},
+		],
+		"registry_checks": [{"check": "generate-check", "argv": ["make", "generate-check"]}],
+	}
+	units, _ = gate.plan_units(root, selection)
+	assert [u["id"] for u in units] == ["tests/test_zeta.py", "tests/test_beta.py", "tests/test_alpha.py", "generate-check", "tests/test_helped.py"]
+	assert [u.get("rank") for u in units] == [2, 0, 2, None, 0]
+	# Without `ranked` the plan is today's.
+	selection.pop("ranked")
+	units, _ = gate.plan_units(root, selection)
+	assert [u["id"] for u in units] == ["tests/test_alpha.py", "tests/test_beta.py", "tests/test_zeta.py", "generate-check", "tests/test_helped.py"]
+
+
+def test_run_one_marks_a_unit_the_spent_budget_never_started(tmp_path):
+	result = gate._run_one(["true"], tmp_path, time.monotonic() - 1)
+	assert result["status"] == "timeout" and result["not_started"] is True
+	assert "not_started" not in gate._run_one(["true"], tmp_path, time.monotonic() + 30)
+
+
+def test_run_gate_reports_not_run_and_unfinished_ranks(tmp_path, monkeypatch, capsys):
+	files = {f"tests/test_{n}.py": "def test_x():\n\tpass\n" for n in ("alpha", "beta", "zeta")}
+	root = _repo(tmp_path, files)
+
+	def fake_run_units(units, cwd, deadline, shards):
+		# The first unit passes; the budget is spent before the others start.
+		return [{**unit, **({"status": "pass", "rc": 0, "tail": ""} if index == 0 else gate._run_one(unit["argv"], cwd, time.monotonic() - 1))}
+			for index, unit in enumerate(units)]
+
+	monkeypatch.setattr(gate, "run_units", fake_run_units)
+	selection = {"ranked": True, "affected_tests": [
+		{"path": "tests/test_alpha.py", "reasons": ["stem_text"], "rank": 2},
+		{"path": "tests/test_beta.py", "reasons": ["stem_text"], "rank": 2},
+		{"path": "tests/test_zeta.py", "reasons": ["stem_text"], "rank": 1},
+	]}
+	result = gate.run_gate(root, selection, None, 2, 1)
+	assert result["ran"] == ["tests/test_zeta.py"]
+	assert result["not_run"] == 2 and result["unfinished_ranks"] == [2]
+	assert result["status"] == "unverified"
+	assert "PREPUSH_TEST_GATE phase=run outcome=unverified selected=3 ran=1 failures=0 inherited=0 unverified=2 not_run=2" in capsys.readouterr().err
+	summary = gate.write_summary(result)
+	assert "- Not started (budget spent): 2\n" in summary
+	assert "- Ranks not finished: 2 (other selected tests)\n" in summary
+	# Unranked: not_run is still written, unfinished_ranks is not.
+	selection.pop("ranked")
+	plain = gate.run_gate(root, selection, None, 2, 1)
+	assert plain["not_run"] == 2 and "unfinished_ranks" not in plain
+	assert "Ranks not finished" not in gate.write_summary(plain)
+
+
+def _round_capture_docker(tmp_path: Path) -> Path:
+	fake = tmp_path / "bin" / "docker"
+	capture = tmp_path / "capture.round"
+	fake.write_text(fake.read_text(encoding="utf-8").replace(
+		'\tprintf \'{"schema"',
+		'\tfor a in "$@"; do case "$a" in type=bind,src=*,dst=/inputs,readonly) d="${a#type=bind,src=}"; d="${d%,dst=/inputs,readonly}"; [ ! -f "$d/round_diff.txt" ] || cp "$d/round_diff.txt" "__CAP__" ;; esac; done\n\tprintf \'{"schema"',
+	).replace("__CAP__", str(capture)), encoding="utf-8")
+	return capture
+
+
+def test_wrapper_passes_the_round_diff_file_to_the_module(tmp_path):
+	worktree = _worktree(tmp_path)
+	(worktree / "lib" / "a.py").write_text("X = 3\n", encoding="utf-8")
+	_git(worktree, "add", "lib/a.py")
+	(worktree / "tests" / "test_a.py").write_text("# lib/a.py\n# unstaged\n", encoding="utf-8")
+	env, log = _wrapper_env(tmp_path)
+	capture = _round_capture_docker(tmp_path)
+	proc, out = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	assert "--diff-file /inputs/diff.txt --round-diff-file /inputs/round_diff.txt" in run_line
+	assert gate.re.search(r"type=bind,src=\S+/inputs,dst=/inputs,readonly", run_line)
+	text = capture.read_text(encoding="utf-8")
+	# Staged and unstaged edits against HEAD; the committed X = 2 is the old side.
+	assert "+++ b/lib/a.py" in text and "-X = 2" in text and "+X = 3" in text
+	assert "+++ b/tests/test_a.py" in text and "+# unstaged" in text
+	assert "reason=round_diff_file" not in proc.stderr
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass"
+
+
+def test_wrapper_leaves_the_round_diff_file_out_without_a_change_against_head(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	capture = _round_capture_docker(tmp_path)
+	proc, _ = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	assert "--diff-file /inputs/diff.txt" in run_line and "--round-diff-file" not in run_line
+	assert not capture.exists()
+	assert "reason=round_diff_file" not in proc.stderr
+
+
+def test_wrapper_leaves_the_round_diff_file_out_for_a_module_without_the_option(tmp_path):
+	worktree = _worktree(tmp_path)
+	(worktree / "lib" / "a.py").write_text("X = 3\n", encoding="utf-8")
+	env, log = _wrapper_env(tmp_path)
+	old_module = tmp_path / "old_module" / "prepush_affected_tests.py"
+	old_module.parent.mkdir()
+	old_module.write_text(MODULE_PATH.read_text(encoding="utf-8").replace('"--round-diff-file"', '"--other-round-file"'), encoding="utf-8")
+	proc, _ = _run_wrapper(tmp_path, worktree, old_module, env)
+	assert proc.returncode == 0, proc.stderr
+	assert "PREPUSH_TEST_GATE phase=wrapper outcome=warning reason=round_diff_file_unsupported" in proc.stderr
+	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	assert "--diff-file /inputs/diff.txt" in run_line and "--round-diff-file" not in run_line
+
+
+def test_round_diff_data_file_hunks_never_rank_a_file(tmp_path, capsys):
+	root, changed = _round_repo(tmp_path, {"tests/test_jobs.py": "# jobs\n" + ROUND_SETTLE_TEST})
+	text = (
+		"diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n"
+		"--- a/.github/workflows/ci.yml\n"
+		"+++ b/.github/workflows/ci.yml\n"
+		"@@ -4 +4 @@ jobs:\n"
+		"-  x: 1\n"
+		"+  x: 2\n"
+		"diff --git a/README.md b/README.md\n"
+		"--- a/README.md\n"
+		"+++ b/README.md\n"
+		"@@ -9 +9 @@ Every change\n"
+		"-old\n"
+		"+new\n"
+	)
+	assert gate.changed_function_names(gate._round_code_hunks(text)) == set()
+	capsys.readouterr()
+	ranked = _main_select(tmp_path, root, "--changed-files-file", str(changed), "--round-diff-file", str(_round_diff(tmp_path, text + ROUND_DIFF_TEXT)))
+	ranks = {e["path"]: e["rank"] for e in ranked["affected_tests"]}
+	assert ranks["tests/test_zeta.py"] == 1 and ranks.get("tests/test_jobs.py", 2) == 2
+	assert "phase=rank outcome=loaded function_names=1 " in capsys.readouterr().err
+
+
+def test_round_diff_quoted_data_file_hunks_never_rank_a_file():
+	# Git quotes paths with spaces or non-ASCII bytes; the suffix filter still applies.
+	text = (
+		'diff --git "a/docs/my note.md" "b/docs/my note.md"\n'
+		'--- "a/docs/my note.md"\n'
+		'+++ "b/docs/my note.md"\n'
+		"@@ -9 +9 @@ Every change\n"
+		"-old\n"
+		"+new\n"
+		'diff --git "a/docs/caf\\303\\251.yml" "b/docs/caf\\303\\251.yml"\n'
+		'--- "a/docs/caf\\303\\251.yml"\n'
+		"+++ /dev/null\n"
+		"@@ -4 +0,0 @@ jobs:\n"
+		"-  x: 1\n"
+	)
+	assert gate.changed_function_names(gate._round_code_hunks(text)) == set()
+	assert gate.changed_function_names(gate._round_code_hunks(text + ROUND_DIFF_TEXT)) == {"place_bet"}
+
+
+def test_round_diff_bare_header_ranks_an_untracked_test_first(tmp_path):
+	root, changed = _round_repo(tmp_path, {"tests/test_new_case.py": ROUND_SETTLE_TEST},
+		changed="M\tlib/engine.py\nA\ttests/test_new_case.py\n")
+	ranked = _main_select(tmp_path, root, "--changed-files-file", str(changed),
+		"--round-diff-file", str(_round_diff(tmp_path, ROUND_DIFF_TEXT + "+++ b/tests/test_new_case.py\n")))
+	assert {e["path"]: e["rank"] for e in ranked["affected_tests"]}["tests/test_new_case.py"] == 0
+	assert _test_unit_ids(root, ranked)[0] == "tests/test_new_case.py"
+
+
+def test_wrapper_round_diff_lists_untracked_files_and_pins_prefixes(tmp_path):
+	worktree = _worktree(tmp_path)
+	_git(worktree, "config", "diff.noprefix", "true")
+	(worktree / "lib" / "a.py").write_text("X = 3\n", encoding="utf-8")
+	(worktree / "tests" / "test_new.py").write_text("# lib/a.py\n", encoding="utf-8")
+	env, _log = _wrapper_env(tmp_path)
+	capture = _round_capture_docker(tmp_path)
+	proc, _ = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	text = capture.read_text(encoding="utf-8")
+	assert "--- a/lib/a.py\n+++ b/lib/a.py\n" in text
+	assert text.endswith("+++ b/tests/test_new.py\n")
+	assert "reason=round_diff_file" not in proc.stderr

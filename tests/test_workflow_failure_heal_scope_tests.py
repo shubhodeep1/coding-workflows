@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# ci-delta-weight: 160
 """Heal scope widening from the run's own failing tests (operator decision Q37: A).
 
 A CI heal's frozen scope was the workflow file plus tests/**, so the

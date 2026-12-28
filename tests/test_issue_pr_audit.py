@@ -422,6 +422,80 @@ def test_nonactionable_followup_trusts_pipeline_login_in_classify() -> None:
 	assert "nonactionable_followup" not in digest["items"][0]["signals"]
 
 
+# --- partial_delivery_closed (AUD-003, #12101) -----------------------------------
+
+
+def _partial_body(issue: int, markers: int = 1) -> str:
+	marker = f"<!-- ai:partial-delivery:v1 issue={issue} -->\n"
+	return (f"Automated implementation. Refs https://github.com/{HOST}/issues/{issue}\n\n"
+		+ marker * markers + "### Deferred scope (not delivered by this PR)\n\n- x\n")
+
+
+def _partial_pr(number: int = 2, issue: int = 1, **fields) -> dict:
+	defaults = {"pr": True, "state": "closed", "closed_at": _iso(2), "merged_at": _iso(2), "body": _partial_body(issue),
+		"title": f"AI implementation for issue #{issue}"}
+	defaults.update(fields)
+	return _item(number=number, **defaults)
+
+
+def _partial_issue(**fields) -> dict:
+	defaults = {"state": "closed", "state_reason": "completed", "closed_at": _iso(1)}
+	defaults.update(fields)
+	return _item(number=1, **defaults)
+
+
+def test_partial_delivery_closed_signal() -> None:
+	assert "partial_delivery_closed" in _classify_window([_partial_issue(), _partial_pr()])[1]["signals"]
+	# CRLF bodies are read like partial_delivery.parse_pr_body reads them.
+	crlf = _partial_pr(body=_partial_body(1).replace("\n", "\r\n"))
+	assert "partial_delivery_closed" in _classify_window([_partial_issue(), crlf])[1]["signals"]
+	# Pipeline login (association NONE) is trusted; a close by a PR or ai:merged is not exempt.
+	bot_pr = _partial_pr(author="pipeline-bot", association="NONE")
+	merged_issue = _partial_issue(labels=["ai:merged"])
+	assert "partial_delivery_closed" in _classify_window([merged_issue, bot_pr])[1]["signals"]
+	# The PR itself never carries the signal.
+	assert "partial_delivery_closed" not in _classify_window([_partial_issue(), _partial_pr()])[2]["signals"]
+	open_issue = _item(number=1, state="open", updated_at=_iso(1))
+	assert "partial_delivery_closed" not in _classify_window([open_issue, _partial_pr()])[1]["signals"]
+	not_planned = _partial_issue(state_reason="not_planned")
+	assert "partial_delivery_closed" not in _classify_window([not_planned, _partial_pr()])[1]["signals"]
+
+
+def test_partial_delivery_closed_ignores_untrusted_and_unmarked_prs() -> None:
+	cases = [
+		_partial_pr(author="mallory", association="NONE"),
+		_partial_pr(body="Automated implementation. Refs #1\n"),
+		_partial_pr(state="open", closed_at=None, merged_at=None),
+		_partial_pr(state="closed", merged_at=None),
+		_partial_pr(body=_partial_body(1, markers=2)),
+		_partial_pr(body=_partial_body(99)),
+		_partial_pr(body="see `<!-- ai:partial-delivery:v1 issue=1 -->` quoted inline\n"),
+		# An overlong issue number is malformed and must not raise (int digit limit).
+		_partial_pr(body="<!-- ai:partial-delivery:v1 issue=" + "9" * 4400 + " -->\n"),
+	]
+	for pr in cases:
+		assert "partial_delivery_closed" not in _classify_window([_partial_issue(), pr])[1]["signals"], pr["body"]
+	# waste_signals without the classify-built set (older callers) never flags.
+	assert "partial_delivery_closed" not in ipa.waste_signals(_partial_issue(), None, [_partial_pr()], _settings())
+	# Redacted repositories keep body-derived facts out of the public report (D7).
+	raw = {"run_id": 1, "listing_start": ipa.fmt_time(NOW), "pipeline_login": "pipeline-bot", "details": {}, "repos": [
+		{"name": HOST, "display": "private:x", "redacted": True, "status": "ok", "cursor": _iso(24),
+			"window": [_partial_issue(), _partial_pr()], "open": []},
+	]}
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	entries = {entry["number"]: entry for entry in digest["items"]}
+	assert "partial_delivery_closed" not in entries[1]["signals"]
+
+
+def test_partial_delivery_marker_regex_matches_partial_delivery_helper() -> None:
+	spec = importlib.util.spec_from_file_location("partial_delivery_under_test", REPO_ROOT / "scripts" / "partial_delivery.py")
+	assert spec is not None and spec.loader is not None
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	assert ipa.PARTIAL_DELIVERY_PR_MARKER_RE.pattern == module.PR_MARKER_RE.pattern
+	assert ipa.PARTIAL_DELIVERY_PR_MARKER_RE.flags == module.PR_MARKER_RE.flags
+
+
 def test_duplicate_title_within_seven_days() -> None:
 	settings = _settings()
 	first = _item(number=1, title="Fix: the  Gate!", created_at=_iso(5))
@@ -542,6 +616,69 @@ def test_duplicate_title_state_peers_unchanged() -> None:
 		assert "duplicate_title" not in ipa.waste_signals(item, None, [item, mismatch], settings)
 
 
+REISSUE_TITLE = "Add the retry budget to the poller"
+
+
+def _reissue_body(*sources: int) -> str:
+	body = "## Goal\nAdd the retry budget."
+	for source in sources:
+		body += f"\n\n---\n\n**⚠️ Re-issued from #{source}** — the previous issue stalled and was closed."
+	return body
+
+
+def test_duplicate_title_skips_trusted_reissue_pairs() -> None:
+	settings = _settings()
+	original = _item(number=1, title=REISSUE_TITLE, created_at=_iso(30), state="closed", closed_at=_iso(6))
+	reissue = _item(number=2, title=REISSUE_TITLE, created_at=_iso(5), body=_reissue_body(1))
+	# Neither side of a trusted re-issue pair is flagged.
+	assert "duplicate_title" not in ipa.waste_signals(reissue, None, [reissue, original], settings)
+	assert "duplicate_title" not in ipa.waste_signals(original, None, [original, reissue], settings)
+	# The pipeline login is trusted whatever its association, but only when configured.
+	bot = _item(number=3, title=REISSUE_TITLE, created_at=_iso(5), body=_reissue_body(1), author="pipeline-bot", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(bot, None, [bot, original], settings)
+	assert "duplicate_title" in ipa.waste_signals(original, None, [original, bot], settings)
+	bot_settings = _settings(pipeline_login="pipeline-bot")
+	assert "duplicate_title" not in ipa.waste_signals(bot, None, [bot, original], bot_settings)
+	assert "duplicate_title" not in ipa.waste_signals(original, None, [original, bot], bot_settings)
+	# A re-issue of a re-issue keeps both footers and is exempt against both.
+	chain = _item(number=4, title=REISSUE_TITLE, created_at=_iso(2), body=_reissue_body(1, 2))
+	assert "duplicate_title" not in ipa.waste_signals(chain, None, [chain, original, reissue], settings)
+	assert "duplicate_title" not in ipa.waste_signals(reissue, None, [reissue, original, chain], settings)
+	# A state peer (title hash only) named by the item is exempt.
+	state_peer = {"created_at": _iso(30), "number": 1, "title_hash": ipa.title_hash(ipa.normalize_title(REISSUE_TITLE))}
+	assert "duplicate_title" not in ipa.waste_signals(reissue, None, [reissue, state_peer], settings)
+	# A redacted repository's bodies are not read (D7), so the pair keeps the flag.
+	redacted_settings = _settings(redacted_repo=True)
+	assert "duplicate_title" in ipa.waste_signals(reissue, None, [reissue, original], redacted_settings)
+	assert "duplicate_title" in ipa.waste_signals(original, None, [original, reissue], redacted_settings)
+
+
+def test_duplicate_title_reissue_line_untrusted_or_unrelated_keeps_flag() -> None:
+	settings = _settings()
+	original = _item(number=1, title=REISSUE_TITLE, created_at=_iso(30))
+	# An outsider copying the public footer does not hide a duplicate.
+	outsider = _item(number=2, title=REISSUE_TITLE, created_at=_iso(5), body=_reissue_body(1), author="mallory", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(outsider, None, [outsider, original], settings)
+	assert "duplicate_title" in ipa.waste_signals(original, None, [original, outsider], settings)
+	# A trusted footer naming another number exempts only that pair.
+	unrelated = _item(number=3, title=REISSUE_TITLE, created_at=_iso(5), body=_reissue_body(99))
+	assert "duplicate_title" in ipa.waste_signals(unrelated, None, [unrelated, original], settings)
+	assert "duplicate_title" in ipa.waste_signals(original, None, [original, unrelated], settings)
+	# Prose or a quote that only mentions the phrase is not the re-issue footer.
+	for prose_body in ("This is not a stall; it was Re-issued from #1 by hand.", "> **⚠️ Re-issued from #1** — quoted"):
+		prose = _item(number=6, title=REISSUE_TITLE, created_at=_iso(5), body=prose_body)
+		assert "duplicate_title" in ipa.waste_signals(prose, None, [prose, original], settings)
+	# Plain and italic footer lines still count.
+	for footer_body in ("Body.\nRe-issued from #1", "Body.\n*Re-issued from #1*"):
+		footer = _item(number=7, title=REISSUE_TITLE, created_at=_iso(5), body=footer_body)
+		assert "duplicate_title" not in ipa.waste_signals(footer, None, [footer, original], settings)
+	# Two unreachable follow-ups with the same title are still flagged.
+	followup_title = "Follow-up: unreachable review finding on PR #50"
+	follow_a = _item(number=4, title=followup_title, created_at=_iso(30), body=ipa.UNREACHABLE_FOLLOWUP_MARKER + "50 -->\nfinding")
+	follow_b = _item(number=5, title=followup_title, created_at=_iso(5), body=ipa.UNREACHABLE_FOLLOWUP_MARKER + "50 -->\nfinding")
+	assert "duplicate_title" in ipa.waste_signals(follow_b, None, [follow_b, follow_a], settings)
+
+
 def test_creator_attribution() -> None:
 	assert ipa.creating_automation(_item(), {"head_ref": "ai/issue-12"}) == "ai-implement"
 	assert ipa.creating_automation(_item(), {"head_ref": "auto/workflow-log-analysis-report-1-1"}) == "auto:workflow-log-analysis-report"
@@ -550,6 +687,183 @@ def test_creator_attribution() -> None:
 	assert ipa.creating_automation(_item(author="dependabot[bot]"), None) == "dependabot[bot]"
 	assert ipa.creating_automation(_item(), None) == ""
 	assert ipa.clean_category(_item(pr=True), {"head_ref": "auto/issue-pr-audit-report-5-1"}) == "generated_chore_clean"
+
+
+CI_BUDGET_BODY = "<!-- ai:ci-budget:v1 kind=workflow subject=ci.yml -->\n\nBudget exceeded."
+REVIEW_FOLLOWUP_BODY = "Findings\n\nCLASSIFICATION: actionable\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=10500 -->"
+UNBLOCK_FIXUP_BODY = "<!-- ai:unblock-fixup:v1 item=10100 round=1 -->\n\nFix-up details."
+UNBLOCK_FOLLOWUP_BODY = "Accepted with this follow-up by the unblock judge (#10100).\r\n\r\nFollow-up: do x"
+
+
+def test_creator_attribution_pipeline_producers() -> None:
+	# AUD-005 (#12099): pipeline producers that used to fall back to a person.
+	assert ipa.creating_automation(_item(body=CI_BUDGET_BODY), None) == "ci-budget-watch"
+	assert ipa.creating_automation(_item(body=REVIEW_FOLLOWUP_BODY), None) == "review-unreachable-followup"
+	assert ipa.creating_automation(_item(body=UNBLOCK_FIXUP_BODY), None) == "unblock-judge"
+	assert ipa.creating_automation(_item(body=UNBLOCK_FOLLOWUP_BODY), None) == "unblock-judge"
+	assert ipa.creating_automation(_item(pr=True), {"head_ref": "orchestrator/project-10483"}) == "orchestrator"
+	assert ipa.creating_automation(_item(pr=True, head={"ref": "orchestrator/project-10483"}), None) == "orchestrator"
+	# Not a project head.
+	assert ipa.creating_automation(_item(pr=True), {"head_ref": "orchestrator/project-1-x"}) == ""
+	# The follow-up sentence counts only as the first line.
+	assert ipa.creating_automation(_item(body="quoted:\n" + UNBLOCK_FOLLOWUP_BODY), None) == ""
+	# An outsider who copies a public marker is still a person.
+	for body in (CI_BUDGET_BODY, REVIEW_FOLLOWUP_BODY, UNBLOCK_FIXUP_BODY, UNBLOCK_FOLLOWUP_BODY):
+		assert ipa.creating_automation(_item(body=body, author="mallory", association="NONE"), None) == ""
+	# The pipeline login is trusted only when passed.
+	bot = _item(body=CI_BUDGET_BODY, author="pipeline-bot", association="NONE")
+	assert ipa.creating_automation(bot, None) == ""
+	assert ipa.creating_automation(bot, None, pipeline_login="pipeline-bot") == "ci-budget-watch"
+	# Existing attributions keep their precedence.
+	assert ipa.creating_automation(_item(body=CI_BUDGET_BODY, author="dependabot[bot]"), None) == "dependabot[bot]"
+	assert ipa.creating_automation(_item(body=CI_BUDGET_BODY, labels=["ai:orchestrator-managed"]), None) == "orchestrator"
+	# The new attributions feed waste_signals (noop) through the settings' pipeline login.
+	closed_bot = _item(body=CI_BUDGET_BODY, author="pipeline-bot", association="NONE", state="closed", state_reason="completed", created_at=_iso(5), closed_at=_iso(1))
+	assert "noop" not in ipa.waste_signals(closed_bot, None, [], _settings())
+	assert "noop" in ipa.waste_signals(closed_bot, None, [], _settings(pipeline_login="pipeline-bot"))
+
+
+def test_clean_category_names_pipeline_producers() -> None:
+	assert ipa.clean_category(_item(body=CI_BUDGET_BODY), None) == "ci_budget_watch_issue_clean"
+	assert ipa.clean_category(_item(body=REVIEW_FOLLOWUP_BODY), None) == "review_unreachable_followup_issue_clean"
+	assert ipa.clean_category(_item(body=UNBLOCK_FIXUP_BODY), None) == "unblock_judge_issue_clean"
+	assert ipa.clean_category(_item(pr=True), {"head_ref": "orchestrator/project-10483"}) == "orchestrator_pr_clean"
+	bot = _item(body=UNBLOCK_FOLLOWUP_BODY, author="pipeline-bot", association="NONE")
+	assert ipa.clean_category(bot, None) == "human_issue_clean"
+	assert ipa.clean_category(bot, None, _settings(pipeline_login="pipeline-bot")) == "unblock_judge_issue_clean"
+
+
+
+def test_redacted_repo_ignores_producer_body_markers() -> None:
+	# D7 (#12099): a redacted item's body markers shape no public signal or category.
+	assert ipa.creating_automation(_item(body=CI_BUDGET_BODY), None, body_markers=False) == ""
+	assert ipa.clean_category(_item(body=CI_BUDGET_BODY), None, _settings(redacted_repo=True)) == "human_issue_clean"
+	closed = _item(body=CI_BUDGET_BODY, state="closed", state_reason="completed", created_at=_iso(5), closed_at=_iso(1))
+	assert "noop" in ipa.waste_signals(closed, None, [], _settings())
+	assert "noop" not in ipa.waste_signals(closed, None, [], _settings(redacted_repo=True))
+	# Label-based attribution is unchanged for redacted items.
+	assert ipa.clean_category(_item(labels=["ai:orchestrator-managed"]), None, _settings(redacted_repo=True)) == "orchestrator_issue_clean"
+
+
+def test_fast_close_skips_delivered_producer_issues() -> None:
+	# #12099: a producer-marked issue the merged sweep closed as delivered is not fast_close.
+	settings = _settings()
+	quick = {"state": "closed", "state_reason": "completed", "created_at": _iso(2), "closed_at": _iso(1.8)}
+	assert "fast_close" in ipa.waste_signals(_item(body=CI_BUDGET_BODY, **quick), None, [], settings)
+	delivered = _item(body=CI_BUDGET_BODY, labels=["ai:merged"], **quick)
+	assert not {"noop", "fast_close"} & set(ipa.waste_signals(delivered, None, [], settings))
+	tracker = _item(body=CI_BUDGET_BODY, labels=["ai:orchestrator-tracking", "ai:validated"], **quick)
+	assert "fast_close" not in ipa.waste_signals(tracker, None, [], settings)
+
+
+ACTIVATION_LOG_TITLE = "chore: activation log updates"
+
+
+def test_duplicate_title_skips_fixed_session_titles_on_different_heads() -> None:
+	settings = _settings()
+	first = _item(number=1, pr=True, title=ACTIVATION_LOG_TITLE, created_at=_iso(5), head={"ref": "chore/activation-log-a"})
+	second = _item(number=2, pr=True, title=ACTIVATION_LOG_TITLE, created_at=_iso(30), head={"ref": "chore/activation-log-b"})
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, second], settings)
+	assert "duplicate_title" not in ipa.waste_signals(second, None, [second, first], settings)
+	# Head refs known only from the GraphQL details and peer_head_refs.
+	bare_item = _item(number=3, pr=True, title=ACTIVATION_LOG_TITLE, created_at=_iso(5))
+	bare_peer = _item(number=4, pr=True, title=ACTIVATION_LOG_TITLE, created_at=_iso(30))
+	detail = {"head_ref": "chore/activation-log-c"}
+	assert "duplicate_title" not in ipa.waste_signals(bare_item, detail, [bare_item, bare_peer], _settings(peer_head_refs={4: "chore/activation-log-d"}))
+	# A peer with an unknown head (detail cap) keeps the title comparison.
+	assert "duplicate_title" in ipa.waste_signals(bare_item, detail, [bare_item, bare_peer], settings)
+	# The same head is flagged.
+	same_head = _item(number=5, pr=True, title=ACTIVATION_LOG_TITLE, created_at=_iso(30), head={"ref": "chore/activation-log-a"})
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, same_head], settings)
+	# An item with no known head is flagged.
+	assert "duplicate_title" in ipa.waste_signals(bare_item, None, [bare_item, second], settings)
+	# An issue with the fixed title is not a session PR.
+	issue = _item(number=6, title=ACTIVATION_LOG_TITLE, created_at=_iso(30))
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, issue], settings)
+	# State peers carry only a title hash.
+	fixed_state = {"created_at": _iso(30), "number": 90, "title_hash": ipa.title_hash(ipa.normalize_title(ACTIVATION_LOG_TITLE))}
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, fixed_state], settings)
+	other_title = "chore: update docs"
+	other = _item(number=7, pr=True, title=other_title, created_at=_iso(5), head={"ref": "feature/x"})
+	other_state = {"created_at": _iso(30), "number": 91, "title_hash": ipa.title_hash(ipa.normalize_title(other_title))}
+	assert "duplicate_title" in ipa.waste_signals(other, None, [other, other_state], settings)
+	# Same-title human PRs on different heads are still flagged.
+	human = _item(number=8, pr=True, title=other_title, created_at=_iso(30), head={"ref": "feature/y"})
+	assert "duplicate_title" in ipa.waste_signals(other, None, [other, human], settings)
+
+
+def test_duplicate_title_review_followups_same_pr_still_flagged() -> None:
+	settings = _settings()
+	title = "Review follow-up for PR #10500"
+	first = _item(number=1, title=title, created_at=_iso(5), body=REVIEW_FOLLOWUP_BODY)
+	second = _item(number=2, title=title, created_at=_iso(30), body=REVIEW_FOLLOWUP_BODY)
+	assert ipa.creating_automation(first, None) == "review-unreachable-followup"
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, second], settings)
+
+
+# AUD-002 (#11924): marker-identified pipeline issues, one body per producer.
+AUTOMATION_MARKER_BODIES = [
+	("review-unreachable-followup", "Findings the review loop could not apply.\n\nCLASSIFICATION: actionable\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=10341 -->"),
+	("unblock-judge", "<!-- ai:unblock-fixup:v1 item=10137 round=2 -->\nFix-up for the blocked item."),
+	("check-triage", "<!-- check-failure-triage:fp=" + "a" * 64 + " -->\r\nA check failed on main."),
+	("ci-budget-watch", "<!-- ai:ci-budget:v1 kind=job subject=ci.yml -->\nThe CI budget was exceeded."),
+	("security-audit", "<!-- ai:security-finding:SEC-2026-11-30-003 -->\nA security finding."),
+]
+
+
+@pytest.mark.parametrize("expected, body", AUTOMATION_MARKER_BODIES)
+def test_creating_automation_marker_attribution(expected: str, body: str) -> None:
+	owner = _item(body=body)
+	assert ipa.creating_automation(owner, None) == expected
+	who = expected.replace("-", "_")
+	assert ipa.clean_category(owner, None) == f"{who}_issue_clean"
+	pipeline = _item(body=body, author="pipeline-bot", association="NONE")
+	assert ipa.creating_automation(pipeline, None, "pipeline-bot") == expected
+	settings = _settings(pipeline_login="pipeline-bot")
+	assert ipa.clean_category(pipeline, None, settings) == f"{who}_issue_clean"
+	# Existing attributions win over a marker.
+	assert ipa.creating_automation(_item(body=body, labels=["ai:orchestrator-managed"]), None) == "orchestrator"
+	assert ipa.creating_automation(_item(body=body + "\nsource=needs_human", labels=["ai:workflow-heal"]), None) == "workflow-heal:needs_human"
+	assert ipa.creating_automation(_item(body=body), {"head_ref": "ai/issue-12"}) == "ai-implement"
+
+
+@pytest.mark.parametrize("expected, body", AUTOMATION_MARKER_BODIES)
+def test_creating_automation_marker_untrusted_author(expected: str, body: str) -> None:
+	outsider = _item(body=body, author="mallory", association="NONE")
+	assert ipa.creating_automation(outsider, None) == ""
+	assert ipa.creating_automation(outsider, None, "pipeline-bot") == ""
+	assert ipa.clean_category(outsider, None, _settings(pipeline_login="pipeline-bot")) == "human_issue_clean"
+	# A marker quoted inside prose, not on its own line, does not count.
+	marker_line = next(line for line in body.splitlines() if line.startswith("<!--"))
+	assert ipa.creating_automation(_item(body=f"Quoted: {marker_line.rstrip()} here."), None) == ""
+	assert ipa.creating_automation(_item(body=f"`{marker_line.rstrip()}`"), None) == ""
+	# A pull request carrying a marker keeps its existing (branch/author) attribution.
+	assert ipa.creating_automation(_item(pr=True, body=body), None) == ""
+	assert ipa.creating_automation(_item(pr=True, body=body), {"head_ref": "ai/issue-9"}) == "ai-implement"
+
+
+def test_creating_automation_marker_past_body_cut() -> None:
+	# A long review follow-up keeps its trailing marker past the BODY_MAX * 2 cut of ``body``.
+	body = "### Finding\n" + "x" * (ipa.BODY_MAX * 3) + "\nCLASSIFICATION: actionable\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=10341 -->"
+	trusted = _item(body=body, author="pipeline-bot", association="NONE")
+	assert "AI_REVIEW_UNREACHABLE_FOLLOWUP" not in trusted["body"]
+	assert ipa.creating_automation(trusted, None, "pipeline-bot") == "review-unreachable-followup"
+	outsider = _item(body=body, author="mallory", association="NONE")
+	assert ipa.creating_automation(outsider, None, "pipeline-bot") == ""
+	assert ipa.creating_automation(_item(pr=True, body=body), None) == ""
+	# An unknown stored value is not trusted as an automation name.
+	forged = dict(trusted, body_marker_automation="anything-else")
+	assert ipa.creating_automation(forged, None, "pipeline-bot") == ""
+
+
+def test_marker_attributed_issue_fast_close() -> None:
+	body = "<!-- check-failure-triage:fp=" + "b" * 64 + " -->\nA check failed."
+	settings = _settings(pipeline_login="pipeline-bot")
+	closed = {"state": "closed", "state_reason": "not_planned", "created_at": _iso(2), "closed_at": _iso(1.8)}
+	trusted = _item(body=body, author="pipeline-bot", association="NONE", **closed)
+	assert "fast_close" in ipa.waste_signals(trusted, {"events": [{"type": "ClosedEvent", "closer": None}]}, [], settings)
+	outsider = _item(body=body, author="mallory", association="NONE", **closed)
+	assert "fast_close" not in ipa.waste_signals(outsider, {"events": [{"type": "ClosedEvent", "closer": None}]}, [], settings)
 
 
 def test_clean_sample_is_seeded_by_run_id() -> None:

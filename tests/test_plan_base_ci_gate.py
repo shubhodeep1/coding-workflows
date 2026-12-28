@@ -628,7 +628,9 @@ def test_telegram_uses_debug_only_for_base_ci_red() -> None:
 	run = step["run"]
 	branch = run.index('elif [ "${PLAN_AUTO_APPROVE_HOLD_REASON:-}" = "base_ci_red" ]; then')
 	debug = run.index('tg_send_phase_tracked "${ISSUE_NUMBER}" "plan" "${MSG}" "DEBUG"')
-	critical = run.index('tg_send_phase_tracked "${ISSUE_NUMBER}" "plan" "${MSG}" "CRITICAL"')
+	# #11770: the owner-approval branch sends CRITICAL before the base_ci_red
+	# branch, so the final `else` send is the last CRITICAL one.
+	critical = run.rindex('tg_send_phase_tracked "${ISSUE_NUMBER}" "plan" "${MSG}" "CRITICAL"')
 	assert branch < debug < critical
 
 
@@ -1709,7 +1711,9 @@ def test_wip_queue_paused_labels_match_stall_recovery_latch_labels() -> None:
 		elif isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "STALL_RECOVERY_LATCH_LABELS" for t in node.targets):
 			latch = ast.literal_eval(node.value)
 	assert latch, "STALL_RECOVERY_LATCH_LABELS not found"
-	assert set(json.loads(match.group(1))) == {"ai:needs-human", *latch}
+	# #11770: ai:owner-approval-required is phase-scoped (not a stall latch)
+	# but never released automatically, so it takes no queue place either.
+	assert set(json.loads(match.group(1))) == {"ai:needs-human", "ai:owner-approval-required", *latch}
 
 
 def test_wip_queue_skips_held_issue_with_truncated_labels_page() -> None:
@@ -1905,3 +1909,15 @@ def test_wip_cap_exempt_release_wiring() -> None:
 		in branch)
 	helper = HELPER.read_text(encoding="utf-8")
 	assert "pipeline_wip_cap_exempt_release_check <issue_number> <labels_json> <issue_body> <comments_json>\" >&2" in helper
+
+
+def test_owner_approval_required_label_takes_no_queue_place_and_is_never_released() -> None:
+	"""#11770: a plan waiting for the owner's own /approved is paused for the WIP queue."""
+	marked = [_RELEASE_PLAN, _RELEASE_MARKER]
+	held = _release_check(["ai:awaiting-approval", "ai:priority", "ai:owner-approval-required"], marked)
+	assert "rc=1" in held.stdout
+	assert "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=stay issue=123 reason=paused" in held.stdout
+	queue = _gql(held=(_held_node(301, "2026-12-09T01:00:00Z", labels=("ai:awaiting-approval", "ai:owner-approval-required")),
+		_held_node(302, "2026-12-09T02:00:00Z", labels=("ai:awaiting-approval",))))
+	result = _queue_helper("pipeline_wip_cap_held_queue owner/repo\n", graphql=queue, pulls=_pulls(1))
+	assert result.stdout.split("CALLS_BEGIN")[0] == "302 2026-12-09T02:00:00Z\n", result.stdout

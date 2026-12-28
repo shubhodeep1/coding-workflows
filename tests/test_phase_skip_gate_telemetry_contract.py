@@ -194,6 +194,177 @@ def test_implement_gate_steps_emit_stable_skip_telemetry() -> None:
 	assert "AI_PHASE_GATE_V1 phase=implement gate=command_claim reason=claimed_elsewhere outcome=skip issue=${ISSUE_NUMBER} comment_id=${APPROVAL_COMMENT_ID}" in claim_block
 
 
+_MID_RUN_BEGIN = "# IMPLEMENT_ISSUE_CLOSED_MID_RUN_BEGIN"
+_MID_RUN_END = "# IMPLEMENT_ISSUE_CLOSED_MID_RUN_END"
+_MID_RUN_SKIP_GUARD = "env.IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP != 'true'"
+
+
+def _implement_steps() -> list[dict]:
+	workflow = yaml.safe_load(_read(IMPLEMENT_WF))
+	return workflow["jobs"]["implement"]["steps"]
+
+
+def _implement_step(name: str) -> dict:
+	return next(step for step in _implement_steps() if step.get("name") == name)
+
+
+def test_implement_push_branch_rechecks_issue_state_before_push() -> None:
+	"""Issue #11076: the issue state is re-read before any push."""
+	block = _step_block(IMPLEMENT_WF, "Push branch")
+	read_call = 'gh_api_retry "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}"'
+	skip_line = "IMPLEMENT_ISSUE_CLOSED_MID_RUN issue=${ISSUE_NUMBER} outcome=skipped_pr"
+	assert read_call in block
+	assert skip_line in block
+	assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP=true" in block
+	assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN issue=${ISSUE_NUMBER} outcome=read_failed_fail_open" in block
+	_assert_before(block, "gh_helpers.sh", read_call)
+	_assert_before(block, read_call, "git remote set-url origin")
+	_assert_before(block, read_call, "git push")
+	_assert_before(block, skip_line, "exit 0")
+	exit_idx = block.find("exit 0", block.find(skip_line))
+	assert exit_idx < block.find("git remote set-url origin")
+	assert exit_idx < block.find(_MID_RUN_END)
+	# The read is not --optional: a breaker skip must fall through (fail open).
+	assert "gh_api_retry --optional \"repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}\"" not in block
+
+
+def test_implement_closed_mid_run_gates_downstream_pr_steps() -> None:
+	gated = {
+		"Ensure E2E smoke-test labels exist on repo": "env.SKIP_IMPLEMENT != 'true' && env.IS_SMOKE_TEST == 'true' && steps.commit_changes.outputs.did_commit == 'true'",
+		"Pre-flight — lint PR title/body for auto-close keywords against tracking issues": "env.SKIP_IMPLEMENT != 'true' && steps.commit_changes.outputs.did_commit == 'true'",
+		"Create Pull Request": "env.SKIP_IMPLEMENT != 'true' && steps.commit_changes.outputs.did_commit == 'true'",
+		"Record attempt journal entry (implement)": "always() && env.PERSIST_JOURNAL_ENABLED == 'true' && env.SKIP_IMPLEMENT != 'true'",
+	}
+	for name, prefix in gated.items():
+		condition = str(_implement_step(name).get("if", ""))
+		assert condition.startswith(prefix), (name, condition)
+		assert _MID_RUN_SKIP_GUARD in condition, (name, condition)
+
+	assert str(_implement_step("Push branch").get("if", "")) == "env.SKIP_IMPLEMENT != 'true' && steps.commit_changes.outputs.did_commit == 'true'"
+
+	steps = _implement_steps()
+	create_idx = next(i for i, step in enumerate(steps) if step.get("name") == "Create Pull Request")
+	for step in steps[create_idx + 1 :]:
+		condition = str(step.get("if", ""))
+		if "steps.create_pr.outputs" not in condition:
+			continue
+		assert "steps.create_pr.outputs.pr_url != ''" in condition or "steps.create_pr.outputs.base_missing == 'true'" in condition, (step.get("name"), condition)
+
+
+def _mid_run_snippet() -> str:
+	script = str(_implement_step("Push branch")["run"])
+	start = script.index(_MID_RUN_BEGIN)
+	end = script.index(_MID_RUN_END, start)
+	return script[start:end].replace("${{ github.repository }}", "o/r")
+
+
+def test_implement_closed_mid_run_snippet_behaviour() -> None:
+	snippet = _mid_run_snippet()
+	stub = (
+		'gh_api_retry() { if [ "${STUB_RC:-0}" != "0" ]; then return "${STUB_RC}"; fi; printf \'%s\' "${STUB_PAYLOAD:-}"; }\n'
+	)
+	script = stub + snippet + "\necho REACHED_PUSH\n"
+	original_meta = {"number": 7, "title": "T", "body": "B", "labels": [{"name": "ai:implementing"}]}
+	new_labels = [{"name": "ai:implementing"}, {"name": "extra"}]
+
+	def run_case(payload: str, rc: str = "0") -> tuple[subprocess.CompletedProcess, str, dict]:
+		with tempfile.TemporaryDirectory() as workdir:
+			root = Path(workdir)
+			env_file = root / "github_env"
+			env_file.write_text("", encoding="utf-8")
+			meta_file = root / "issue_meta.json"
+			meta_file.write_text(json.dumps(original_meta), encoding="utf-8")
+			env = {
+				"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+				"HOME": workdir,
+				"ISSUE_NUMBER": "7",
+				"GITHUB_REPOSITORY": "o/r",
+				"GITHUB_ENV": str(env_file),
+				"ISSUE_META_FILE": str(meta_file),
+				"STUB_PAYLOAD": payload,
+				"STUB_RC": rc,
+				"AI_MEMORY_ENABLED": "false",
+			}
+			result = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, cwd=workdir, text=True, capture_output=True, check=False)
+			return result, env_file.read_text(encoding="utf-8"), json.loads(meta_file.read_text(encoding="utf-8"))
+
+	# (a) closed payload for the same issue: skip push and PR.
+	result, env_text, meta = run_case(json.dumps({"number": 7, "state": "closed", "labels": new_labels}))
+	assert result.returncode == 0, result.stderr
+	assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN issue=7 outcome=skipped_pr" in result.stdout
+	assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP=true" in env_text
+	assert "REACHED_PUSH" not in result.stdout
+	assert meta == original_meta
+
+	# (b) read failure: fail open.
+	result, env_text, meta = run_case("", rc="1")
+	assert result.returncode == 0, result.stderr
+	assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN issue=7 outcome=read_failed_fail_open" in result.stdout
+	assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP" not in env_text
+	assert "REACHED_PUSH" in result.stdout
+	assert meta == original_meta
+
+	# (c) open payload: labels refreshed, body and title unchanged.
+	result, env_text, meta = run_case(json.dumps({"number": 7, "state": "open", "title": "X", "body": "Y", "labels": new_labels}))
+	assert result.returncode == 0, result.stderr
+	assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP" not in env_text
+	assert "REACHED_PUSH" in result.stdout
+	assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN" not in result.stdout
+	assert meta["labels"] == new_labels
+	assert meta["body"] == "B" and meta["title"] == "T"
+
+	# (d) non-JSON payload and a closed payload for another number: no skip.
+	for payload in ("not json", json.dumps({"number": 8, "state": "closed", "labels": new_labels})):
+		result, env_text, meta = run_case(payload)
+		assert result.returncode == 0, result.stderr
+		assert "IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP" not in env_text
+		assert "REACHED_PUSH" in result.stdout
+		assert meta == original_meta
+
+
+def test_implement_closed_mid_run_records_memory_event() -> None:
+	"""The closed path hands the phase off to AI memory with a skipped status."""
+	snippet = _mid_run_snippet()
+	stub = 'gh_api_retry() { printf \'%s\' "${STUB_PAYLOAD:-}"; }\n'
+	script = stub + snippet + "\necho REACHED_PUSH\n"
+	with tempfile.TemporaryDirectory() as workdir:
+		root = Path(workdir)
+		support_dir = root / "support"
+		support_dir.mkdir()
+		calls_file = root / "memory_calls"
+		# Stub helper: record each argument on its own line, never touch the network.
+		(support_dir / "memory_helpers.sh").write_text(
+			'memory_record_run_event() { printf \'%s\\n\' "$@" >> "${MEMORY_CALLS_FILE}"; }\n',
+			encoding="utf-8",
+		)
+		env_file = root / "github_env"
+		env_file.write_text("", encoding="utf-8")
+		env = {
+			"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+			"HOME": workdir,
+			"ISSUE_NUMBER": "7",
+			"GITHUB_REPOSITORY": "o/r",
+			"GITHUB_ENV": str(env_file),
+			"GITHUB_RUN_ID": "456",
+			"GITHUB_ACTOR": "bot",
+			"IMPLEMENT_STAGED_SUPPORT_RUN_DIR": str(support_dir),
+			"MEMORY_CALLS_FILE": str(calls_file),
+			"STUB_PAYLOAD": json.dumps({"number": 7, "state": "closed", "labels": []}),
+		}
+		result = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, cwd=workdir, text=True, capture_output=True, check=False)
+		assert result.returncode == 0, result.stderr
+		assert "REACHED_PUSH" not in result.stdout
+		args = calls_file.read_text(encoding="utf-8").splitlines()
+	pairs = dict(zip(args[::2], args[1::2]))
+	assert pairs.get("--run-id") == "456", args
+	assert pairs.get("--workflow") == "implement", args
+	assert pairs.get("--event-type") == "phase_completed", args
+	assert pairs.get("--status") == "skipped", args
+	assert pairs.get("--issue-number") == "7", args
+	assert pairs.get("--actor") == "bot", args
+	assert pairs.get("--message"), args
+
+
 def test_orchestrate_clarify_respond_gate_steps_emit_stable_telemetry() -> None:
 	stage_block = _step_block(ORCH_CLARIFY_RESPOND_WF, "Stage workflow support files")
 	assert "orchestrate_parse_and_post_answer.sh" in stage_block

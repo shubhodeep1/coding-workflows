@@ -258,7 +258,8 @@ def test_orchestrator_tracking_issues_are_skipped_in_label_close_loop() -> None:
 	assert "ORCH_ALIAS_FRAGMENT" in text, (
 		"Expected batched GraphQL detection of orchestrator-related issues"
 	)
-	assert ' i${ORCH_IDX}: issue(number: ${_orch_num}) { number labels(first: 50) { nodes { name } } body author { login } }' in text, (
+	# Issue #12100 appends read-only close fields to the same alias.
+	assert ' i${ORCH_IDX}: issue(number: ${_orch_num}) { number labels(first: 50) { nodes { name } } body author { login } state closedAt timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { actor { login } createdAt } } } }' in text, (
 		"Expected aliased GraphQL fragment that fetches labels+body in one call"
 	)
 

@@ -923,7 +923,7 @@ from pathlib import Path
 
 helper_dir, workspace, *overlay_args = sys.argv[1:]
 sys.path.insert(0, helper_dir)
-from codex_isolated_workspace import readonly_allowed  # trusted sibling copy
+from codex_isolated_workspace import readonly_allowed, ENV_TEMPLATE_NAMES  # trusted sibling copy
 
 workspace = Path(workspace)
 env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
@@ -1054,7 +1054,8 @@ def _stage_from_head_git(git, info, arcname):
 
 # Staging-only admissions. Real env files (.env, .env.local, ...) and every
 # other readonly_allowed exclusion (*.pem, *.key, .config, ...) stay dropped.
-STAGE_ENV_TEMPLATE_NAMES = frozenset((".env.example", ".env.sample", ".env.template"))
+# The one shared allow-list (#11542), defined in codex_isolated_workspace.py.
+STAGE_ENV_TEMPLATE_NAMES = ENV_TEMPLATE_NAMES
 STAGE_NPMRC_MAX_BYTES = 64 * 1024
 # Any line holding one of these (lower-cased) is treated as credential material.
 STAGE_NPMRC_DENY_MARKERS = (

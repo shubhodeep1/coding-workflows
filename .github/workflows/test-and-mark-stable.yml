@@ -5914,6 +5914,17 @@ jobs:
   #
   # Skipped on dry runs (no real release happened) and while
   # STABLE_RELEASE_ENABLED is off (nothing was published).
+  #
+  # The dispatch is a backstop for the push trigger (issue #11771). Release
+  # run 51100997092 tagged and published v1.48.4, then went red because this
+  # redundant dispatch got `HTTP 403: API rate limit exceeded`, although the
+  # push-triggered forward-merge had already brought `main` up to date. Now a
+  # rate-limit, 5xx or timeout answer is retried a few times with short waits
+  # (the job holds a runner, so no waiting for the rate-limit reset). If the
+  # dispatch still fails, a GraphQL `Ref.compare` read (a separate rate-limit
+  # pool from REST `core`) counts the `stable` commits `main` lacks: 0 passes,
+  # more than 0 or an unreadable count fails the job, so a missing
+  # forward-merge stays visible. Log line: `SYNC_TO_MAIN_DISPATCH`.
   # ──────────────────────────────────────────────────────────────────
   sync-to-main:
     needs: [release]
@@ -5926,9 +5937,17 @@ jobs:
       needs.release.result == 'success' &&
       needs.release.outputs.release_enabled == 'true'
     runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
-    timeout-minutes: 2
+    # 5 minutes (was 2) covers the worst case of about 3.5 minutes: three
+    # dispatch calls of at most 20 s with 15 s and 30 s waits, then the same
+    # again for the comparison read (issue #11771). At the clamp ceilings
+    # (3 attempts, 20 s delay) each loop is at most 60 + 20 + 40 = 120 s, so
+    # both loops (240 s) still finish and log their outcome inside 300 s.
+    timeout-minutes: 5
     permissions:
       actions: write
+      # Read-only: lets the comparison work when GH_PAT is unset and GH_TOKEN
+      # falls back to github.token.
+      contents: read
     steps:
       - name: Dispatch forward-merge-stable-to-main
         env:
@@ -5937,15 +5956,138 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # --repo "${GITHUB_REPOSITORY}" is required: this job has no
-          # checkout step, so without it `gh workflow run` falls back to
-          # `git remote` detection and aborts with
-          # `fatal: not a git repository (or any of the parent directories): .git`.
-          gh workflow run forward-merge-stable-to-main.yml \
-            --repo "${GITHUB_REPOSITORY}" \
-            --ref stable
-          echo "Dispatched forward-merge-stable-to-main.yml on stable branch."
-          echo "View runs: https://github.com/${GITHUB_REPOSITORY}/actions/workflows/forward-merge-stable-to-main.yml"
+          # Optional tuning; defaults live here (not wired to repo variables).
+          # A non-numeric value falls back to the default; values are clamped
+          # so a bad setting cannot loop forever or sleep for long.
+          s2m_bounded_int()
+          {
+            # <value> <default> <min> <max>
+            local s2m_v="$1"
+            case "${s2m_v}" in
+              ''|*[!0-9]*) echo "$2"; return 0 ;;
+            esac
+            if [ "${#s2m_v}" -gt 3 ]; then
+              echo "$4"; return 0
+            fi
+            s2m_v=$((10#${s2m_v}))
+            if [ "${s2m_v}" -lt "$3" ]; then s2m_v="$3"; fi
+            if [ "${s2m_v}" -gt "$4" ]; then s2m_v="$4"; fi
+            echo "${s2m_v}"
+          }
+          # Ceilings (3 attempts, 20 s) keep both loops inside timeout-minutes.
+          s2m_max_attempts="$(s2m_bounded_int "${SYNC_TO_MAIN_DISPATCH_MAX_ATTEMPTS:-3}" 3 1 3)"
+          s2m_delay="$(s2m_bounded_int "${SYNC_TO_MAIN_DISPATCH_RETRY_DELAY_SECS:-15}" 15 0 20)"
+          # Classifies a failed call: rate_limited|server_error|timeout|network
+          # are transient and retried; anything else (404, 422, ...) is other.
+          s2m_failure_reason()
+          {
+            # <exit code> <stderr file>
+            if [ "$1" -eq 124 ]; then echo timeout; return 0; fi
+            if grep -Eqi 'rate limit|HTTP 429' "$2"; then echo rate_limited; return 0; fi
+            if grep -Eqi 'HTTP 5[0-9][0-9]' "$2"; then echo server_error; return 0; fi
+            if grep -Eqi 'timed out' "$2"; then echo timeout; return 0; fi
+            if grep -Eqi 'connection reset|EOF' "$2"; then echo network; return 0; fi
+            echo other
+          }
+          s2m_err="$(mktemp)"
+          trap 'rm -f "${s2m_err}"' EXIT
+          # Runs `gh <args>` capped at 20 s with its stderr in <stderr file>.
+          # The redirect is made inside the timed shell, not around
+          # `timeout`: in the pre-push test container the child of `timeout`
+          # got an unwritable stderr (the stub exited 120 with an empty
+          # file), so the rate-limit text was lost and every failure was
+          # classified as `other`. Exit 124 on timeout is unchanged.
+          s2m_gh()
+          {
+            # <stderr file> <gh args...>
+            timeout 20 bash -c 'exec gh "$@" 2>"$0"' "$@"
+          }
+
+          s2m_attempt=0
+          s2m_reason=other
+          while [ "${s2m_attempt}" -lt "${s2m_max_attempts}" ]; do
+            s2m_attempt=$((s2m_attempt + 1))
+            s2m_rc=0
+            # --repo "${GITHUB_REPOSITORY}" is required: this job has no
+            # checkout step, so without it `gh workflow run` falls back to
+            # `git remote` detection and aborts with
+            # `fatal: not a git repository (or any of the parent directories): .git`.
+            s2m_gh "${s2m_err}" workflow run forward-merge-stable-to-main.yml \
+              --repo "${GITHUB_REPOSITORY}" \
+              --ref stable || s2m_rc=$?
+            if [ "${s2m_rc}" -eq 0 ]; then
+              cat "${s2m_err}" >&2
+              echo "Dispatched forward-merge-stable-to-main.yml on stable branch."
+              echo "View runs: https://github.com/${GITHUB_REPOSITORY}/actions/workflows/forward-merge-stable-to-main.yml"
+              echo "SYNC_TO_MAIN_DISPATCH outcome=dispatched attempts=${s2m_attempt}"
+              exit 0
+            fi
+            cat "${s2m_err}" >&2
+            s2m_reason="$(s2m_failure_reason "${s2m_rc}" "${s2m_err}")"
+            echo "::warning::forward-merge-stable-to-main dispatch attempt ${s2m_attempt}/${s2m_max_attempts} failed (exit ${s2m_rc}, reason=${s2m_reason})."
+            if [ "${s2m_reason}" = "other" ]; then
+              break
+            fi
+            if [ "${s2m_attempt}" -lt "${s2m_max_attempts}" ]; then
+              sleep $((s2m_delay * s2m_attempt))
+            fi
+          done
+
+          # The dispatch failed. The push to stable already started the
+          # forward-merge, so pass only when main has every stable commit.
+          # Ref.compare: base main, head stable, so Comparison.aheadBy = stable
+          # commits missing from main. Owner/name go in as GraphQL variables.
+          s2m_ahead=""
+          s2m_cmp_attempt=0
+          while [ "${s2m_cmp_attempt}" -lt "${s2m_max_attempts}" ]; do
+            s2m_cmp_attempt=$((s2m_cmp_attempt + 1))
+            s2m_cmp_rc=0
+            s2m_cmp_out="$(s2m_gh "${s2m_err}" api graphql -f query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){ref(qualifiedName:"refs/heads/main"){compare(headRef:"refs/heads/stable"){aheadBy}}}}' -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" --jq '.data.repository.ref.compare.aheadBy')" || s2m_cmp_rc=$?
+            if [ "${s2m_cmp_rc}" -eq 0 ] && [[ "${s2m_cmp_out}" =~ ^[0-9]+$ ]]; then
+              s2m_ahead="${s2m_cmp_out}"
+              # A count above 0 can be transient: the push-triggered
+              # forward-merge may still be running. Re-read while attempts
+              # remain and judge only the last count.
+              if [ "${s2m_ahead}" = "0" ] || [ "${s2m_cmp_attempt}" -ge "${s2m_max_attempts}" ]; then
+                break
+              fi
+              echo "::warning::main is ${s2m_ahead} commit(s) behind stable (comparison attempt ${s2m_cmp_attempt}/${s2m_max_attempts}); reading again."
+              sleep $((s2m_delay * s2m_cmp_attempt))
+              continue
+            fi
+            # This read gave no count: drop any earlier count so only the
+            # last read decides (a stale count would log ahead=<n>).
+            s2m_ahead=""
+            cat "${s2m_err}" >&2
+            if [ "${s2m_cmp_rc}" -eq 0 ]; then
+              # A null or missing ref/compare (main or stable not found):
+              # unreadable, and retrying will not change it.
+              echo "::warning::stable/main comparison returned no count."
+              break
+            fi
+            s2m_cmp_reason="$(s2m_failure_reason "${s2m_cmp_rc}" "${s2m_err}")"
+            echo "::warning::stable/main comparison attempt ${s2m_cmp_attempt}/${s2m_max_attempts} failed (exit ${s2m_cmp_rc}, reason=${s2m_cmp_reason})."
+            if [ "${s2m_cmp_reason}" = "other" ]; then
+              break
+            fi
+            if [ "${s2m_cmp_attempt}" -lt "${s2m_max_attempts}" ]; then
+              sleep $((s2m_delay * s2m_cmp_attempt))
+            fi
+          done
+
+          if [ "${s2m_ahead}" = "0" ]; then
+            echo "::notice::The forward-merge-stable-to-main dispatch failed, but main already has every stable commit (the push-triggered forward-merge has done the work)."
+            echo "SYNC_TO_MAIN_DISPATCH outcome=already_synced attempts=${s2m_attempt} reason=${s2m_reason} ahead=0"
+            exit 0
+          fi
+          if [ -n "${s2m_ahead}" ]; then
+            echo "::error::main is ${s2m_ahead} commit(s) behind stable and the forward-merge-stable-to-main dispatch failed (reason=${s2m_reason}). Run forward-merge-stable-to-main.yml on stable."
+            echo "SYNC_TO_MAIN_DISPATCH outcome=failed attempts=${s2m_attempt} reason=${s2m_reason} ahead=${s2m_ahead}"
+            exit 1
+          fi
+          echo "::error::The forward-merge-stable-to-main dispatch failed (reason=${s2m_reason}) and the stable/main comparison could not be read, so main may be behind stable."
+          echo "SYNC_TO_MAIN_DISPATCH outcome=failed attempts=${s2m_attempt} reason=${s2m_reason} ahead=unknown"
+          exit 1
 
   # ──────────────────────────────────────────────────────────────────
   # Job 4: Combined Telegram notification (runs after ALL jobs)

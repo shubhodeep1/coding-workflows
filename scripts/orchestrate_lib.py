@@ -1635,6 +1635,14 @@ STALL_RECOVERY_LATCH_LABELS: tuple[str, ...] = (
 )
 
 
+# Issue #11770: only the repository owner's own /approved starts
+# implementation for an issue carrying this label; automation never approves
+# its plan. A gate label, not a phase and not a stall latch: stall recovery
+# skips it only at ai:awaiting-approval (detect_stalls), so review and CI
+# recovery after an owner approval keep working.
+OWNER_APPROVAL_REQUIRED_LABEL = "ai:owner-approval-required"
+
+
 def stall_recovery_latch_label(labels: Any) -> str | None:
 	"""Return the first STALL_RECOVERY_LATCH_LABELS entry present in *labels*.
 
@@ -2944,6 +2952,11 @@ def detect_stalls(
 			# detect_stall_latched_issues() reports these for logging.
 			continue
 		phase = determine_phase(labels)
+		if phase == "ai:awaiting-approval" and OWNER_APPROVAL_REQUIRED_LABEL in labels:
+			# Issue #11770: every recovery action here posts an automated
+			# /approved (or runs a stall judge that would), so a plan waiting
+			# for the owner's own approval is never reported as stalled.
+			continue
 
 		if phase in TERMINAL_PHASES:
 			continue
@@ -5078,6 +5091,110 @@ def cmd_plan_late_comments(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Owner-only approval (issue #11770).
+#
+# implement.yml calls ``owner-approval-check`` for an issue labelled
+# ai:owner-approval-required. Pipeline comments posted with GH_PAT carry the
+# owner's login and the OWNER association, so automation is recognised only
+# by its markers, ``[auto-`` openings and the poller's ``_Orchestrator`` /
+# ``_Standalone stall recovery`` footer lines. A bare ``/approved`` with none
+# of those, posted under the owner's account (a helper, a Claude Code session,
+# anyone holding the PAT), cannot be told apart from the owner typing it.
+
+# IGNORECASE: implement.yml's startsWith trigger ignores letter case.
+_OWNER_APPROVAL_COMMAND_RE = re.compile(r"\A/approved(?:\s|$)", re.IGNORECASE)
+_OWNER_APPROVAL_AUTOMATION_LINE_RE = re.compile(
+	r"^_(?:Orchestrator\b|Standalone stall recovery\b)", re.MULTILINE
+)
+_OWNER_APPROVAL_PLAN_MARKER = "<!-- ai:plan-proposal:v1 -->"
+
+
+def is_owner_typed_approval(comment: Any) -> bool:
+	"""True when *comment* is an ``/approved`` the repository owner typed.
+
+	Requires a User author with association OWNER, a body that starts with
+	``/approved`` (like implement.yml's startsWith), no automation marker or
+	opening (_is_unrouted_non_human_body with footer_is_status=False, so a
+	Claude Code attribution footer alone does not disqualify it), and no
+	poller footer line. Pure: no I/O.
+	"""
+	if not isinstance(comment, dict):
+		return False
+	user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+	if user.get("type") != "User" or comment.get("author_association") != "OWNER":
+		return False
+	body = comment.get("body") if isinstance(comment.get("body"), str) else ""
+	if not _OWNER_APPROVAL_COMMAND_RE.match(body):
+		return False
+	if _is_unrouted_non_human_body(body, footer_is_status=False):
+		return False
+	if _OWNER_APPROVAL_AUTOMATION_LINE_RE.search(body.replace("\r", "")):
+		return False
+	return True
+
+
+def _owner_approval_trusted_plan(comment: dict) -> bool:
+	user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+	login = user.get("login") if isinstance(user.get("login"), str) else ""
+	trusted = login.endswith("[bot]") or comment.get("author_association") in UNROUTED_TRUSTED_ASSOCIATIONS
+	if not trusted:
+		return False
+	body = comment.get("body") if isinstance(comment.get("body"), str) else ""
+	return any(line.strip() == _OWNER_APPROVAL_PLAN_MARKER for line in body.replace("\r", "").split("\n"))
+
+
+def _owner_approval_event_key(comment: dict) -> tuple:
+	created = _parse_github_ts(comment.get("created_at"))
+	stamp = created.timestamp() if created is not None else float("-inf")
+	comment_id = _plan_late_comment_id(comment) or 0
+	return (stamp, comment_id)
+
+
+def owner_approval_verdict(comments: Any, approval_comment_id: Any) -> dict[str, str]:
+	"""Decide whether the ``/approved`` comment *approval_comment_id* may start
+	implementation on an ai:owner-approval-required issue. Pure: no I/O.
+
+	allow owner_comment: the triggering comment is owner-typed.
+	allow owner_approved_plan: an owner-typed /approved was posted after the
+		newest trusted plan comment and no later than the triggering comment
+		(a stall retrigger or a dependency resume finishing the owner's
+		approval).
+	deny  approval_comment_missing | no_plan_comment | automation_approval.
+	"""
+	items = [item for item in comments if isinstance(item, dict)] if isinstance(comments, list) else []
+	try:
+		wanted = int(str(approval_comment_id).strip())
+	except (TypeError, ValueError):
+		wanted = 0
+	approval = None
+	if wanted > 0:
+		for item in items:
+			if _plan_late_comment_id(item) == wanted:
+				approval = item
+				break
+	if approval is None:
+		return {"decision": "deny", "reason": "approval_comment_missing"}
+	if is_owner_typed_approval(approval):
+		return {"decision": "allow", "reason": "owner_comment"}
+	approval_key = _owner_approval_event_key(approval)
+	plans = [item for item in items if _owner_approval_trusted_plan(item) and _owner_approval_event_key(item) < approval_key]
+	if not plans:
+		return {"decision": "deny", "reason": "no_plan_comment"}
+	plan_key = max(_owner_approval_event_key(item) for item in plans)
+	for item in items:
+		key = _owner_approval_event_key(item)
+		if plan_key < key <= approval_key and is_owner_typed_approval(item):
+			return {"decision": "allow", "reason": "owner_approved_plan"}
+	return {"decision": "deny", "reason": "automation_approval"}
+
+
+def cmd_owner_approval_check(args: argparse.Namespace) -> int:
+	comments = _plan_late_load_comment_array(sys.stdin.read(), "stdin")
+	print(json.dumps(owner_approval_verdict(comments, args.comment_id)))
+	return 0
+
+
+# ---------------------------------------------------------------------------
 # Pre-push affected-test gate, phase P2 (issue #8189): orchestrator scoping.
 #
 # ``augment-files-touched`` runs the trusted gate module's ``select
@@ -6566,6 +6683,10 @@ def build_parser() -> argparse.ArgumentParser:
 	p_late_source.add_argument("--snapshot-comments", default="", help="Comment array the plan run read; comments missing from it are late")
 	p_late_source.add_argument("--after", default="", help="ISO timestamp; comments created after it are late")
 	p_late.set_defaults(func=cmd_plan_late_comments)
+
+	p_owner_approval = subparsers.add_parser("owner-approval-check", help="Whether an /approved comment may start implementation on an ai:owner-approval-required issue (REST comment array on stdin; JSON on stdout)")
+	p_owner_approval.add_argument("--comment-id", required=True, help="Id of the /approved comment that triggered implement")
+	p_owner_approval.set_defaults(func=cmd_owner_approval_check)
 
 	p_augment = subparsers.add_parser("augment-files-touched", help="Append affected tests and companions from the pre-push gate module to each issue's files_touched (fail-open)")
 	p_augment.add_argument("--decomposition", required=True)

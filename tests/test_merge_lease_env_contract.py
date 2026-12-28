@@ -101,6 +101,9 @@ UNWIRED_KEYS = (
 # workflow site agrees. MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED (issue #11419) is
 # passed by the merge-train release steps (orchestrate_poll.yml,
 # cancel_on_pr_close.yml); its default (`true`) is in scripts/pr_checks_lib.sh.
+# MERGE_LEASE_QUEUE_READY_ONLY_ENABLED (issue #11723; the not-ready hand-back of
+# issue #11420) is passed next to MERGE_LEASE_READY_GRANT_ENABLED by every
+# merge-lease tick site; its default (`true`) is in scripts/pr_checks_lib.sh.
 OPTIONAL_KEYS = (
 	"MERGE_LEASE_HOLD_LABELS",
 	"MERGE_LEASE_READY_GRANT_ENABLED",
@@ -111,6 +114,7 @@ OPTIONAL_KEYS = (
 	"MERGE_LEASE_HOLDER_REDISPATCH_ENABLED",
 	"MERGE_LEASE_WAITER_RECOVERY_ENABLED",
 	"MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED",
+	"MERGE_LEASE_QUEUE_READY_ONLY_ENABLED",
 )
 
 # (workflow file name, step name, key) -> the only literal value accepted.
@@ -373,6 +377,35 @@ class MergeLeaseEnvContractTest(unittest.TestCase):
 	def test_repo_workflows_satisfy_contract(self) -> None:
 		found = violations(_repo_workflow_files(), self.defaults, self.optional_defaults)
 		self.assertEqual(found, [], "\n".join(found))
+
+	def test_queue_ready_only_switch_forwarded_with_ready_grant(self) -> None:
+		# Issue #11723: every env block that runs the merge-lease tick (it
+		# passes MERGE_LEASE_READY_GRANT_ENABLED) also forwards the not-ready
+		# hand-back switch from its repository variable, so setting the
+		# variable to `false` turns the hand-back off at every tick site.
+		expected = "${{ vars.MERGE_LEASE_QUEUE_READY_ONLY_ENABLED || 'true' }}"
+		# The two `review_merge_train.sh release` steps must stay covered even
+		# if MERGE_LEASE_READY_GRANT_ENABLED is later dropped from them.
+		release_sites = {
+			("orchestrate_poll.yml", "Release merge-queued PRs (merge train backstop)"),
+			("cancel_on_pr_close.yml", "Release merge-queued PRs (merge train)"),
+		}
+		seen_release_sites = set()
+		sites = 0
+		problems = []
+		for name, text in _repo_workflow_files().items():
+			for wf, job_id, step_name, env, _effective in collect_env_blocks(name, text):
+				if (wf, step_name) in release_sites:
+					seen_release_sites.add((wf, step_name))
+				elif "MERGE_LEASE_READY_GRANT_ENABLED" not in env:
+					continue
+				sites += 1
+				value = env.get("MERGE_LEASE_QUEUE_READY_ONLY_ENABLED")
+				if value != expected:
+					problems.append(f"{wf} job={job_id or '-'} step={step_name or '-'}: MERGE_LEASE_QUEUE_READY_ONLY_ENABLED is {value!r}, expected {expected!r}")
+		self.assertGreater(sites, 0, "no env block passes MERGE_LEASE_READY_GRANT_ENABLED")
+		self.assertEqual(seen_release_sites, release_sites, "merge-train release step env block not found")
+		self.assertEqual(problems, [], "\n".join(problems))
 
 	def test_fixture_full_set_passes(self) -> None:
 		self.assertEqual(violations({"f.yml": _fixture(self._full())}, self.defaults), [])

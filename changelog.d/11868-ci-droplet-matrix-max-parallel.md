@@ -1,2 +1,0 @@
-<!-- changelog: changed -->
-- CI: a final CI routed to the runner-scaler droplets now starts all 5 `orchestrate-poll` groups and all 3 `tests-sandbox-python` families at once; hosted runs keep their caps of 3 and 2. Nothing changes for consumers: the droplet arm reads the `self_hosted` input and `CI_SELF_HOSTED_ENABLED`, which exist only in coding-workflows' own `ci.yml`. Refs #11868, #11421, #10927

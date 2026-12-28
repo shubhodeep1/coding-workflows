@@ -803,7 +803,11 @@ def _human_commits() -> list[dict[str, object]]:
 	return _bot_commits() + [{"oid": "b2", "authors": [{"name": "Some Person", "email": "p@example.com"}]}]
 
 
-def _open_pr(number: int, branch: str, *, title: str, bot_only: bool = True) -> "discovery.OpenDiscoveryPr":
+def _open_pr(
+	number: int, branch: str, *, title: str, bot_only: bool | None = None
+) -> "discovery.OpenDiscoveryPr":
+	# Default None mirrors list_open_discovery_prs, which no longer reads
+	# commits (#11768); the per-PR view read decides.
 	return discovery.OpenDiscoveryPr(
 		number=number,
 		url=f"https://github.com/octo/demo/pull/{number}",
@@ -861,7 +865,7 @@ def test_list_open_discovery_prs_filters_prefix_and_flags_human_commits() -> Non
 		assert command[command.index("--repo") + 1] == "octo/demo"
 		assert command[command.index("--base") + 1] == "main"
 		assert command[command.index("--state") + 1] == "open"
-		assert "commits" in command[command.index("--json") + 1].split(",")
+		assert "commits" not in command[command.index("--json") + 1].split(",")
 
 	executor = FakeExecutor(
 		[PlannedRun(("gh", "pr", "list"), stdout=_json.dumps(payload), callback=on_list)]
@@ -874,7 +878,50 @@ def test_list_open_discovery_prs_filters_prefix_and_flags_human_commits() -> Non
 	)
 	assert error is None
 	assert [pr.number for pr in prs] == [196, 200, 201]
-	assert [pr.bot_only for pr in prs] == [True, False, False]  # no commit data => not bot-only
+	# Commits are no longer listed (#11768): the per-PR read decides.
+	assert [pr.bot_only for pr in prs] == [None, None, None]
+	executor.assert_consumed()
+
+
+def test_list_open_discovery_prs_does_not_request_commits() -> None:
+	# #11768: `--json ...,commits` nests PRs -> commits -> authors and GitHub
+	# refuses the query (more than 500,000 possible nodes) for every consumer.
+	import json as _json
+
+	payload = [
+		{
+			"number": 196,
+			"url": "https://github.com/octo/demo/pull/196",
+			"headRefName": f"{DISCOVERY_PREFIX}/38b0e3d9fa3d/python-mongo-repo-checks",
+			"title": SEED_TITLE,
+		},
+		{
+			"number": 8,
+			"url": "https://github.com/octo/demo/pull/8",
+			"headRefName": "feature/unrelated",
+			"title": "feat: other",
+		},
+	]
+	seen_fields: list[list[str]] = []
+
+	def on_list(command: list[str], _cwd: Path | None, _input_text: str | None) -> None:
+		seen_fields.append(command[command.index("--json") + 1].split(","))
+
+	executor = FakeExecutor(
+		[PlannedRun(("gh", "pr", "list"), stdout=_json.dumps(payload), callback=on_list)]
+	)
+	prs, error = discovery.list_open_discovery_prs(
+		consumer_slug="octo/demo",
+		base_branch="main",
+		pr_branch_prefix=DISCOVERY_PREFIX,
+		executor=executor,
+	)
+	assert error is None
+	assert len(seen_fields) == 1
+	assert "commits" not in seen_fields[0]
+	assert set(seen_fields[0]) == {"number", "url", "headRefName", "title"}
+	assert [pr.number for pr in prs] == [196]
+	assert all(pr.bot_only is None for pr in prs)
 	executor.assert_consumed()
 
 
@@ -1017,7 +1064,8 @@ def test_close_superseded_never_closes_pr_with_human_commits() -> None:
 
 
 def test_close_superseded_dry_run_issues_no_close() -> None:
-	executor = FakeExecutor([])
+	# The commit read runs in dry-run mode too; the close does not.
+	executor = FakeExecutor([PlannedRun(("gh", "pr", "view", "196"), stdout=_bot_view_json())])
 	outcomes = discovery.close_superseded_discovery_prs(
 		consumer_slug="octo/demo",
 		base_branch="main",
@@ -1076,6 +1124,81 @@ def test_close_superseded_rechecks_commits_before_closing() -> None:
 	)
 	assert [(o.number, o.outcome) for o in outcomes] == [(196, "kept_human_commits")]
 	executor.assert_consumed()  # no gh pr close
+
+
+def test_close_superseded_reads_commits_before_dry_run() -> None:
+	# #11768: the listing has no commits, so a dry run must read them to tell a
+	# bot-only PR (dry_run) from one a person committed to (kept_human_commits).
+	import json as _json
+
+	executor = FakeExecutor(
+		[
+			PlannedRun(("gh", "pr", "view", "196"), stdout=_bot_view_json()),
+			PlannedRun(("gh", "pr", "view", "197"), stdout=_json.dumps({"commits": _human_commits()})),
+		]
+	)
+	outcomes = discovery.close_superseded_discovery_prs(
+		consumer_slug="octo/demo",
+		base_branch="main",
+		pr_branch_prefix=DISCOVERY_PREFIX,
+		open_prs=[
+			_open_pr(196, f"{DISCOVERY_PREFIX}/38b0e3d9fa3d/python-mongo-repo-checks", title=SEED_TITLE),
+			_open_pr(197, f"{DISCOVERY_PREFIX}/9b67ecb668a4/python-mongo-repo-checks", title=SEED_TITLE),
+		],
+		committed_type="python-mongo-repo-checks",
+		manifest_committed=True,
+		dry_run=True,
+		executor=executor,
+	)
+	assert [(o.number, o.outcome) for o in outcomes] == [(196, "dry_run"), (197, "kept_human_commits")]
+	assert not any(cmd[:3] == ["gh", "pr", "close"] for cmd, _cwd, _input in executor.seen)
+	executor.assert_consumed()
+
+
+def test_close_superseded_keeps_pr_with_person_commit_from_view() -> None:
+	import json as _json
+
+	executor = FakeExecutor(
+		[PlannedRun(("gh", "pr", "view", "196"), stdout=_json.dumps({"commits": _human_commits()}))]
+	)
+	outcomes = discovery.close_superseded_discovery_prs(
+		consumer_slug="octo/demo",
+		base_branch="main",
+		pr_branch_prefix=DISCOVERY_PREFIX,
+		open_prs=[_open_pr(196, f"{DISCOVERY_PREFIX}/38b0e3d9fa3d/python-mongo-repo-checks", title=SEED_TITLE)],
+		committed_type="python-mongo-repo-checks",
+		manifest_committed=True,
+		executor=executor,
+	)
+	assert [(o.number, o.reason, o.outcome) for o in outcomes] == [
+		(196, "manifest_already_committed", "kept_human_commits")
+	]
+	assert not any(cmd[:3] == ["gh", "pr", "close"] for cmd, _cwd, _input in executor.seen)
+	executor.assert_consumed()
+
+
+def test_close_superseded_unreadable_commits_closes_nothing() -> None:
+	cases = [
+		(PlannedRun(("gh", "pr", "view", "196"), returncode=1, stderr="HTTP 502"), "close_failed"),
+		(PlannedRun(("gh", "pr", "view", "196"), stdout="{not json"), "close_failed"),
+		(PlannedRun(("gh", "pr", "view", "196"), stdout="[]"), "close_failed"),
+		(PlannedRun(("gh", "pr", "view", "196"), stdout="{}"), "kept_human_commits"),
+		(PlannedRun(("gh", "pr", "view", "196"), stdout='{"commits": []}'), "kept_human_commits"),
+	]
+	for planned, expected in cases:
+		executor = FakeExecutor([planned])
+		outcomes = discovery.close_superseded_discovery_prs(
+			consumer_slug="octo/demo",
+			base_branch="main",
+			pr_branch_prefix=DISCOVERY_PREFIX,
+			open_prs=[_open_pr(196, f"{DISCOVERY_PREFIX}/38b0e3d9fa3d/python-mongo-repo-checks", title=SEED_TITLE)],
+			committed_type="python-mongo-repo-checks",
+			manifest_committed=True,
+			executor=executor,
+		)
+		assert [(o.number, o.outcome) for o in outcomes] == [(196, expected)], planned.stdout
+		assert not any(cmd[:3] == ["gh", "pr", "close"] for cmd, _cwd, _input in executor.seen)
+		executor.assert_consumed()
 
 
 def test_close_superseded_recheck_failure_closes_nothing() -> None:

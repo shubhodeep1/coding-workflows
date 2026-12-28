@@ -751,6 +751,8 @@ def test_workflow_wires_the_review_into_collect_logs():
 	for name in ("Web egress allowlist review", "Deliver web egress allowlist review"):
 		assert "TG_BOT_SECRET" not in json.dumps(steps[name]["env"]), name
 	telegram = steps["Send web egress review Telegram alert"]
-	assert "GH_TOKEN" not in telegram["env"] and "GH_PAT" not in json.dumps(telegram["env"])
+	# GH_PAT reaches the Telegram step only so a relay-fallback report is captured (#11951).
+	assert telegram["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
+	assert "ALERT_INBOX_CAPTURE_OPT_OUT" not in telegram["env"]
 	assert telegram["env"]["TG_BOT_SECRET"] == "${{ secrets.TG_BOT_SECRET }}"
 	assert telegram.get("continue-on-error") is True
