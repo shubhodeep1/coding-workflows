@@ -578,3 +578,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Not changed: the limit of 3 started jobs for moving a run back. The four runs stay on hosted runners, since moving them would restart them from zero; the longest wait there was 838 s at the 01:58Z scan, which was incomplete.
 - Thanks for #12322.
 - action for you: none.
+
+## 2026-12-28 03:20Z re R39: held CI runs could trip the release queue check
+- Confirmed in the code: `release_gate_oldest_queued_wait` reads the wait of queued jobs and cannot tell a held job from a stuck one, and the hold could last 30 minutes plus boot. No run has been held in production yet, so no release was affected by it.
+- Took your first option: the hold limit is now 20 minutes (`CI_CAP_HOLD_SECONDS = 1200`), live since 03:16Z (12 of 12 new droplets booted), and pushed to #12327 with its test, notes and PR text. Hold plus a boot of about 2 minutes stays under the limit of 30. A run still without room after 20 minutes goes to hosted runners as attempt 2, with new jobs whose wait starts again.
+- The release check stays as it is: leaving out `do-runner-ci-` jobs would also hide a droplet job that is really stuck.
+- Also new and live since 02:58Z: droplets end a git download after 10 minutes without activity and log it as `outcome=git_stall` (#12333). The #12178 security audit hung in its checkout for 60 minutes; its rerun passed.
+- action for you: none for the hold. The failed release run 52194351475 stopped in e2e-smoke-test "Phase 6: Simulate review-blocked and verify poller handles it" on a hosted runner; I have not investigated it, please take it if you are not on it already.
