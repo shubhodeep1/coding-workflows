@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/10181-release-wait-matrix-legs.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment says a matrix with no started leg still gives `outcome=long`, but the code in scripts/gh_helpers.sh:5863 falls back to the queued leg's own `created_at`, so a recently queued leg reports `short`.\n  WHY: The documentation that gets folded into agents.md misdescribes the gate, and it disagrees with the header comment at scripts/gh_helpers.sh:5667. Every reviewer rated it NIT, so low is the highest severity given. Confidence ranged from 3 to 5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/10181-release-wait-matrix-legs.md:2 | severity=NIT | confidence=4\n  PROBLEM: The fragment says a matrix with no started leg gives `outcome=long`. The code at scripts/gh_helpers.sh:5863 falls back to the queued leg's `created_at`, so the result can be `outcome=short oldest_queued_min=<few>`.\n  WHY: The operator documentation misdescribes the gate. The header comment at scripts/gh_helpers.sh:5667 states the behavior correctly. The fix is to say the wait counts from the leg's `created_at`.\n- HARDENING_SUGGESTION: tests/test_auto_release_stable.py, test_runner_wait_matrix_leg_behind_its_own_max_parallel_is_not_a_runner_wait (around lines 1365-1373). No test covers the same-second tie-break in `sort_by([.t, .d])` at scripts/gh_helpers.sh:5850. Suggested fix: add one assertion, about 3 lines, expecting `outcome=short oldest_queued_min=3 `. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/10181-release-wait-matrix-legs.md:2 | severity=NIT | confidence=3\n  PROBLEM: The code falls back to the queued leg's own `created_at` when no leg has started, and `outcome=long` follows only if that leg is itself at least the limit old. The fragment sentence says otherwise.\n  WHY: Nothing breaks at runtime, but a reader of the fragment can be misled. The preceding sentence and the script's header comment state the behavior correctly.\n- HARDENING_SUGGESTION: tests/test_auto_release_stable.py, test_runner_wait_matrix_leg_behind_its_own_max_parallel_is_not_a_runner_wait. Nothing pins the finish-before-start ordering in `sort_by([.t, .d])`. Suggested fix: add one assertion, about 3 lines, with a same-second finish and start plus a queued leg, expecting `short`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/10181-release-wait-matrix-legs.md:2 | severity=NIT | confidence=5\n  PROBLEM: The fragment says a matrix with no started leg gives outcome=long. The implementation (scripts/gh_helpers.sh:5859-5863) falls back to the queued job's `created_at`, so a recently queued leg can produce a short wait.\n  WHY: Operators reading the fragment are told the release will be held even when the queued job has not reached the configured wait limit.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/10181-release-wait-matrix-legs.md:2 | severity=NIT | confidence=5\n  PROBLEM: The fragment says a matrix with no started leg still yields `outcome=long`. The implementation at scripts/gh_helpers.sh:5863 `($moved_at[matrix_base] // 0)` falls back to the queued leg's own `created_at`, so a queued leg created minutes ago reports a short wait. The \"no movement for the limit\" half of the sentence is accurate.\n  WHY: The documented contract in agents.md and the observed behavior disagree. An operator expects a hold that does not happen.\n- HARDENING_SUGGESTION: tests/test_auto_release_stable.py, test_runner_wait_matrix_leg_behind_its_own_max_parallel_is_not_a_runner_wait (lines ~1365-1375). No test pins the `sort_by([.t, .d])` tie-break at scripts/gh_helpers.sh:5850. Suggested fix: add one assertion, about 3 lines, expecting `outcome=short oldest_queued_min=<start age> `. The reviewer notes that the tie-break direction is conservative, so this pins behavior and is not a defect. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "80baa8659eebca94b94a482cf424abbf387cd08afe913c68afe5c8e42177647c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12339,
+    "run_id": "52226539508",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52226539508",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228051903_e9a29486bf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12339,
+    "run_id": "52226539508"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T05:19:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
