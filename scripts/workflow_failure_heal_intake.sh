@@ -4902,6 +4902,9 @@ _heal_scope_source_step_scripts()
 	local script_closure_on=true script_closure_self=false script_closure_paths='[]' script_closure_count=0
 	local script_closure_reads=0 script_closure_reason="none" script_closure_outcome="none"
 	local script_closure_default_branch="${PROVENANCE_DEFAULT_BRANCH:-${WORKFLOW_HEAL_DEFAULT_BRANCH:-}}"
+	# The closure applies to self-repo reports only, so only they warn about its settings.
+	local script_closure_warn=false
+	if [ -n "${step_scripts_self_repo}" ] && [ "${step_scripts_source_repo,,}" = "${step_scripts_self_repo,,}" ]; then script_closure_warn=true; fi
 	STEP_SCRIPTS_SCOPE_JSON='[]'
 	CLOSURE_SCOPE_JSON='[]'
 	CLOSURE_SCOPE_RESERVE=10
@@ -4915,11 +4918,11 @@ _heal_scope_source_step_scripts()
 		false) script_closure_on=false ;;
 		*)
 			script_closure_on=false
-			echo "::warning::WORKFLOW_HEAL scope_closure outcome=disabled reason=invalid_switch: WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED is neither true nor false, so the script closure is off." >&2
+			[ "${script_closure_warn}" != true ] || echo "::warning::WORKFLOW_HEAL scope_closure outcome=disabled reason=invalid_switch: WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED is neither true nor false, so the script closure is off." >&2
 			;;
 	esac
 	if ! [[ "${script_closure_reserve}" =~ ^[0-9]{1,3}$ ]]; then
-		echo "::warning::WORKFLOW_HEAL scope_closure reason=invalid_reserve: WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE is not a whole number from 0 to 20, so 10 is used." >&2
+		[ "${script_closure_warn}" != true ] || [ "${script_closure_on}" != true ] || echo "::warning::WORKFLOW_HEAL scope_closure reason=invalid_reserve: WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE is not a whole number from 0 to 20, so 10 is used." >&2
 		script_closure_reserve=10
 	fi
 	script_closure_reserve=$((10#${script_closure_reserve}))

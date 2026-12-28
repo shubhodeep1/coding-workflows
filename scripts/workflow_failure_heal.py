@@ -5568,6 +5568,11 @@ HEAL_SCOPE_CLOSURE_MAX_DEPTH = 3
 HEAL_SCOPE_CLOSURE_MAX_READS = 200
 HEAL_SCOPE_CLOSURE_MAX_PATHS = 20
 HEAL_SCOPE_CLOSURE_RESERVE_DEFAULT = 10
+# The closure reader's own per-file byte cap: script text is only regex-scanned
+# and the walk is bounded by HEAL_SCOPE_CLOSURE_MAX_READS, so it is larger than
+# HEAL_SCOPE_LINKED_YAML_MAX_BYTES (600 KB, meant for workflow YAML), which would
+# skip big step scripts such as scripts/orchestrate_poll_process.sh (#12242).
+HEAL_SCOPE_CLOSURE_MAX_READ_BYTES = 8_000_000
 HEAL_SCOPE_CLOSURE_TRUSTED_BRANCHES = ("stable", "promote-candidate")
 
 
@@ -13529,7 +13534,8 @@ def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: st
 	runs that pass _heal_scope_closure_run_trust seed heal_scope_script_closure.
 	The result then also carries ``closure`` (trusted depth-1 candidates beyond
 	``paths``, then depth 2, then depth 3, at most HEAL_SCOPE_CLOSURE_MAX_PATHS),
-	``closure_reads`` and ``closure_skipped``. ``closure_exists`` and
+	``closure_reads`` and ``closure_skipped`` (``none``, ``read_cap``,
+	``read_failed`` or a trust reason). ``closure_exists`` and
 	``closure_read_file`` default to ``exists`` and ``read_file``.
 	"""
 	if closure_enabled:
@@ -13582,15 +13588,29 @@ def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]
 					trusted.append(candidate)
 	paths = candidates[:HEAL_SCOPE_STEP_SCRIPTS_MAX]
 	walk = {"paths": [], "reads": 0, "truncated": False}
+	# A read that fails or is too large is counted so the result says so
+	# (closure_skipped=read_failed) instead of looking like "sources nothing".
+	closure_unreadable = [0]
+
+	def _closure_read_counted(path: str) -> Any:
+		try:
+			text = closure_read_file(path)
+		except (OSError, ValueError):
+			closure_unreadable[0] += 1
+			raise
+		if not isinstance(text, str):
+			closure_unreadable[0] += 1
+		return text
+
 	if trusted:
-		walk = heal_scope_script_closure(trusted, exists=closure_exists, read_file=closure_read_file)
+		walk = heal_scope_script_closure(trusted, exists=closure_exists, read_file=_closure_read_counted)
 	closure: list[str] = []
 	for candidate in [*trusted, *walk["paths"]]:
 		if candidate in paths or candidate in closure or len(closure) >= HEAL_SCOPE_CLOSURE_MAX_PATHS:
 			continue
 		closure.append(candidate)
 	if trusted:
-		closure_skipped = "read_cap" if walk["truncated"] else "none"
+		closure_skipped = "read_cap" if walk["truncated"] else ("read_failed" if closure_unreadable[0] else "none")
 	else:
 		closure_skipped = reasons[0] if reasons else "none"
 	return {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths),
@@ -13815,6 +13835,13 @@ def _heal_scope_source_step_scripts_cli(args: argparse.Namespace) -> dict[str, A
 			return None
 		return result.stdout.decode("utf-8", errors="replace")
 
+	def _read_closure_file(path: str) -> str | None:
+		# Script closure (#12242): its own, larger byte cap (HEAL_SCOPE_CLOSURE_MAX_READ_BYTES).
+		result = subprocess.run(["git", "show", f"{args.ref}:{path}"], cwd=args.checkout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+		if result.returncode != 0 or len(result.stdout) > HEAL_SCOPE_CLOSURE_MAX_READ_BYTES:
+			return None
+		return result.stdout.decode("utf-8", errors="replace")
+
 	if not source_repo or not self_repo or source_repo.casefold() != self_repo.casefold() or not _SHA_RE.match(args.ref or ""):
 		# AUD-001: a consumer report gets its failing step's scripts and one-hop
 		# helpers from this repository's reusable workflow (default on; only
@@ -13845,7 +13872,7 @@ def _heal_scope_source_step_scripts_cli(args: argparse.Namespace) -> dict[str, A
 					if _HEAL_CLOSURE_PATH_RE.fullmatch(text_name):
 						closure_files.add(text_name)
 		return heal_scope_source_step_scripts(pairs, repo=self_repo, exists=_exists, read_file=_read_file, closure_enabled=True,
-			default_branch=str(getattr(args, "default_branch", "") or ""), closure_exists=closure_files.__contains__, closure_read_file=_read_file)
+			default_branch=str(getattr(args, "default_branch", "") or ""), closure_exists=closure_files.__contains__, closure_read_file=_read_closure_file)
 	return heal_scope_source_step_scripts(pairs, repo=self_repo, exists=_exists, read_file=_read_file)
 
 

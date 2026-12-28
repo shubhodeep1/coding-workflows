@@ -17809,6 +17809,17 @@ def test_script_closure_read_cap() -> None:
 	assert result["paths"] == ["scripts/t1.sh", "scripts/t2.sh"] and not result["truncated"]
 
 
+def test_script_closure_reports_unreadable_script(tmp_path: Path) -> None:
+	# A seed that cannot be read (failed or over the byte cap) is reported as read_failed, not "none".
+	tree = _sss_tree(f"bash {_SSC_STEP_SCRIPT}\n", {_SSC_STEP_SCRIPT: ". scripts/ai_engine.sh\n", "scripts/ai_engine.sh": "#!/bin/bash\n"})
+	pair = _sss_pair(tmp_path, run=_ssc_run(), name="unreadable")
+	result = heal.heal_scope_source_step_scripts([pair], repo=SELF_REPO, exists=lambda path: path in tree, read_file=tree.get,
+		closure_enabled=True, default_branch="main", closure_read_file=lambda path: None)
+	assert result["closure"] == [] and result["closure_reads"] == 1 and result["closure_skipped"] == "read_failed"
+	# The closure reader's cap is its own, larger than the workflow-YAML cap.
+	assert heal.HEAL_SCOPE_CLOSURE_MAX_READ_BYTES > heal.HEAL_SCOPE_LINKED_YAML_MAX_BYTES
+
+
 def test_script_closure_skips_pr_and_untrusted_branch_runs(tmp_path: Path) -> None:
 	tree = _sss_tree(f"bash {_SSC_STEP_SCRIPT}\n", {_SSC_STEP_SCRIPT: ". scripts/ai_engine.sh\n", "scripts/ai_engine.sh": "#!/bin/bash\n"})
 	assert _ssc_scan(tmp_path, tree)["closure"] == ["scripts/ai_engine.sh"]
