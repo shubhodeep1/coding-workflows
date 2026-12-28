@@ -2827,8 +2827,23 @@ jobs:
             echo "AI_PHASE_GATE_V1 phase=implement gate=phase_validation reason=owner_approval_required outcome=continue issue=${ISSUE_NUMBER} detail=${_owner_approval_detail}"
           fi
           ensure_label_exists "ai:implementing" "${{ github.repository }}"
-          gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${{ github.repository }}" \
-            --add-label 'ai:implementing' --remove-label 'ai:awaiting-approval' >/dev/null 2>&1 || true
+          # Issue #12213 (incident #11616): a retry must clear a stale
+          # ai:implementation-failed, or the watchdog keeps timing the old
+          # failure episode next to ai:done. Name the label only when the
+          # issue carries it (so it exists in this repo); `--remove-label`
+          # of an unknown label fails the whole edit. If the combined edit
+          # still fails, run today's edit so the phase change is not lost.
+          if printf '%s' "${ISSUE_LABELS_JSON}" | jq -e 'index("ai:implementation-failed") != null' >/dev/null 2>&1; then
+            if ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${{ github.repository }}" \
+              --add-label 'ai:implementing' --remove-label 'ai:awaiting-approval' --remove-label 'ai:implementation-failed' >/dev/null 2>&1; then
+              echo "::warning::Could not clear ai:implementation-failed on issue #${ISSUE_NUMBER} at retry start; moving the issue to ai:implementing without it."
+              gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${{ github.repository }}" \
+                --add-label 'ai:implementing' --remove-label 'ai:awaiting-approval' >/dev/null 2>&1 || true
+            fi
+          else
+            gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${{ github.repository }}" \
+              --add-label 'ai:implementing' --remove-label 'ai:awaiting-approval' >/dev/null 2>&1 || true
+          fi
           echo "RESTORE_AWAITING_APPROVAL_ON_SKIP=true" >> "$GITHUB_ENV"
 
       - name: Claim /approved command
@@ -5475,6 +5490,24 @@ jobs:
             2>/dev/null || true
           gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${{ github.repository }}" \
             --add-label 'ai:done' --remove-label 'ai:implementing' >/dev/null 2>&1 || true
+          # Issue #12213: backstop for a retry whose start-time clear of
+          # ai:implementation-failed failed. A separate call, so it can never
+          # cost the ai:done change above. Reuses the job's issue snapshot
+          # (no new read): skipped only when the snapshot parses and has no
+          # such label; a missing or unreadable snapshot makes the call.
+          IMPLEMENT_DONE_FAILED_LABEL_PRESENT="true"
+          if [ -s "${ISSUE_META_FILE:-}" ]; then
+            if _implement_done_labels_json="$(jq -c '[.labels[].name]' "${ISSUE_META_FILE}" 2>/dev/null)" \
+              && [ -n "${_implement_done_labels_json}" ] \
+              && ! printf '%s' "${_implement_done_labels_json}" | jq -e 'index("ai:implementation-failed") != null' >/dev/null 2>&1; then
+              IMPLEMENT_DONE_FAILED_LABEL_PRESENT="false"
+            fi
+          fi
+          if [ "${IMPLEMENT_DONE_FAILED_LABEL_PRESENT}" = "true" ]; then
+            gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${{ github.repository }}" \
+              --remove-label 'ai:implementation-failed' >/dev/null 2>&1 \
+              || echo "::warning::Could not clear ai:implementation-failed on issue #${ISSUE_NUMBER} after the implementation PR."
+          fi
           gh_retry gh api "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments" \
             -f body="<!-- ai:implementation-completed -->" >/dev/null 2>&1 || echo "::warning::Could not record implementation completion on issue #${ISSUE_NUMBER}."
 

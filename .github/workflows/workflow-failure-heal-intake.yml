@@ -143,6 +143,8 @@ jobs:
       HEAL_STALE_TARGET_QUIET_HOURS: ${{ vars.HEAL_STALE_TARGET_QUIET_HOURS || '72' }}
       WORKFLOW_HEAL_MAX_ISSUES_PER_DAY: ${{ vars.WORKFLOW_HEAL_MAX_ISSUES_PER_DAY || '20' }}
       WORKFLOW_HEAL_TARGET_BRANCH: ${{ vars.WORKFLOW_HEAL_TARGET_BRANCH || 'stable' }}
+      # Release-blocker reasons filed for the default branch (#11984); 'none' turns it off.
+      WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS: ${{ vars.WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS || 'stable_release_stale' }}
       WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED: ${{ vars.WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED || 'true' }}
       # Heal issue creation gate (#6798 / #6871): 'true' (default) files a heal
       # issue only after its scope marker verifies; 'false' files none except a
@@ -194,6 +196,9 @@ jobs:
       # Red-main grouping (#9823): 'false' stops grouping red default-branch push CI
       # runs of one failing job into one open heal issue (red-main-group= marker).
       WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED: ${{ vars.WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED || 'true' }}
+      # Red-main test grouping (#11925): 'false' stops keying red-main runs on the failing
+      # pytest node id (red-main-test-group= marker) and stripping ` (N)` matrix suffixes.
+      WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED: ${{ vars.WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED || 'true' }}
       # Single-failure inconclusive gate (#11918): a phase_failure report the model
       # itself classified `inconclusive` on its first failure opens no heal issue
       # until the same fingerprint repeats within the window (days, 1-90). 'false'
@@ -638,6 +643,8 @@ jobs:
       HEAL_STALE_TARGET_QUIET_HOURS: ${{ vars.HEAL_STALE_TARGET_QUIET_HOURS || '72' }}
       WORKFLOW_HEAL_MAX_ISSUES_PER_DAY: ${{ vars.WORKFLOW_HEAL_MAX_ISSUES_PER_DAY || '20' }}
       WORKFLOW_HEAL_TARGET_BRANCH: ${{ vars.WORKFLOW_HEAL_TARGET_BRANCH || 'stable' }}
+      # Release-blocker reasons filed for the default branch (#11984); 'none' turns it off.
+      WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS: ${{ vars.WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS || 'stable_release_stale' }}
       WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED: ${{ vars.WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED || 'true' }}
       HEAL_INTAKE_SCOPE_GUARD_ENABLED: ${{ vars.HEAL_INTAKE_SCOPE_GUARD_ENABLED || 'true' }}
       HEAL_SCOPE_RECOVERY_ENABLED: ${{ vars.HEAL_SCOPE_RECOVERY_ENABLED || 'true' }}
@@ -679,6 +686,9 @@ jobs:
       # Red-main grouping (#9823): 'false' stops grouping red default-branch push CI
       # runs of one failing job into one open heal issue (red-main-group= marker).
       WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED: ${{ vars.WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED || 'true' }}
+      # Red-main test grouping (#11925): 'false' stops keying red-main runs on the failing
+      # pytest node id (red-main-test-group= marker) and stripping ` (N)` matrix suffixes.
+      WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED: ${{ vars.WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED || 'true' }}
       # Single-failure inconclusive gate (#11918); kept in step with the intake job's
       # env. This job restores no marker map, so its intakes see no lookup and file.
       WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED: ${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED || 'true' }}

@@ -12500,6 +12500,14 @@ def test_release_blocker_title_body_and_skip_reason() -> None:
 	assert body.count("- **Target branch:**") == 1
 	assert "No workflow run failed." in body
 	assert f"- **Blocker reason:** `{BLOCKER_REASON}`" in body
+	# #11984: the held-back branch is data, never a routing line, written once.
+	assert "- **Blocked branch:** `stable`" in body
+	assert body.count("- **Blocked branch:**") == 1
+	retargeted = heal.compose_issue_body(payload=payload, diagnosis=DIAG_WORKFLOW_DEFECT, fp=BLOCKER_FP, gen=1, root=BLOCKER_FP,
+		classification="workflow-defect", target_branch="main", max_depth=3, intake_run_url="u", run_summaries=[])
+	assert [line for line in retargeted.splitlines() if "Target branch:" in line] == ["- **Target branch:** `main`"]
+	assert "- **Blocked branch:** `stable`" in retargeted
+	assert retargeted.count("- **Blocked branch:**") == 1
 	assert "- **Blocked for:** 2.0 hours" in body
 	assert f"- **Blocked tip:** `{SHA_A}`" in body
 	assert "- **Evidence (UNTRUSTED):**" in body and "RELEASE_SKIP reason=last_gate_failed" in body
@@ -12578,6 +12586,110 @@ def test_intake_files_release_blocker_on_its_branch_with_a_warning(tmp_path: Pat
 	warnings = _tg_lines(tg_log, "WARNING")
 	assert any(f"Release blocker filed: {BLOCKER_REASON} on stable (" in line for line in warnings), _tg_lines(tg_log)
 	assert not _tg_lines(tg_log, "CRITICAL")
+
+
+# Issue #11984: stable_release_stale is reported only by the default-branch copy
+# of scripts/auto_release_stable.sh, so its heal targets the default branch.
+STALE_BLOCKER_REASON = "stable_release_stale"
+
+
+def _stale_blocker_payload(**overrides) -> dict:
+	payload = _blocker_payload(blocker_reason=STALE_BLOCKER_REASON, issue_title=f"Release blocker: {STALE_BLOCKER_REASON} on stable",
+		blocker_evidence="RELEASE_SKIP reason=stable_release_stale stable_age_secs=900000\n")
+	payload.update(overrides)
+	return payload
+
+
+def _issue_target_lines(body: str) -> list[str]:
+	return [line for line in body.splitlines() if line.startswith("- **Target branch:**")]
+
+
+@pytest.mark.parametrize(("default_env", "branches", "expected"), [
+	({"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"}, ["stable", "main"], "main"),
+	({"WORKFLOW_HEAL_DEFAULT_BRANCH": "develop"}, ["stable", "main", "develop"], "develop"),
+	({"WORKFLOW_HEAL_DEFAULT_BRANCH": "", "GITHUB_EVENT_PATH": None}, ["stable", "main"], "main"),
+])
+def test_intake_release_blocker_stable_release_stale_targets_the_default_branch(tmp_path: Path, default_env: dict, branches: list[str], expected: str) -> None:
+	tg_log = tmp_path / "tg.log"
+	state = _intake_state(run_details={BLOCKER_RUN_ID: _blocker_run()}, branches=branches)
+	extra_env = {**SCOPE_GUARD_ON, **default_env, "WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS": None,
+		"WORKFLOW_HEAL_SOURCE_CHECKOUT": "true"}
+	result, state, prompt = _run_intake(_stale_blocker_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT,
+		setup_git=_blocker_intake_setup(tg_log), scope_marker_guard=True, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert (f"target_branch_retarget from=stable to={expected} reason=release_blocker_reporter_on_default "
+		f"blocker={STALE_BLOCKER_REASON}") in result.stdout
+	assert "target_branch_source=release_blocker_reporter_on_default" in result.stdout
+	# The diagnosis reads the default branch too (the fixture remote holds only stable).
+	assert re.search(rf"source_checkout(_failed)? ref={re.escape(expected)}\b", result.stdout), result.stdout
+	assert "source_checkout ref=stable" not in result.stdout
+	assert len(state["issues_created"]) == 1
+	body = state["issues_created"][0]["body"]
+	assert _issue_target_lines(body) == [f"- **Target branch:** `{expected}`"]
+	assert "- **Blocked branch:** `stable`" in body
+	assert "RELEASE_SKIP reason=stable_release_stale" in prompt
+
+
+@pytest.mark.parametrize("reasons", ["", "none"])
+def test_intake_release_blocker_default_branch_reasons_empty_keeps_the_blocked_branch(tmp_path: Path, reasons: str) -> None:
+	tg_log = tmp_path / "tg.log"
+	state = _intake_state(run_details={BLOCKER_RUN_ID: _blocker_run()})
+	extra_env = {**SCOPE_GUARD_ON, "WORKFLOW_HEAL_DEFAULT_BRANCH": "main", "WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS": reasons}
+	result, state, _ = _run_intake(_stale_blocker_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT,
+		setup_git=_blocker_intake_setup(tg_log), scope_marker_guard=True, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "reason=release_blocker_reporter_on_default" not in result.stdout
+	assert "target_branch_source=release_blocker_branch" in result.stdout
+	assert len(state["issues_created"]) == 1
+	body = state["issues_created"][0]["body"]
+	assert _issue_target_lines(body) == ["- **Target branch:** `stable`"]
+	assert "- **Blocked branch:** `stable`" in body
+
+
+def test_intake_release_blocker_default_branch_reasons_list_matches_exact_tokens(tmp_path: Path) -> None:
+	# Other listed reasons and invalid tokens never move last_gate_failed; an
+	# invalid token is dropped with a warning.
+	tg_log = tmp_path / "tg.log"
+	state = _intake_state(run_details={BLOCKER_RUN_ID: _blocker_run()})
+	extra_env = {**SCOPE_GUARD_ON, "WORKFLOW_HEAL_DEFAULT_BRANCH": "main",
+		"WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS": "stable_release_stale, last_gate, Bad*Token"}
+	result, state, _ = _run_intake(_blocker_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT,
+		setup_git=_blocker_intake_setup(tg_log), scope_marker_guard=True, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "warn release_blocker_default_branch_reasons_invalid_token token=BadToken" in result.stdout
+	assert "reason=release_blocker_reporter_on_default" not in result.stdout
+	assert "target_branch_source=release_blocker_branch" in result.stdout
+	assert _issue_target_lines(state["issues_created"][0]["body"]) == ["- **Target branch:** `stable`"]
+
+
+def test_intake_release_blocker_stable_release_stale_consumer_app_defect_targets_the_default_branch(tmp_path: Path) -> None:
+	# The consumer-app-defect arm files in this repo too, so it retargets the same way.
+	tg_log = tmp_path / "tg.log"
+	state = _intake_state(run_details={BLOCKER_RUN_ID: _blocker_run()}, branches=["stable", "main"])
+	result, state, _ = _run_intake(_stale_blocker_payload(), state, diagnosis=DIAG_CONSUMER_APP_SCOPE,
+		setup_git=_blocker_intake_setup(tg_log), scope_marker_guard=True, extra_env={**SCOPE_GUARD_ON, "WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert (f"target_branch_retarget from=stable to=main reason=release_blocker_reporter_on_default "
+		f"blocker={STALE_BLOCKER_REASON}") in result.stdout
+	assert "target_branch=main target_branch_source=release_blocker_reporter_on_default" in result.stdout
+	assert len(state["issues_created"]) == 1
+	body = state["issues_created"][0]["body"]
+	assert _issue_target_lines(body) == ["- **Target branch:** `main`"]
+	assert body.count("- **Blocked branch:** `stable`") == 1
+
+
+def test_intake_release_blocker_default_branch_missing_writes_no_target_branch(tmp_path: Path) -> None:
+	tg_log = tmp_path / "tg.log"
+	state = _intake_state(run_details={BLOCKER_RUN_ID: _blocker_run()}, branches=["stable"])
+	result, state, _ = _run_intake(_stale_blocker_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT,
+		setup_git=_blocker_intake_setup(tg_log), scope_marker_guard=True, extra_env={**SCOPE_GUARD_ON, "WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "target_branch_retarget from=stable to=main reason=release_blocker_reporter_on_default" in result.stdout
+	assert "warn target_branch_missing branch=main" in result.stdout
+	assert len(state["issues_created"]) == 1
+	body = state["issues_created"][0]["body"]
+	assert _issue_target_lines(body) == []
+	assert "- **Blocked branch:** `stable`" in body
 
 
 def test_intake_release_blocker_without_reporter_run_warns_and_skips_before_diagnosis(tmp_path: Path) -> None:
@@ -12697,6 +12809,14 @@ def test_release_blocker_intake_wiring_is_documented() -> None:
 	readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 	assert "WORKFLOW_HEAL_OCCURRENCE_THROTTLE_SECS" in readme
 	assert "release_blocker" in readme
+	# #11984: the default-branch reason list is documented and wired in both jobs.
+	assert "#   WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS  default stable_release_stale" in text
+	assert 'HEAL_RB_DEFAULT_BRANCH_REASONS_RAW="${WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS-stable_release_stale}"' in text
+	assert "`WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS`" in readme
+	workflow = _yaml(REPO_ROOT / ".github" / "workflows" / "workflow-failure-heal-intake.yml")
+	expected_env = "${{ vars.WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS || 'stable_release_stale' }}"
+	for job in ("intake", "recovery-scan"):
+		assert workflow["jobs"][job]["env"]["WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS"] == expected_env, job
 
 
 # ---------------------------------------------------------------------------
@@ -16479,6 +16599,221 @@ def test_red_main_grouping_switch_default_log_and_workflow_wiring() -> None:
 	assert "WORKFLOW_HEAL red_main_group key= outcome=skipped reason=disabled" in off.stdout + off.stderr
 
 
+# ---------------------------------------------------------------------------
+# Red-main test grouping (issue #11925, audit AUD-003)
+#
+# The same failing test ran in `tests-main-delta` and in a
+# `tests-system-python (31)` shard; the job-keyed red-main group gave the two
+# push runs different keys and opened #10335 and #10340. The test key
+# (workflow, smallest failing pytest node id, branch) groups them.
+# ---------------------------------------------------------------------------
+
+RED_MAIN_TEST_ENV_LINE = "      WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED: ${{ vars.WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED || 'true' }}\n"
+RED_MAIN_TEST_NODE = "tests/test_issue_pr_audit.py::test_wrapper_telegram_once_per_day_and_silenced"
+
+
+def _red_main_test_log(node: str = RED_MAIN_TEST_NODE) -> str:
+	return (
+		"2026-11-30T10:00:00.0000000Z ============ short test summary info ============\n"
+		f"2026-11-30T10:00:00.0000000Z FAILED {node} - AssertionError: assert 2 == 1\n"
+	)
+
+
+def _red_main_test_issue(number: int, *, fp: str, group: str, test_group: str, state: str = "open") -> dict:
+	issue = _red_main_issue(number, fp=fp, group=group, state=state)
+	issue["body"] = issue["body"].replace(
+		f"<!-- {heal.MARKER_PREFIX}red-main-group={group} -->",
+		f"<!-- {heal.MARKER_PREFIX}red-main-group={group} -->\n<!-- {heal.MARKER_PREFIX}red-main-test-group={test_group} -->",
+	)
+	return issue
+
+
+def _red_main_key_cli(capsys: pytest.CaptureFixture[str], tmp_path: Path, job: str, log_text: str | None, *, test_grouping: str = "true") -> dict:
+	argv = ["red-main-group-key", "--workflow-name", "CI", "--failing-job", job, "--branch", "main",
+		"--default-branch", "main", "--event", "push", "--workflow-path", ".github/workflows/ci.yml",
+		"--test-grouping", test_grouping]
+	if log_text is not None:
+		tests_json = tmp_path / f"tests-{abs(hash(job + log_text))}.json"
+		tests_json.write_text(json.dumps(heal.extract_failing_tests(log_text)), encoding="utf-8")
+		argv += ["--failing-tests-json", str(tests_json)]
+	assert heal.main(argv) == 0
+	return json.loads(capsys.readouterr().out)
+
+
+def test_red_main_test_group_key_replays_10335_and_10340_into_one_heal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	delta = _red_main_key_cli(capsys, tmp_path, "tests-main-delta", _red_main_test_log())
+	shard = _red_main_key_cli(capsys, tmp_path, "tests-system-python (31)", _red_main_test_log())
+	assert delta["reason"] == shard["reason"] == "ok"
+	assert delta["test_reason"] == shard["test_reason"] == "ok"
+	assert delta["key"] != shard["key"]
+	assert re.fullmatch(r"[0-9a-f]{64}", delta["test_key"]) and delta["test_key"] == shard["test_key"]
+	assert delta["test_key"] == hashlib.sha256(f"red-main-test|ci|{RED_MAIN_TEST_NODE}|main".encode()).hexdigest()
+	assert delta["test_key"] == heal.red_main_test_group_key("CI [cycle:3]", RED_MAIN_TEST_NODE, "main", **RED_MAIN_CI)
+	# #10335 is open with run 1's keys; run 2 (another job, another fingerprint) records there.
+	first = _red_main_test_issue(10335, fp="1" * 64, group=delta["key"], test_group=delta["test_key"])
+	decision = heal.budget_decision([first], fp="2" * 64, now=P5_NOW, red_main_group=shard["key"], red_main_test_group=shard["test_key"])
+	assert decision["action"] == "duplicate" and decision["match"] == "red_main_group"
+	assert decision["existing_issue"] == 10335 and decision["red_main_group_via"] == "test"
+	# Without the test key the second run would have opened its own heal issue.
+	assert heal.budget_decision([first], fp="2" * 64, now=P5_NOW, red_main_group=shard["key"])["action"] == "open"
+	# The smallest node id is chosen, whatever the log order.
+	other = "tests/test_alpha.py::test_first"
+	assert heal.red_main_test_node_id(heal.extract_failing_tests(_red_main_test_log() + _red_main_test_log(other))) == other
+	assert heal.red_main_test_node_id(heal.extract_failing_tests(_red_main_test_log(other) + _red_main_test_log())) == other
+	for bad in (None, {}, {"pairs": "x"}, {"pairs": ["tests/../x.py::test_y", "src/x.py::test_y", 5]}):
+		assert heal.red_main_test_node_id(bad) == ""
+	# Not a red-main run: no test key.
+	assert heal.red_main_test_group_key("CI", RED_MAIN_TEST_NODE, "feature/x", **RED_MAIN_CI) == ""
+	assert heal.red_main_test_group_key("CI", "not a node", "main", **RED_MAIN_CI) == ""
+
+
+def test_red_main_group_key_strips_matrix_suffix_only_with_test_grouping() -> None:
+	stripped_31 = heal.red_main_group_key("CI", "tests-system-python (31)", "main", strip_matrix_suffix=True, **RED_MAIN_CI)
+	stripped_7 = heal.red_main_group_key("CI", "tests-system-python (7)", "main", strip_matrix_suffix=True, **RED_MAIN_CI)
+	assert stripped_31 == stripped_7 == heal.red_main_group_key("CI", "tests-system-python", "main", **RED_MAIN_CI)
+	plain_31 = heal.red_main_group_key("CI", "tests-system-python (31)", "main", **RED_MAIN_CI)
+	plain_7 = heal.red_main_group_key("CI", "tests-system-python (7)", "main", **RED_MAIN_CI)
+	assert plain_31 != plain_7
+	assert plain_31 == hashlib.sha256(b"red-main|ci|tests-system-python (31)|main").hexdigest()
+	# Only a trailing numeric matrix suffix is stripped.
+	assert heal.red_main_group_key("CI", "tests (py3)", "main", strip_matrix_suffix=True, **RED_MAIN_CI) == heal.red_main_group_key("CI", "tests (py3)", "main", **RED_MAIN_CI)
+
+
+def test_red_main_test_group_header_line_compose_and_validator() -> None:
+	group, test_group = "e" * 64, "f" * 64
+	check = lambda body: heal.validate_heal_issue_body_routing(body, target_branch="main", integration_branch=None)  # noqa: E731
+	group_line = f"<!-- {heal.MARKER_PREFIX}red-main-group={group} -->"
+	test_line = f"<!-- {heal.MARKER_PREFIX}red-main-test-group={test_group} -->"
+	with_group = _p5_body(cause=P5_CAUSE, red_main_group=group)
+	with_both = _p5_body(cause=P5_CAUSE, red_main_group=group, red_main_test_group=test_group)
+	lines = with_both.split("\n")
+	assert lines[6] == group_line and lines[7] == test_line
+	assert lines[:7] + lines[8:] == with_group.split("\n")
+	assert check(with_both) == ""
+	assert heal.parse_red_main_test_group_marker(with_both) == test_group
+	assert heal.parse_red_main_group_marker(with_both) == group
+	# Absent or invalid: byte-identical body.
+	for value in (None, "", "F" * 64, "f" * 63):
+		assert _p5_body(cause=P5_CAUSE, red_main_group=group, red_main_test_group=value) == with_group, value
+	# Only workflow_run sources carry the line.
+	non_run = heal.compose_issue_body(
+		payload=dict(_p1_payload(), source_kind="phase_failure"), diagnosis=DIAG_WORKFLOW_DEFECT, fp="1" * 64, gen=1, root="1" * 64,
+		classification="workflow-defect", target_branch="main", max_depth=3,
+		intake_run_url=f"https://github.com/{SELF_REPO}/actions/runs/1", run_summaries=[], red_main_group=group, red_main_test_group=test_group,
+	)
+	assert test_line not in non_run
+	# Out of order (before the red-main-group line) or twice: rejected.
+	assert check("\n".join(lines[:6] + [test_line, group_line] + lines[8:])) == "marker"
+	assert check("\n".join(lines[:8] + [test_line] + lines[8:])) == "marker"
+	assert check("\n".join(lines[:7] + [f"<!-- {heal.MARKER_PREFIX}red-main-test-group={'F' * 64} -->"] + lines[8:])) == "marker"
+	# A copy quoted later in the body is never read.
+	quoted = f"<!-- {heal.MARKER_PREFIX}fp={'1' * 64} -->\nsome text\n{test_line}"
+	assert heal.parse_red_main_test_group_marker(quoted) == ""
+	issue = _red_main_issue(9701, fp="2" * 64, group=group)
+	issue["body"] += "\nquoted:\n" + test_line
+	assert heal.budget_decision([issue], fp="1" * 64, now=P5_NOW, red_main_test_group=test_group)["action"] == "open"
+
+
+def test_red_main_test_group_different_test_same_job_groups_by_job() -> None:
+	job_key = heal.red_main_group_key("CI", "tests-main-delta", "main", strip_matrix_suffix=True, **RED_MAIN_CI)
+	test_a = heal.red_main_test_group_key("CI", RED_MAIN_TEST_NODE, "main", **RED_MAIN_CI)
+	test_b = heal.red_main_test_group_key("CI", "tests/test_other.py::test_b", "main", **RED_MAIN_CI)
+	assert test_a and test_b and test_a != test_b
+	existing = _red_main_test_issue(9710, fp="1" * 64, group=job_key, test_group=test_a)
+	decision = heal.budget_decision([existing], fp="2" * 64, now=P5_NOW, red_main_group=job_key, red_main_test_group=test_b)
+	assert decision["match"] == "red_main_group" and decision["existing_issue"] == 9710
+	assert decision["red_main_group_via"] == "job"
+
+
+def test_red_main_test_group_class_methods_keep_separate_keys() -> None:
+	# Two classes of one file sharing a method name are different tests: the
+	# class-aware `nodes` entry keeps them apart (pairs would merge them).
+	class_a = heal.extract_failing_tests(_red_main_test_log("tests/test_x.py::TestA::test_y"))
+	class_b = heal.extract_failing_tests(_red_main_test_log("tests/test_x.py::TestB::test_y"))
+	assert class_a["pairs"] == class_b["pairs"] == ["tests/test_x.py::test_y"]
+	assert heal.red_main_test_node_id(class_a) == "tests/test_x.py::TestA::test_y"
+	assert heal.red_main_test_node_id(class_b) == "tests/test_x.py::TestB::test_y"
+	key_a = heal.red_main_test_group_key("CI", heal.red_main_test_node_id(class_a), "main", **RED_MAIN_CI)
+	key_b = heal.red_main_test_group_key("CI", heal.red_main_test_node_id(class_b), "main", **RED_MAIN_CI)
+	assert key_a and key_b and key_a != key_b
+	existing = _red_main_test_issue(9715, fp="1" * 64, group="a" * 64, test_group=key_a)
+	assert heal.budget_decision([existing], fp="2" * 64, now=P5_NOW, red_main_group="b" * 64, red_main_test_group=key_b)["action"] == "open"
+	# Traceback-only shapes fill no `nodes`: the pair is the fallback.
+	assert heal.red_main_test_node_id({"nodes": [], "pairs": ["tests/test_x.py::test_y"]}) == "tests/test_x.py::test_y"
+
+
+def test_red_main_test_grouping_switch_off_is_unchanged(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+	job_key = heal.red_main_group_key("CI", "tests-main-delta", "main", **RED_MAIN_CI)
+	test_key = heal.red_main_test_group_key("CI", RED_MAIN_TEST_NODE, "main", **RED_MAIN_CI)
+	existing = _red_main_test_issue(9720, fp="1" * 64, group="a" * 64, test_group=test_key)
+	issues_json = tmp_path / "issues.json"
+	issues_json.write_text(json.dumps([existing]), encoding="utf-8")
+	cli = ["budget", "--issues-json", str(issues_json), "--fingerprint", "2" * 64, "--red-main-group", job_key, "--red-main-test-group", test_key]
+	monkeypatch.delenv("WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED", raising=False)
+	monkeypatch.delenv("WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED", raising=False)
+	assert heal.main(cli) == 0
+	on = json.loads(capsys.readouterr().out)
+	assert on["match"] == "red_main_group" and on["red_main_group_via"] == "test"
+	monkeypatch.setenv("WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED", "False")
+	assert heal.main(cli) == 0
+	off = json.loads(capsys.readouterr().out)
+	assert off["action"] == "open" and "red_main_group_via" not in off
+	# The red-main grouping switch off also drops the test key.
+	monkeypatch.delenv("WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED", raising=False)
+	baseline = heal.budget_decision([existing], fp="2" * 64, now=P5_NOW)
+	assert heal.budget_decision([existing], fp="2" * 64, now=P5_NOW, red_main_group=job_key, red_main_test_group=test_key, red_main_grouping_enabled=False) == baseline
+	# A job-key match without a test key: today's decision, no via field.
+	grouped = _red_main_issue(9721, fp="1" * 64, group=job_key)
+	assert "red_main_group_via" not in heal.budget_decision([grouped], fp="2" * 64, now=P5_NOW, red_main_group=job_key)
+	# red-main-group-key with test grouping off: today's output and key.
+	plain = _red_main_key_cli(capsys, tmp_path, "tests-system-python (31)", _red_main_test_log(), test_grouping="false")
+	assert plain == {"key": heal.red_main_group_key("CI", "tests-system-python (31)", "main", **RED_MAIN_CI), "reason": "ok"}
+	# compose without a test key is byte-identical.
+	assert _p5_body(cause=P5_CAUSE, red_main_group=job_key) == _p5_body(cause=P5_CAUSE, red_main_group=job_key, red_main_test_group=None)
+
+
+def test_red_main_test_group_no_failed_line_keeps_job_key_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	result = _red_main_key_cli(capsys, tmp_path, "tests-main-delta", "2026-11-30T10:00:00Z ##[error]Process completed with exit code 1.\n")
+	assert result["test_key"] == "" and result["test_reason"] == "no_test"
+	assert result["key"] == heal.red_main_group_key("CI", "tests-main-delta", "main", **RED_MAIN_CI) and result["reason"] == "ok"
+	unreadable = tmp_path / "empty.json"
+	unreadable.write_text("", encoding="utf-8")
+	assert heal.main(["red-main-group-key", "--workflow-name", "CI", "--failing-job", "tests-main-delta", "--branch", "main",
+		"--default-branch", "main", "--event", "push", "--workflow-path", ".github/workflows/ci.yml",
+		"--test-grouping", "true", "--failing-tests-json", str(unreadable)]) == 0
+	out = json.loads(capsys.readouterr().out)
+	assert out["test_key"] == "" and out["test_reason"] == "unreadable" and out["key"]
+	# Not a default-branch push: the group reason, no keys.
+	assert heal.main(["red-main-group-key", "--workflow-name", "CI", "--failing-job", "tests-main-delta", "--branch", "dev",
+		"--default-branch", "main", "--event", "push", "--workflow-path", ".github/workflows/ci.yml", "--test-grouping", "true"]) == 0
+	assert json.loads(capsys.readouterr().out) == {"key": "", "reason": "not_default_branch_push", "test_key": "", "test_reason": "not_default_branch_push"}
+
+
+def test_red_main_test_grouping_switch_default_log_and_workflow_wiring() -> None:
+	script = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'RED_MAIN_TEST_GROUPING_ENABLED="${WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED:-true}"' in script
+	assert "WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED default \"true\"" in script
+	body = script.split("\n_heal_red_main_group_key()\n{", 1)[1].split("\n}\n", 1)[0]
+	assert "gh " not in body and "gh_retry" not in body and "curl" not in body
+	assert 'heal-scope failing-tests --log-files "${LOG_DIR}"/run-"${red_main_run_id}"-job-*.txt' in body
+	assert "--failing-tests-json" in body and "--test-grouping true" in body
+	assert 'log "red_main_test_group key= outcome=skipped reason=disabled"' in body
+	assert 'BUDGET_ARGS+=(--red-main-test-group "${RED_MAIN_TEST_GROUP_KEY}")' in script
+	assert 'log "red_main_test_group key=${RED_MAIN_TEST_GROUP_KEY} outcome=duplicate reason=open_test_group_heal"' in script
+	recovery = script.split("\n_heal_scope_recovery_evaluate()\n{", 1)[1].split("\n}\n", 1)[0]
+	assert "\t\t\t--red-main-test-group)\n\t\t\t\trecovery_arg_index=$((recovery_arg_index + 2))" in recovery
+	assert '[ "${RED_MAIN_TEST_GROUPING_ENABLED}" = true ] && [ -n "${RED_MAIN_TEST_GROUP_KEY}" ]; then\n\t\tcause_args+=(--red-main-test-group "${RED_MAIN_TEST_GROUP_KEY}")' in script
+	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
+	intake_job, scan_job = workflow.split("\n  recovery-scan:\n", 1)
+	assert workflow.count(RED_MAIN_TEST_ENV_LINE) == 2
+	assert intake_job.split("\n  intake:\n", 1)[1].count(RED_MAIN_TEST_ENV_LINE) == 1
+	assert scan_job.count(RED_MAIN_TEST_ENV_LINE) == 1
+	registry = json.loads((SCRIPTS_DIR / "stage_switches.json").read_text(encoding="utf-8"))
+	assert "WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED" in json.dumps(registry)
+	off, _state, _frozen = _run_p1_intake(_p1_state(), {"WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED": "false"})
+	assert "WORKFLOW_HEAL red_main_test_group key= outcome=skipped reason=disabled" in off.stdout + off.stderr
+
+
 
 # Issue #10495: the last RUNNER_RESOURCE_SNAPSHOT line of a lost-runner job log.
 _SNAPSHOT_LINE = (
@@ -18597,7 +18932,10 @@ def test_intake_per_day_refusal_below_open_cap_reads_holds_for_target() -> None:
 	state_in = _bh_held_intake_state(3, now=now, hold_hours=2)
 	# #100 has a plan but no hold marker; #101 is the oldest held issue.
 	state_in["graphql_hold_response"]["data"]["repository"]["i100"]["comments"]["nodes"] = [_bh_node(1, now - timedelta(hours=4), _BH_PLAN)]
-	state_in["heal_issues"].append(_heal_issue(900, state="closed", fp="9" * 64, created=now - timedelta(minutes=5)))
+	# The intake runs on the real clock and counts issues created since 00:00 UTC.
+	# "5 minutes ago" is yesterday just after midnight (run 52189060396), so use
+	# a time that stays inside the day whenever the intake starts.
+	state_in["heal_issues"].append(_heal_issue(900, state="closed", fp="9" * 64, created=now + timedelta(days=1)))
 	result, state, _ = _run_intake(_consumer_payload(), state_in, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_MAX_ISSUES_PER_DAY": "1"})
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "skip reason=budget_exhausted detail=max_issues_per_day" in result.stdout

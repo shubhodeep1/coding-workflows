@@ -839,7 +839,8 @@ def test_every_boot_sets_git_to_http1_and_goes_on_when_that_fails(tmp_path, monk
 			result, lines, _cache = _run_boot_main(case, baked=baked, create_cache=True)
 			assert result.returncode == 0, (baked, fails, result.stderr, lines)
 			assert lines.count("GIT config --system http.version HTTP/1.1") == 1, lines
-			assert lines.count("GIT config --system http.lowSpeedLimit 1") == 1, lines
+			# Far above the 1 byte/s of the server's keepalives, which kept a limit of 1 from firing.
+			assert lines.count("GIT config --system http.lowSpeedLimit 1000") == 1, lines
 			# Above the longest normal whole-history fetch (about 10 min).
 			assert lines.count("GIT config --system http.lowSpeedTime 900") == (0 if fails == "1" else 1), lines
 			assert lines[-1] == "RUN cache_writable=1", lines
