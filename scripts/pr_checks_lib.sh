@@ -2097,6 +2097,19 @@ _pr_ensure_final_ci()
 	local final_ci_runs_in="${PR_FINAL_CI_RUNS_JSON:-}" final_ci_gate_runs_in="${PR_FINAL_CI_RELEASE_GATE_RUNS_JSON:-}"
 	local final_ci_runs_source="own_read" final_ci_read_detail="" final_ci_ref_detail="" final_ci_ref_fallback=""
 	export -n PR_FINAL_CI_RUNS_JSON PR_FINAL_CI_RELEASE_GATE_RUNS_JSON 2>/dev/null || true
+	# Issue #12275 (Refs #12239): optional PR_FINAL_CI_FORCE_REASON, default
+	# empty (today's behaviour, unchanged). `unposted` or `infra` dispatch the
+	# full suite although a finished run exists (`exists success|failure`);
+	# never while a run on the head is in flight (`exists in_flight` still
+	# answers exists). Any other value is ignored as empty. The caller owns the
+	# per-head dedupe (_mt_merge_lease_ready_final_ci records one forced
+	# dispatch per head in the merge-lease record).
+	local final_ci_force_reason="${PR_FINAL_CI_FORCE_REASON:-}"
+	export -n PR_FINAL_CI_FORCE_REASON 2>/dev/null || true
+	case "${final_ci_force_reason}" in
+		unposted|infra) ;;
+		*) final_ci_force_reason="" ;;
+	esac
 	PR_FINAL_CI_OUTCOME=""
 	PR_FINAL_CI_REASON=""
 	PR_FINAL_CI_FAILED_AT=""
@@ -2119,6 +2132,10 @@ _pr_ensure_final_ci()
 		runs_json="$(gh_retry _safe_gh_jq "repos/${repo}/actions/workflows/${wf}/runs?head_sha=${sha}&per_page=20" 2>/dev/null || echo "")"
 	fi
 	decision="$(printf '%s' "${runs_json}" | jq -r --arg path ".github/workflows/${wf}" --arg sha "${sha}" "${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision' 2>/dev/null | tail -n1)"
+	# Issue #12275: a forced dispatch over a finished run (never in flight).
+	if [ -n "${final_ci_force_reason}" ] && { [ "${decision}" = "exists success" ] || [ "${decision}" = "exists failure" ]; }; then
+		decision="dispatch force_${final_ci_force_reason}"
+	fi
 	case "${decision}" in
 		"exists "*)
 			PR_FINAL_CI_OUTCOME="exists"
@@ -2301,7 +2318,8 @@ _pr_ensure_final_ci()
 	# Sync-quick final CI (merge-base sync churn): ci.yml's tests-sync-quick
 	# re-checks the claim, so a wrong flag fails CI instead of skipping tests.
 	# A failed sync-quick run is never answered with another quick run.
-	if [ "${PR_FINAL_CI_SYNC_QUICK:-false}" = "true" ] && [ "${reason}" != "sync_quick_failed" ]; then
+	# A forced dispatch (issue #12275) always runs the full suite.
+	if [ "${PR_FINAL_CI_SYNC_QUICK:-false}" = "true" ] && [ "${reason}" != "sync_quick_failed" ] && [ -z "${final_ci_force_reason}" ]; then
 		if _pr_final_ci_workflow_run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f sync_quick=true; then
 			PR_FINAL_CI_OUTCOME="dispatched"
 			echo "REVIEW_FINAL_CI_SYNC_QUICK pr=${pr} head=${sha} outcome=dispatched"
@@ -2316,7 +2334,7 @@ _pr_ensure_final_ci()
 	# cannot be trusted, and a failed delta run is answered with a full run
 	# (reason delta_failed, never another delta run). The full suite still
 	# runs on main's 6-hourly schedule.
-	if [ "${reason}" != "delta_failed" ] && [ "${reason}" != "sync_quick_failed" ] && _pr_final_ci_delta_enabled "${repo}"; then
+	if [ "${reason}" != "delta_failed" ] && [ "${reason}" != "sync_quick_failed" ] && [ -z "${final_ci_force_reason}" ] && _pr_final_ci_delta_enabled "${repo}"; then
 		if _pr_final_ci_workflow_run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f pr_delta=true; then
 			PR_FINAL_CI_OUTCOME="dispatched"
 			echo "REVIEW_FINAL_CI_DELTA pr=${pr} head=${sha} outcome=dispatched"
@@ -6163,12 +6181,16 @@ _merge_lease_write()
 		[ -z "${lease_parked_lines}" ] || lease_skip_block+="${lease_parked_lines}"$'\n'
 	fi
 	# Issue #10571: a held write keeps the holder's own re-dispatch markers
-	# (any head); a released write carries none.
+	# (any head); a released write carries none of them. Issue #12275: both
+	# keep the forced final-CI markers (_merge_lease_redispatch_block).
+	local lease_rd_lines=""
 	if [ "${lease_state}" = "held" ] && [[ "${lease_pr}" =~ ^[1-9][0-9]*$ ]]; then
-		local lease_rd_lines=""
 		lease_rd_lines="$(_merge_lease_redispatch_block "${lease_pr}")"
-		[ -z "${lease_rd_lines}" ] || lease_skip_block+="${lease_rd_lines}"$'\n'
+	else
+		lease_rd_lines="$(_merge_lease_redispatch_block)"
 	fi
+	[ -z "${lease_rd_lines}" ] || lease_skip_block+="${lease_rd_lines}"$'\n'
+
 	lease_msg="merge-lease v1
 state=${lease_state}
 base=${lease_base}
@@ -6252,14 +6274,24 @@ _merge_lease_skip_block()
 # A `redispatch=<pr>:waited` line marks a holder the tick saw share paths
 # with an earlier holder; the tick lists active runs only for such a holder
 # (or one whose blocker it released) and drops the line when it dispatches.
+# Forced final-CI markers (issue #12275, Refs #12239): a
+# `redispatch=<pr>:<40-hex head>:unposted` line records the one forced
+# final-CI dispatch the merge-lease tick made for a waiter whose finished run
+# never posted ci/final (_merge_lease_final_ci_force_mark); `:infra` is
+# accepted too, so a later phase's entries survive this writer. Unlike the
+# holder markers they are kept by every write (held, released, multi-holder),
+# because a waiter is not a holder.
 # _merge_lease_redispatched_normalize <lines>: the valid `<pr>:<40-hex head>`
 # and `<pr>:waited` entries, duplicates collapsed to their last position, the
-# newest 20 kept. No API call.
+# newest 20 kept; then, capped separately at 20, the valid forced markers.
+# No API call.
 _merge_lease_redispatched_normalize()
 {
-	{ printf '%s\n' "${1:-}" | grep -E '^[1-9][0-9]*:([0-9a-f]{40}|waited)$' || true; } \
-		| awk '{ line[NR] = $0; last[$0] = NR } END { for (i = 1; i <= NR; i++) if (last[line[i]] == i) print line[i] }' \
-		| tail -n 20
+	local rdn_all
+	rdn_all="$({ printf '%s\n' "${1:-}" | grep -E '^[1-9][0-9]*:([0-9a-f]{40}|waited|[0-9a-f]{40}:(unposted|infra))$' || true; } \
+		| awk '{ line[NR] = $0; last[$0] = NR } END { for (i = 1; i <= NR; i++) if (last[line[i]] == i) print line[i] }')"
+	{ printf '%s\n' "${rdn_all}" | grep -E '^[1-9][0-9]*:([0-9a-f]{40}|waited)$' || true; } | tail -n 20
+	{ printf '%s\n' "${rdn_all}" | grep -E '^[1-9][0-9]*:[0-9a-f]{40}:(unposted|infra)$' || true; } | tail -n 20
 	return 0
 }
 
@@ -6270,7 +6302,8 @@ _merge_lease_redispatched_normalize()
 # freshness-sync push and is not the PR head the marker names) or whose exact
 # `<pr>:<head>` is an argument. A marker lives only as long as that PR holds;
 # the dedupe stays per (PR, head) because the tick checks `<pr>:<PR head>`.
-# No API call.
+# Forced final-CI markers (`<pr>:<head>:unposted|infra`, issue #12275) are
+# emitted whatever the arguments (also with none). No API call.
 _merge_lease_redispatch_block()
 {
 	local rdb_lines rdb_line rdb_arg rdb_out=""
@@ -6278,6 +6311,10 @@ _merge_lease_redispatch_block()
 	[ -n "${rdb_lines}" ] || return 0
 	while IFS= read -r rdb_line; do
 		[ -n "${rdb_line}" ] || continue
+		if [[ "${rdb_line}" =~ ^[1-9][0-9]*:[0-9a-f]{40}:(unposted|infra)$ ]]; then
+			rdb_out+="redispatch=${rdb_line}"$'\n'
+			continue
+		fi
 		for rdb_arg in "$@"; do
 			if [ "${rdb_arg}" = "${rdb_line}" ] || [ "${rdb_arg}" = "${rdb_line%%:*}" ]; then
 				rdb_out+="redispatch=${rdb_line}"$'\n'
@@ -6315,11 +6352,16 @@ _merge_lease_cas_commit()
 	if [ -n "${lease_parent}" ]; then
 		if gh_retry _safe_gh_jq -X PATCH "repos/${lease_repo}/git/refs/${lease_ref}" -f "sha=${lease_new_sha}" -F force=false >/dev/null 2>&1; then
 			MERGE_LEASE_SHA="${lease_new_sha}"
+			# Issue #12275: the raw message follows MERGE_LEASE_SHA, so a later
+			# record edit (_merge_lease_final_ci_force_mark) in the same tick
+			# starts from what was just written, never from an older record.
+			MERGE_LEASE_RECORD_MESSAGE="${lease_msg}"
 			return 0
 		fi
 	elif gh_retry _safe_gh_jq -X POST "repos/${lease_repo}/git/refs" -f "ref=refs/${lease_ref}" -f "sha=${lease_new_sha}" >/dev/null 2>&1; then
 		MERGE_LEASE_SHA="${lease_new_sha}"
 		MERGE_LEASE_TREE="${lease_tree}"
+		MERGE_LEASE_RECORD_MESSAGE="${lease_msg}"
 		return 0
 	fi
 	# Refused: a lost compare-and-swap, or an error. Re-read to tell them apart.
@@ -6329,6 +6371,47 @@ _merge_lease_cas_commit()
 		return 3
 	fi
 	return 1
+}
+
+# _merge_lease_final_ci_force_mark <pr> <head> add|drop (issue #12275,
+# Refs #12239): adds (or drops) the `redispatch=<pr>:<head>:unposted` line of
+# the record _merge_lease_read last read or this tick last wrote
+# (MERGE_LEASE_RECORD_MESSAGE, which follows MERGE_LEASE_SHA), before its
+# `paths:` line, and commits it through _merge_lease_cas_commit to the base
+# its `base=` line names. On success MERGE_LEASE_REDISPATCHED is updated too,
+# so later writes of the same tick keep the marker. Exact-line edit of a
+# validated literal only. 0 written, 3 lost the race, 1 write error, 2 no
+# usable record or bad input (nothing written). No read beyond the
+# compare-and-swap's own.
+_merge_lease_final_ci_force_mark()
+{
+	local fm_pr="${1:-}" fm_head="${2:-}" fm_action="${3:-}" fm_line fm_base fm_msg fm_rc=0
+	[[ "${fm_pr}" =~ ^[1-9][0-9]*$ ]] && [[ "${fm_head}" =~ ^[0-9a-f]{40}$ ]] || return 2
+	case "${fm_action}" in
+		add|drop) ;;
+		*) return 2 ;;
+	esac
+	[ -n "${MERGE_LEASE_RECORD_MESSAGE:-}" ] || return 2
+	[ "$(printf '%s\n' "${MERGE_LEASE_RECORD_MESSAGE}" | head -n1)" = "merge-lease v1" ] || return 2
+	[[ "${MERGE_LEASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 2
+	grep -qx 'paths:' <<< "${MERGE_LEASE_RECORD_MESSAGE}" || return 2
+	fm_base="$(printf '%s\n' "${MERGE_LEASE_RECORD_MESSAGE}" | sed -n '/^paths:$/q; s/^base=//p' | head -n1)"
+	_merge_lease_valid_base "${fm_base}" || return 2
+	fm_line="redispatch=${fm_pr}:${fm_head}:unposted"
+	fm_msg="$(printf '%s\n' "${MERGE_LEASE_RECORD_MESSAGE}" | awk -v line="${fm_line}" -v act="${fm_action}" '
+		!done_paths && $0 == line { next }
+		!done_paths && $0 == "paths:" { done_paths = 1; if (act == "add") print line }
+		{ print }')" || return 1
+	[ -n "${fm_msg}" ] || return 1
+	_merge_lease_cas_commit "${fm_base}" "${fm_msg}" || fm_rc=$?
+	[ "${fm_rc}" -eq 0 ] || return "${fm_rc}"
+	MERGE_LEASE_RECORD_MESSAGE="${fm_msg}"
+	if [ "${fm_action}" = "add" ]; then
+		MERGE_LEASE_REDISPATCHED="$(_merge_lease_redispatched_normalize "$(printf '%s\n%s\n' "${MERGE_LEASE_REDISPATCHED:-}" "${fm_pr}:${fm_head}:unposted")")"
+	else
+		MERGE_LEASE_REDISPATCHED="$(printf '%s\n' "${MERGE_LEASE_REDISPATCHED:-}" | { grep -Fxv -- "${fm_pr}:${fm_head}:unposted" || true; } | sed '/^$/d')"
+	fi
+	return 0
 }
 
 # _merge_lease_paths_record_form <paths> <max>: one holder's paths as written
