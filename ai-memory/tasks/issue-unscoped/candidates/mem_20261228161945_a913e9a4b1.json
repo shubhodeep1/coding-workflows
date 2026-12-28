@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cRead the `Internal: Issue-PR Status Sync` run log for PR #12144 to find the `PARTIAL_DELIVERY` outcome,\u201d then handle the later closer if the log shows the issue was kept open or reopened.\n  expected_change_site: Diagnosis and implementation selection for `handle_partial_delivery_merge` in `.github/workflows/issue_pr_status.yml`, or the later close path identified by that log.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description says the log was not read. The diff changes the `not_partial` path in `handle_partial_delivery_merge` only; it neither identifies the actual outcome for PR #12144 nor adds a guard to a later close path. The required cause-specific diagnosis is therefore incomplete.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cRead the `Internal: Issue-PR Status Sync` run log for PR #12144 to find the `PARTIAL_DELIVERY` outcome,\u201d then handle the later closer if the log shows the issue was kept open or reopened.\n  Expected change site: Diagnosis and implementation selection for `handle_partial_delivery_merge` in `.github/workflows/issue_pr_status.yml`, or the later close path identified by that log.\n  Evidence of absence: The PR description says the log was not read. The diff changes the `not_partial` path in `handle_partial_delivery_merge` only; it neither identifies the actual outcome for PR #12144 nor adds a guard to a later close path. The required cause-specific diagnosis is therefore incomplete.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "112b0071a25339a5d36649d5d888bae2e76e294bd82db8e2d31e562fa1cfc253",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12411,
+    "run_id": "52331701428",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52331701428",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228161945_a913e9a4b1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12411,
+    "run_id": "52331701428"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T16:19:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
