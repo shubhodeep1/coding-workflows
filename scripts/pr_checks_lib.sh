@@ -3417,6 +3417,14 @@ _pr_base_sync_for_fresh_ci()
 # `false` otherwise, `""` when no valid head was given or the read failed.
 # PR_BASE_SYNC_INHERITED_MARKED is set the same way for
 # `<!-- ai:final-ci-inherited:v1 pr=<n> head=<sha> base_run=<id> -->`.
+# Issue #12279: from the same comments read (no extra call) it also sets
+# PR_BASE_SYNC_INHERITED_CHECK_COUNT, how many of the token's own valid
+# ai:merge-base-sync:v1 markers carry the stall rule's tag
+# `<!-- ai:inherited-check-sync:v1 pr=<n> base=<40-hex> -->`
+# (scripts/orchestrate_poll_process.sh _stall_inherited_check_sync), and
+# PR_BASE_SYNC_INHERITED_CHECK_TIPS, the space-separated `base=` SHAs of
+# those tags; both stay empty when a read fails. They are not the
+# ai:final-ci-inherited:v1 concept above (PR_BASE_SYNC_INHERITED_MARKED).
 # API budget (§15): one `user` read and one paginated issue-comments read,
 # only on the overlap path. On the CI-wiring update path (issue #9993),
 # _pr_final_ci_wiring_note_seen read both once already for its hold marker;
@@ -3435,6 +3443,8 @@ _pr_base_sync_count()
 	PR_BASE_SYNC_LOGIN=""
 	PR_BASE_SYNC_STALE_WORKFLOW_MARKED=""
 	PR_BASE_SYNC_INHERITED_MARKED=""
+	PR_BASE_SYNC_INHERITED_CHECK_COUNT=""
+	PR_BASE_SYNC_INHERITED_CHECK_TIPS=""
 	sync_login="$(gh_retry _safe_gh_jq user 2>/dev/null | jq -r 'if type == "object" then (.login // "") else "" end' 2>/dev/null | tail -n1)"
 	[[ "${sync_login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] || return 1
 	# Kept for the review sweep's base sync, which trusts only this login's
@@ -3462,6 +3472,23 @@ _pr_base_sync_count()
 		  | (.body // "") | select(type == "string" and startswith("**Branch updated from `") and contains("<!-- ai:final-ci-base-sync:v1 pr=" + $pr + " -->") and test("<!-- ai:merge-base-sync:v1 pr=" + $pr + " from=[0-9a-f]{40} sync=[0-9]+( base=[0-9a-f]{40} merge=[0-9a-f]{40}( inline_run=[0-9]+)?)? -->\\s*$")) ]
 		| length' 2>/dev/null | tail -n1)"
 	[[ "${PR_BASE_SYNC_FINAL_CI_COUNT}" =~ ^[0-9]+$ ]] || PR_BASE_SYNC_FINAL_CI_COUNT=""
+	# Issue #12279: the subset the stall rule made because every failed check
+	# of the head passed on the base tip; same read, same trust rules. One
+	# output line: `<count> <tip> <tip> ...`.
+	local sync_inherited_check_line=""
+	sync_inherited_check_line="$(printf '%s' "${sync_comments_json}" | jq -r --arg login "${sync_login}" --arg pr "${pr_number}" '
+		[ .[]? | if type == "array" then .[] else . end
+		  | select(type == "object" and ((.user.login // "") == $login))
+		  | (.body // "") | select(type == "string" and startswith("**Branch updated from `") and test("<!-- ai:merge-base-sync:v1 pr=" + $pr + " from=[0-9a-f]{40} sync=[0-9]+( base=[0-9a-f]{40} merge=[0-9a-f]{40}( inline_run=[0-9]+)?)? -->\\s*$"))
+		  | (capture("<!-- ai:inherited-check-sync:v1 pr=" + $pr + " base=(?<b>[0-9a-f]{40}) -->")? | .b) ]
+		| ([length | tostring] + .) | join(" ")' 2>/dev/null | tail -n1)"
+	if [[ "${sync_inherited_check_line}" =~ ^[0-9]+(\ [0-9a-f]{40})*$ ]]; then
+		PR_BASE_SYNC_INHERITED_CHECK_COUNT="${sync_inherited_check_line%% *}"
+		if [ "${sync_inherited_check_line}" != "${PR_BASE_SYNC_INHERITED_CHECK_COUNT}" ]; then
+			# shellcheck disable=SC2034  # output for callers (documented above)
+			PR_BASE_SYNC_INHERITED_CHECK_TIPS="${sync_inherited_check_line#* }"
+		fi
+	fi
 	# Stale-workflow marker for this head (issue #10093); same read.
 	if [[ "${sync_stale_head}" =~ ^[0-9a-f]{40}$ ]]; then
 		PR_BASE_SYNC_STALE_WORKFLOW_MARKED="$(printf '%s' "${sync_comments_json}" | jq -r \
@@ -4523,6 +4550,20 @@ _pr_final_ci_refused_base_update()
 #       note when one PR read shows the head moved): the first refusal per head carries
 #       reason=update_branch_failed, the second reason=update_branch_refused,
 #       so later calls hold as `recorded` before the lease.
+#       Or `stall_inherited_check` (issue #12279: from
+#       _stall_inherited_check_sync in scripts/orchestrate_poll_process.sh,
+#       after every failed check of the head was seen `success` on the base
+#       tip; no runs read). For that entry only, <workflow file> may be empty
+#       (final CI off in a consumer: the chain dispatches no final CI), and
+#       "behind" means the head lacks any base commit (`ahead_by > 0`), not a
+#       workflow-file change: the side channel PR_BASE_FRESHNESS_HEAD_SHA /
+#       _BASE_REF / _BEHIND_BY / _BASE_SHA (the caller's own compare) is used
+#       when it covers this head and base, otherwise one compare. Its marker
+#       lead says the failed checks pass on the base tip and carries
+#       `<!-- ai:inherited-check-sync:v1 pr=<n> base=<tip> -->` (counted in
+#       PR_BASE_SYNC_INHERITED_CHECK_COUNT / _TIPS, never in the
+#       final-ci-base-sync cap), and a refusal follows the
+#       stall_final_ci_failed rules above with its own wording.
 #       "Behind" means the base has commits to `.github/workflows/<file>`
 #       that the head lacks: the file is in the base-side file list of
 #       `compare/<head>...<base>`. A PR that edits the file itself is not
@@ -4575,7 +4616,9 @@ _pr_final_ci_refused_base_update()
 # `GET compare/<head>...<base>`, plus, only when that compare lists 300+
 # files, one `GET commits?sha=<base>&path=<file>&per_page=1` and one
 # `GET compare/<that commit>...<head>` (`stall_final_ci_failed`: the same as
-# `dispatch`). `blocked_status` adds one
+# `dispatch`; `stall_inherited_check`: 0 calls when its side channel covers
+# the head, otherwise one compare and never the 300-file follow-up reads).
+# `blocked_status` adds one
 # `GET actions/workflows/<file>/runs?head_sha=<head>&per_page=20` first. Only
 # when behind: one `GET user` and one paginated issue-comments read, the
 # lease gate's own calls, then the freshness update path's PUT, observe
@@ -4589,7 +4632,7 @@ _pr_final_ci_refused_base_update()
 # stays a final-CI sweep candidate pays the compare, `GET user` and comments
 # read again on each sweep tick (at most FINAL_CI_SWEEP_MAX_PER_TICK heads).
 # Log (one line per decision): `REVIEW_FINAL_CI_WIRING pr=<n> head=<sha>
-# entry=dispatch|blocked_status|stall_final_ci_failed outcome=<word> reason=<token>`; on invalid
+# entry=dispatch|blocked_status|stall_final_ci_failed|stall_inherited_check outcome=<word> reason=<token>`; on invalid
 # input `pr=`, `head=` and `entry=` may read `invalid`
 # (outcome=unknown reason=invalid_input).
 _pr_final_ci_wiring_enabled()
@@ -4665,19 +4708,21 @@ _pr_final_ci_wiring_behind_update()
 		_pr_final_ci_wiring_log current disabled
 		return 0
 	fi
+	# Issue #12279: only the stall_inherited_check entry accepts an empty
+	# workflow (final CI off); a non-empty one is validated as for the others.
 	if ! [[ "${wiring_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${wiring_head}" =~ ^[0-9a-f]{40}$ ]] \
-		|| ! [[ "${wiring_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
+		|| { ! [[ "${wiring_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] && { [ "${wiring_entry}" != "stall_inherited_check" ] || [ -n "${wiring_wf}" ]; }; } \
 		|| ! [[ "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${repo}" == *..* ]] \
 		|| ! [[ "${wiring_base}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${wiring_base}" == *..* ]] || [[ "${wiring_base}" == -* ]] \
-		|| { [ "${wiring_entry}" != "dispatch" ] && [ "${wiring_entry}" != "blocked_status" ] && [ "${wiring_entry}" != "stall_final_ci_failed" ]; }; then
+		|| { [ "${wiring_entry}" != "dispatch" ] && [ "${wiring_entry}" != "blocked_status" ] && [ "${wiring_entry}" != "stall_final_ci_failed" ] && [ "${wiring_entry}" != "stall_inherited_check" ]; }; then
 		[[ "${wiring_head}" =~ ^[0-9a-f]{40}$ ]] || wiring_head="invalid"
 		[[ "${wiring_pr}" =~ ^[1-9][0-9]*$ ]] || wiring_pr="invalid"
-		[ "${wiring_entry}" = "dispatch" ] || [ "${wiring_entry}" = "blocked_status" ] || [ "${wiring_entry}" = "stall_final_ci_failed" ] || wiring_entry="invalid"
+		[ "${wiring_entry}" = "dispatch" ] || [ "${wiring_entry}" = "blocked_status" ] || [ "${wiring_entry}" = "stall_final_ci_failed" ] || [ "${wiring_entry}" = "stall_inherited_check" ] || wiring_entry="invalid"
 		_pr_final_ci_wiring_log unknown invalid_input
 		return 0
 	fi
 	# Built from the validated name only, never from API data.
-	wiring_path=".github/workflows/${wiring_wf}"
+	[ -z "${wiring_wf}" ] || wiring_path=".github/workflows/${wiring_wf}"
 
 	# G3: act only on a head whose final CI run succeeded (a run in flight or
 	# a red run is not a wiring problem).
@@ -4697,8 +4742,34 @@ _pr_final_ci_wiring_behind_update()
 		esac
 	fi
 
+	# Issue #12279: for stall_inherited_check "behind" is any base commit the
+	# head lacks (the failed checks passed on the base tip), so the base-side
+	# file list and the workflow path are not consulted. The caller's own
+	# compare rides the side channel (no call); otherwise one compare.
+	if [ "${wiring_entry}" = "stall_inherited_check" ]; then
+		if [ "${PR_BASE_FRESHNESS_HEAD_SHA:-}" = "${wiring_head}" ] && [ "${PR_BASE_FRESHNESS_BASE_REF:-}" = "${wiring_base}" ] \
+			&& [[ "${PR_BASE_FRESHNESS_BEHIND_BY:-}" =~ ^[0-9]+$ ]]; then
+			wiring_behind_by="${PR_BASE_FRESHNESS_BEHIND_BY}"
+			wiring_tip="${PR_BASE_FRESHNESS_BASE_SHA:-}"
+		else
+			wiring_compare="$(gh_retry _safe_gh_jq "repos/${repo}/compare/${wiring_head}...${wiring_base}" 2>/dev/null || echo "")"
+			wiring_behind_by="$(printf '%s' "${wiring_compare}" | jq -r 'if (type == "object" and (.ahead_by | type) == "number") then .ahead_by else empty end' 2>/dev/null | tail -n1)"
+			if ! [[ "${wiring_behind_by}" =~ ^[0-9]+$ ]]; then
+				_pr_final_ci_wiring_log unknown compare_failed
+				return 0
+			fi
+			wiring_tip="$(printf '%s' "${wiring_compare}" | jq -r '
+				if (type == "object" and (.commits | type) == "array" and (.commits | length) > 0 and (.commits | length) == .ahead_by)
+				then (.commits[-1].sha // "") else "" end' 2>/dev/null | tail -n1)"
+		fi
+		if [ "${wiring_behind_by}" -gt 0 ]; then
+			wiring_behind="yes"
+		else
+			wiring_behind="no"
+		fi
+	fi
 	# "Behind": the freshness side channel first (no call), then one compare.
-	if [ "${PR_BASE_FRESHNESS_HEAD_SHA:-}" = "${wiring_head}" ] && [ "${PR_BASE_FRESHNESS_BASE_REF:-}" = "${wiring_base}" ]; then
+	if [ -z "${wiring_behind}" ] && [ "${PR_BASE_FRESHNESS_HEAD_SHA:-}" = "${wiring_head}" ] && [ "${PR_BASE_FRESHNESS_BASE_REF:-}" = "${wiring_base}" ]; then
 		if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "fresh" ]; then
 			wiring_behind="no"
 		elif [ -n "${PR_BASE_FRESHNESS_BASE_PATHS:-}" ]; then
@@ -4828,7 +4899,7 @@ _pr_final_ci_wiring_behind_update()
 	# workflow checked. A set-but-empty value (final CI off) stays empty.
 	local REVIEW_FINAL_CI_WORKFLOW="${REVIEW_FINAL_CI_WORKFLOW-${wiring_wf}}"
 	if ! _pr_base_sync_for_fresh_ci "${wiring_pr}" "${wiring_head}"; then
-		if [ "${wiring_entry}" = "stall_final_ci_failed" ]; then
+		if [ "${wiring_entry}" = "stall_final_ci_failed" ] || [ "${wiring_entry}" = "stall_inherited_check" ]; then
 			# Issue #11554: the "Final CI held ... not started" notes do not fit a
 			# head whose final CI already ran and failed, so this entry posts its
 			# own wording, with the same once-per-head markers: the first
@@ -4852,6 +4923,13 @@ _pr_final_ci_wiring_behind_update()
 				# shellcheck disable=SC2016  # Markdown backticks, not expansions
 				wiring_body="$(printf '**Branch update refused after a failed final CI**\n\nThe final CI run on head `%s` failed under this branch'"'"'s older `%s`, and `%s` has commits to that file that this branch lacks. GitHub refused to update the branch from `%s` (for example because of a merge conflict). The stall check tries the update at most twice per head; update the branch from `%s` (resolving any conflict) so the final CI tests the current workflow.\n\n<!-- ai:final-ci-wiring-behind:v1 pr=%s head=%s reason=%s -->' \
 					"${wiring_head}" "${wiring_path}" "${wiring_base}" "${wiring_base}" "${wiring_base}" "${wiring_pr}" "${wiring_head}" "${wiring_stall_reason}")"
+				if [ "${wiring_entry}" = "stall_inherited_check" ]; then
+					# Issue #12279: same once-per-head markers (shared with the
+					# entry above per head), its own wording.
+					# shellcheck disable=SC2016  # Markdown backticks, not expansions
+					wiring_body="$(printf '**Branch update refused after inherited check failures**\n\nThe checks that failed on head `%s` pass on the current tip of `%s`, so they most likely failed on code this branch inherited from an older `%s`. GitHub refused to update the branch from `%s` (for example because of a merge conflict). The stall check tries the update at most twice per head; update the branch from `%s` (resolving any conflict) so the checks run again on the current base.\n\n<!-- ai:final-ci-wiring-behind:v1 pr=%s head=%s reason=%s -->' \
+						"${wiring_head}" "${wiring_base}" "${wiring_base}" "${wiring_base}" "${wiring_base}" "${wiring_pr}" "${wiring_head}" "${wiring_stall_reason}")"
+				fi
 				# One attempt only: a retried POST whose first response was lost
 				# would post a duplicate.
 				_safe_gh_jq -X POST "repos/${repo}/issues/${wiring_pr}/comments" -f "body=${wiring_body}" >/dev/null 2>&1 \
@@ -4924,6 +5002,12 @@ _pr_final_ci_wiring_behind_update()
 			# (_pr_base_sync_count's PR_BASE_SYNC_FINAL_CI_COUNT).
 			# shellcheck disable=SC2016  # Markdown backticks, not expansions
 			wiring_lead="$(printf 'The final CI run on this head failed under the branch'"'"'s older `%s`; `%s` (%s commit(s) ahead) changed it since, so the run tested the base'"'"'s scripts against the old workflow steps. The branch now carries the current base and the final CI run tests that combination. <!-- ai:final-ci-base-sync:v1 pr=%s -->' "${wiring_path}" "${wiring_base}" "${wiring_behind_by:-?}" "${wiring_pr}")"
+		elif [ "${wiring_entry}" = "stall_inherited_check" ]; then
+			# Issue #12279: never the final-ci-base-sync tag (not the sweep's
+			# cap); the inherited-check tag binds the cap to the base tip the
+			# caller checked (_pr_base_sync_count's PR_BASE_SYNC_INHERITED_CHECK_*).
+			# shellcheck disable=SC2016  # Markdown backticks, not expansions
+			wiring_lead="$(printf 'The checks that failed on this head pass on `%s`'"'"'s current tip `%s` (%s commit(s) ahead), so they failed on code the branch inherited from an older base. The branch now carries the current base, and the checks run again on the update head. <!-- ai:inherited-check-sync:v1 pr=%s base=%s -->' "${wiring_base}" "${wiring_tip:-?}" "${wiring_behind_by:-?}" "${wiring_pr}" "${wiring_tip}")"
 		fi
 		PR_BASE_SYNC_MARKER_LEAD="${wiring_lead}" \
 			_pr_base_sync_marker_post "${wiring_pr}" "${wiring_head}" "${wiring_sync_number}" "${MERGE_BASE_FRESHNESS_MAX_SYNCS:-2}" \

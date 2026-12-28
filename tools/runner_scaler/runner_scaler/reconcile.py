@@ -29,7 +29,8 @@ extra one. API calls per pass (CLAUDE.md §15): 1 DigitalOcean list, 1 runners
 list per allowlisted repository (up to 3 pages), and, on full-scan passes only,
 2 run lists plus at most RUNNER_SCALER_SCAN_MAX_RUNS jobs reads per status per
 repository; plus at most PENDING_RERUNS_PER_PASS re-run attempts, each pending
-job at most once per PENDING_RERUN_RETRY_SECONDS.
+job at most once per PENDING_RERUN_RETRY_SECONDS (a rerouted CI run at most once
+per CI_REROUTE_RETRY_SECONDS).
 
 Self-hosted final CI (issue #11421, owner decision Q152 A). With
 RUNNER_SCALER_CI_REPO set, the scaler also serves coding-workflows' per-run
@@ -256,9 +257,22 @@ CI_HOSTED_ONLY_JOBS = frozenset({"lint", "budget-watch", "final-ci-failed"})
 # booted anyway (a new runner registering gets the job assigned), at most once
 # per IDLE_STALL_SECONDS per pool.
 IDLE_STALL_SECONDS = 300
-# A rerouted run's failed-jobs re-run is retried (every PENDING_RERUN_RETRY_SECONDS)
+# A rerouted run's failed-jobs re-run is retried (every CI_REROUTE_RETRY_SECONDS)
 # for at most this long; the review sweep backstop finishes a later one.
 CI_REROUTE_MAX_SECONDS = 1800
+# The cancelled run is checked this often. Until its re-run starts it reads as
+# failed: at 300 s the pipeline took PR #12376's merge slot after 43 s.
+CI_REROUTE_RETRY_SECONDS = 30
+# A failed try on a completed run (PR or push-run read failed, re-run refused)
+# costs up to 3 calls (get_run, get_pull or latest_push_run_id, rerun_failed_jobs),
+# often against a rate limit, so it waits this long instead: at most
+# PENDING_RERUNS_PER_PASS entries a pass, each for CI_REROUTE_MAX_SECONDS.
+CI_REROUTE_FAILED_RETRY_SECONDS = 120
+# A cancelled run still starts its `if: always()` jobs. One that asks for a droplet
+# never gets it, as the run is rerouted, so the run would never complete: runs
+# 52295365626 and 52296072608 (2026-12-28) waited over 20 min. After this long such
+# a run is force-cancelled, which ends those jobs too.
+CI_REROUTE_FORCE_CANCEL_SECONDS = 60
 CI_RUN_CACHE_MAX = 200
 # A run with no queued job and no droplet for this long is forgotten.
 CI_RUN_FORGET_SECONDS = 3600
@@ -280,8 +294,13 @@ CI_RUN_RESERVED_JOBS = 44
 # Quick and review runs route one job each.
 CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2, CI_INTEGRATION_KIND: CI_RUN_RESERVED_JOBS}
 CI_RUN_RESERVE_GAP_SECONDS = 300
-# A full CI run the CI cap has no room for waits up to CI_CAP_HOLD_SECONDS for
-# room instead of going to GitHub-hosted runners, while those are busy: the
+# A run that ended early (a failed first wave) still has idle droplets for some
+# minutes and would keep its room. Before a full run is held or rerouted for the cap,
+# the runs with unused room are read, each at most this often.
+CI_RESERVE_CHECK_SECONDS = 60
+# A full CI run the CI cap has no room for waits CI_CAP_HOLD_MIN_SECONDS for
+# room instead of going to GitHub-hosted runners, and up to CI_CAP_HOLD_SECONDS
+# while those are busy: the
 # overflow is on, or another full run was sent there for the cap within
 # CI_CAP_HOLD_AFTER_REROUTE_SECONDS (one full run fills the account's hosted job
 # limit; on 2026-12-28 four sent there within 10 min waited over an hour).
@@ -289,6 +308,10 @@ CI_RUN_RESERVE_GAP_SECONDS = 300
 # a release is skipped while any job has been queued that long.
 CI_CAP_HOLD_SECONDS = 1200
 CI_CAP_HOLD_AFTER_REROUTE_SECONDS = 2700
+# Even with GitHub-hosted runners idle it waits this long first: on 2026-12-28
+# a held run got its droplets after 2.5 min, while one sent to idle hosted runners
+# half a minute earlier still had 20 of its 44 jobs queued 21 min later.
+CI_CAP_HOLD_MIN_SECONDS = 600
 # CI droplet boot failures never feed the shared breaker (a CI-only image gap
 # such as a missing tool-cache Node must not stop the consumers' droplets).
 # Each one reroutes its run to GitHub-hosted runners; after this many in a row
@@ -940,6 +963,9 @@ class Scaler:
 				self.completions = completions + self.completions
 			if self.ci_repo:
 				self._ci_on_list_failure(now)
+				# A re-run needs only GitHub calls, so a DigitalOcean outage does not
+				# keep rerouted runs cancelled (and read as failed).
+				self._process_pending_ci_reroutes(now, summary)
 			self.last_pass_completed = now
 			return summary
 		self.do_list_failures = 0
@@ -1950,13 +1976,46 @@ class Scaler:
 		state["kind"] = kind
 		return "ok"
 
+	def _ci_release_finished_runs(self, run_id: int, queued: dict[int, dict[int, float]], now: float, ci_live: dict[int, int] | None = None) -> bool:
+		"""Give up the unused cap room of admitted full runs that completed; True when any did.
+
+		Only runs the admission `reserved` sum counts (not superseded, with a live
+		droplet or recent activity) are read, so True means `reserved` shrank.
+		API: one get_run per such run, at most once per CI_RESERVE_CHECK_SECONDS;
+		a failed read keeps the room, and a rate limit stops the reads.
+		"""
+		released = False
+		live = ci_live or {}
+		superseded = ci_superseded_runs(self.ci_runs)
+		for other, state in list(self.ci_runs.items()):
+			if other == run_id or not state.get("admitted") or state.get("rerouted") or state.get("finished") or queued.get(other):
+				continue
+			if other in superseded or not (live.get(other) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS):
+				continue
+			reserve = min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), self.config.ci_cap)
+			unused = reserve - max(live.get(other, 0), state.get("reserve_used", 0))
+			if reserve <= CI_RUN_KIND_RESERVE[CI_INTERNAL_KIND] or unused <= 0 or now - state.get("reserve_checked", float("-inf")) < CI_RESERVE_CHECK_SECONDS:
+				continue
+			state["reserve_checked"] = now
+			try:
+				run = self.github.get_run(self.ci_repo, other)
+			except RateLimited:
+				break
+			except ApiError:
+				continue
+			if run.get("id") == other and run.get("status") == "completed":
+				state["finished"] = True
+				released = True
+				self.log("ci_reserve_released", run=other, unused=unused)
+		return released
+
 	def _ci_cap_hold(self, run_id: int, need: int, oldest: float, now: float) -> bool:
 		"""Whether a run without cap room waits for droplets (no API calls)."""
 		full_kinds = ("final", CI_INTEGRATION_KIND)
 		state = self.ci_runs[run_id]
 		if state.get("kind") not in full_kinds or need > self.config.ci_cap or now - oldest > CI_CAP_HOLD_SECONDS:
 			return False
-		if not self.ci_overflow_on and not any(
+		if now - oldest > CI_CAP_HOLD_MIN_SECONDS and not self.ci_overflow_on and not any(
 			now - at <= CI_CAP_HOLD_AFTER_REROUTE_SECONDS and (self.ci_runs.get(other) or {}).get("kind") in full_kinds
 			for other, at in self.ci_cap_reroutes.items()
 		):
@@ -2073,10 +2132,13 @@ class Scaler:
 		"""Send each rerouted run's failed-jobs re-run once it completed; first re-check the run.
 
 		API calls per due entry: one get_run, plus one cancel_run while a
-		failed cancel is pending, or one get_pull and one rerun_failed_jobs
+		failed cancel is pending, or the calls of _ci_reroute_force_cancel, or one get_pull and one rerun_failed_jobs
 		once the run completed.
 		"""
-		due = [(key, first) for key, first in self.pending_ci_reroutes.items() if now - self.ci_reroute_last_try.get(key, float("-inf")) >= PENDING_RERUN_RETRY_SECONDS]
+		due = [(key, first) for key, first in self.pending_ci_reroutes.items() if now - self.ci_reroute_last_try.get(key, float("-inf")) >= CI_REROUTE_RETRY_SECONDS]
+		# Least recently tried first: the first PENDING_RERUNS_PER_PASS entries are
+		# due again every pass, and without this the rest would never get a turn.
+		due.sort(key=lambda item: self.ci_reroute_last_try.get(item[0], float("-inf")))
 		for (repo, run_id), first in due[:PENDING_RERUNS_PER_PASS]:
 			key = (repo, run_id)
 			self.ci_reroute_last_try[key] = now
@@ -2106,6 +2168,8 @@ class Scaler:
 						self.ci_cancel_pending.discard(key)
 					except ApiError as exc:
 						self.log("ci_reroute_cancel_failed", run=run_id, status=exc.status)
+				elif now - first >= CI_REROUTE_FORCE_CANCEL_SECONDS:
+					self._ci_reroute_force_cancel(repo, run_id)
 				self._ci_reroute_defer(key, first, now, None, "run_not_completed")
 				continue
 			self.ci_cancel_pending.discard(key)
@@ -2113,6 +2177,8 @@ class Scaler:
 			if stale is None:
 				# An integration push run reads its branch's newest push run, not a PR.
 				integration_read = (self.ci_runs.get(run_id) or {}).get("kind") == CI_INTEGRATION_KIND or ci_run_routed_integration_push(run)
+				# Set before _ci_reroute_defer, which drops the key once given up.
+				self.ci_reroute_last_try[key] = now + CI_REROUTE_FAILED_RETRY_SECONDS - CI_REROUTE_RETRY_SECONDS
 				self._ci_reroute_defer(key, first, now, None, "push_run_read_failed" if integration_read else "pr_read_failed")
 				continue
 			if stale:
@@ -2122,14 +2188,34 @@ class Scaler:
 			try:
 				self.github.rerun_failed_jobs(repo, run_id)
 			except ApiError as exc:
+				self.ci_reroute_last_try[key] = now + CI_REROUTE_FAILED_RETRY_SECONDS - CI_REROUTE_RETRY_SECONDS
 				self._ci_reroute_defer(key, first, now, exc.status, "rerun_refused")
 				continue
 			self._ci_reroute_drop(key)
 			summary["reruns"] += 1
 			self.log("rerun", reason="ci_rerouted", repo=repo, run=run_id)
 
+	def _ci_reroute_force_cancel(self, repo: str, run_id: int) -> None:
+		"""Force-cancel a cancelled run whose only open jobs wait for a droplet; once per run.
+
+		API: one list_run_jobs, plus one force_cancel_run when it applies.
+		"""
+		state = self.ci_runs.get(run_id)
+		if state is None or state.get("reroute_forced"):
+			return
+		try:
+			open_jobs = [job for job in self.github.list_run_jobs(repo, run_id) if job.get("status") != "completed"]
+			if not open_jobs or any(job.get("status") != "queued" or ci_label_run(job.get("labels")) != run_id for job in open_jobs):
+				return
+			self.github.force_cancel_run(repo, run_id)
+		except ApiError as exc:
+			self.log("ci_reroute_cancel_failed", run=run_id, status=exc.status)
+			return
+		state["reroute_forced"] = True
+		self.log("ci_reroute_force_cancelled", run=run_id, queued_jobs=len(open_jobs))
+
 	def _ci_on_list_failure(self, now: float) -> None:
-		"""Droplet list failed: reroute validated CI runs not yet admitted, and admitted runs that are overdue."""
+		"""Droplet list failed: reroute validated CI runs that are overdue, and those not yet admitted once the failure persists."""
 		with self._lock:
 			queued = {run_id: dict(jobs) for run_id, jobs in self.ci_queued.items() if jobs}
 		fallback = self.config.ci_queue_fallback_minutes * 60
@@ -2140,7 +2226,10 @@ class Scaler:
 			if self._ci_validate_run(run_id, now) != "ok":
 				continue
 			state = self.ci_runs[run_id]
-			if not state.get("admitted") or now - min(jobs.values()) > fallback:
+			overdue = now - min(jobs.values()) > fallback
+			# One failed list is usually a network blip that the next pass (~15 s)
+			# gets past, so a waiting run keeps its place until it persists.
+			if overdue or (not state.get("admitted") and self.do_list_failures >= DO_LIST_FAILURES_BEFORE_ALERT):
 				self._ci_reroute(run_id, "do_api_error", len(jobs), now)
 
 	def _full_scan_ci(self, now: float) -> None:
@@ -2435,7 +2524,7 @@ class Scaler:
 		reserved = sum(
 			max(0, min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap) - max(live.get(run_id, 0), state.get("reserve_used", 0)))
 			for run_id, state in self.ci_runs.items()
-			if (state.get("admitted") or (state.get("cap_held") and run_id in queued_runs)) and not state.get("rerouted") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
+			if (state.get("admitted") or (state.get("cap_held") and run_id in queued_runs)) and not state.get("rerouted") and not state.get("finished") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 			and run_id not in superseded and not any(ci_run_superseded_by(run_id, state, newer_id, newer_state) for newer_id, newer_state in ci_move_candidates)
 		)
 		# A full run's reserve, clamped to the cap as admission's reserve_of does.
@@ -2617,7 +2706,7 @@ class Scaler:
 				superseded = ci_superseded_runs(self.ci_runs)
 				reserved = sum(
 					max(0, reserve_of(other_state) - max(ci_live.get(other, 0), other_state.get("reserve_used", 0))) for other, other_state in self.ci_runs.items()
-					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted")
+					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted") and not other_state.get("finished")
 					and other not in superseded
 					and (queued.get(other) or ci_live.get(other) or now - other_state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 				)
@@ -2648,6 +2737,12 @@ class Scaler:
 						# _ci_cap_hold keeps it waiting (at most CI_CAP_HOLD_SECONDS).
 						deferred_room += max(len(jobs), reserve_of(state) - own_live)
 						self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
+						continue
+					# Released room helps only while `reserved` is the larger room term.
+					if reserved > outstanding and self._ci_release_finished_runs(run_id, queued, now, ci_live):
+						# A finished run's room came free: decide with it on the next pass,
+						# and keep a later run of this pass from taking it.
+						deferred_room += max(len(jobs), reserve_of(state) - own_live)
 						continue
 					if self._ci_cap_hold(run_id, max(len(jobs) + own_busy, reserve_of(state)), oldest, now):
 						continue

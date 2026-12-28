@@ -128,7 +128,7 @@ forward_merge_lease_decide()
 					[[ "${fml_pr}" =~ ^[1-9][0-9]*$ ]] || continue
 					fml_holder_paths="$(_merge_lease_holder_paths "${fml_pr}")"
 					# A `*` line anywhere in the holder's list claims every path.
-					if printf '%s\n' "${fml_holder_paths}" | grep -Fxq '*' \
+					if grep -Fxq '*' <<<"${fml_holder_paths}" \
 						|| _merge_lease_paths_intersect "${fml_changed}" "${fml_holder_paths}"; then
 						FORWARD_MERGE_LEASE_OVERLAP=$((FORWARD_MERGE_LEASE_OVERLAP + 1))
 						FORWARD_MERGE_LEASE_OVERLAP_PRS+="${FORWARD_MERGE_LEASE_OVERLAP_PRS:+,}${fml_pr}"

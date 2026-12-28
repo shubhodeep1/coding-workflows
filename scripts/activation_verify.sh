@@ -2102,6 +2102,36 @@ activation_record_unverified()
 		PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_DIR}/scripts/operator_step_issue.py" upsert --repo "${REPOSITORY}" --key "${activation_unv_key}" \
 			--source "Activation of PR #${PR_NUMBER}" --steps-file "${activation_unv_steps}" "${activation_unv_source_args[@]}" >"${RUNTIME_DIR}/operator_step_issue.log" 2>&1 \
 			|| activation_unv_rc=$?
+		# Issue #12271: operator_step_issue.py's gh calls never wait for a rate
+		# limit, so when the account's core allowance is used up the write
+		# fails at once. When the core bucket reports 0 calls left and its
+		# reset is no more than GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS away, wait
+		# for the reset and run the same upsert (keyed, so idempotent) once
+		# more. Unset or non-numeric means 0: no wait, as before, so an older
+		# workflow copy with a short step timeout keeps today's behaviour.
+		# The reset probe is one core header read (refused, so not charged,
+		# when the allowance is used up) with /rate_limit as its fallback.
+		if [ "${activation_unv_rc}" -ne 0 ] && [ "${activation_unv_rc}" -ne 3 ]; then
+			local activation_unv_wait_cap="${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-0}" activation_unv_probe="" activation_unv_reset="" activation_unv_remaining="" activation_unv_wait=0 activation_unv_now
+			[[ "${activation_unv_wait_cap}" =~ ^[0-9]{1,6}$ ]] || activation_unv_wait_cap=0
+			if [ "${activation_unv_wait_cap}" -gt 0 ] && declare -F _gh_rate_limit_reset_for_bucket >/dev/null 2>&1; then
+				activation_unv_probe="$(_gh_rate_limit_reset_for_bucket core 2>/dev/null || true)"
+				read -r activation_unv_reset activation_unv_remaining _ <<< "${activation_unv_probe}" || true
+				activation_unv_now="$(date +%s)"
+				if [[ "${activation_unv_reset:-}" =~ ^[0-9]{1,12}$ ]] && [ "${activation_unv_remaining:-}" = "0" ] \
+					&& [ "${activation_unv_reset}" -gt "${activation_unv_now}" ]; then
+					activation_unv_wait=$(( activation_unv_reset - activation_unv_now + 5 ))
+					if [ "${activation_unv_wait}" -le "${activation_unv_wait_cap}" ]; then
+						activation_log "mode=unverified item=${PR_NUMBER} op=rate_limit_wait wait_secs=${activation_unv_wait}"
+						sleep "${activation_unv_wait}"
+						activation_unv_rc=0
+						PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_DIR}/scripts/operator_step_issue.py" upsert --repo "${REPOSITORY}" --key "${activation_unv_key}" \
+							--source "Activation of PR #${PR_NUMBER}" --steps-file "${activation_unv_steps}" "${activation_unv_source_args[@]}" >"${RUNTIME_DIR}/operator_step_issue.log" 2>&1 \
+							|| activation_unv_rc=$?
+					fi
+				fi
+			fi
+		fi
 	fi
 	if [ "${activation_unv_rc}" -eq 0 ]; then
 		activation_unv_outcome="recorded"
