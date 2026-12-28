@@ -597,6 +597,143 @@ def test_comment_freshness_unknown_provider_outage_leaves_no_marker():
 
 
 # ---------------------------------------------------------------------------
+# (c3) merge_with_followup deferred: branch updated from the base (issue #12260)
+# ---------------------------------------------------------------------------
+
+JUDGE_SCRIPT = REPO_ROOT / "scripts" / "review_rb_judge.sh"
+
+# Red-check values (review_rb_judge.sh writes them through
+# ${_rb_mwf_red_status}) never reach the comment step: its if: excludes them.
+FROMJSON_EXCLUDED_REASON = "excluded by the step's fromJSON if: list in review_autofix.yml"
+
+# Fixed judge_skip_reason values review_rb_judge.sh writes that deliberately
+# have no case in the comment script, each with why the default (autofix cap)
+# text is right for it. A new reason needs a case or an entry here.
+DEFAULT_TEXT_SKIP_REASONS: dict[str, str] = {
+	"disabled": "the judge did not run, so the PR really is at the autofix cap (the alert says 'judge disabled')",
+	"not_writable": "the judge did not run, so the PR really is at the autofix cap (the alert says 'branch not writable')",
+	"llm_failed": "no decision; below the cap the rb-judge-crash marker covers it, at the cap the text is true; handed to ai:needs-human",
+	"json_parse_failed": "no decision; below the cap the rb-judge-crash marker covers it, at the cap the text is true; handed to ai:needs-human",
+	"merged_pr_unsafe_action": "handed over to ai:needs-human, so a person must look",
+	"fix_failed": "the judge's fix pass failed and the blocking items remain (possible wording gap, listed in the PR's changelog fragment)",
+	"fix_transfer_failed": "the judge's fix could not be transferred and the blocking items remain (possible wording gap, listed in the PR's changelog fragment)",
+	"security_followup_guard": "the security follow-up guard refused the merge, so human review is right (possible wording gap, listed in the PR's changelog fragment)",
+	"invalid_pr_number": "sets judge_handled=true, which the step's if: excludes",
+	"pr_not_open": "sets judge_handled=true and/or PR_CLOSED=true, which the step's if: excludes",
+	"draft_pr": "sets judge_handled=true, which the step's if: excludes",
+	"final_ci_handover_posted": "sets judge_handled=true and is in the step's fromJSON exclusion list",
+	"updater_pr_verify_job_owns_merge": "sets judge_handled=true, which the step's if: excludes",
+	"orchestrator_integration_pr": "sets judge_handled=true, which the step's if: excludes",
+	"final_ci_repair_requested": FROMJSON_EXCLUDED_REASON,
+	"final_ci_handover": FROMJSON_EXCLUDED_REASON,
+	"base_synced": FROMJSON_EXCLUDED_REASON,
+}
+
+
+def _judge_fixed_skip_reasons() -> set[str]:
+	pattern = re.compile(r'^\s*echo "judge_skip_reason=([a-z0-9_]+)" >>')
+	# Fixed values written through a variable: the `skip_reason="..."` literals
+	# behind `judge_skip_reason=${skip_reason}` and the red-check case labels
+	# behind `judge_skip_reason=${_rb_mwf_red_status}`.
+	var_pattern = re.compile(r'(?<![A-Za-z0-9_])skip_reason="([a-z0-9_]+)"')
+	red_case = re.compile(r'^\s*([a-z0-9_|]+)\)\s*_rb_mwf_red_status="\$\{RB_MERGE_STATUS\}"')
+	reasons = set()
+	for line in JUDGE_SCRIPT.read_text(encoding="utf-8").splitlines():
+		match = pattern.match(line)
+		if match:
+			reasons.add(match.group(1))
+		reasons.update(m.group(1) for m in var_pattern.finditer(line))
+		red = red_case.match(line)
+		if red:
+			reasons.update(label for label in red.group(1).split("|") if label)
+	return reasons
+
+
+def _comment_script_skip_reason_cases() -> set[str]:
+	text = COMMENT_SCRIPT.read_text(encoding="utf-8")
+	start = text.index('case "${JUDGE_SKIP_REASON:-}" in\n')
+	end = text.index("\nesac\n", start)
+	labels = set()
+	for line in text[start:end].splitlines():
+		match = re.match(r"^\s+([a-z0-9_|]+)\)$", line)
+		if match:
+			labels.update(label for label in match.group(1).split("|") if label and label != "*")
+	return labels
+
+
+def test_comment_base_moved_overlap_is_deferral_not_cap():
+	out = _run_comment_script({"RB_JUDGE_STATUS": "ok", "JUDGE_SKIP_REASON": "base_moved_overlap", "AUTOFIX_ITERATION": "5"})
+	assert len(out["comment_posts"]) == 1
+	post = out["comment_posts"][0]
+	assert "AI review/autofix — merge deferred: branch updated from the base" in post
+	assert "not autofix exhaustion" in post
+	for absent in (
+		"needs human intervention",
+		"maximum number of autofix iterations",
+		"What to do",
+		"ai:autofix-cap-head:v1",
+		"rb-judge-crash:v1",
+		"rb-judge-base-freshness:v1",
+	):
+		assert absent not in post, absent
+	assert "Linked issues have been labeled" in post
+	assert "Run: https://github.com/o/r/actions/runs/99" in post
+	assert out["label_posts"] == []
+	assert out["urls"] == []
+	assert "rb_judge_crash_repeat=false" in out["output"]
+	assert "rb_judge_freshness_repeat=false" in out["output"]
+
+
+def test_comment_empty_reason_keeps_cap_text_and_marker():
+	out = _run_comment_script({"RB_JUDGE_STATUS": "ok", "JUDGE_SKIP_REASON": "", "AUTOFIX_ITERATION": "5"})
+	assert len(out["comment_posts"]) == 1
+	post = out["comment_posts"][0]
+	assert "AI review/autofix blocked — needs human intervention" in post
+	assert "maximum number of autofix iterations (5)" in post
+	# The gh stub joins lines with "~": the action list keeps its exact layout.
+	assert (
+		"~~**What to do:**~- Review the editor summary comments above for details on what was fixed and what was not"
+		"~- Address the remaining issues manually if needed"
+		"~- Push a new commit to re-trigger the review workflow if you have made changes"
+		"~~Linked issues have been labeled `ai:review-blocked`.~~Run: "
+	) in post
+	assert f"<!-- ai:autofix-cap-head:v1 head={HEAD_A} -->" in post
+
+
+def test_comment_freshness_unknown_keeps_action_list_and_no_cap_marker():
+	out = _run_comment_script(FRESHNESS_ENV)
+	assert len(out["comment_posts"]) == 1
+	post = out["comment_posts"][0]
+	assert "AI review/autofix — merge deferred: base freshness could not be verified" in post
+	assert "**What to do:**" in post
+	assert "ai:autofix-cap-head:v1" not in post
+
+
+def test_every_fixed_judge_skip_reason_has_comment_case_or_exemption():
+	judge_reasons = _judge_fixed_skip_reasons()
+	cases = _comment_script_skip_reason_cases()
+	# Fail loudly if either parser stops finding anything.
+	assert "base_moved_overlap" in judge_reasons and len(judge_reasons) >= 10, judge_reasons
+	assert {"fix_no_changes", "fix_no_changes_exhausted", "base_synced"} <= judge_reasons, judge_reasons
+	assert "base_freshness_unknown" in cases and len(cases) >= 10, cases
+	exempt = set(DEFAULT_TEXT_SKIP_REASONS)
+	missing = sorted(judge_reasons - cases - exempt)
+	assert missing == [], f"judge_skip_reason values with no comment case and no DEFAULT_TEXT_SKIP_REASONS entry: {missing}"
+	stale = sorted(exempt - judge_reasons)
+	assert stale == [], f"DEFAULT_TEXT_SKIP_REASONS entries the judge no longer writes: {stale}"
+	overlap = sorted(exempt & cases)
+	assert overlap == [], f"DEFAULT_TEXT_SKIP_REASONS entries that also have a comment case: {overlap}"
+	assert all(why.strip() for why in DEFAULT_TEXT_SKIP_REASONS.values())
+	# Exemptions that rely on the step's fromJSON exclusion must stay in it.
+	workflow = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	found = re.search(r"judge_handled != 'true' && !contains\(fromJSON\('(\[[^']*\])'\), steps\.rb_judge\.outputs\.judge_skip_reason\)", workflow)
+	assert found, "comment step fromJSON exclusion list not found in review_autofix.yml"
+	excluded = set(json.loads(found.group(1)))
+	relies = sorted(reason for reason, why in DEFAULT_TEXT_SKIP_REASONS.items() if "fromJSON" in why)
+	assert relies and set(relies) <= excluded, (relies, excluded)
+
+
+# ---------------------------------------------------------------------------
 # (d) Parity between the comment script and the alert step
 # ---------------------------------------------------------------------------
 
