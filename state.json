@@ -4,26 +4,6 @@
     {
       "github_issue": 12275,
       "head_branch": "ai/issue-12275",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52242629726",
-      "issue_status": "done",
-      "local_id": "phase2-rule-gaps",
-      "phase": "ai:done",
-      "run_id": 52242629726,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T06:49:55Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 6,
-        "output": 2343,
-        "total": 2349
-      },
-      "tracking_issue": 12239,
-      "wave": 2,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12275,
-      "head_branch": "ai/issue-12275",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52248171649",
       "issue_status": "done",
       "local_id": "phase2-rule-gaps",
@@ -36,67 +16,34 @@
       "workflow": "CI [pr:12336] [delta]"
     },
     {
-      "github_issue": 12361,
-      "head_branch": "ai/issue-12361",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52245014151",
-      "issue_status": "done",
-      "local_id": "s1-delta-checkout-timeout",
-      "phase": "ai:done",
-      "run_id": 52245014151,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T07:06:55Z",
-      "substate": "LaunchingAgentProcess",
-      "tokens": {
-        "total": 7
-      },
-      "tracking_issue": 12360,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12361,
-      "head_branch": "ai/issue-12361",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52248553410",
-      "issue_status": "done",
-      "local_id": "s1-delta-checkout-timeout",
-      "phase": "ai:done",
-      "run_id": 52248553410,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T07:31:36Z",
-      "tracking_issue": 12360,
-      "wave": 1,
-      "workflow": "CI [pr:12380] [delta]"
-    },
-    {
       "github_issue": 12362,
       "head_branch": "ai/issue-12362",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52249298440",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52252771852",
       "issue_status": "done",
       "local_id": "r1-resolver-gate-dir-log",
       "phase": "ai:done",
-      "run_id": 52249298440,
+      "run_id": 52252771852,
       "run_status": "in_progress",
-      "started_at": "2026-12-28T07:36:50Z",
-      "substate": "LaunchingAgentProcess",
+      "started_at": "2026-12-28T08:16:38Z",
       "tracking_issue": 12360,
       "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
+      "workflow": "CI [pr:12375] [delta]"
     },
     {
       "github_issue": 12379,
       "head_branch": "ai/issue-12379",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52248253261",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52252305937",
       "issue_status": "done",
       "local_id": "r3-collector-promote-envgap-class",
       "phase": "ai:done",
-      "run_id": 52248253261,
+      "run_id": 52252305937,
       "run_status": "in_progress",
-      "started_at": "2026-12-28T07:29:41Z",
+      "started_at": "2026-12-28T07:58:15Z",
       "substate": "Succeeded",
       "tokens": {
-        "input": 8,
-        "output": 4158,
-        "total": 4166
+        "input": 4,
+        "output": 2905,
+        "total": 2909
       },
       "tracking_issue": 12377,
       "wave": 1,
@@ -104,21 +51,21 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T07:59:58Z",
+  "tick_at": "2026-12-28T08:31:41Z",
   "totals": {
     "deferred": 0,
-    "running": 6,
+    "running": 3,
     "tokens": {
-      "input": 14,
-      "output": 6501,
-      "total": 6522
+      "input": 4,
+      "output": 2905,
+      "total": 2909
     },
     "tracking_issues": 4
   },
   "tracking_issues": [
     {
       "current_wave": 3,
-      "integration_ahead_by": "11",
+      "integration_ahead_by": "13",
       "issue_counts": {
         "closed": 0,
         "done": 0,
