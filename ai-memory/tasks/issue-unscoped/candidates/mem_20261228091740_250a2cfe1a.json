@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"No script or workflow in this repository pipes multi-line text into a quiet grep,\" with the ratchet ensuring any new line of this kind fails.\n  expected_change_site: tests/test_no_multiline_pipe_into_grep_q.py, _racy_lines()\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The continuation check at line 56 joins a line ending in `|` or `\\` with the next line, but applies only `RACY`, not `RACY_MULTI`. For example, `printf '%s\\n' \"${x}\" \\` followed by `| tr -d '\\\\r' | grep -q y` is not detected. The added fixtures cover split-line direct grep pipelines but not split-line multi-stage pipelines, so this form can evade the ratchet.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1): tests/test_no_multiline_pipe_into_grep_q.py | `_racy_lines`, inner `racy()`, the branch that handles a pipe continued onto the next line (after line 51)\n  PROBLEM: The continued-line check runs only `RACY` on the joined pair of lines; it never runs `RACY_MULTI`, so a multi-stage pipeline split across lines would not be counted (no such line exists in the repository today).\n  WHY: Suggested fix: also return True when `RACY_MULTI` matches the joined text, keep the existing guard, and add one example of that shape to `test_pattern_matches_racy_forms_only` (estimated 3 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1): `tests/test_no_multiline_pipe_into_grep_q.py` | the inner `racy()` function in `_racy_lines`, in the branch that joins a line ending in `|` or `\\` with the next line\n  PROBLEM: That branch applies only `RACY` to the joined text, not `RACY_MULTI`, so a multi-stage pipeline split across two lines would not be counted (no such line exists in the repository today).\n  WHY: Suggested fix: also test the joined text with `RACY_MULTI` (estimated 2 lines).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"No script or workflow in this repository pipes multi-line text into a quiet grep,\" with the ratchet ensuring any new line of this kind fails.\n  Expected change site: tests/test_no_multiline_pipe_into_grep_q.py, _racy_lines()\n  Evidence of absence: The continuation check at line 56 joins a line ending in `|` or `\\` with the next line, but applies only `RACY`, not `RACY_MULTI`. For example, `printf '%s\\n' \"${x}\" \\` followed by `| tr -d '\\\\r' | grep -q y` is not detected. The added fixtures cover split-line direct grep pipelines, but not split-line multi-stage pipelines, so this form can evade the ratchet.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1): tests/test_no_multiline_pipe_into_grep_q.py | line 56, _racy_lines() continuation check\n  PROBLEM: The joined-line check does not apply RACY_MULTI, leaving continued multi-stage pipelines untested.\n  WHY: Suggested fix: apply both RACY and RACY_MULTI to the joined lines and add a continued multi-stage pipeline fixture (estimated 3 lines).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1): tests/test_no_multiline_pipe_into_grep_q.py | _racy_lines, inner racy() continuation-line branch, line 56\n  PROBLEM: The two-line join for a pipeline wrapped onto the next line is tested only against RACY, not the new RACY_MULTI, so `printf '%s\\n' \"${b}\" \\` followed by `| tr -d '\\r' | grep -qF x` would escape the ratchet.\n  WHY: Suggested fix: evaluate `RACY_MULTI.search(line.rstrip().rstrip(\"\\\\\") + \" \" + nxt)` alongside the existing RACY check (keep the `not RACY.search(nxt)` guard), and optionally add a wrapped multi-stage example to test_pattern_matches_racy_forms_only (estimated 3 lines); the reviewer says the item is advisory, with no current instance in the repository.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c6246b598da6441a865169b0fef52c6e5d0e3d6ff30aa793117caedcb962f944",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12382,
+    "run_id": "52260689431",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52260689431",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228091740_250a2cfe1a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12382,
+    "run_id": "52260689431"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T09:17:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
