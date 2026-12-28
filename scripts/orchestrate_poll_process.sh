@@ -32270,7 +32270,7 @@ PERSIST_POSTMERGE_EOF
   return 0
 }
 
-# persist_budget_govern_issue ISSUE COMMENTS_JSON LABELS_JSON PRIOR_BASIS SCOPE [PRIOR_RESUME_AT]
+# persist_budget_govern_issue ISSUE COMMENTS_JSON LABELS_JSON PRIOR_BASIS SCOPE [PRIOR_RESUME_AT] [LINKED_PR_CACHE_JSON]
 # (issue #8427, P6; callers check PERSIST_BUDGET_ENABLED and that
 # scripts/persist_budget.py exists). SCOPE is `standalone` or `managed`.
 # Runs scripts/persist_budget.py decide over the issue's attempt journal and
@@ -32307,14 +32307,68 @@ PERSIST_POSTMERGE_EOF
 # decide as --window-start, so the max_hours window restarts when the issue
 # leaves the human-wait stage. The caller saves the value through its
 # existing state writes.
+# Conflict cleared (issue #12286, PERSIST_CONFLICT_CLEARED_EXEMPT, default
+# true): when the first decision is replan or escalate and it counted
+# resolver rounds (resolver_rounds_counted > 0), _persist_budget_conflict_cleared
+# checks whether the issue's single open linked PR is mergeable on its current
+# head; LINKED_PR_CACHE_JSON is the caller's
+# `{"linked_pr": ..., "linked_open_pr_count": ...}` slice of the
+# _fetch_candidate_issue_details_graphql cache (empty: not cached); the
+# managed caller passes the same slice as a one-call
+# PERSIST_BUDGET_LINKED_PR_CACHE_JSON prefix, read when there is no 7th
+# argument. When the PR is mergeable,
+# the governor logs `outcome=recheck reason=conflict_cleared`, decides again
+# with --conflict-cleared and acts on that result. Nothing is written before
+# the final decision; a second decide with no valid action logs decide_failed
+# and writes nothing. API budget: 0 calls with a cache entry, at most 1
+# `gh pr list` per issue per tick on a cache miss, and only after the gates.
 PERSIST_BUDGET_LAST_RESUME_AT=""
 PERSIST_BUDGET_TICK_DECISIONS="${PERSIST_BUDGET_TICK_DECISIONS:-0}"
 PERSIST_BUDGET_TICK_CAP=5
 PERSIST_BUDGET_LAST_ACTION=""
 PERSIST_BUDGET_LAST_BASIS=""
+# _persist_budget_conflict_cleared ISSUE CACHE_JSON (issue #12286). Returns 0
+# only when the issue's single open linked PR is mergeable on a known current
+# head; every other state (conflicting, unknown, null, no linked PR, more than
+# one, read failure) returns 1 so today's budget enforcement stands. Writes
+# nothing. CACHE_JSON is `{"linked_pr": <entry|null>, "linked_open_pr_count":
+# <n|null>}` from the _fetch_candidate_issue_details_graphql cache.
+# API budget (section 14): 0 calls when CACHE_JSON is an object; on a cache
+# miss (empty CACHE_JSON) one `gh pr list --head ai/issue-<n>` read, memoised
+# per issue per tick in PERSIST_CONFLICT_RECHECK_READ_ISSUES. Audited:
+# STALL_MANAGED_LINKED_PR_CACHE has no mergeable or head SHA field, so the
+# candidate-details cache is used instead.
+PERSIST_CONFLICT_RECHECK_READ_ISSUES="${PERSIST_CONFLICT_RECHECK_READ_ISSUES:-}"
+_persist_budget_conflict_cleared() {
+  local pcc_issue="$1" pcc_cache="${2:-}" pcc_entry="" pcc_list=""
+  [[ "${pcc_issue}" =~ ^[1-9][0-9]*$ ]] || return 1
+  if [ -n "${pcc_cache}" ] && printf '%s' "${pcc_cache}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    pcc_entry="$(printf '%s' "${pcc_cache}" | jq -c '
+      if (.linked_pr | type) != "object" then empty
+      elif ((.linked_open_pr_count | type) == "number" and .linked_open_pr_count > 1) then empty
+      else .linked_pr end' 2>/dev/null || true)"
+  else
+    case " ${PERSIST_CONFLICT_RECHECK_READ_ISSUES} " in
+      *" ${pcc_issue} "*) return 1 ;;
+    esac
+    PERSIST_CONFLICT_RECHECK_READ_ISSUES="${PERSIST_CONFLICT_RECHECK_READ_ISSUES:+${PERSIST_CONFLICT_RECHECK_READ_ISSUES} }${pcc_issue}"
+    pcc_list="$(gh_retry gh pr list --repo "${GITHUB_REPOSITORY}" --head "ai/issue-${pcc_issue}" --state open \
+      --json number,state,mergeable,mergeStateStatus,headRefOid --limit 2 2>/dev/null)" || return 1
+    pcc_entry="$(printf '%s' "${pcc_list}" | jq -c '
+      if type == "array" and length == 1 and (.[0] | type) == "object" then
+        .[0] | {state: .state, mergeable: .mergeable, merge_state_status: .mergeStateStatus, head_sha: .headRefOid}
+      else empty end' 2>/dev/null || true)"
+  fi
+  [ -n "${pcc_entry}" ] || return 1
+  printf '%s' "${pcc_entry}" | jq -e '
+    ((.state // "") | tostring | ascii_downcase) == "open"
+    and (((.mergeable // "") | tostring | ascii_downcase) | IN("true", "mergeable"))
+    and (((.merge_state_status // "") | tostring | ascii_downcase) != "dirty")
+    and ((.head_sha // "") | type == "string" and test("^[0-9a-f]{40}$"))' >/dev/null 2>&1
+}
 persist_budget_govern_issue() {
   local pbg_issue="$1" pbg_comments="${2:-}" pbg_labels="${3:-[]}" pbg_prior="${4:-}" pbg_scope="${5:-standalone}"
-  local pbg_prior_resume="${6:-}" pbg_resume=""
+  local pbg_prior_resume="${6:-}" pbg_resume="" pbg_linked_cache="${7-${PERSIST_BUDGET_LINKED_PR_CACHE_JSON:-}}" pbg_pass pbg_resolver_counted=""
   local pbg_human_wait_labels='["ai:awaiting-approval","ai:clarification","ai:ready-to-merge","ai:review-blocked"]'
   local pbg_base pbg_comments_file pbg_out pbg_note pbg_action pbg_reason pbg_basis pbg_summary pbg_body
   local pbg_rc pbg_journal_outcome pbg_lead pbg_label pbg_edit_args
@@ -32398,13 +32452,28 @@ persist_budget_govern_issue() {
       pbg_decide_args+=(--paused-intervals-file "${pbg_paused}")
     fi
   fi
-  PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/persist_budget.py "${pbg_decide_args[@]}" || true
+  # Pass 1 is the normal decision; pass 2 (issue #12286) re-decides with
+  # --conflict-cleared only when every re-check gate holds.
+  for pbg_pass in 1 2; do
+    if [ "${pbg_pass}" = "2" ]; then
+      case "${pbg_action}" in replan|escalate) ;; *) break ;; esac
+      _is_truthy "${PERSIST_CONFLICT_CLEARED_EXEMPT:-true}" || break
+      [[ "${pbg_resolver_counted}" =~ ^[1-9][0-9]*$ ]] || break
+      _persist_budget_conflict_cleared "${pbg_issue}" "${pbg_linked_cache}" || break
+      echo "PERSIST governor outcome=recheck reason=conflict_cleared issue=${pbg_issue}" >&2
+      : > "${pbg_out}" 2>/dev/null || true
+      PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/persist_budget.py "${pbg_decide_args[@]}" --conflict-cleared || true
+    else
+      PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/persist_budget.py "${pbg_decide_args[@]}" || true
+    fi
+    pbg_action="$(jq -r '.action // ""' "${pbg_out}" 2>/dev/null || true)"
+    pbg_reason="$(jq -j '.reason // ""' "${pbg_out}" 2>/dev/null | tr -c 'A-Za-z0-9_.:-' '_' | cut -c1-60 || true)"
+    pbg_basis="$(jq -r '.basis // ""' "${pbg_out}" 2>/dev/null | tr -d '\n' || true)"
+    pbg_summary="$(jq -r '.summary // ""' "${pbg_out}" 2>/dev/null | tr -d '<>@#\r' | tr '\n' ' ' | cut -c1-1500 || true)"
+    pbg_resolver_counted="$(jq -r '.resolver_rounds_counted // 0 | if type == "number" then floor | tostring else "0" end' "${pbg_out}" 2>/dev/null || true)"
+  done
   # Only decide reads the scratch intervals, so every later return path is clean.
   [ -n "${pbg_paused}" ] && rm -f "${pbg_paused}"
-  pbg_action="$(jq -r '.action // ""' "${pbg_out}" 2>/dev/null || true)"
-  pbg_reason="$(jq -j '.reason // ""' "${pbg_out}" 2>/dev/null | tr -c 'A-Za-z0-9_.:-' '_' | cut -c1-60 || true)"
-  pbg_basis="$(jq -r '.basis // ""' "${pbg_out}" 2>/dev/null | tr -d '\n' || true)"
-  pbg_summary="$(jq -r '.summary // ""' "${pbg_out}" 2>/dev/null | tr -d '<>@#\r' | tr '\n' ' ' | cut -c1-1500 || true)"
   rm -f "${pbg_out}"
   case "${pbg_action}" in
     continue|ignore|replan|escalate) ;;
@@ -34981,6 +35050,21 @@ _fetch_candidate_issue_details_graphql() {
                       ]
                   }
               ] | last // null
+            ),
+            # Issue #12286: distinct open same-repo PRs that will close this
+            # issue, from the same timeline nodes as linked_pr (which keeps
+            # only the last one), so the persistence governor can tell "more
+            # than one linked PR" apart. No extra API call.
+            linked_open_pr_count: (
+              [
+                (.value.timelineItems.nodes // [])[]?
+                | select(.willCloseTarget == true and (.source // null) != null)
+                | .source
+                | select(.__typename == "PullRequest")
+                | select((.repository.nameWithOwner // "") == $repo)
+                | select(.state == "OPEN")
+                | .number
+              ] | unique | length
             )
           }
         }
@@ -42427,7 +42511,8 @@ PY
       fi
       _pb_standalone_resume="$(printf '%s' "${updated_state}" | jq -r '.persist_budget_resume_at // "" | strings' 2>/dev/null || true)"
       persist_budget_govern_issue "${issue_num}" "${_pb_standalone_comments}" "${labels_json}" \
-        "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_basis // ""' 2>/dev/null || true)" standalone "${_pb_standalone_resume}"
+        "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_basis // ""' 2>/dev/null || true)" standalone "${_pb_standalone_resume}" \
+        "$(printf '%s' "${_candidate_details_json:-}" | jq -c --arg n "${issue_num}" 'if type == "object" and (.[$n] | type) == "object" then {linked_pr: (.[$n].linked_pr // null), linked_open_pr_count: (.[$n].linked_open_pr_count // null)} else empty end' 2>/dev/null || true)"
       # Issue #11298: persist_budget_resume_at rides on this issue's existing
       # state writes (no new write here); an unsaved change is recomputed
       # next tick.
@@ -52366,7 +52451,11 @@ fi
         # issue as having none.
         _pb_comments="$(printf '%s' "${_current_wave_details_json:-}" | jq -c --arg n "${_pb_issue}" \
           'if (.[$n].comments_available == true) and ((.[$n].comments | type) == "array") then .[$n].comments else empty end' 2>/dev/null || true)"
-        persist_budget_govern_issue "${_pb_issue}" "${_pb_comments}" "${_pb_labels}" "${_pb_prior}" managed "${_pb_prior_resume}" < /dev/null
+        # Issue #12286: only the linked-PR slice of the cache entry (no comment bodies).
+        _pb_linked="$(printf '%s' "${_current_wave_details_json:-}" | jq -c --arg n "${_pb_issue}" \
+          'if type == "object" and (.[$n] | type) == "object" then {linked_pr: (.[$n].linked_pr // null), linked_open_pr_count: (.[$n].linked_open_pr_count // null)} else empty end' 2>/dev/null || true)"
+        PERSIST_BUDGET_LINKED_PR_CACHE_JSON="${_pb_linked}" \
+          persist_budget_govern_issue "${_pb_issue}" "${_pb_comments}" "${_pb_labels}" "${_pb_prior}" managed "${_pb_prior_resume}" < /dev/null
         if [ "${PERSIST_BUDGET_LAST_RESUME_AT:-}" != "${_pb_prior_resume}" ]; then
           if jq --argjson wi "${WAVE_IDX}" --arg n "${_pb_issue}" --arg r "${PERSIST_BUDGET_LAST_RESUME_AT:-}" \
             '(.waves[$wi].issues[] | select((.github_issue | tostring) == $n)) |= (if $r == "" then del(.persist_budget_resume_at) else .persist_budget_resume_at = $r end)' \
