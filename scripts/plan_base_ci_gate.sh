@@ -487,6 +487,36 @@ PIPELINE_WIP_TRUSTED_JQ_DEFS='
 	def is_approved: ((.body // "") | test("\\A\\s*/approved(\\s|\\z)"));
 '
 
+# Issue #12372: a workflow-heal plan that plan.yml held as outside the heal
+# scope (an `ai:automation-path-plan-hold:v1` marker with reason
+# `heal_scope_plan_out_of_scope`) is refused by implement's commit guard
+# (out_of_heal_scope), so the poller must not auto-approve it and it must not
+# take a WIP queue place. Other heal_scope_* reasons (check_unavailable,
+# unverified, plan_paths_missing) are not refused by implement as such, and
+# plan.yml advises `/approved` for them, so they keep today's behaviour.
+# Used after PIPELINE_WIP_TRUSTED_JQ_DEFS (trusted, event_key, is_plan).
+# heal_scope_hold($issue) runs over a REST-shaped comments array and returns
+# {id, reason, source, key} for the newest trusted hold marker for issue
+# $issue (a string) with reason heal_scope_plan_out_of_scope that is newer than the newest
+# trusted plan comment (or any such marker when no plan comment exists), or
+# null. The marker regex and the plan rule are copied word for word from
+# scripts/implement_approval_hold_preflight.sh (and plan.yml).
+PIPELINE_HEAL_SCOPE_HOLD_JQ_DEFS='
+	def heal_scope_hold_marker: ((.body // "") | (capture("<!-- ai:automation-path-plan-hold:v1 issue=(?<issue>[0-9]+) reason=(?<reason>[a-z_]+) source=(?<source>[a-z]+) paths=(?<paths>[A-Za-z0-9+/=]*) -->") // null));
+	def heal_scope_hold($issue):
+		(map(select(type == "object" and trusted and is_plan)) | max_by(event_key)) as $hsh_plan
+		| [ .[] | select(type == "object" and trusted) | . as $hsh_c | heal_scope_hold_marker as $hsh_m
+			| select($hsh_m != null and $hsh_m.issue == $issue and $hsh_m.reason == "heal_scope_plan_out_of_scope")
+			| select($hsh_plan == null or (($hsh_c | event_key) > ($hsh_plan | event_key)))
+			| {id: (($hsh_c.id // $hsh_c.databaseId // 0) | tostring), reason: $hsh_m.reason, source: $hsh_m.source,
+				key: ($hsh_c | event_key)} ]
+		| max_by(.key);
+'
+# Set by pipeline_heal_scope_hold_active on a hold (#12372).
+PIPELINE_HEAL_SCOPE_HOLD_ID=""
+PIPELINE_HEAL_SCOPE_HOLD_REASON=""
+PIPELINE_HEAL_SCOPE_HOLD_SOURCE=""
+
 # One GraphQL call, two aliased issue listings (held queue + release-blocker
 # dependency waits). Variables go through -f, never into the query text.
 # shellcheck disable=SC2016 # $owner/$name are GraphQL variables, not shell.
@@ -733,7 +763,7 @@ _pipeline_wip_cap_load_in_flight()
 #           Every unavailable part logs one ::notice:: (stderr) per process.
 _pipeline_wip_cap_load_queue()
 {
-	local wq_repo="${1-}" wq_owner="" wq_name="" wq_raw="" wq_parsed="" wq_parts=""
+	local wq_repo="${1-}" wq_owner="" wq_name="" wq_raw="" wq_parsed="" wq_parts="" wq_heal_guard="false"
 	case "${PIPELINE_WIP_QUEUE_STATE:-}" in
 		loaded) return 0 ;;
 		failed) return 1 ;;
@@ -755,14 +785,22 @@ _pipeline_wip_cap_load_queue()
 	# The payload's `since` must be a UTC ISO-8601 time (Z or +00:00, optional
 	# fractional seconds) that is not in the future, as _validate_wait requires;
 	# other offsets are not parsed here and grant no exemption (legacy hold).
+	# #12372: with the heal-scope hold guard on, an issue whose newest trusted
+	# plan is followed by a heal_scope_plan_out_of_scope hold takes no queue place
+	# (stall recovery never approves it automatically).
+	wq_heal_guard="false"
+	if pipeline_heal_scope_hold_guard_on; then
+		wq_heal_guard="true"
+	fi
 	# #12365: a trusted stale re-plan marker of the same issue, older than the
 	# current hold marker, keeps the issue's original queue place (held_at)
 	# when held_at is a valid UTC time earlier than that hold marker, no trusted
 	# /approved lies between the two, and the marker is still within the
 	# comments(last: 40) window.
 	wq_parsed="$(printf '%s' "${wq_raw}" | jq -c --arg repo "${wq_repo}" --arg marker "${PIPELINE_WIP_CAP_HOLD_MARKER}" \
+		--arg heal_guard "${wq_heal_guard}" \
 		--arg stale_prefix "${PIPELINE_WIP_STALE_PLAN_MARKER_PREFIX}" \
-		--argjson paused "${PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON}" "${PIPELINE_WIP_TRUSTED_JQ_DEFS}"'
+		--argjson paused "${PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON}" "${PIPELINE_WIP_TRUSTED_JQ_DEFS}${PIPELINE_HEAL_SCOPE_HOLD_JQ_DEFS}"'
 		def iso_epoch: if type != "string" or length > 64 then null
 			else ((sub("\\.[0-9]+"; "") | sub("[+-]00:00$"; "Z") | fromdateiso8601?) // null) end;
 		def kept_held_at($c_all; $n; $mark):
@@ -796,6 +834,7 @@ _pipeline_wip_cap_load_queue()
 			| select(((.labels.pageInfo.hasNextPage) // false) != true)
 			| .number as $n
 			| comments_of as $c
+			| select($heal_guard != "true" or (($c | heal_scope_hold($n | tostring)) == null))
 			| ($c | map(select(is_plan)) | max_by(event_key)) as $plan
 			| ($c | map(select((.body | contains($marker))
 				and (if $plan == null then true else (event_key > ($plan | event_key)) end))) | max_by(event_key)) as $mark
@@ -859,6 +898,59 @@ pipeline_wip_cap_hold_marked()
 			| any(.[]; type == "object" and trusted and ((.body // "") | contains($marker))
 				and (if $plan == null then true else (event_key > ($plan | event_key)) end)
 				and (if $approved == null then true else (event_key > $approved) end)) end' >/dev/null 2>&1
+}
+
+# pipeline_heal_scope_hold_guard_on: returns 0 when the heal-scope hold guard
+# (#12372) is on. STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED defaults to
+# `true` here (§8); false/0/no/off (any case, surrounding spaces ignored) turn
+# it off. Any other value keeps it on: the guard only withholds automatic
+# approvals that implement's heal-scope commit guard would refuse anyway.
+pipeline_heal_scope_hold_guard_on()
+{
+	local hsg_value="${STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED-true}"
+	hsg_value="${hsg_value#"${hsg_value%%[![:space:]]*}"}"
+	hsg_value="${hsg_value%"${hsg_value##*[![:space:]]}"}"
+	hsg_value="$(printf '%s' "${hsg_value}" | tr '[:upper:]' '[:lower:]')"
+	case "${hsg_value}" in
+		false|0|no|off) return 1 ;;
+	esac
+	return 0
+}
+
+# pipeline_heal_scope_hold_active <issue_number> <comments_json>
+#
+# Issue #12372: returns 0 when the guard is on and the REST-shaped comments
+# array holds a trusted `ai:automation-path-plan-hold:v1` marker for this
+# issue with reason `heal_scope_plan_out_of_scope`, newer than the newest trusted plan
+# comment (PIPELINE_HEAL_SCOPE_HOLD_JQ_DEFS). On a hold it sets
+# PIPELINE_HEAL_SCOPE_HOLD_ID (comment id, digits only), _REASON ([a-z_],
+# at most 80 characters) and _SOURCE ([a-z], at most 40 characters).
+# Returns 1 when the switch is off, no hold is found, the issue number is
+# invalid, the input is not a JSON array, or jq fails. It never exits and
+# makes no GitHub call.
+pipeline_heal_scope_hold_active()
+{
+	local hsa_issue="${1-}" hsa_comments="${2-}" hsa_out="" hsa_id="" hsa_reason="" hsa_source=""
+	PIPELINE_HEAL_SCOPE_HOLD_ID=""
+	PIPELINE_HEAL_SCOPE_HOLD_REASON=""
+	PIPELINE_HEAL_SCOPE_HOLD_SOURCE=""
+	pipeline_heal_scope_hold_guard_on || return 1
+	[[ "${hsa_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+	hsa_out="$(printf '%s' "${hsa_comments}" | jq -r --arg issue "${hsa_issue}" \
+		"${PIPELINE_WIP_TRUSTED_JQ_DEFS}${PIPELINE_HEAL_SCOPE_HOLD_JQ_DEFS}"'
+		if type != "array" then error("bad_input") else . end
+		| heal_scope_hold($issue)
+		| if . == null then empty else "\(.id) \(.reason) \(.source)" end' 2>/dev/null | tail -n1)" || hsa_out=""
+	[ -n "${hsa_out}" ] || return 1
+	read -r hsa_id hsa_reason hsa_source <<< "${hsa_out}"
+	hsa_id="$(printf '%s' "${hsa_id}" | tr -cd '0-9' | cut -c1-20)"
+	hsa_reason="$(printf '%s' "${hsa_reason}" | tr -cd 'a-z_' | cut -c1-80)"
+	hsa_source="$(printf '%s' "${hsa_source}" | tr -cd 'a-z' | cut -c1-40)"
+	[ "${hsa_reason}" = "heal_scope_plan_out_of_scope" ] || return 1
+	PIPELINE_HEAL_SCOPE_HOLD_ID="${hsa_id:-0}"
+	PIPELINE_HEAL_SCOPE_HOLD_REASON="${hsa_reason}"
+	PIPELINE_HEAL_SCOPE_HOLD_SOURCE="${hsa_source:-unknown}"
+	return 0
 }
 
 # pipeline_wip_cap_held_plan_age <comments_json> [now_epoch] (#12365)

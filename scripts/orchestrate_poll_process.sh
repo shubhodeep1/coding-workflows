@@ -4951,6 +4951,12 @@ PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensi
 # turns it off, any other value is treated as `true` with a warning.
 HEAL_COUNTERFACTUAL_GATE_ENABLED="${HEAL_COUNTERFACTUAL_GATE_ENABLED:-true}"
 
+# Issue #12372: stall recovery never auto-approves a workflow-heal plan that
+# plan.yml held as outside the heal scope (see _plan_heal_scope_hold_gate).
+# On by default; false/0/no/off turn it off (pipeline_heal_scope_hold_guard_on
+# in scripts/plan_base_ci_gate.sh).
+STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED="${STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED:-true}"
+
 # Issue #8808: stale auto-close of held run-sourced heal issues (see
 # _heal_stale_close_check). On by default; `false` turns it off, any other
 # value is treated as `true` with a warning (checked at the call).
@@ -29608,6 +29614,92 @@ _owner_approval_required_gate()
   return 1
 }
 
+# Issue #12372: a heal-scope plan hold reaches a human once per hold comment.
+# Posts one ai:heal-scope-hold-approval-skip:v1 comment and one Telegram
+# WARNING unless a trusted marker for this issue and hold comment (the
+# pipeline login, a [bot] author or OWNER/MEMBER/COLLABORATOR) is already in
+# the caller's comment snapshot (no new read, §14). A failed post only warns
+# and sends no WARNING; the next tick retries. Re-scoping and re-filing are
+# left to a person (P3 of docs/plans/heal-scope-linked-runs-script-closure-plan.md).
+# Args: <issue_num> <comments_json>; reads the PIPELINE_HEAL_SCOPE_HOLD_* globals.
+_heal_scope_hold_approval_skip_notify()
+{
+  local hsn_issue="${1:-}"
+  local hsn_comments="${2:-[]}"
+  local hsn_hold="${PIPELINE_HEAL_SCOPE_HOLD_ID:-0}"
+  local hsn_reason="${PIPELINE_HEAL_SCOPE_HOLD_REASON:-}"
+  local hsn_login=""
+  local hsn_marker="" hsn_duplicate="false" hsn_body="" hsn_tg_next=""
+
+  [[ "${hsn_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 0
+  [[ "${hsn_hold}" =~ ^[0-9]{1,20}$ ]] || hsn_hold="0"
+  # Resolve the memoized pipeline login (one read per tick at most) only after
+  # the input checks, so a notice posted by a plain-user GH_PAT identity is
+  # still recognized and a malformed call makes no read.
+  unblock_trusted_login >/dev/null 2>&1 || true
+  hsn_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+  hsn_reason="$(printf '%s' "${hsn_reason}" | tr -cd 'a-z_' | cut -c1-80)"
+  hsn_marker="<!-- ai:heal-scope-hold-approval-skip:v1 issue=${hsn_issue} hold=${hsn_hold} -->"
+  hsn_duplicate="$(printf '%s' "${hsn_comments}" | jq -r --arg marker "${hsn_marker}" --arg login "${hsn_login}" '
+    [ .[]?
+      | select(type == "object")
+      | select(((.user.login // "") == $login and $login != "")
+          or ((.user.login // "") | test("\\[bot\\]$"))
+          or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
+      | (.body // "")
+      | select(contains($marker))
+    ] | length > 0' 2>/dev/null)" || hsn_duplicate="false"
+  if [ "${hsn_duplicate}" = "true" ]; then
+    return 0
+  fi
+  hsn_body="**Automatic approval withheld: plan.yml held this workflow-heal plan (\`${hsn_reason:-heal_scope_hold}\`).**"$'\n\n'
+  if [ "${hsn_reason}" = "heal_scope_plan_out_of_scope" ]; then
+    hsn_body+="The plan changes files outside the heal scope marker, and implementation enforces that marker, so an implement run would be refused (\`out_of_heal_scope\`). Stall recovery will not post \`/approved\` for this plan."$'\n\n'
+    hsn_body+="A person decides the next step: re-file the heal with a scope that covers the listed paths, ask for a narrower plan with \`/reclarify\`, or fix the defect outside the heal pipeline and close this issue."$'\n\n'
+  else
+    hsn_body+="Stall recovery will not post \`/approved\` for this plan. A maintainer reviews the plan and replies \`/approved\` to start implementation, or \`/reclarify\`."$'\n\n'
+  fi
+  hsn_body+="\`STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED=false\` turns this guard off."$'\n\n'
+  hsn_body+="${hsn_marker}"
+  if ! gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${hsn_issue}/comments" -f body="${hsn_body}" >/dev/null 2>&1; then
+    echo "::warning::Could not post the heal-scope hold approval skip comment for issue #${hsn_issue}."
+    return 0
+  fi
+  # Same advice as the comment body: /approved alone does not help an
+  # out-of-scope plan (implement refuses it with out_of_heal_scope).
+  if [ "${hsn_reason}" = "heal_scope_plan_out_of_scope" ]; then
+    hsn_tg_next="a person must re-file the heal with a wider scope, ask for a narrower plan with /reclarify, or fix it outside the heal pipeline"
+  else
+    hsn_tg_next="a maintainer must review the plan and reply /approved or /reclarify"
+  fi
+  tg_notify_issue "${hsn_issue}" "Stall recovery: heal plan auto-approval withheld (plan held as ${hsn_reason:-heal_scope_hold}); ${hsn_tg_next}." "WARNING" || true
+  return 0
+}
+
+# _plan_heal_scope_hold_gate <issue_num> <comments_json> <phase>
+# Issue #12372: plan.yml runs its auto-approval guard with --heal-scope-file
+# and posts an ai:automation-path-plan-hold:v1 heal_scope_* hold; the poller's
+# own guard does not. Only heal_scope_plan_out_of_scope holds here (the one
+# reason implement refuses); see PIPELINE_HEAL_SCOPE_HOLD_JQ_DEFS. Holds (returns 1, after logging and the one-time notice)
+# while pipeline_heal_scope_hold_active finds such a trusted hold newer than
+# the newest trusted plan comment in comments_json. Not a recovery attempt.
+# Returns 0 (today's behaviour) when the switch is off, there is no hold, or
+# the staged helper is unavailable or predates the check.
+_plan_heal_scope_hold_gate()
+{
+  local hsg_issue="${1:-}"
+  local hsg_comments="${2:-}"
+  local hsg_phase="${3:-}"
+
+  _red_base_gate_load_helper || return 0
+  declare -F pipeline_heal_scope_hold_active >/dev/null 2>&1 || return 0
+  pipeline_heal_scope_hold_active "${hsg_issue}" "${hsg_comments:-[]}" || return 0
+  echo "AI_PHASE_GATE_V1 phase=stall_recovery gate=heal_scope_hold outcome=hold reason=${PIPELINE_HEAL_SCOPE_HOLD_REASON:-heal_scope_hold} issue=${hsg_issue} hold_comment=${PIPELINE_HEAL_SCOPE_HOLD_ID:-0}"
+  echo "STALL_SKIP issue=${hsg_issue} reason=heal_scope_hold phase=${hsg_phase:-unknown} action=none"
+  _heal_scope_hold_approval_skip_notify "${hsg_issue}" "${hsg_comments:-[]}" || true
+  return 1
+}
+
 # _plan_wip_held_stale_replan <issue_num> <comments_json> (issue #12365)
 #
 # Called by _plan_auto_approval_gate for an ai:awaiting-approval issue the
@@ -29809,6 +29901,13 @@ _plan_auto_approval_gate()
   # not defined in this shell) keeps today's behaviour.
   declare -F _owner_approval_required_gate >/dev/null 2>&1 || _owner_approval_required_gate() { return 0; }
   if ! _owner_approval_required_gate "${issue_num}" "${details_map_json}" "${phase}"; then
+    return 1
+  fi
+  # Issue #12372: a heal plan plan.yml held as outside the heal scope gets no
+  # /approved and no WIP queue marker; not a recovery attempt. The stub keeps
+  # today's behaviour when the gate is not defined in this shell.
+  declare -F _plan_heal_scope_hold_gate >/dev/null 2>&1 || _plan_heal_scope_hold_gate() { return 0; }
+  if ! _plan_heal_scope_hold_gate "${issue_num}" "${comments_json:-[]}" "${phase}"; then
     return 1
   fi
   # Issue #9766: red-base hold first; a hold is not a recovery attempt.
@@ -41364,7 +41463,9 @@ _Orchestrator: released the \`ai:needs-human\` latch that the staged-support res
 #     is the one latch released on its own head: instead of `head_unchanged`
 #     it asks the hold check, and releases once that reads clear as
 #     mirror_released_review|mirror_released_command (a person approved the
-#     head or commented `/release-claude-live <sha>`); otherwise it logs
+#     head or commented `/release-claude-live <sha>`) or, issue #12257, as
+#     mirror_released_auto_check (a signed `approve` record of the pre-merge
+#     check, re-verified by mirror-release); otherwise it logs
 #     `claude_live_copy_mirror_unreleased`. Each tick on such a parked head
 #     costs the hold check's `pulls/<n>` read, a git fetch, one paginated
 #     reviews read and one paginated comments read (cached per head per
@@ -41582,11 +41683,12 @@ release_head_bound_needs_human_latches() {
     if [ "${hl_head}" = "${hl_latch_head}" ]; then
       # Issue #11344: a review-mirror latch is released on its own head once
       # a person released that head (the hold reads clear as
-      # mirror_released_review|mirror_released_command). Every other latch,
+      # mirror_released_review|mirror_released_command, or, issue #12257,
+      # mirror_released_auto_check after the signed pre-merge check). Every other latch,
       # and an unreleased mirror latch, stays parked on its head.
       if [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && [ "${hl_latch_mirror}" = "true" ]; then
         if _hl_claude_live_copy_clear "${hl_pr}" "${hl_head}" \
-          && [[ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" =~ ^mirror_released_(review|command)$ ]]; then
+          && [[ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" =~ ^mirror_released_(review|command|auto_check)$ ]]; then
           hl_mirror_release=true
         else
           echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=claude_live_copy_mirror_unreleased latch=${hl_reason} head=${hl_head:0:12}"
@@ -41775,7 +41877,9 @@ release_head_bound_needs_human_latches() {
     elif [ "${hl_reason}" = "automerge_stall_head_moved" ]; then
       hl_body="_Orchestrator: removed \`ai:needs-human\`. The stuck auto-merge pass set it because required checks kept failing on head \`${hl_latch_head:0:12}\` with auto-merge armed. The PR is now on head \`${hl_head:0:12}\`, so the checks run again on the new head. If they keep failing on this head, the pass flags it again._"
     elif [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && [ "${hl_mirror_release}" = "true" ]; then
-      if [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "mirror_released_command" ]; then
+      if [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "mirror_released_auto_check" ]; then
+        hl_body="_Orchestrator: removed \`ai:needs-human\`. The automatic pre-merge \`.claude\` live-copy check (tripwires and AI security review, issue #12257) released the review-mirror hold on head \`${hl_head:0:12}\` with a signed record, so the merge path resumes as usual. No person reviewed it; a new push is checked again._"
+      elif [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "mirror_released_command" ]; then
         hl_body="_Orchestrator: removed \`ai:needs-human\`. A person released the review-mirror \`.claude\` hold on head \`${hl_head:0:12}\` (\`/release-claude-live\`), so the merge path resumes as usual. A new push needs a new release._"
       else
         hl_body="_Orchestrator: removed \`ai:needs-human\`. A person released the review-mirror \`.claude\` hold on head \`${hl_head:0:12}\` (approving review), so the merge path resumes as usual. A new push needs a new release._"
