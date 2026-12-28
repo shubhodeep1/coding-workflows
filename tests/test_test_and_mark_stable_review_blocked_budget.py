@@ -769,6 +769,76 @@ def test_phase6_transient_api_errors_remain_bounded() -> None:
 	assert "exit 1" not in read_block
 
 
+def _run_phase6_registration(dispatch_stdout: str, lookups: list[str], *, slow_secs: int = 210) -> subprocess.CompletedProcess[str]:
+	"""Run the real dispatch_and_register_poller on a virtual clock.
+
+	lookups: the post-dispatch run-list answers in order, "fail" for a read that
+	waited slow_secs and failed, else the JSON; the last one repeats.
+	"""
+	script = (REPO_ROOT / "scripts" / "stable_e2e_step_review_blocked_sim.sh").read_text(encoding="utf-8")
+	function = _slice_between(script, "dispatch_and_register_poller()\n", 'echo "Triggering orchestrator poller..."')
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		(root / "clock").write_text("1798422573", encoding="utf-8")
+		(root / "calls").write_text("0", encoding="utf-8")
+		(root / "dispatch").write_text(dispatch_stdout, encoding="utf-8")
+		for index, answer in enumerate(lookups):
+			(root / f"lookup{index}").write_text(answer, encoding="utf-8")
+		body = f"""set -euo pipefail
+cd {shlex.quote(tmp)}
+date() {{ if [ "$1" = "+%s" ]; then cat clock; else command date "$@"; fi; }}
+sleep() {{ echo $(( $(cat clock) + $1 )) > clock; }}
+gh() {{ cat dispatch; }}
+gh_api_safe_quiet_print()
+{{
+	if [ "$#" -gt 1 ]; then echo 500; return 0; fi
+	local n answer
+	n=$(cat calls); echo $((n + 1)) > calls
+	[ "$n" -lt {len(lookups)} ] || n={len(lookups) - 1}
+	answer="$(cat "lookup$n")"
+	if [ "$answer" = fail ]; then sleep {slow_secs}; return 1; fi
+	printf '%s' "$answer"
+}}
+TEST_REPO=shubhodeep1/coding-workflows
+POLLER_DISPATCH_REF=ai/issue-12316
+REGISTERED_POLLER_RUN_ID=""
+{function}
+rc=0
+dispatch_and_register_poller internal-orchestrate-poll.yml || rc=$?
+echo "rc=$rc id=${{REGISTERED_POLLER_RUN_ID}} lookups=$(cat calls)"
+"""
+		return subprocess.run(["bash", "-c", body], capture_output=True, text=True, timeout=SCRIPT_TIMEOUT_SECONDS)
+
+
+_PHASE6_RUN_LIST = json.dumps({"workflow_runs": [{
+	"id": 501, "event": "workflow_dispatch", "head_branch": "ai/issue-12316", "created_at": "2026-12-28T01:49:33Z",
+}]})
+
+
+def test_phase6_uses_the_run_link_the_dispatch_printed() -> None:
+	link = "https://github.com/shubhodeep1/coding-workflows/actions/runs/501"
+	result = _run_phase6_registration(f"{link}\n", ["fail"])
+	assert "rc=0 id=501 lookups=0" in result.stdout, result.stdout + result.stderr
+	assert link in result.stdout
+	# Another repository's run, and a run no newer than the baseline, are not used.
+	for other in (link.replace("coding-workflows", "other"), link.replace("501", "500")):
+		result = _run_phase6_registration(f"{other}\n", [_PHASE6_RUN_LIST])
+		assert "rc=0 id=501 lookups=1" in result.stdout, result.stdout + result.stderr
+
+
+def test_phase6_rate_limited_lookup_does_not_use_up_the_registration_window() -> None:
+	# Run 52194351475: one read waited out 210 s of rate limits, and the 90 s window was over.
+	result = _run_phase6_registration("", ["fail", _PHASE6_RUN_LIST])
+	assert "rc=0 id=501 lookups=2" in result.stdout, result.stdout + result.stderr
+	# Reads that never succeed still end, after at most 10 extra minutes.
+	result = _run_phase6_registration("", ["fail"])
+	assert "rc=2 id= lookups=4" in result.stdout, result.stdout + result.stderr
+	assert "did not register a branch-scoped run within 90 seconds" in result.stdout
+	# A readable list without the run keeps the 90 s window.
+	result = _run_phase6_registration("", ['{"workflow_runs": []}'])
+	assert "rc=2 id= lookups=18" in result.stdout, result.stdout + result.stderr
+
+
 def test_reviewer_majority_is_progress_only() -> None:
 	job = _e2e_job(_read_workflow())
 	progress_block = _slice_between(
