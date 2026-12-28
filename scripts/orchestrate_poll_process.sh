@@ -29631,13 +29631,13 @@ _heal_scope_hold_approval_skip_notify()
   local hsn_login=""
   local hsn_marker="" hsn_duplicate="false" hsn_body="" hsn_tg_next=""
 
-  # Resolve the memoized pipeline login first (one read per tick at most), so
-  # a notice posted by a plain-user GH_PAT identity is still recognized.
-  unblock_trusted_login >/dev/null 2>&1 || true
-  hsn_login="${UNBLOCK_TRUSTED_LOGIN:-}"
-
   [[ "${hsn_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 0
   [[ "${hsn_hold}" =~ ^[0-9]{1,20}$ ]] || hsn_hold="0"
+  # Resolve the memoized pipeline login (one read per tick at most) only after
+  # the input checks, so a notice posted by a plain-user GH_PAT identity is
+  # still recognized and a malformed call makes no read.
+  unblock_trusted_login >/dev/null 2>&1 || true
+  hsn_login="${UNBLOCK_TRUSTED_LOGIN:-}"
   hsn_reason="$(printf '%s' "${hsn_reason}" | tr -cd 'a-z_' | cut -c1-80)"
   hsn_marker="<!-- ai:heal-scope-hold-approval-skip:v1 issue=${hsn_issue} hold=${hsn_hold} -->"
   hsn_duplicate="$(printf '%s' "${hsn_comments}" | jq -r --arg marker "${hsn_marker}" --arg login "${hsn_login}" '
