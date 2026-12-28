@@ -862,7 +862,8 @@ class Scaler:
 		report = {"result": str(payload["result"]), "reason": reason, "exit_code": exit_code, "diag": diag}
 		# job_resources and job_log_unuploaded follow the runner_exited report and
 		# are logged whole below: they must not replace the exit reason in the store.
-		if reason not in ("job_resources", "job_log_unuploaded"):
+		# git_stall arrives while the job still runs.
+		if reason not in ("job_resources", "job_log_unuploaded", "git_stall"):
 			with self._lock:
 				if droplet not in self.boot_reports and len(self.boot_reports) >= MAX_BOOT_REPORTS:
 					self.boot_reports.pop(next(iter(self.boot_reports)))
@@ -874,6 +875,10 @@ class Scaler:
 			fields = {key: value for key, _, value in (item.partition("=") for item in diag.split()) if key in JOB_RESOURCE_KEYS}
 			self.log("job_resources", droplet=droplet, **fields)
 			self._ci_note_oom(droplet, fields)
+		if reason == "git_stall":
+			# A stalled git download the droplet ended (runner-boot.sh watch_git_stalls).
+			for index in range(0, len(diag), JOB_LOG_TAIL_PART_CHARS):
+				self.log("git_stall", droplet=droplet, part=index // JOB_LOG_TAIL_PART_CHARS + 1, text=diag[index:index + JOB_LOG_TAIL_PART_CHARS])
 		if reason == "job_log_unuploaded":
 			# The only copy of a cancelled job's last output and process snapshot
 			# (runner-boot.sh): log all of it, in parts the log's 200-character
