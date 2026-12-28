@@ -6587,7 +6587,8 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 		self.assertEqual(str(part3["env"]["CI_HEAL_PART"]), str(HEAL_11763_PART_NUMBERS[HEAL_12288_PART3_STEP]))
 		seen_parts.add(int(part3["env"]["CI_HEAL_PART"]))
 		self.assertEqual(seen_parts, set(range(1, HEAL_11763_PARTS + 1)))
-		# The two moved parts sit on different groups, so no leg carries two thirds.
+		# At most one heal part is pinned per poll group, so no leg carries two
+		# thirds (only part 2 is pinned since #12288; this guards future moves).
 		self.assertEqual(len(set(HEAL_11763_MOVED_PARTS.values())), len(HEAL_11763_MOVED_PARTS))
 
 	def test_bodies_are_identical_except_the_part_line(self) -> None:

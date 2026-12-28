@@ -976,7 +976,7 @@ jobs:
     # main (run 51187438743), 23m12s of it in the heal step, which cannot
     # move whole (no job had that much headroom; the most was 18m12s). The
     # heal step's test functions are split three ways: this job keeps part 1
-    # under the same step name, and "(moved part 2)" / "(moved part 3)" run
+    # under the same step name, and "(moved part 2)" / "(moved part 3)" ran
     # in orchestrate-poll groups 2 and 0 (11m48s and 11m59s in that run).
     # Budget-watch issue #12288: orchestrate-poll (0) took 22m38s of its 30
     # minutes (run 52137197288: slice 14m31s, part 3 7m55s), so "(moved part
@@ -1037,13 +1037,14 @@ jobs:
 
       # Budget-watch issue #11763: the step below took 23m12s of this job's
       # 23m39s (run 51187438743). It runs part 1 of 3 of the heal test
-      # functions; parts 2 and 3 run in the orchestrate-poll steps
+      # functions; #11763 put parts 2 and 3 in the orchestrate-poll steps
       # "Workflow failure heal contract and driver tests (moved part 2)"
-      # (group 2) and "(moved part 3)" (group 0). In a held delta run
-      # (tests-main-delta succeeded with full_required == 'false') this job
+      # (group 2) and "(moved part 3)" (group 0 until #12288). In a held delta
+      # run (tests-main-delta succeeded with full_required == 'false') this job
       # may run without orchestrate-poll, so CI_HEAL_RUN_ALL_PARTS makes this
       # step run every part, as it did before #11763, unless orchestrate-poll
-      # is also a delta owner (its groups 2 and 0 then run parts 2 and 3).
+      # is also a delta owner (group 2 then runs part 2, and the step after
+      # this one runs part 3).
       # Since #12288 the "(moved part 3)" step after this one runs part 3 in
       # this job, and orchestrate-poll group 2 runs part 2 only.
       - name: Workflow failure heal contract and driver tests
@@ -2451,8 +2452,8 @@ jobs:
       # Budget-watch issue #11763: parts 2 and 3 of tests-heal-plan-and-validation's
       # "Workflow failure heal contract and driver tests" step, which took
       # 23m12s of that job's 23m39s (run 51187438743) and cannot move whole.
-      # Group 2 (11m48s in that run) runs part 2 and group 0 (11m59s) runs
-      # part 3; about 8 minutes each should leave them near 20 minutes, under
+      # Group 2 (11m48s in that run) runs part 2 and group 0 (11m59s) ran
+      # part 3 until #12288; about 8 minutes each should leave them near 20 minutes, under
       # budget-watch's 22m30s warning line (an estimate from that one run).
       # Both steps reuse the kept step's body through the YAML alias
       # *heal_contract_driver_run (three copies put ci.yml over the #11186
@@ -2460,10 +2461,12 @@ jobs:
       # Python and Install Python CI dependencies steps install the same
       # Python 3.12 and packages as the heal job. Their env: sets only
       # CI_HEAL_PART, so CI_HEAL_RUN_ALL_PARTS stays false. If budget-watch
-      # flags group 2 or 0 later, read that run's step timings and rebalance
+      # flags group 2 later, read that run's step timings and rebalance
       # the parts. A held delta run that names orchestrate-poll but not the
-      # heal job still runs these parts (accepted: an `if:` change would
-      # break the poll-group guard contracts).
+      # heal job still runs part 2 here (accepted: an `if:` change would
+      # break the poll-group guard contracts); since #12288 parts 1 and 3
+      # run in that shape only when the heal job is also a delta owner
+      # (accepted: the delta did not select the heal tests).
       # Budget-watch issue #12288: group 0 took 22m38s of its 30 minutes (run
       # 52137197288: slice 14m31s, part 3 7m55s), so the "(moved part 3)"
       # step moved into tests-heal-plan-and-validation, after its kept heal
