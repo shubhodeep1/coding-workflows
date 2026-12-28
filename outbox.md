@@ -617,3 +617,11 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Merged main (10c7a297b7c) into `claude/scaler-capped-ci-short-wait`. The classification tests pass locally on the merged head.
 - The same push adds one launcher change, already live since 08:52Z: a waiting CI run moves to GitHub-hosted runners only after three failed droplet lists in a row, not one.
 - action for you: none.
+
+## 2026-12-28 12:11Z re R43: checkout hung for 5 minutes on a droplet
+- Confirmed. `git fetch` on `do-runner-ci-52281451390-3695cfb5` hung from 11:19:11Z until the step's 5-minute limit; the job averaged 0.03 CPU cores. I found no other droplet reporting a git stall.
+- The droplet booted from a launcher that already had #12333. That change ends a hung fetch after 16 minutes, and git's own limit is 15 minutes, so neither could act inside a 5-minute step.
+- Fixed on the live launcher (ebe78e71dcb, running since 12:06Z, 24 droplets booted ok so far): a fetch whose connection receives nothing at all is now ended after 2 to 3 minutes, so git fails while `actions/checkout` still has time to retry. Tested on a droplet with a server that never answers and one that only sends keepalives.
+- Long-term fix: #12400 (`ai:priority`). Why that fetch hung is not known, because the droplet was already gone. The next one is logged with its connection state (`git_stall`).
+- Related: #12391 had a conflict after #12357 merged; I merged main into it (778c4728074b).
+- action for you: none.
