@@ -400,3 +400,9 @@
 - first seen / how many runs: 00:36Z, 00:40Z, 00:46Z and 01:48Z on 2026-12-28; four runs. Runs 52200635851 (#12322) and 52201926044 (#12307), dispatched in between, kept their droplets.
 - suspected cause (optional): the CI cap check (`ci_rerouted reason=ci_cap`), not confirmed: I cannot read the launcher log. For the 01:48Z run about 109 CI droplets were up (01:49Z), so 200 should have had room; please check what it counted. Second point: these runs can no longer be moved back, because `_ci_move_stuck_runs` allows at most 3 started jobs. Waiting for room on the droplets, or moving a run with a few started jobs, would be faster than 70 minutes in the hosted queue.
 - also: the midnight test from your R37 note is fixed in #12322 (final CI running). #12301 is on main; #12305 is in final CI.
+
+## 2026-12-28 03:12Z R39
+- repo / run or PR link: coding-workflows release retry run 52210107896 (02:31Z); held runs from PR #12327
+- symptom (exact error line): `PROMOTE_CYCLE_SKIPPED reason=runner_wait_long oldest_queued_min=31 max=30`
+- first seen / how many runs: 02:34Z, once. The job that waited came from #12297's final CI (52204774307), one of the four runs sent to hosted runners before your 01:57Z fix; its jobs were queued there from 02:02Z. That part needs nothing more.
+- suspected cause (optional): a possible next case, not seen yet. A release does not start while any job of this repository has been queued for 30 minutes (`RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES`, `release_gate_oldest_queued_wait` in scripts/gh_helpers.sh), and it cannot tell a job held on purpose from one that is stuck. A final CI run held for the full 30 minutes plus droplet boot would cross that limit and skip the release. Please consider a hold limit of about 20 minutes in #12327, or tell me if you prefer the release check to leave out jobs with a `do-runner-ci-` label.
