@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:1936-2003 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: A conflicted path present only at MERGE_HEAD (modify/delete conflict, resolver kept the deletion) is accepted, but both the synthetic base S and the resolution tree T omit it, so no tests referencing that deleted path are selected in the scoped run.\n  WHY: The reviewer rated it NIT and said it is not a regression, because the old unscoped gate also produced no row for the path. The other reviewers (anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5) examined the same case and did not report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Each [regression test] must fail on 9315b2056e58 and pass with the fix. Record in the PR that you ran it both ways.\"\n  expected_change_site: PR description / Acceptance table (not a repository file)\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The PR Acceptance table still marks every test \"not run\", and the reported comparisons are against an earlier PR script, not against 9315b2056e58. Reviewer severity is NIT. Code cannot satisfy this item.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\n- Requirement: \"Each [regression test] must fail on 9315b2056e58 and pass with the fix. Record in the PR that you ran it both ways.\"\n  Expected change site: PR description and acceptance table (not a repository file).\n  Evidence of absence: The acceptance table still shows every test as \"not run\". The editor runs report with-and-without checks against earlier PR scripts, not against 9315b2056e58, which is not in the sandbox. Code cannot satisfy this item, and earlier rounds accepted it as residual risk.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \"Each must fail on 9315b2056e58 and pass with the fix. Record in the PR that you ran it both ways.\"\n  Expected change site: Verification results and the PR Acceptance table for the specified regression tests.\n  Evidence of absence: The PR Acceptance table marks all listed tests \"not run\". The discussion reports comparisons against an earlier PR script, not against 9315b2056e58, and records no run against that required SHA.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_conflict_resolve.sh:1936-1949, 1967-2003 | severity=low | confidence=4\n  PROBLEM: A conflicted path present only at MERGE_HEAD (modify/delete conflict, resolver kept the deletion) is accepted, but both the synthetic base S and the resolution tree T omit it, so no tests referencing that deleted path are selected in the scoped run.\n  WHY: The reviewer rated it NIT. A deletion that breaks dependents is not caught by the resolver gate, though final CI covers it. It is not a regression, because the old unscoped gate also produced no row for the path, so pass 1's \"high\" severity is over-weighted.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bbdbd3f97e7362fa1955a8bea1f9cf5c6cdd2a840c9c195369d00da164e71a3f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12313,
+    "run_id": "52221022505",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52221022505",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228041932_34cae6068f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12313,
+    "run_id": "52221022505"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T04:19:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
