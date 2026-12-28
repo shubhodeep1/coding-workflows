@@ -2134,7 +2134,7 @@ class Scaler:
 			self.log("rerun", reason="ci_rerouted", repo=repo, run=run_id)
 
 	def _ci_on_list_failure(self, now: float) -> None:
-		"""Droplet list failed: reroute validated CI runs not yet admitted, and admitted runs that are overdue."""
+		"""Droplet list failed: reroute validated CI runs that are overdue, and those not yet admitted once the failure persists."""
 		with self._lock:
 			queued = {run_id: dict(jobs) for run_id, jobs in self.ci_queued.items() if jobs}
 		fallback = self.config.ci_queue_fallback_minutes * 60
@@ -2145,7 +2145,10 @@ class Scaler:
 			if self._ci_validate_run(run_id, now) != "ok":
 				continue
 			state = self.ci_runs[run_id]
-			if not state.get("admitted") or now - min(jobs.values()) > fallback:
+			overdue = now - min(jobs.values()) > fallback
+			# One failed list is usually a network blip that the next pass (~15 s)
+			# gets past, so a waiting run keeps its place until it persists.
+			if overdue or (not state.get("admitted") and self.do_list_failures >= DO_LIST_FAILURES_BEFORE_ALERT):
 				self._ci_reroute(run_id, "do_api_error", len(jobs), now)
 
 	def _full_scan_ci(self, now: float) -> None:
