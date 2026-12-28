@@ -863,7 +863,9 @@ def _stall_proc(root: Path, pid: int, ppid: int, comm: str, args: list[str], cpu
 def _stall_pass(tmp_path: Path, samples: int = 3, quick: int = 0) -> list[str]:
 	func = TEXT[TEXT.index("stalled_git_fetches()\n{"):TEXT.index("watch_git_stalls()\n{")]
 	extra = f' "$1/../ss" {quick}' if quick else ""
-	script = f'set -euo pipefail\nRUNNER_USER="$(id -un)"\n{func}\nstalled_git_fetches "$1" "$2" {samples}{extra}\n'
+	# The fake /proc files belong to this uid. `id` is stubbed because a
+	# container uid may have no passwd entry, so `id -un` / `id -u <name>` fail.
+	script = f'set -euo pipefail\nid() {{ echo {os.getuid()}; }}\nRUNNER_USER="runner"\n{func}\nstalled_git_fetches "$1" "$2" {samples}{extra}\n'
 	result = subprocess.run(["bash", "-c", script, "t", str(tmp_path / "proc"), str(tmp_path / "state.json")], capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
 	return result.stdout.split()
@@ -916,6 +918,14 @@ def test_a_fetch_that_receives_nothing_is_listed_after_the_quick_samples(tmp_pat
 	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 200\n", encoding="utf-8")
 	_stall_sockets(tmp_path, None)
 	assert [_stall_pass(tmp_path, 16, 2) for _ in range(4)] == [[], [], ["12"], []]
+
+
+def test_a_silent_fetch_that_outlives_sigterm_is_listed_again_only_after_all_samples(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 200\n", encoding="utf-8")
+	_stall_sockets(tmp_path, None)
+	listed = [index for index in range(20) if _stall_pass(tmp_path, 16, 2) == ["12"]]
+	assert listed == [2, 18]
 
 
 def test_a_fetch_whose_server_sends_keepalives_waits_for_all_samples(tmp_path) -> None:
@@ -972,6 +982,9 @@ def test_the_git_stall_watch_runs_during_the_job_and_stops_with_it() -> None:
 	watch = TEXT[TEXT.index("watch_git_stalls()\n{"):TEXT.index("wait_for_docker()\n{")]
 	assert "stalled_git_fetches /proc /tmp/git-stall.json 16 /tmp/git-stall.ss 2" in watch and "sleep 60" in watch
 	assert watch.index("ss -tnpi > /tmp/git-stall.ss") < watch.index("stalled_git_fetches /proc")
+	# A hung ss is stopped, and a failed capture never ends the watch under errexit.
+	capture = next(item for item in watch.splitlines() if "ss -tnpi > /tmp/git-stall.ss" in item)
+	assert "timeout 20 ss -tnpi > /tmp/git-stall.ss" in capture and capture.rstrip().endswith("2> /dev/null || true")
 	assert watch.index("/tmp/git-stall.log") < watch.index("kill -TERM") < watch.index("boot_report runner_exited git_stall")
 	# A failing pass is logged once and never ends the loop.
 	assert 'console "outcome=git_stall_watch_failed"' in watch and not re.search(r"\b(exit|break|return)\b", watch)

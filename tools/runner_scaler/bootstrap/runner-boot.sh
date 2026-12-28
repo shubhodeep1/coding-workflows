@@ -447,7 +447,9 @@ for pid, p in procs.items():
 	if idle >= samples or (quick > 0 and silent >= quick):
 		print(pid)
 		# Count again from here: a helper that outlives SIGTERM is not reported every pass.
-		new[key] = {"cpu": cpu, "rchar": rchar, "idle": 0, "got": got, "silent": 0}
+		# The quick count restarts below 0, so a silent survivor waits <samples>
+		# passes for its next listing too, not <quick>.
+		new[key] = {"cpu": cpu, "rchar": rchar, "idle": 0, "got": got, "silent": min(0, quick - samples)}
 with open(f"{state_file}.tmp", "w", encoding="utf-8") as handle:
 	json.dump(new, handle)
 os.replace(f"{state_file}.tmp", state_file)
