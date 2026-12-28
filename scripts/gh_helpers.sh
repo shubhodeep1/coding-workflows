@@ -1313,9 +1313,19 @@ fi
 
 # Shared PAT counters are only an estimate of job usage: other jobs may run
 # concurrently. /rate_limit does not debit the primary REST allowance.
+# Issue #12355: on phase=end, remaining/reset come from
+# gh_core_budget_from_headers (the core count GitHub really enforces; it
+# counts all of the owner's calls, whatever token makes them), not from
+# /rate_limit, which reports a different count (#11866). Cost (§14): one
+# core REST call per job end; the /rate_limit fallback is free. Fail open:
+# when the header read gives nothing (or the helper is missing), the end
+# line comes from /rate_limit as before. used_in_job stays unknown for a
+# header value, because the start snapshot came from /rate_limit and the
+# two sources name different resets. The start phase is unchanged.
 gh_pat_budget()
 {
 	local phase="$1" workflow="$2" job="$3" snapshot_file="$4" response payload header_resource header_remaining header_reset remaining reset used="unknown" previous_remaining previous_reset counter_keys="" step_calls_line=""
+	local budget_source="rate_limit" header_line=""
 	case "${phase}" in start|end) ;; *) return 1 ;; esac
 	# Issue #9887: read the job's own gh call count before the rate_limit
 	# read below, so the budget read itself is not counted. Issue #10567:
@@ -1328,7 +1338,17 @@ gh_pat_budget()
 	fi
 	remaining="unknown"
 	reset="unknown"
-	if response="$(gh api -i rate_limit 2>/dev/null)"; then
+	if [ "${phase}" = "end" ] && declare -F gh_core_budget_from_headers >/dev/null 2>&1; then
+		header_line="$(gh_core_budget_from_headers)" || header_line=""
+		if [[ "${header_line}" =~ ^[0-9]+\ [0-9]+$ ]]; then
+			# gh_core_budget_from_headers prints "<reset> <remaining>".
+			read -r reset remaining <<< "${header_line}"
+			budget_source="headers"
+		fi
+	fi
+	if [ "${budget_source}" = "headers" ]; then
+		:
+	elif response="$(gh api -i rate_limit 2>/dev/null)"; then
 		payload="${response}"
 		if [[ "${response}" == *$'\r\n\r\n'* ]]; then
 			payload="${response##*$'\r\n\r\n'}"
@@ -1357,7 +1377,7 @@ gh_pat_budget()
 		if [ "${remaining}" != "unknown" ] && [ "${reset}" != "unknown" ]; then
 			printf '%s %s\n' "${remaining}" "${reset}" > "${snapshot_file}" 2>/dev/null || true
 		fi
-	elif [ -r "${snapshot_file}" ]; then
+	elif [ "${budget_source}" = "rate_limit" ] && [ -r "${snapshot_file}" ]; then
 		read -r previous_remaining previous_reset < "${snapshot_file}" || true
 		if [[ "${previous_remaining:-}" =~ ^[0-9]+$ ]] && [[ "${previous_reset:-}" =~ ^[0-9]+$ ]] &&
 		   [[ "${remaining}" =~ ^[0-9]+$ ]] && [ "${reset}" = "${previous_reset}" ] &&

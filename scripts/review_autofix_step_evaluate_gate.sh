@@ -946,7 +946,7 @@ gate_security_pass_clean_route_block()
 # workflow stages or names a script neither list classifies. Plain
 # assignments with no env read: these are not settings.
 gate_review_code_scripts="
-acceptance_check.py ai_engine.sh ai_engine_fallback_report.sh ai_memory.py ai_memory_lib.py
+acceptance_check.py activation_cross_repo.py ai_engine.sh ai_engine_fallback_report.sh ai_memory.py ai_memory_lib.py
 alert_inbox_capture.sh assemble_agents.py assemble_prompt.sh attempt_journal.py
 build_semble_wrapper.sh build_static_context.sh build_sync_manifest.py chatgpt_codex_relay.py
 check_external_branch_advance.sh check_resolver_diff.sh check_workflow_script_refs.py
@@ -995,7 +995,8 @@ review_rb_judge.sh review_rb_judge_security_pass.sh review_reject_verify.sh
 review_resolve_review_threads.sh review_resolve_review_threads_plan.py
 review_run_judge_interim.sh review_run_reviewers.sh review_single_issue_security_pass.sh
 review_sweep_round_cap.sh review_synthesise_smoke.sh review_untrusted_sandbox.sh
-review_untrusted_workspace.py review_workflow_sync_skip.sh reviewer_failback_chains.json
+review_untrusted_workspace.py review_workflow_pin_facts.py review_workflow_sync_skip.sh
+reviewer_failback_chains.json
 sandbox_image.sh security_dependency.py security_pass_skip.py semble_helpers.sh
 slop_scan_local.py stage_workflow_support.sh summarize_reviewer_consensus.sh
 sync_claude_live_copies.py sync_contract_list_union.py targeted_file_context.py tg_helpers.sh
