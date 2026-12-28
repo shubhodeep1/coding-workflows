@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12436_8164463222_approved",
   "issue_number": 12436,
   "metadata": {
+    "branch": "ai/issue-12436",
+    "changed_files": [
+      "agents.d/wfopt-2026-12-28-collector-slow-jobs.md",
+      "changelog.d/wfopt-2026-12-28-collector-slow-jobs.md",
+      "scripts/collect_workflow_logs.py",
+      "tests/test_collect_workflow_logs.py"
+    ],
+    "issue_number": 12436,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12436",
+    "pr_number": 12438,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12438",
+    "run_attempt": "1",
+    "run_id": "52386652650",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52386652650"
   },
   "run_attempt": 1,
   "run_id": "52386652650",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-28T21:15:12Z",
+  "status": "completed",
+  "timestamp": "2026-12-28T21:21:38Z",
   "workflow": "implement"
 }
