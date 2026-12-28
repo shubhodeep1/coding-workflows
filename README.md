@@ -5211,7 +5211,7 @@ Any workflow or script that routes GitHub API calls through `scripts/gh_helpers.
 | Variable | Default | Meaning |
 |---|---|---|
 | `GH_RETRY_IDEMPOTENT` | `false` | `true` lets a POST create through `gh_retry`, `gh_retry_to_file`, `gh_api_json_to_file` or `gh_api_retry` retry. |
-| `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS` | `600` | A rate-limit wait longer than this gives up at once with exit 75. |
+| `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS` | `600` (`gh_api_retry`); unset (`gh_retry`) | A rate-limit wait longer than this gives up at once with exit 75. `gh_api_retry` defaults to 600. For `gh_retry`, unset, empty or non-numeric keeps its fixed 600 s cap; a number makes `gh_retry` print one warning and return 75 without sleeping when the wait to the reset (60 s for a secondary limit) is longer (issue #12200). `cancel_on_pr_close.yml` sets `120` on its cancel and merge-train steps (5-minute job). |
 | `GH_RETRY_BACKOFF_CAP_SECS` | `120` | Cap on the exponential backoff for 5xx and network errors. |
 | `GH_API_RETRY_LOW_BUDGET_REMAINING` | `100` | A successful call reporting fewer remaining requests records a `low` breaker line until the reset. |
 | `GH_API_RETRY_HELPERS` | set by the `Bootstrap GitHub API retry helper` step | Path of the trusted `gh_helpers.sh` copy; empty means the steps call plain `gh api`. |
