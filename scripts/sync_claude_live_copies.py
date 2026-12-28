@@ -34,6 +34,14 @@ Subcommands:
           reviewed head and the PR (base...reviewed head) changed the live
           twin. The review commit step restores them (issue #10386). Exit 2 on
           any error; the caller then pushes as before.
+  review-implementer-mirror --reviewed-head SHA --base SHA [--base-tip SHA]:
+          print the templates (under `workflow-templates/.claude/`) the PR
+          changed since its merge base while leaving the live copy untouched,
+          where the pair was identical at the merge base and is identical,
+          with the same live entry, at --base and --base-tip, and the worktree
+          copies now differ. The review commit step mirrors them to the live
+          copy (issue #12205). Exit 2 on any error; the caller then mirrors
+          nothing.
   sync-finish --review-dir DIR: publish a sync that `sync` deferred for the
           AI security review (issue #10627; see below).
   premerge-hold --git-dir DIR --base SHA --head SHA --head-ref REF
@@ -1336,6 +1344,78 @@ def review_twin_guard(root: Path, reviewed_head: str, base: str) -> list[str]:
 	return withheld
 
 
+def review_implementer_mirror_pairs(root: Path, reviewed_head: str, base: str, base_tip: str = "") -> list[str]:
+	"""Templates the PR changed while leaving a once-identical live copy behind (issue #12205).
+
+	The review commit step mirrors these like the review editor's own template
+	edits (#11344). A template `workflow-templates/.claude/<rel>` is listed only
+	when the pair is not allowlisted as divergent, the PR (merge base of <base>
+	and <reviewed_head> .. <reviewed_head>) changed the template but not
+	`.claude/<rel>`, the pair was identical (mode and blob) at the merge base,
+	the pair is identical at <base> and at <base_tip> (when given) with the
+	live entry unchanged since the merge base, and the worktree copies now
+	differ in content or exec bit. Raises ReviewGuardError on any error; the
+	caller then mirrors nothing (today's behaviour).
+	"""
+	commits = [reviewed_head, base] + ([base_tip] if base_tip else [])
+	if any(not REVIEW_GUARD_SHA_RE.fullmatch(commit) for commit in commits):
+		raise ReviewGuardError("invalid commit id")
+	for commit in commits:
+		_review_guard_git(root, "cat-file", "-e", f"{commit}^{{commit}}")
+	if (root / LIVE_PREFIX).is_symlink() or (root / TEMPLATE_PREFIX).is_symlink() or (root / TEMPLATE_PREFIX).parent.is_symlink():
+		raise ReviewGuardError("unsafe symlink root")
+	allowlist = root / ALLOWLIST_PATH
+	if allowlist.is_symlink():
+		raise ReviewGuardError("unsafe allowlist symlink")
+	try:
+		divergent = load_divergent(root) if allowlist.exists() else set()
+	except (OSError, ValueError) as exc:
+		raise ReviewGuardError("invalid divergence allowlist") from exc
+	merge_base = _review_guard_git(root, "merge-base", base, reviewed_head).stdout.decode("utf-8", "replace").strip()
+	if not REVIEW_GUARD_SHA_RE.fullmatch(merge_base):
+		raise ReviewGuardError("invalid merge base")
+	raw = _review_guard_git(root, "diff", "--no-renames", "--name-only", "-z", merge_base, reviewed_head, "--", TEMPLATE_PREFIX).stdout
+	candidates = [item.decode("utf-8", "replace") for item in raw.split(b"\0") if item]
+	if len(candidates) > REVIEW_GUARD_MAX_PATHS:
+		raise ReviewGuardError("too many template edits")
+	listed: list[str] = []
+	for path in candidates:
+		if not _review_guard_valid_path(path):
+			raise ReviewGuardError("invalid template path")
+		relative = path[len(TEMPLATE_PREFIX):]
+		for part in (Path(relative), *Path(relative).parents):
+			if (root / LIVE_PREFIX / part).is_symlink() or (root / TEMPLATE_PREFIX / part).is_symlink():
+				raise ReviewGuardError("unsafe symlink")
+		if relative in divergent:
+			continue
+		live_path = LIVE_PREFIX + relative
+		if _review_guard_git(root, "diff", "--no-renames", "--name-only", "-z", merge_base, reviewed_head, "--", live_path).stdout:
+			continue
+		live_at_merge_base = _review_guard_tree_entry(root, merge_base, live_path)
+		template_at_merge_base = _review_guard_tree_entry(root, merge_base, path)
+		if live_at_merge_base is None or template_at_merge_base != live_at_merge_base:
+			continue
+		base_side_ok = True
+		for commit in commits[1:]:
+			live_entry = _review_guard_tree_entry(root, commit, live_path)
+			if live_entry != live_at_merge_base or _review_guard_tree_entry(root, commit, path) != live_entry:
+				base_side_ok = False
+				break
+		if not base_side_ok:
+			continue
+		template_file = root / TEMPLATE_PREFIX / relative
+		live_file = root / LIVE_PREFIX / relative
+		if not template_file.is_file() or not live_file.is_file():
+			continue
+		if (
+			not filecmp.cmp(template_file, live_file, shallow=False)
+			or (template_file.stat().st_mode & 0o111) != (live_file.stat().st_mode & 0o111)
+		):
+			listed.append(path)
+			log(f"review_implementer_mirror path={path} action=mirror")
+	return listed
+
+
 PENDING_BASE_RE = re.compile(r"^[0-9a-f]{40,64}$")
 
 
@@ -1810,6 +1890,10 @@ def main(argv: list[str] | None = None) -> int:
 	review_guard = sub.add_parser("review-guard")
 	review_guard.add_argument("--reviewed-head", required=True)
 	review_guard.add_argument("--base", required=True)
+	implementer_mirror = sub.add_parser("review-implementer-mirror")
+	implementer_mirror.add_argument("--reviewed-head", required=True)
+	implementer_mirror.add_argument("--base", required=True)
+	implementer_mirror.add_argument("--base-tip", default="")
 	premerge = sub.add_parser("premerge-hold")
 	premerge.add_argument("--git-dir", required=True)
 	premerge.add_argument("--base", required=True)
@@ -1858,6 +1942,15 @@ def main(argv: list[str] | None = None) -> int:
 			log(f"review_guard error reason={type(exc).__name__}")
 			return 2
 		for path in withheld:
+			print(path)
+		return 0
+	if args.command == "review-implementer-mirror":
+		try:
+			mirror_paths = review_implementer_mirror_pairs(root, args.reviewed_head, args.base, args.base_tip)
+		except (ReviewGuardError, OSError, ValueError) as exc:
+			log(f"review_implementer_mirror error reason={type(exc).__name__}")
+			return 2
+		for path in mirror_paths:
 			print(path)
 		return 0
 	if args.command == "sync-finish":

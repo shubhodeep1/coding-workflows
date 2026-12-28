@@ -208,6 +208,8 @@ gh_api_safe_quiet_print()
 # - the GH_READ_TOKEN_ENABLED kill switch (default true) and the same
 #   per-job latch file, written on a 401 or a non-rate-limit 403;
 # - xtrace off while the token is in use; gh's stderr is never replayed;
+# - the job-token call is marked GH_CALL_COUNTER_TOKEN_KIND=github_token for
+#   the call counter (issue #9887);
 # - one `GH_READ_FALLBACK reason=<401|403|404|rate_limit|error>
 #   caller=<script>` line to stderr when the job token fails (`error` for a
 #   5xx, network or other non-HTTP failure, which does not latch).
@@ -287,7 +289,7 @@ _gh_api_safe_job_token_read_run()
 		*x*) xtrace_was_on=1 ;;
 	esac
 	{ set +x; } 2>/dev/null
-	GH_TOKEN="${GH_READ_TOKEN}" GITHUB_TOKEN="${GH_READ_TOKEN}" gh api "$@" >"${out_file}" 2>"${err_file}" || rc=$?
+	GH_CALL_COUNTER_TOKEN_KIND=github_token GH_TOKEN="${GH_READ_TOKEN}" GITHUB_TOKEN="${GH_READ_TOKEN}" gh api "$@" >"${out_file}" 2>"${err_file}" || rc=$?
 	if [ "${xtrace_was_on}" = "1" ]; then
 		set -x
 	fi

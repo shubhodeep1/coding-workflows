@@ -1664,6 +1664,16 @@ def _run_prepare_reviewer_scope_harness(*, last_run_changed_text: str, ledger_te
 			"semble_query": files["semble_query"].read_text(encoding="utf-8"),
 			"scoped_active": files["scoped_active"].read_text(encoding="utf-8").strip(),
 		}
+
+
+def _write_bash_harness_script(path: Path, script: str) -> str:
+	# The joined extracted blocks of scripts/review_run_reviewers.sh exceed
+	# the Linux single-argument limit (MAX_ARG_STRLEN, 128 KiB) of `bash -c`
+	# (E2BIG, issue #11862), so harnesses run the script from a file.
+	path.write_text(script, encoding="utf-8")
+	return str(path)
+
+
 def _run_reviewer_failback_harness() -> dict[str, object]:
 	partial_finalize_budget_helper_block = _reviewer_partial_finalize_budget_helper_block()
 	helper_block = _reviewer_failback_helper_block()
@@ -1733,7 +1743,8 @@ def _run_reviewer_failback_harness() -> dict[str, object]:
 		result = subprocess.run(
 			[
 				"bash",
-				"-c",
+				_write_bash_harness_script(
+					tmp / "failback_harness.sh",
 				"set -euo pipefail\n"
 				f"{partial_finalize_budget_helper_block}\n"
 				f"{helper_block}\n"
@@ -1777,6 +1788,9 @@ def _run_reviewer_failback_harness() -> dict[str, object]:
 				"get_active_reviewer_models_text() {\n"
 				"\tprintf 'x-ai/grok-4.20\\n'\n"
 				"}\n"
+				# Issue #11862: run_reviewer_pass calls the sole-luna rescue, defined
+				# outside the extracted blocks; no slot here is a lone gpt-6-luna.
+				"reviewer_run_sole_luna_alternate() { :; }\n"
 				"prepare_reviewer_prompt_for_model() {\n"
 				"\tprintf '%s\\n' \"${2:-}\"\n"
 				"}\n"
@@ -1800,6 +1814,7 @@ def _run_reviewer_failback_harness() -> dict[str, object]:
 				"\tprintf 'ATTEMPT_LOG_FILE=%s\\n' \"${ATTEMPT_LOG_FILE}\"\n"
 				"\tprintf 'CACHED_SUCCESSES=%s\\n' \"${cached_successes}\"\n"
 				"} > \"${STATE_FILE}\"\n",
+				),
 			],
 			cwd=str(REPO_ROOT),
 			env=env,
@@ -2724,6 +2739,9 @@ def _run_reviewer_resume_cached_success_harness() -> dict[str, object]:
 				"set -euo pipefail\n"
 				"emit_run_budget_gate_note() { :; }\n"
 				"reviewer_circuit_breaker_enabled() { return 1; }\n"
+				# Issue #11862: run_reviewer_pass calls the sole-luna rescue, defined
+				# outside the extracted blocks; no slot here is a lone gpt-6-luna.
+				"reviewer_run_sole_luna_alternate() { :; }\n"
 				f"{partial_finalize_budget_helper_block}\n"
 				f"{run_reviewer_pass_block}\n"
 				"run_reviewer() {\n"
@@ -4812,6 +4830,7 @@ def test_lite_mistral_context_overflow_retries_with_live_larger_window_reviewer(
 		reviewer_write_model_list_file() { printf '%s\\n' "${@:2}" > "$1"; }
 		reviewer_resume_should_reuse_success_slot() { return 1; }
 		reviewer_circuit_breaker_enabled() { [ -n "${TEST_HEALTH_DECISION:-}" ]; }
+		reviewer_run_sole_luna_alternate() { :; }
 		reviewer_health_dispatch_prepare() {
 		  REVIEWER_HEALTH_DISPATCH_DECISION=run
 		  if [ "$1" = 'mistralai/mistral-small-2603' ]; then
@@ -9354,6 +9373,55 @@ def test_push_pending_commits_transient_retry_hands_advanced_remote_to_merge_pat
 	assert "AUTOFIX_EDITS_PUSHED=true" in str(result["github_env"])
 
 
+def test_workflow_pin_facts_step_runs_before_reviewers_and_feeds_every_review_prompt() -> None:
+	# Issue #12191: cross-repository reusable-workflow pins are checked on the
+	# host and the facts reach the reviewer, consolidator and editor prompts.
+	workflow = WORKFLOW.read_text(encoding="utf-8")
+	doc = yaml.safe_load(workflow)
+	steps = [step for job in doc["jobs"].values() for step in (job.get("steps") or [])]
+	names = [step.get("name") for step in steps]
+	facts_index = names.index("Collect cross-repository workflow pin facts")
+	assert names[facts_index + 1] == "Run reviewer models"
+	facts_step = steps[facts_index]
+	reviewer_step = steps[facts_index + 1]
+	assert facts_step["continue-on-error"] is True
+	assert facts_step["if"] == reviewer_step["if"]
+	assert facts_step["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
+	assert facts_step["env"]["REVIEW_WORKFLOW_PIN_FACTS_ENABLED"] == "${{ vars.REVIEW_WORKFLOW_PIN_FACTS_ENABLED || 'true' }}"
+	body = facts_step["run"]
+	assert '"${SUPPORT_SCRIPTS_DIR:-}/review_workflow_pin_facts.py"' in body
+	assert 'collect --repo "${GITHUB_REPOSITORY}" --diff-file "${PR_DIFF_FILE:-}" --out "${pin_facts_out}"' in body
+	assert '--diff-file "${ORIGINAL_PR_DIFF_FILE}"' in body
+	assert 'pin_facts_out="${RUNTIME_DIR}/workflow_pin_facts.json"' in body
+	assert "::notice::" in body
+
+	stage = _stage_helper_text()
+	assert 'OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} review_workflow_pin_facts.py activation_cross_repo.py"' in stage
+
+	reviewers = _reviewers_text()
+	assert 'WORKFLOW_PIN_FACTS_JSON="${WORKFLOW_PIN_FACTS_JSON:-${RUNTIME_DIR:-}/workflow_pin_facts.json}"' in reviewers
+	assert '--facts "${WORKFLOW_PIN_FACTS_JSON}" --role reviewer' in reviewers
+	assert '      cat "${WORKFLOW_PIN_FACTS_REVIEWER_FILE}"\n    fi\n    append_reviewer_checklist_block\n' in reviewers
+
+	consolidate = CONSOLIDATE.read_text(encoding="utf-8")
+	assert '--facts "${WORKFLOW_PIN_FACTS_JSON}" --role consolidator' in consolidate
+	assert consolidate.index('cat "${WORKFLOW_PIN_FACTS_CONSOLIDATOR_FILE}"') < consolidate.index('echo "=== REVIEWER BUNDLE ==="')
+
+	apply_fixes = APPLY_FIXES.read_text(encoding="utf-8")
+	assert '--facts "${WORKFLOW_PIN_FACTS_JSON}" --role editor' in apply_fixes
+	assert apply_fixes.index('cat "${EDITOR_PROMPT_BODY_FILE}"\n  if [ -s "${WORKFLOW_PIN_FACTS_EDITOR_FILE}" ]') < apply_fixes.index('mv "${prompt_tmp}" "${EDITOR_PROMPT_FILE}"')
+
+	# The helper only ever runs from the trusted support bundle, never the PR worktree.
+	for text in (reviewers, consolidate, apply_fixes):
+		assert '[[ "${SUPPORT_SCRIPTS_DIR:-}" == /* ]] && [ -f "${SUPPORT_SCRIPTS_DIR}/review_workflow_pin_facts.py" ]' in text
+
+	checklist = (REPO_ROOT / "prompts" / "review-reviewer-checklist.txt").read_text(encoding="utf-8")
+	consolidator_prompt = (REPO_ROOT / "prompts" / "review-consolidator.txt").read_text(encoding="utf-8")
+	for prompt in (checklist, consolidator_prompt):
+		assert "WORKFLOW PIN FACTS" in prompt
+		assert "`verified`" in prompt and "`unknown`" in prompt and "`missing`" in prompt
+
+
 def main() -> int:
 	"""Run every ``test_*`` function, as pytest would.
 
@@ -11615,7 +11683,8 @@ def test_post_sync_test_repair_skips_every_reviewer_and_editor_step() -> None:
 	pre_review = [line for line in raw.splitlines() if "env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true'" in line]
 	# 19 since #8427 P3: the switch-gated done-check prepare and label steps.
 	# 21 since #9052: the review findings record write and upload steps.
-	assert len(pre_review) == 21, len(pre_review)
+	# 22 since #12191: the cross-repository workflow pin facts step.
+	assert len(pre_review) == 22, len(pre_review)
 	for line in pre_review:
 		assert line.lstrip().startswith("if: "), line
 		assert _POST_SYNC_REPAIR_SKIP_CLAUSE in line, line
@@ -11637,7 +11706,8 @@ def test_post_sync_test_repair_skips_every_reviewer_and_editor_step() -> None:
 		"Telegram success",
 	):
 		assert _POST_SYNC_REPAIR_SKIP_CLAUSE in _step_block(name), name
-	assert raw.count(_POST_SYNC_REPAIR_SKIP_CLAUSE) == 30
+	# 31 since #12191: the cross-repository workflow pin facts step.
+	assert raw.count(_POST_SYNC_REPAIR_SKIP_CLAUSE) == 31
 
 
 def test_post_sync_test_repair_commit_is_pushed() -> None:
@@ -12661,7 +12731,8 @@ def _run_reviewer_panel_memory_limit_harness() -> dict[str, object]:
 		result = subprocess.run(
 			[
 				"bash",
-				"-c",
+				_write_bash_harness_script(
+					tmp / "panel_memory_limit_harness.sh",
 				"set -euo pipefail\n"
 				f"{partial_finalize_budget_helper_block}\n"
 				f"{helper_block}\n"
@@ -12691,6 +12762,12 @@ def _run_reviewer_panel_memory_limit_harness() -> dict[str, object]:
 				"get_active_reviewer_models_text() {\n"
 				"\tcat \"${REVIEWER_ACTIVE_MODELS_FILE}\"\n"
 				"}\n"
+				# Issue #11862: run_reviewer_pass calls the sole-luna rescue, defined
+				# outside the extracted blocks; no slot here is a lone gpt-6-luna.
+				"reviewer_run_sole_luna_alternate() { :; }\n"
+				# run_reviewer's non-retryable branch logs the #11862 detail line
+				# through a helper that also lives outside the extracted blocks.
+				"reviewer_log_non_retryable_detail() { :; }\n"
 				"reviewer_is_chatgpt_slot() {\n"
 				"\treturn 1\n"
 				"}\n"
@@ -12699,6 +12776,7 @@ def _run_reviewer_panel_memory_limit_harness() -> dict[str, object]:
 				"}\n"
 				"reviewers_successful=\"$(run_reviewer_pass \"review\" \"${PROMPT_FILE}\" \"xhigh\")\"\n"
 				f"{guard_block}\n",
+				),
 			],
 			cwd=str(REPO_ROOT),
 			env=env,

@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import subprocess
 import textwrap
 import time
@@ -594,6 +595,21 @@ def _sweep(fake_gh, tmp_path: Path, snapshot: list, fixtures: dict, env: dict | 
 		"FINAL_CI_SWEEP_ACTIVE_REVIEW_RUNS": str(active_runs)}
 	full_env.update(env or {})
 	return fake_gh(f'bash "{SCRIPTS}/review_final_ci_sweep.sh"', fixtures, full_env)
+
+
+def _sweep_at(fake_gh, tmp_path: Path, snapshot: list, fixtures: dict, epoch, env: dict | None = None):
+	"""Like `_sweep`, with the rotation clock (issue #12216) pinned to `epoch`."""
+	snapshot_file = tmp_path / "snapshot.json"
+	snapshot_file.write_text(json.dumps(snapshot), encoding="utf-8")
+	active_runs = tmp_path / "active-review-runs.txt"
+	if not active_runs.exists():
+		active_runs.write_text("", encoding="utf-8")
+	full_env = {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml", "REPOSITORY": REPO, "FINAL_CI_SWEEP_PR_SNAPSHOT": str(snapshot_file),
+		"FINAL_CI_SWEEP_ACTIVE_REVIEW_RUNS": str(active_runs)}
+	full_env.update(env or {})
+	script = (f'source "{SCRIPTS}/review_final_ci_sweep.sh"; '
+		f"review_final_ci_sweep_now_epoch() {{ printf '%s\\n' {shlex.quote(str(epoch))}; }}; review_final_ci_sweep_main")
+	return fake_gh(script, fixtures, full_env)
 
 
 def test_sweep_disabled_makes_no_call(fake_gh, tmp_path: Path) -> None:
@@ -1442,7 +1458,7 @@ def test_sweep_checks_priority_heads_first_under_the_cap(fake_gh, tmp_path: Path
 
 
 def test_sweep_order_is_unchanged_with_the_lane_off(fake_gh, tmp_path: Path) -> None:
-	result, calls = _sweep(fake_gh, tmp_path, _lane_snapshot(), LANE_FIXTURES,
+	result, calls = _sweep_at(fake_gh, tmp_path, _lane_snapshot(), LANE_FIXTURES, 0,
 		{"FINAL_CI_SWEEP_MAX_PER_TICK": "1", "PRIORITY_LANE_ENABLED": "false"})
 	assert _dispatched_prs(calls) == ["1"], result.stdout + result.stderr
 	assert "PRIORITY_LANE" not in result.stdout
@@ -1477,7 +1493,7 @@ def test_sweep_deferred_heads_spend_no_per_tick_slot(fake_gh, tmp_path: Path) ->
 	hold.write_text("hold=true\npriority=3\n", encoding="utf-8")
 	snapshot = _lane_snapshot() + [{"number": 4, "head_ref": "ai/issue-4", "head_sha": f"{4:040x}",
 		"head_gate_state": "success", "priority_lane": False, "updated_at": "2020-01-01T00:00:00Z"}]
-	result, calls = _sweep(fake_gh, tmp_path, snapshot, LANE_FIXTURES,
+	result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, 0,
 		{"FINAL_CI_SWEEP_PRIORITY_LANE_FILE": str(hold), "FINAL_CI_SWEEP_MAX_PER_TICK": "2"})
 	assert sorted(_dispatched_prs(calls)) == ["3", "4"], result.stdout + result.stderr
 	assert "PRIORITY_LANE pr=4 outcome=released reason=max_defer surface=final_ci" in result.stdout
@@ -1507,7 +1523,7 @@ def test_sweep_released_line_only_when_a_slot_is_left(fake_gh, tmp_path: Path) -
 	hold.write_text("hold=true\npriority=3\n", encoding="utf-8")
 	snapshot = _lane_snapshot() + [{"number": 4, "head_ref": "ai/issue-4", "head_sha": f"{4:040x}",
 		"head_gate_state": "success", "priority_lane": False, "updated_at": "2020-01-01T00:00:00Z"}]
-	result, calls = _sweep(fake_gh, tmp_path, snapshot, LANE_FIXTURES,
+	result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, 0,
 		{"FINAL_CI_SWEEP_PRIORITY_LANE_FILE": str(hold), "FINAL_CI_SWEEP_MAX_PER_TICK": "1"})
 	assert _dispatched_prs(calls) == ["3"], result.stdout + result.stderr
 	assert "PRIORITY_LANE pr=4 outcome=released" not in result.stdout
@@ -1545,6 +1561,89 @@ def test_sweep_defers_unread_heads_before_the_status_read(fake_gh, tmp_path: Pat
 	assert "PRIORITY_LANE pr=1 outcome=deferred reason=priority_run_queued surface=final_ci" in result.stdout
 	assert not any(f"commits/{1:040x}/status" in " ".join(call) for call in calls)
 	assert "checked=1 " in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Sweep: rotation by 30-minute slot (issue #12216)
+
+
+def _rotation_snapshot(count: int, gate: str | None = "success", priority: tuple = ()) -> list:
+	rows = []
+	for n in range(1, count + 1):
+		row = {"number": n, "head_ref": f"ai/issue-{n}", "head_sha": f"{n:040x}", "priority_lane": n in priority}
+		if gate is not None:
+			row["head_gate_state"] = gate
+		rows.append(row)
+	return rows
+
+
+def _done_line(stdout: str) -> str:
+	lines = [line for line in stdout.splitlines() if line.startswith("REVIEW_FINAL_CI_SWEEP outcome=done ")]
+	assert len(lines) == 1, stdout
+	return lines[0]
+
+
+@pytest.mark.parametrize("lane", ["false", "true"])
+def test_sweep_rotation_reaches_every_known_success_head_in_three_ticks(fake_gh, tmp_path: Path, lane: str) -> None:
+	"""2026-12-26: the cap of 10 always went to the newest PRs; older approved
+	heads were never reached. Three slots in a row now cover all 25."""
+	snapshot = _rotation_snapshot(25)
+	reached: set[str] = set()
+	for slot, offset in ((0, 0), (1, 10), (2, 20)):
+		result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, slot * 1800 + 17,
+			{"FINAL_CI_SWEEP_MAX_PER_TICK": "10", "PRIORITY_LANE_ENABLED": lane})
+		prs = _dispatched_prs(calls)
+		assert len(prs) == 10, result.stdout + result.stderr
+		assert prs[0] == str(offset + 1), prs
+		assert _done_line(result.stdout).endswith(f"deferred_priority_lane=0 rotate_offset={offset}"), result.stdout
+		assert "candidates=25 checked=10 " in result.stdout
+		reached.update(prs)
+	assert reached == {str(n) for n in range(1, 26)}
+
+
+@pytest.mark.parametrize("count", [3, 10])
+def test_sweep_rotation_keeps_order_when_group_fits_the_cap(fake_gh, tmp_path: Path, count: int) -> None:
+	snapshot = _rotation_snapshot(count)
+	result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, 7 * 1800,
+		{"FINAL_CI_SWEEP_MAX_PER_TICK": str(count)})
+	assert _dispatched_prs(calls) == [str(n) for n in range(1, count + 1)], result.stdout + result.stderr
+	assert _done_line(result.stdout).endswith("deferred_priority_lane=0 rotate_offset=0"), result.stdout
+
+
+def test_sweep_rotation_keeps_priority_heads_first(fake_gh, tmp_path: Path) -> None:
+	snapshot = _rotation_snapshot(13, priority=(13,))
+	for slot in (0, 1, 2, 5, 11):
+		result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, slot * 1800,
+			{"FINAL_CI_SWEEP_MAX_PER_TICK": "1"})
+		assert _dispatched_prs(calls) == ["13"], result.stdout + result.stderr
+		assert "PRIORITY_LANE pr=13 outcome=first reason=verified_label surface=final_ci" in result.stdout
+		assert _done_line(result.stdout).endswith(f"rotate_offset={slot % 12}"), result.stdout
+
+
+def test_sweep_rotation_rotates_unread_heads_on_their_own_size(fake_gh, tmp_path: Path) -> None:
+	snapshot = _rotation_snapshot(12, gate=None)
+	fixtures = {**LANE_FIXTURES, "/status": {"body": {"statuses": [{"context": "ai-review/head-gate", "state": "success"}]}}}
+	firsts = []
+	for slot in (0, 1):
+		result, calls = _sweep_at(fake_gh, tmp_path, snapshot, fixtures, slot * 1800,
+			{"FINAL_CI_SWEEP_MAX_PER_TICK": "10"})
+		prs = _dispatched_prs(calls)
+		assert len(prs) == 10, result.stdout + result.stderr
+		firsts.append(prs[0])
+		# The known-success group is empty, so the reported offset stays 0.
+		assert _done_line(result.stdout).endswith("rotate_offset=0"), result.stdout
+	assert firsts == ["1", "11"]
+
+
+@pytest.mark.parametrize("epoch", ["abc", "", "-5", "12345678901234"])
+def test_sweep_rotation_invalid_clock_gives_offset_zero(fake_gh, tmp_path: Path, epoch: str) -> None:
+	snapshot = _rotation_snapshot(12)
+	result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, epoch,
+		{"FINAL_CI_SWEEP_MAX_PER_TICK": "10"})
+	assert _dispatched_prs(calls) == [str(n) for n in range(1, 11)], result.stdout + result.stderr
+	line = _done_line(result.stdout)
+	assert line == ("REVIEW_FINAL_CI_SWEEP outcome=done candidates=12 checked=10 gate_not_success=0 ensured=10 cap=10 "
+		"deferred_priority_lane=0 rotate_offset=0"), line
 
 
 # ---------------------------------------------------------------------------
@@ -2071,7 +2170,6 @@ def test_stale_workflow_timeout_posts_no_failed_marker_and_defers_to_the_sweep(f
 	({**_stale_fixtures(), f"repos/{REPO}/contents/.github/workflows/ci.yml?ref=main": {"rc": 1}}, STALE_ENV),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"}),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "maybe"}),
-	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"}),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_MAX": "0"}),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}),
 	(_stale_fixtures(), {**STALE_ENV, "REPOSITORY": "other/repo"}),
@@ -2173,7 +2271,6 @@ def test_stale_workflow_definition_posts_no_failed_marker_and_defers_to_the_swee
 	(_definition_fixtures(base_blob="59f9ae3d6a" + "0" * 30), STALE_ENV),
 	({**_definition_fixtures(), f"repos/{REPO}/contents/.github/workflows/ci.yml?ref=main": {"rc": 1}}, STALE_ENV),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"}),
-	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"}),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_MAX": "0"}),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}),
 	(_definition_fixtures(), {**STALE_ENV, "REPOSITORY": "other/repo"}),
@@ -2197,6 +2294,74 @@ def test_stale_workflow_definition_marker_post_failure_falls_back_to_the_hand_ba
 	assert "::warning::Could not post the stale-workflow marker" in out, out
 	assert "stale_workflow_sync_deferred" not in result.stdout
 	assert "outcome=marker_failed" in result.stdout
+
+
+# Issue #12229: a later attempt (e.g. the runner scaler's reroute of a
+# droplet run to GitHub-hosted runners) still goes to the base sync on a
+# stale-workflow verdict, classified on that attempt's own jobs; the infra
+# verdicts stay attempt-1 only.
+
+def _at_attempt(fixtures: dict, attempt: str) -> dict:
+	moved = dict(fixtures)
+	moved[f"repos/{REPO}/actions/runs/555/attempts/{attempt}/jobs"] = moved.pop(f"repos/{REPO}/{JOBS_KEY}")
+	return moved
+
+
+def _job_reads(calls: list[list[str]], attempt: str) -> int:
+	return sum(1 for call in calls if any(arg.endswith(f"actions/runs/555/attempts/{attempt}/jobs") for arg in call))
+
+
+@pytest.mark.parametrize("fixtures, verdict", [
+	(_definition_fixtures(), "stale_workflow_definition"),
+	(_stale_fixtures(), "stale_workflow_timeout"),
+])
+def test_later_attempt_stale_verdict_defers_to_the_sweep(fake_gh, fixtures: dict, verdict: str) -> None:
+	result, calls = _infra_failed(fake_gh, _at_attempt(fixtures, "2"), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"})
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=stale_workflow_sync_deferred reason={verdict}" in result.stdout, out
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1
+	assert bodies[0].rstrip().endswith(f"<!-- ai:final-ci-stale-workflow:v1 pr=7 head={SHA} -->")
+	assert "ai:final-ci-failed:v1" not in bodies[0]
+	assert _dispatches(calls) == []
+	assert _job_reads(calls, "2") >= 1
+	assert _job_reads(calls, "1") == 0
+	assert "infra_rerun_deferred" not in result.stdout
+
+
+_SAME_REPO_PULL = {f"repos/{REPO}/pulls/7": {"body": {"state": "open",
+	"head": {"sha": SHA, "ref": "ai/issue-7", "repo": {"full_name": INFRA_REPO}}, "base": {"ref": "main"}}}}
+
+
+@pytest.mark.parametrize("make_fixtures", [
+	lambda: {**_infra_fixtures(), **_SAME_REPO_PULL},
+	lambda: {**_abandoned_fixtures(), **_SAME_REPO_PULL},
+	lambda: {**_infra_fixtures("Process completed with exit code 1."), **_SAME_REPO_PULL},
+	# _budget_fixtures is defined further down; resolved at test time.
+	lambda: _budget_fixtures(),
+], ids=["shutdown", "abandoned", "genuine", "budget_timeout"])
+def test_later_attempt_infra_or_genuine_verdict_keeps_the_hand_back(fake_gh, make_fixtures) -> None:
+	result, calls = _infra_failed(fake_gh, _at_attempt(make_fixtures(), "2"), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"})
+	out = result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout, out
+	assert "infra_rerun_deferred" not in result.stdout
+	assert "stale_workflow_sync_deferred" not in result.stdout
+	assert "outcome=deferred" not in result.stdout
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and f"<!-- ai:final-ci-failed:v1 pr=7 head={SHA} -->" in bodies[0]
+	# The stale deferral is allowed, so the attempt's own jobs are classified,
+	# but the budget class (and its issues read) stays off.
+	assert _job_reads(calls, "2") >= 1
+	assert _issue_reads(calls) == 0
+
+
+@pytest.mark.parametrize("attempt", ["x", "", "0", "12345"])
+def test_malformed_attempt_keeps_the_hand_back_without_reading_jobs(fake_gh, attempt: str) -> None:
+	result, calls = _infra_failed(fake_gh, _definition_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": attempt})
+	out = result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout, out
+	assert "stale_workflow_sync_deferred" not in result.stdout
+	assert not any("/jobs" in arg for call in calls for arg in call)
 
 
 def test_ci_workflow_passes_the_stale_workflow_switches() -> None:

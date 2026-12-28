@@ -1307,6 +1307,10 @@ def test_classify_run_cli_prints_the_verdict(monkeypatch):
 @pytest.mark.parametrize("argv", [
 	[], ["--repo", "o/r"], ["--repo", "o/r", "--run-id", "0"], ["--repo", "../r", "--run-id", "7"],
 	["--repo", "o/r", "--run-id", "7", "--bogus"], ["--repo", "o/r", "--run-id", "7", "--ignore-job", "a;b"],
+	# Issue #12229: a bad, missing or repeated --attempt.
+	["--repo", "o/r", "--run-id", "7", "--attempt", "0"], ["--repo", "o/r", "--run-id", "7", "--attempt"],
+	["--repo", "o/r", "--run-id", "7", "--attempt", "2", "--attempt", "3"],
+	["--repo", "o/r", "--run-id", "7", "--attempt", "12345"],
 ])
 def test_classify_run_cli_bad_arguments_print_unverified(argv):
 	output = io.StringIO()
@@ -1314,6 +1318,33 @@ def test_classify_run_cli_bad_arguments_print_unverified(argv):
 		assert HELPER.classify_run_cli(argv) == 0
 	assert output.getvalue() == "unverified\n"
 	classifier.assert_not_called()
+
+
+def test_classify_run_cli_passes_the_attempt():
+	# Issue #12229: a later attempt is classified on its own jobs.
+	with mock.patch.object(HELPER, "classify_runner_shutdown", return_value="stale_workflow_definition") as classifier, \
+		contextlib.redirect_stdout(io.StringIO()) as output:
+		assert HELPER.classify_run_cli(["--repo", "o/r", "--run-id", "77", "--attempt", "2",
+			"--ignore-job", "final-ci-failed", "--stale-workflow-head", SHA, "--stale-workflow-base", "main"]) == 0
+	assert output.getvalue() == "stale_workflow_definition\n"
+	assert classifier.call_args.args == ("o/r", 77)
+	assert classifier.call_args.kwargs["attempt"] == 2
+	assert classifier.call_args.kwargs["ignore_job_names"] == ("final-ci-failed",)
+	assert classifier.call_args.kwargs["stale_workflow_head"] == SHA
+	assert classifier.call_args.kwargs["stale_workflow_base"] == "main"
+	with mock.patch.object(HELPER, "classify_runner_shutdown", return_value="genuine") as classifier, \
+		contextlib.redirect_stdout(io.StringIO()):
+		HELPER.classify_run_cli(["--repo", "o/r", "--run-id", "77"])
+	assert classifier.call_args.kwargs.get("attempt", 1) == 1
+
+
+def test_classify_runner_shutdown_reads_the_given_attempt():
+	with mock.patch.object(HELPER, "list_run_jobs", return_value=[]) as lister:
+		HELPER.classify_runner_shutdown(HELPER.SOURCE_REPO, 9, ignore_job_names=("final-ci-failed",), attempt=2)
+	assert lister.call_args.kwargs["attempt"] == 2
+	with mock.patch.object(HELPER, "list_run_jobs", return_value=[]) as lister:
+		HELPER.classify_runner_shutdown(HELPER.SOURCE_REPO, 9)
+	assert lister.call_args.kwargs.get("attempt", 1) == 1
 
 
 def test_classify_run_against_its_own_running_run():
@@ -2345,13 +2376,14 @@ def _droplet_job(run_id=500, *, status="queued", age_minutes=30, conclusion=None
 
 
 def _backstop(active=(), completed=(), jobs=None, dry_run=False, minutes=20, repo=None, cancel_ok=True, state="completed", rerun_ok=True,
-		heads=BACKSTOP_HEADS):
+		heads=BACKSTOP_HEADS, blocker=""):
 	output = io.StringIO()
 	jobs = jobs if jobs is not None else {}
 	HELPER._RERUN_SENT_RUN_IDS.clear()
 	with mock.patch.object(HELPER, "_ci_latest_jobs_any_status", side_effect=lambda r, run_id: jobs.get(run_id, [])) as reads, \
 		mock.patch.object(HELPER, "cancel_ci_run", return_value=cancel_ok) as cancel, \
 		mock.patch.object(HELPER, "_ci_run_state", return_value={"status": state}), \
+		mock.patch.object(HELPER, "_ci_backstop_rerun_blocker", return_value=blocker), \
 		mock.patch.object(HELPER, "rerun_failed_jobs", return_value=rerun_ok) as post, contextlib.redirect_stdout(output):
 		HELPER.ci_self_hosted_backstop(repo or HELPER.SOURCE_REPO, list(active), list(completed), BACKSTOP_NOW, dry_run, minutes, sleep=lambda _s: None, heads=heads)
 	return output.getvalue().splitlines(), reads, cancel, post
@@ -2644,6 +2676,49 @@ def test_backstop_same_pr_run_without_created_at_counts_as_newer():
 	lines, _reads, _cancel, post = _backstop(active=[unordered], completed=[run], jobs={500: [unserved]})
 	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=skipped reason=newer_run_on_head"]
 	assert not post.called
+
+
+@pytest.mark.parametrize("newer, others, returncode, expected", [
+	({"status": "in_progress"}, True, 0, "newer_run_on_head"),
+	({"status": "completed", "conclusion": "success"}, True, 0, "newer_run_on_head"),
+	({"status": "in_progress", "display_title": "CI [pr:8]"}, True, 0, ""),
+	(None, True, 0, ""),
+	(None, False, 0, "newer_run_unreadable"),
+	(None, True, 1, "newer_run_unreadable"),
+	({"id": 500, "run_attempt": 2, "status": "in_progress"}, False, 0, "already_rerun"),
+])
+def test_backstop_rerun_blocker_reads_the_heads_runs_again(newer, others, returncode, expected):
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=60)
+	listed = ([{**_final_run(501, age_minutes=58), **newer}] if newer else []) + ([run] if others else [])
+	answer = mock.Mock(returncode=returncode, stdout=json.dumps({"total_count": len(listed), "workflow_runs": listed}))
+	with mock.patch.object(HELPER.subprocess, "run", return_value=answer) as call:
+		assert HELPER._ci_backstop_rerun_blocker(HELPER.SOURCE_REPO, run) == expected
+	assert f"head_sha={BACKSTOP_SHA}" in call.call_args.args[0]
+
+
+def test_backstop_sends_no_rerun_when_the_fresh_listing_shows_a_newer_run():
+	"""27 Dec 2026, PR 12155: the in_progress listing was truncated, so the tick did not see the newer run."""
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=60)
+	unserved = _droplet_job(status="completed", conclusion="cancelled")
+	lines, _reads, _cancel, post = _backstop(completed=[run], jobs={500: [unserved]}, blocker="newer_run_on_head")
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=skipped reason=newer_run_on_head"]
+	assert not post.called
+	lines, _reads, cancel, post = _backstop(active=[_final_run()], jobs={500: [_droplet_job()]}, blocker="newer_run_unreadable")
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=rerouted reason=rerun_pending queued_jobs=1"]
+	assert cancel.called and not post.called
+
+
+def test_backstop_reads_the_heads_runs_once_per_rerun_and_never_on_a_dry_run():
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=60)
+	unserved = _droplet_job(status="completed", conclusion="cancelled")
+	for dry_run, calls in ((False, 1), (True, 0)):
+		HELPER._RERUN_SENT_RUN_IDS.clear()
+		with mock.patch.object(HELPER, "_ci_latest_jobs_any_status", return_value=[unserved]), \
+			mock.patch.object(HELPER, "_ci_backstop_rerun_blocker", return_value="") as blocker, \
+			mock.patch.object(HELPER, "rerun_failed_jobs", return_value=True), contextlib.redirect_stdout(io.StringIO()):
+			HELPER.ci_self_hosted_backstop(HELPER.SOURCE_REPO, [], [run], BACKSTOP_NOW, dry_run, 20, sleep=lambda _s: None, heads=BACKSTOP_HEADS)
+		assert blocker.call_count == calls and (not calls or blocker.call_args.args == (HELPER.SOURCE_REPO, run))
+	HELPER._RERUN_SENT_RUN_IDS.clear()
 
 
 # --- Stale workflow definition (issue #11974) -------------------------------

@@ -154,7 +154,23 @@
 #       window (the last one started). Each per-file pytest call pays python
 #       start-up, plugin loading and tests/conftest.py import again; that
 #       cost comes out of the same MAIN_PUSH_DELTA_SHARD_WEIGHT_HEADROOM_PCT
-#       headroom. `select` orders the list so that this
+#       headroom. Issue #12259 (a slow file used up a leg's window on one of
+#       four cores): when pytest-xdist imports (and
+#       PYTEST_DISABLE_PLUGIN_AUTOLOAD is empty) each per-file pytest call
+#       runs on four workers, `-n 4 --basetemp=<per-leg mktemp /tmp/mdXXXXXX>`
+#       (a short path, like the System-Python test shard's /tmp/pt, but
+#       unique, because pytest empties its basetemp at session start; the
+#       directory is removed when the leg ends). Worker start-up comes out of
+#       the same headroom. A file ci.yml runs as `python3 <file>` goes
+#       through pytest too when its basename is test_*.py, its only
+#       `if __name__ == "__main__":` block holds nothing but
+#       `unittest.main()` and it defines no `load_tests`
+#       (ci_main_delta_unittest_main_only; pytest collects the same
+#       TestCases); for such a file pytest exit 5 (nothing collected) fails
+#       the leg, as `python3 <file>` does. It counts under `pytest=` in the
+#       start line. Any other main keeps running as a script. Without xdist
+#       the leg runs serially as before and notes shard_xdist_missing once.
+#       The non-shard `run-tests` path never uses xdist. `select` orders the list so that this
 #       round robin balances the test weight across legs (issue #11601);
 #       every leg reads the same JSON, so every leg computes the same split. Invalid input exits 1 (reason
 #       shard_input_invalid). A shard cannot start the full suite: a timeout
@@ -313,6 +329,12 @@
 #   `mode=run_tests outcome=note reason=shard_file_underweight path=<file> secs=<n> weight=<n>`
 #   (issue #12155; a shard leg only, right after a file's `shard_file_secs`
 #   note, when the file took over 120 s and more than twice its weight).
+#   `mode=run_tests outcome=note reason=shard_xdist_missing`
+#   (issue #12259; a shard leg only, once, when pytest-xdist does not import
+#   or PYTEST_DISABLE_PLUGIN_AUTOLOAD is set: the leg runs serially),
+#   `mode=run_tests outcome=note reason=shard_basetemp_failed`
+#   (issue #12259; a shard leg only, once, when the per-leg basetemp could
+#   not be created: the leg runs serially).
 # Logs hold SHAs, counts, reason tokens and (issue #11937) tests/ paths that
 # ci_main_delta_path_ok accepts only.
 
@@ -1009,6 +1031,58 @@ ci_main_delta_ci_runs_as_script()
 	grep -Eq "python3 $(printf '%s' "$1" | sed 's/[.[\*^$()+?{|]/\\&/g')([[:space:]]|\$)" "${CI_MAIN_DELTA_WORKFLOW_PATH}" 2>/dev/null
 }
 
+# `ci_main_delta_unittest_main_only <path>` (issue #12259): 0 when a test
+# file's only `if __name__ == "__main__":` block holds nothing but
+# `unittest.main()` (comments and blank lines aside), no module-level code
+# follows it, and the file defines no `load_tests` (pytest ignores that
+# protocol and would collect a different set). Then pytest collects the same
+# TestCases `python3 <file>` runs. Anything else (arguments to main, another
+# statement, two blocks) returns 1 and the file keeps running as a script.
+# Reads the text with grep and awk only; nothing from the file is executed.
+ci_main_delta_unittest_main_only()
+{
+	local main_only_path="$1"
+	{ [ -f "${main_only_path}" ] && [ ! -L "${main_only_path}" ]; } || return 1
+	[[ "$(basename -- "${main_only_path}")" == test_*.py ]] || return 1
+	if grep -Eq '^def[[:space:]]+load_tests[[:space:]]*\(' -- "${main_only_path}" 2>/dev/null; then
+		return 1
+	fi
+	LC_ALL=C awk '
+		BEGIN { guards = 0; in_block = 0; body = 0; bad = 0 }
+		{ sub(/\r$/, "") }
+		/^if[[:space:]]+__name__[[:space:]]*==[[:space:]]*["\047]__main__["\047][[:space:]]*:[[:space:]]*(#.*)?$/ { guards++; in_block = 1; next }
+		in_block == 0 { next }
+		/^[[:space:]]*$/ { next }
+		/^[[:space:]]*#/ { next }
+		/^[^[:space:]]/ { bad = 1; next }
+		/^[[:space:]]+unittest\.main\(\)[[:space:]]*(#.*)?$/ { body++; next }
+		{ bad = 1 }
+		END { exit ((guards == 1 && body == 1 && bad == 0) ? 0 : 1) }
+	' < "${main_only_path}" 2>/dev/null
+}
+
+# `ci_main_delta_shard_xdist_ready` (issue #12259): 0 when a shard leg can
+# pass `-n 4` to pytest: plugin autoload is on and pytest-xdist imports.
+# Run once per leg, outside the test deadline.
+ci_main_delta_shard_xdist_ready()
+{
+	[ -z "${PYTEST_DISABLE_PLUGIN_AUTOLOAD:-}" ] || return 1
+	PYTHONDONTWRITEBYTECODE=1 python3 -c 'import xdist' >/dev/null 2>&1
+}
+
+# `ci_main_delta_shard_xdist_cleanup <dir>` (issue #12259): removes the
+# per-leg basetemp ci_main_delta_run_tests created with mktemp. Only a path
+# of that exact shape is ever removed; anything else is left alone.
+ci_main_delta_shard_xdist_cleanup()
+{
+	local cleanup_dir="${1:-}"
+	[ -n "${cleanup_dir}" ] || return 0
+	[[ "${cleanup_dir}" =~ ^/tmp/md[A-Za-z0-9]{6}$ ]] || return 0
+	[ -d "${cleanup_dir}" ] && [ ! -L "${cleanup_dir}" ] || return 0
+	rm -rf -- "${cleanup_dir}" 2>/dev/null || true
+	return 0
+}
+
 # `ci_main_delta_timed <deadline epoch> <command...>`: runs the command with
 # the time left; returns 124 when none is left or the command timed out.
 ci_main_delta_timed()
@@ -1110,8 +1184,10 @@ ci_main_delta_run_tests()
 	# file whose call started (named instead when the deadline passed before
 	# the next call could start).
 	local shard_timed_out_path="" shard_file_started=0 shard_last_path=""
-	local -a script_tests=() pytest_tests=() shell_tests=()
-	local -A seen=()
+	# Issue #12259: four pytest-xdist workers per file on a shard leg.
+	local shard_xdist=false shard_xdist_basetemp=""
+	local -a script_tests=() pytest_tests=() shell_tests=() shard_pytest_extra=()
+	local -A seen=() shard_from_script=()
 	CI_MAIN_DELTA_HEAD="${CI_MAIN_DELTA_HEAD_SHA:-${GITHUB_SHA:-none}}"
 	[[ "${CI_MAIN_DELTA_HEAD}" =~ ^[0-9a-f]{40}$ ]] || CI_MAIN_DELTA_HEAD="none"
 	list_file="$(ci_main_delta_tests_file)"
@@ -1119,9 +1195,24 @@ ci_main_delta_run_tests()
 		ci_main_delta_log run_tests fail list_missing
 		return 1
 	fi
+	# Issue #12259: shard legs only. Without xdist, or without a basetemp,
+	# the leg runs exactly as before after one note.
+	if [ -n "${shard_label}" ]; then
+		if ! ci_main_delta_shard_xdist_ready; then
+			echo "CI_MAIN_DELTA mode=run_tests outcome=note reason=shard_xdist_missing"
+		elif shard_xdist_basetemp="$(mktemp -d /tmp/mdXXXXXX 2>/dev/null)" \
+			&& [[ "${shard_xdist_basetemp}" =~ ^/tmp/md[A-Za-z0-9]{6}$ ]] && [ -d "${shard_xdist_basetemp}" ]; then
+			shard_xdist=true
+			shard_pytest_extra=(-n 4 "--basetemp=${shard_xdist_basetemp}")
+		else
+			shard_xdist_basetemp=""
+			echo "CI_MAIN_DELTA mode=run_tests outcome=note reason=shard_basetemp_failed"
+		fi
+	fi
 	while IFS= read -r listed_path || [ -n "${listed_path}" ]; do
 		[ -n "${listed_path}" ] || continue
 		if ! ci_main_delta_path_ok "${listed_path}"; then
+			ci_main_delta_shard_xdist_cleanup "${shard_xdist_basetemp}"
 			ci_main_delta_log run_tests fail list_invalid
 			return 1
 		fi
@@ -1130,7 +1221,12 @@ ci_main_delta_run_tests()
 		case "${listed_path}" in
 			*.py)
 				if ci_main_delta_ci_runs_as_script "${listed_path}"; then
-					script_tests+=("${listed_path}")
+					if [ "${shard_xdist}" = "true" ] && ci_main_delta_unittest_main_only "${listed_path}"; then
+						pytest_tests+=("${listed_path}")
+						shard_from_script["${listed_path}"]=1
+					else
+						script_tests+=("${listed_path}")
+					fi
 				elif [[ "$(basename -- "${listed_path}")" == test_*.py ]]; then
 					pytest_tests+=("${listed_path}")
 				fi
@@ -1187,7 +1283,7 @@ ci_main_delta_run_tests()
 					timed_out=true; shard_timed_out_path="${shard_last_path}"; break
 				fi
 				shard_last_path="${listed_path}"
-				ci_main_delta_timed "${deadline}" python3 -m pytest -q -p no:cacheprovider "${listed_path}"
+				ci_main_delta_timed "${deadline}" python3 -m pytest -q -p no:cacheprovider "${shard_pytest_extra[@]}" "${listed_path}"
 				step_rc=$?
 				ci_main_delta_shard_file_note "${listed_path}" "${shard_file_started}" "${step_rc}"
 				if [ "${step_rc}" -eq 124 ]; then
@@ -1195,6 +1291,10 @@ ci_main_delta_run_tests()
 					shard_timed_out_path="${listed_path}"
 					break
 				elif [ "${step_rc}" -ne 0 ] && [ "${step_rc}" -ne 5 ]; then
+					rc=1
+				elif [ "${step_rc}" -eq 5 ] && [ -n "${shard_from_script[${listed_path}]:-}" ]; then
+					# Issue #12259: `python3 <file>` fails when no test runs, so
+					# a moved script-type file that collects nothing fails too.
 					rc=1
 				fi
 			done
@@ -1222,6 +1322,7 @@ ci_main_delta_run_tests()
 			[ "${step_rc}" -eq 0 ] || rc=1
 		done
 	fi
+	ci_main_delta_shard_xdist_cleanup "${shard_xdist_basetemp}"
 	if [ -n "${shard_label}" ]; then
 		if [ "${timed_out}" = "true" ]; then
 			if [ -n "${shard_timed_out_path}" ] && ci_main_delta_path_ok "${shard_timed_out_path}"; then

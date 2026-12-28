@@ -1,0 +1,4 @@
+<!-- changelog: fixed -->
+- **Lockfile regeneration works for a pnpm or yarn project whose `package.json` also has npm `overrides`.** Refs #12234. The lockfile regeneration container and the isolated dependency phase in `scripts/codex_isolated_exec.sh` now start `npx` for pnpm and yarn from an empty folder and name the project with `--dir` / `--cwd`. Before, npm read the project's `package.json` first, and an `overrides` entry that conflicted with a direct dependency stopped pnpm with `EOVERRIDE` before it started (`CODEX_ISOLATION lockfile_regen project=solana outcome=failed reason=resolve_failed refresh=none code=EOVERRIDE`, fun-token-multi-chain run 52054519932). The npm calls, the pinned pnpm version, the status tokens and the report line are unchanged.
+
+What this means for consumer repos: nothing to do.

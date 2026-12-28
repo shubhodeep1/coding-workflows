@@ -440,7 +440,10 @@ PIPELINE_WIP_HOLD_QUEUED="0"
 # carrying one is never released automatically, so it takes no queue place
 # (#11006 review; e.g. stall-recovery exhaustion adds ai:needs-human but keeps
 # ai:awaiting-approval).
-PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON='["ai:needs-human","ai:destructive-blocked","ai:scope-blocked","ai:workflow-heal-escalated"]'
+# Issue #11770: ai:owner-approval-required is also listed. It is phase-scoped,
+# not a stall latch: a plan that waits for the owner's own /approved is never
+# released automatically, so it must not take a queue place either.
+PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON='["ai:needs-human","ai:destructive-blocked","ai:scope-blocked","ai:workflow-heal-escalated","ai:owner-approval-required"]'
 
 # Shared jq definitions over REST-shaped comments ({id, created_at, body,
 # author_association, user.login}): trusted author, event order, plan comment.
