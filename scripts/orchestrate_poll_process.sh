@@ -29628,8 +29628,13 @@ _heal_scope_hold_approval_skip_notify()
   local hsn_comments="${2:-[]}"
   local hsn_hold="${PIPELINE_HEAL_SCOPE_HOLD_ID:-0}"
   local hsn_reason="${PIPELINE_HEAL_SCOPE_HOLD_REASON:-}"
-  local hsn_login="${UNBLOCK_TRUSTED_LOGIN:-}"
-  local hsn_marker="" hsn_duplicate="false" hsn_body=""
+  local hsn_login=""
+  local hsn_marker="" hsn_duplicate="false" hsn_body="" hsn_tg_next=""
+
+  # Resolve the memoized pipeline login first (one read per tick at most), so
+  # a notice posted by a plain-user GH_PAT identity is still recognized.
+  unblock_trusted_login >/dev/null 2>&1 || true
+  hsn_login="${UNBLOCK_TRUSTED_LOGIN:-}"
 
   [[ "${hsn_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 0
   [[ "${hsn_hold}" =~ ^[0-9]{1,20}$ ]] || hsn_hold="0"
@@ -29660,14 +29665,22 @@ _heal_scope_hold_approval_skip_notify()
     echo "::warning::Could not post the heal-scope hold approval skip comment for issue #${hsn_issue}."
     return 0
   fi
-  tg_notify_issue "${hsn_issue}" "Stall recovery: heal plan auto-approval withheld (plan held as ${hsn_reason:-heal_scope_hold}); a person must re-file the heal or reply /approved." "WARNING" || true
+  # Same advice as the comment body: /approved alone does not help an
+  # out-of-scope plan (implement refuses it with out_of_heal_scope).
+  if [ "${hsn_reason}" = "heal_scope_plan_out_of_scope" ]; then
+    hsn_tg_next="a person must re-file the heal with a wider scope, ask for a narrower plan with /reclarify, or fix it outside the heal pipeline"
+  else
+    hsn_tg_next="a maintainer must review the plan and reply /approved or /reclarify"
+  fi
+  tg_notify_issue "${hsn_issue}" "Stall recovery: heal plan auto-approval withheld (plan held as ${hsn_reason:-heal_scope_hold}); ${hsn_tg_next}." "WARNING" || true
   return 0
 }
 
 # _plan_heal_scope_hold_gate <issue_num> <comments_json> <phase>
 # Issue #12372: plan.yml runs its auto-approval guard with --heal-scope-file
 # and posts an ai:automation-path-plan-hold:v1 heal_scope_* hold; the poller's
-# own guard does not. Holds (returns 1, after logging and the one-time notice)
+# own guard does not. Only heal_scope_plan_out_of_scope holds here (the one
+# reason implement refuses); see PIPELINE_HEAL_SCOPE_HOLD_JQ_DEFS. Holds (returns 1, after logging and the one-time notice)
 # while pipeline_heal_scope_hold_active finds such a trusted hold newer than
 # the newest trusted plan comment in comments_json. Not a recovery attempt.
 # Returns 0 (today's behaviour) when the switch is off, there is no hold, or

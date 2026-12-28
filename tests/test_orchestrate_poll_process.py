@@ -36543,6 +36543,10 @@ def test_heal_scope_hold_guard_non_heal_hold_reason_approves_as_today() -> None:
 			login="maintainer")],
 		[_trusted_plan_comment(), _heal_scope_hold_comment(501, association="NONE", login="outsider")],
 		[_trusted_plan_comment(), _heal_scope_hold_comment(777)],
+		# Only heal_scope_plan_out_of_scope holds: a scope check that could not
+		# run, or an unverified scope, keeps today's approval.
+		[_trusted_plan_comment(), _heal_scope_hold_comment(501, reason="heal_scope_check_unavailable")],
+		[_trusted_plan_comment(), _heal_scope_hold_comment(501, reason="heal_scope_unverified")],
 	):
 		result = _standalone_heal_scope_run(comments, labels=["ai:awaiting-approval"])
 		log = result["stdout"] + result["stderr"]
@@ -36584,6 +36588,43 @@ def test_heal_scope_hold_guard_warns_once_per_hold() -> None:
 	third = _standalone_heal_scope_run([*comments, posted, replan,
 		_heal_scope_hold_comment(501, created_at="2026-01-01T00:00:11Z", comment_id=9002)])
 	assert len([b for b in _heal_scope_skip_notices(third, "501") if "hold=9002" in b]) == 1, third["stdout"]
+	# The WARNING names no /approved for an out-of-scope plan.
+	assert "/approved" not in warnings[0]["message"], warnings
+	assert "/reclarify" in warnings[0]["message"], warnings
+
+
+def test_heal_scope_hold_guard_dedupes_plain_user_pipeline_login() -> None:
+	# The pipeline identity is a plain user without a trusted association: its
+	# earlier notice is still recognized (unblock_trusted_login is resolved).
+	comments = [_heal_cf_plan_comment("HEAL_COUNTERFACTUAL: PASS"), _heal_scope_hold_comment(501)]
+	first = _standalone_heal_scope_run(comments)
+	notices = _heal_scope_skip_notices(first, "501")
+	assert len(notices) == 1, first["stdout"] + first["stderr"]
+	posted = {"body": notices[0], "user": {"login": "pipeline-user"}, "author_association": "NONE",
+		"created_at": "2026-01-01T00:00:09Z"}
+	second = _standalone_heal_scope_run([*comments, posted], env={"MOCK_GH_USER_LOGIN": "pipeline-user"},
+		capture_tg_send_msg=True)
+	second_log = second["stdout"] + second["stderr"]
+	assert "STALL_SKIP issue=501 reason=heal_scope_hold" in second_log
+	assert _heal_scope_skip_notices(second, "501") == [notices[0]], second_log
+	assert not [n for n in second["tg_send_msg_calls"]
+		if "auto-approval withheld" in n.get("message", "")], second["tg_send_msg_calls"]
+
+
+def test_heal_scope_hold_guard_non_heal_wip_hold_approved_as_today() -> None:
+	# A non-heal issue the WIP cap held earlier, with the cap on and a slot
+	# free, passes the heal-scope gate and the WIP-cap gate and is approved.
+	wip_hold = {"body": "**Automatic approval held: 6 pipeline pull requests are already in review or CI (cap 5).**"
+		"\n\n<!-- ai:pipeline-wip-cap-hold:v1 -->", "user": {"login": _PLAN_GATE_LOGIN},
+		"author_association": "OWNER", "created_at": "2026-01-01T00:00:03Z"}
+	result = _standalone_heal_scope_run([_trusted_plan_comment(), wip_hold], labels=["ai:awaiting-approval"],
+		# The #12365 stale re-plan is off so only the gate order is exercised.
+		env={"PIPELINE_WIP_CAP": "5", "WIP_HELD_PLAN_MAX_AGE_HOURS": "0"})
+	log = result["stdout"] + result["stderr"]
+	assert _approved_bodies(result, "501"), log
+	assert "gate=heal_scope_hold" not in log
+	assert "PIPELINE_WIP_CAP outcome=" in log and "issue=501" in log, log
+	assert "STALL_SKIP issue=501 reason=pipeline_wip_cap_hold" not in log
 
 
 def test_heal_scope_hold_guard_poller_wiring() -> None:
