@@ -1706,21 +1706,23 @@ def test_acceptance_unmet_at_merge_signal() -> None:
 	label = "ai:acceptance-unmet"
 	merged = _item(pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1), labels=[label])
 	signals = ipa.waste_signals(merged, None, [], settings)
-	assert "acceptance_unmet_at_merge" in signals
+	# #12466 reuses #12464's signal: exactly one acceptance signal per merge.
+	assert signals.count("merged_acceptance_unmet") == 1
+	assert "acceptance_unmet_at_merge" not in signals
 	assert "failure_label_at_close" not in signals
 	unlabelled = _item(pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1))
 	signals = ipa.waste_signals(unlabelled, None, [], settings)
-	assert "acceptance_unmet_at_merge" not in signals and "failure_label_at_close" not in signals
+	assert "merged_acceptance_unmet" not in signals and "failure_label_at_close" not in signals
 	unmerged = _item(pr=True, state="closed", closed_at=_iso(1), labels=[label])
 	signals = ipa.waste_signals(unmerged, None, [], settings)
-	assert "acceptance_unmet_at_merge" not in signals and "closed_unmerged_pr" in signals
+	assert "merged_acceptance_unmet" not in signals and "closed_unmerged_pr" in signals
 	issue = _item(state="closed", closed_at=_iso(1), labels=[label])
-	assert "acceptance_unmet_at_merge" not in ipa.waste_signals(issue, None, [], settings)
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(issue, None, [], settings)
 	open_pr = _item(pr=True, labels=[label])
-	assert "acceptance_unmet_at_merge" not in ipa.waste_signals(open_pr, None, [], settings)
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(open_pr, None, [], settings)
 	failed = _item(pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1), labels=["ai:plan-failed"])
 	signals = ipa.waste_signals(failed, None, [], settings)
-	assert "failure_label_at_close" in signals and "acceptance_unmet_at_merge" not in signals
+	assert "failure_label_at_close" in signals and "merged_acceptance_unmet" not in signals
 
 
 def test_acceptance_unmet_at_merge_uses_labels_at_close() -> None:
@@ -1729,13 +1731,13 @@ def test_acceptance_unmet_at_merge_uses_labels_at_close() -> None:
 	removed_before = _item(pr=True, state="closed", closed_at=_iso(5), merged_at=_iso(5))
 	events = [{"type": "UnlabeledEvent", "at": _iso(6), "label": label}]
 	signals = ipa.waste_signals(removed_before, {"events": events}, [], settings)
-	assert "acceptance_unmet_at_merge" not in signals and "failure_label_at_close" not in signals
+	assert "merged_acceptance_unmet" not in signals and "failure_label_at_close" not in signals
 	removed_later = _item(pr=True, state="closed", closed_at=_iso(5), merged_at=_iso(5))
 	events = [{"type": "UnlabeledEvent", "at": _iso(2), "label": label}]
-	assert "acceptance_unmet_at_merge" in ipa.waste_signals(removed_later, {"events": events}, [], settings)
+	assert "merged_acceptance_unmet" in ipa.waste_signals(removed_later, {"events": events}, [], settings)
 	added_later = _item(pr=True, state="closed", closed_at=_iso(5), merged_at=_iso(5), labels=[label])
 	events = [{"type": "LabeledEvent", "at": _iso(2), "label": label}]
-	assert "acceptance_unmet_at_merge" not in ipa.waste_signals(added_later, {"events": events}, [], settings)
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(added_later, {"events": events}, [], settings)
 
 
 def test_old_item_reopened_in_the_window_is_classified() -> None:

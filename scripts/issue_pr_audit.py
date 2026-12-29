@@ -160,8 +160,6 @@ FIX_TITLE_RE = re.compile(r"\b(fix|fixes|fixed|revert|hotfix)\b", re.IGNORECASE)
 FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
 # AUD-004 (#12106): sink labels kept by design when a later run passes and the sink closes completed.
 CLOSE_ON_SUCCESS_LABELS = ("ai:scheduled-validation-failed",)
-# AUD-003 (#12466): the done-check label. It stays advisory, not a merge gate
-# (#8427, #11779); `acceptance_unmet_at_merge` only makes such merges visible.
 # AUD-004 (#12464): a PR merged with this label at close merged with unmet acceptance checks.
 ACCEPTANCE_UNMET_LABEL = "ai:acceptance-unmet"
 # Marker prefix of a review-loop follow-up issue (scripts/review_apply_fixes.sh).
@@ -1385,10 +1383,6 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 			close_labels = [label for label in close_labels if label not in CLOSE_ON_SUCCESS_LABELS]
 		if any(FAILED_LABEL_RE.match(label) for label in close_labels):
 			signals.append("failure_label_at_close")
-		# AUD-003 (#12466): a PR merged while the advisory done-check label was
-		# set (labels at close, so later relabelling neither adds nor hides it).
-		if item["is_pr"] and merged_at is not None and ACCEPTANCE_UNMET_LABEL in close_labels:
-			signals.append("acceptance_unmet_at_merge")
 		# AUD-004 (#12464): `ai:acceptance-unmet` does not match FAILED_LABEL_RE, so a
 		# merge with unmet acceptance checks was only caught when an unrelated
 		# signal fired (PR #11875 was sampled clean). close_labels is the set
