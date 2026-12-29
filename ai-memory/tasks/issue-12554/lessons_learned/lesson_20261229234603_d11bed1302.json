@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-29T23:46:03Z",
+  "issue_number": 12554,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=.github/workflows/orchestrate_poll.yml:404-418; cited_path=scripts/gh_helpers.sh; files_touched=.github/workflows/orchestrate_poll.yml, changelog.d/github-app-read-poller.md, tests/test_gh_app_read_workflow_poller.py.",
+  "phase": "review_autofix",
+  "pr_number": 12559,
+  "record_id": "lesson_20261229234603_d11bed1302",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/gh_helpers.sh",
+    ".github/workflows/orchestrate_poll.yml",
+    "changelog.d/github-app-read-poller.md",
+    "tests/test_gh_app_read_workflow_poller.py"
+  ]
+}
