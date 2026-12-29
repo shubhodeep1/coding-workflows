@@ -42030,6 +42030,97 @@ def test_stall_judge_live_review_runs_holds_unparseable_judge_fallback_escalate(
 	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 2
 
 
+# Issue #12366: a review run of the linked PR's current head that is already
+# in progress (and inside REVIEW_RUN_MAX_RUNTIME_MINUTES) holds escalate_human
+# and close_and_reissue the same way a queued one does.
+def _sj_running_started_at(minutes_ago: int = 5) -> str:
+	import datetime as _dt
+	ts = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(minutes=minutes_ago)
+	return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _sj_running_review_run(**changes) -> dict:
+	run = _sj_live_review_run(status="in_progress", startedAt=_sj_running_started_at())
+	run.update(changes)
+	return run
+
+
+def test_stall_judge_live_review_runs_holds_escalate_when_review_running():
+	result = _run_stall_judge_live_review_poller(active_autofix_runs=[_sj_running_review_run()])
+	out = result["stdout"]
+	assert "STALL_JUDGE_LIVE_REVIEW_RUNS issue=10 pr=77 outcome=ok runs=1 waiting=false" in out, out[-4000:]
+	assert "running=true running_run=555" in out, out[-4000:]
+	assert "STALL_RECOVERY issue=10 reason=review_running_for_head held=escalate_human pr=77 run=555 phase=ai:implementing" in out, out[-4000:]
+	assert "reason=review_waiting_for_runner" not in out
+	assert "ai:needs-human" not in result["issues"]["10"]["labels"]
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 2
+	bodies = _sj_judge_comment_bodies(result)
+	assert bodies, "the judge comment still posts"
+	assert "**Decision (effective):** escalate_human (held: review_running_for_head)" in bodies[-1]
+	assert '"review_running_for_head":true' in bodies[-1]
+	assert '"review_waiting_for_runner":false' in bodies[-1]
+
+
+def test_stall_judge_live_review_runs_holds_close_and_reissue_when_review_running():
+	result = _run_stall_judge_live_review_poller(action="close_and_reissue", active_autofix_runs=[_sj_running_review_run()])
+	out = result["stdout"]
+	assert "reason=review_running_for_head held=close_and_reissue pr=77 run=555" in out, out[-4000:]
+	assert not any("pulls/77" in json.dumps(call) and "state=closed" in json.dumps(call) for call in result["api_calls"])
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 2
+
+
+def test_stall_judge_live_review_runs_running_on_older_head_does_not_hold():
+	result = _run_stall_judge_live_review_poller(active_autofix_runs=[_sj_running_review_run(headSha="cafebabe")])
+	out = result["stdout"]
+	assert "outcome=ok runs=1 waiting=false" in out, out[-4000:]
+	assert "running=false running_run=none" in out, out[-4000:]
+	assert "reason=review_running_for_head" not in out
+	assert "ai:needs-human" in result["issues"]["10"]["labels"]
+
+
+def test_stall_judge_live_review_runs_running_past_review_budget_does_not_hold():
+	result = _run_stall_judge_live_review_poller(
+		active_autofix_runs=[_sj_running_review_run(startedAt="2000-01-01T00:00:00Z", createdAt="2000-01-01T00:00:00Z")]
+	)
+	out = result["stdout"]
+	assert "outcome=ok runs=1 waiting=false" in out, out[-4000:]
+	assert "running=false running_run=none" in out, out[-4000:]
+	assert "reason=review_running_for_head" not in out
+	assert "ai:needs-human" in result["issues"]["10"]["labels"]
+
+
+def test_stall_judge_live_review_runs_running_with_future_start_does_not_hold():
+	# A start time well in the future (clock skew or a bad record) must not
+	# hold, or the hold would outlast REVIEW_RUN_MAX_RUNTIME_MINUTES.
+	result = _run_stall_judge_live_review_poller(
+		active_autofix_runs=[_sj_running_review_run(startedAt="2999-01-01T00:00:00Z")]
+	)
+	out = result["stdout"]
+	assert "outcome=ok runs=1 waiting=false" in out, out[-4000:]
+	assert "running=false running_run=none" in out, out[-4000:]
+	assert "reason=review_running_for_head" not in out
+	assert "ai:needs-human" in result["issues"]["10"]["labels"]
+
+
+def test_stall_judge_live_review_runs_holds_unparseable_fallback_when_review_running():
+	result = _run_stall_judge_live_review_poller(
+		active_autofix_runs=[_sj_running_review_run()],
+		env_overrides={"MOCK_STALL_JUDGE_JSON": "no verdict here"},
+	)
+	out = result["stdout"]
+	assert "Could not parse stall judge output for #10; falling back to escalate_human" in out, out[-4000:]
+	assert "STALL_RECOVERY issue=10 reason=review_running_for_head held=escalate_human pr=77 run=555 phase=ai:implementing" in out, out[-4000:]
+	assert "ai:needs-human" not in result["issues"]["10"]["labels"]
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 2
+
+
+def test_stall_judge_prompt_names_review_running_for_head():
+	for rel in ("prompts/mode-judge-stall-recovery.txt", "prompts/_templates/mode-judge-stall-recovery.txt"):
+		text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+		assert "`review_running_for_head`" in text, rel
+		assert "When `review_running_for_head` is `true`" in text, rel
+
+
 # Issue #10594: the stall judge sees the final-CI state of the linked PR's
 # current head (from the same branch listing) and the PR labels, holds
 # escalate_human / close_and_reissue while that run is in flight, and the

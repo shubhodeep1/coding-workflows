@@ -3049,6 +3049,27 @@ if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ]; then
   _resolver_attempt_state capture || { RESOLVER_TERMINAL_EXIT_CLASS="scope"; exit 1; }
 fi
 
+# _fp_evolution_ref_args (#12448): set RESOLVER_FP_EVOLUTION_ARGS to
+# `--evolution-ref HEAD` so the working-tree fingerprint checks accept a line a
+# non-resolver commit corrected on the integration branch after capture. Only
+# while a merge is in progress (MERGE_HEAD exists, so HEAD is the integration
+# branch head before the merge) and only when the staged verifier knows the
+# option: an older verifier exits 2 on an unknown option, which the soft
+# verification treats as fail-open and would silently disable the intent
+# guard. Otherwise the array stays empty and the checks stay strict.
+RESOLVER_FP_EVOLUTION_ARGS=()
+_fp_evolution_ref_args()
+{
+  RESOLVER_FP_EVOLUTION_ARGS=()
+  if ! git rev-parse -q --verify 'MERGE_HEAD^{commit}' >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! grep -q -- '--evolution-ref' "${SUPPORT_SCRIPTS_DIR}/verify_integration_fingerprints.py" 2>/dev/null; then
+    return 0
+  fi
+  RESOLVER_FP_EVOLUTION_ARGS=(--evolution-ref HEAD)
+}
+
 _capture_fingerprints_baseline()
 {
   rm -f "${RESOLVER_FP_BASELINE_STATE_FILE}" 2>/dev/null || true
@@ -3066,8 +3087,10 @@ _capture_fingerprints_baseline()
     return 0
   fi
   local _baseline_capture_exit=0
+  _fp_evolution_ref_args
   INTEGRATION_BRANCH_NAME="${INTEGRATION_BRANCH_NAME:-${TARGET_BRANCH:-}}" \
     python3 "${SUPPORT_SCRIPTS_DIR}/verify_integration_fingerprints.py" \
+      "${RESOLVER_FP_EVOLUTION_ARGS[@]}" \
       --baseline-fingerprints-state "${RESOLVER_FP_BASELINE_STATE_FILE}" \
       "${INTEGRATION_FINGERPRINTS_FILE}" || _baseline_capture_exit=$?
   if [ "${_baseline_capture_exit}" -ne 0 ] || [ ! -s "${RESOLVER_FP_BASELINE_STATE_FILE}" ]; then
@@ -5043,6 +5066,8 @@ _verify_fingerprints_soft() {
       --verification-tier "${RESOLVER_FP_VERIFICATION_TIER}"
     )
   fi
+  _fp_evolution_ref_args
+  _verifier_args+=("${RESOLVER_FP_EVOLUTION_ARGS[@]}")
   INTEGRATION_BRANCH_NAME="${INTEGRATION_BRANCH_NAME:-${TARGET_BRANCH:-}}" \
     python3 "${SUPPORT_SCRIPTS_DIR}/verify_integration_fingerprints.py" \
       "${_verifier_args[@]}" \
@@ -6910,6 +6935,10 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
           --verification-tier "${RESOLVER_FP_VERIFICATION_TIER}"
         )
       fi
+      # Same evolution ref as _verify_fingerprints_soft (#12448), so this
+      # operator-visible verdict matches the soft one.
+      _fp_evolution_ref_args
+      _final_verifier_args+=("${RESOLVER_FP_EVOLUTION_ARGS[@]}")
       INTEGRATION_BRANCH_NAME="${INTEGRATION_BRANCH_NAME:-${TARGET_BRANCH:-}}" \
         python3 "${SUPPORT_SCRIPTS_DIR}/verify_integration_fingerprints.py" \
           "${_final_verifier_args[@]}" \
