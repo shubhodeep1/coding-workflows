@@ -2532,6 +2532,10 @@ if [ "${IS_INTEGRATION_SYNC}" = "true" ] && [[ "${INTEGRATION_TRACKING_NUM}" =~ 
               to_entries | sort_by(.key | tonumber)
               | map("- sub-issue #" + .key + ": superseded by " + .value.by) | join("\n")
             ' 2>/dev/null || echo "")"
+          else
+            # Filter failed: supersede nothing, so the superseded-issues file,
+            # the log line and the prompt agree with the unfiltered fingerprints.
+            INTEGRATION_SUPERSEDED_JSON="{}"
           fi
           unset _fp_without_superseded
         fi
