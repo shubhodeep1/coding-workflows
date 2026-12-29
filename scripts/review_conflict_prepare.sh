@@ -2526,11 +2526,13 @@ if [ "${IS_INTEGRATION_SYNC}" = "true" ] && [[ "${INTEGRATION_TRACKING_NUM}" =~ 
             if type == "object" then with_entries(select(.key as $k | ($s | has($k)) | not)) else error("fingerprints not an object") end
           ' 2>/dev/null)" && [ -n "${_fp_without_superseded}" ]; then
             INTEGRATION_FINGERPRINTS_JSON="${_fp_without_superseded}"
+            # Build the prompt list only when the fingerprints were actually
+            # removed, so the SUPERSEDED section never misstates them.
+            INTEGRATION_SUPERSEDED_SUB_ISSUES_LIST="$(printf '%s' "${INTEGRATION_SUPERSEDED_JSON}" | jq -r '
+              to_entries | sort_by(.key | tonumber)
+              | map("- sub-issue #" + .key + ": superseded by " + .value.by) | join("\n")
+            ' 2>/dev/null || echo "")"
           fi
-          INTEGRATION_SUPERSEDED_SUB_ISSUES_LIST="$(printf '%s' "${INTEGRATION_SUPERSEDED_JSON}" | jq -r '
-            to_entries | sort_by(.key | tonumber)
-            | map("- sub-issue #" + .key + ": superseded by " + .value.by) | join("\n")
-          ' 2>/dev/null || echo "")"
           unset _fp_without_superseded
         fi
       fi
