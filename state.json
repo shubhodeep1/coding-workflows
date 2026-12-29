@@ -22,38 +22,18 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12530,
-      "head_branch": "ai/issue-12530",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52601093900",
+      "github_issue": 12535,
+      "head_branch": "ai/issue-12535",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52610832295",
       "issue_status": "done",
-      "local_id": "p3-plan-clarify",
+      "local_id": "spc-b-poller-verified-fixed-log",
       "phase": "ai:done",
-      "run_id": 52601093900,
+      "run_id": 52610832295,
       "run_status": "in_progress",
-      "started_at": "2026-12-29T19:53:52Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 1644,
-        "total": 1648
-      },
-      "tracking_issue": 12405,
-      "wave": 5,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12530,
-      "head_branch": "ai/issue-12530",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52604915306",
-      "issue_status": "done",
-      "local_id": "p3-plan-clarify",
-      "phase": "ai:done",
-      "run_id": 52604915306,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T20:15:32Z",
-      "tracking_issue": 12405,
-      "wave": 5,
-      "workflow": "CI [pr:12538] [delta]"
+      "started_at": "2026-12-29T20:49:07Z",
+      "tracking_issue": 11872,
+      "wave": 7,
+      "workflow": "CI [pr:12536] [delta]"
     },
     {
       "github_issue": 12539,
@@ -74,17 +54,31 @@
       "tracking_issue": 12507,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12539,
+      "head_branch": "ai/issue-12539",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52608808964",
+      "issue_status": "done",
+      "local_id": "collector-runner-setup-failed-class",
+      "phase": "ai:done",
+      "run_id": 52608808964,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T20:37:25Z",
+      "tracking_issue": 12507,
+      "wave": 2,
+      "workflow": "CI [pr:12540] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T20:55:33Z",
+  "tick_at": "2026-12-29T21:15:12Z",
   "totals": {
     "deferred": 0,
     "running": 4,
     "tokens": {
-      "input": 14,
-      "output": 5004,
-      "total": 5018
+      "input": 10,
+      "output": 3360,
+      "total": 3370
     },
     "tracking_issues": 4
   },
@@ -112,13 +106,13 @@
     },
     {
       "current_wave": 5,
-      "integration_ahead_by": "11",
+      "integration_ahead_by": "12",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 1,
+        "merged": 2,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -126,10 +120,10 @@
       },
       "number": 12405,
       "project_complete": false,
-      "status": "in-progress",
+      "status": "waiting",
       "title": "[Orchestrator] A second GitHub request allowance for pipeline reads, through a read-only GitHub App",
       "total_waves": 7,
-      "wave_complete": false
+      "wave_complete": true
     },
     {
       "current_wave": 2,
