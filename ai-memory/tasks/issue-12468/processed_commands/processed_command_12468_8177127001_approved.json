@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12468_8177127001_approved",
   "issue_number": 12468,
   "metadata": {
+    "branch": "ai/issue-12468",
+    "changed_files": [
+      "README.md",
+      "changelog.d/12468-audit-plan-autopilot-duplicate-title.md",
+      "scripts/issue_pr_audit.py",
+      "tests/test_issue_pr_audit.py"
+    ],
+    "issue_number": 12468,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12468",
+    "pr_number": 12477,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12477",
+    "run_attempt": "1",
+    "run_id": "52467083085",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52467083085"
   },
   "run_attempt": 1,
   "run_id": "52467083085",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-29T06:51:19Z",
+  "status": "completed",
+  "timestamp": "2026-12-29T07:18:34Z",
   "workflow": "implement"
 }
