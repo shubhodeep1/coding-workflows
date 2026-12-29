@@ -1956,6 +1956,8 @@ def lockfile_regen_plan(work, manifest, out, host=None):
 				owner_item.pop("deps_unchanged", None)
 			continue
 		item["lock"], item["mode"], item["skip"] = owner_lock, "npm", "file_dependency"
+		# Lets the hand-off fail an ungranted owner lockfile too (issue #12220 rule).
+		item["file_folder_member"] = True
 		if member is None:
 			item["skip"] = "manifest_invalid"
 			continue
@@ -2305,6 +2307,12 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container, granted=None)
 					# step stops with BLOCKED instead of committing it. A
 					# dependency-neutral change stays skipped below.
 					lockfile_regen_report(path, "failed", item["skip"], lock=item["lock"])
+				elif (item.get("file_folder_member") is True and item.get("grant") in ("no_grant", "not_in_grant")
+					and item["lock"] and not exempt):
+					# Issue #12515 review: a `file:` folder manifest whose
+					# dependency fields changed makes its owner's ungranted
+					# lockfile stale: failed, naming the lockfile, as above.
+					lockfile_regen_report(path, "failed", item["grant"], lock=item["lock"])
 				elif (container in ("interrupted", "stage_failed") and item["lock"] and "grant" not in item
 					and item["skip"] not in LOCKFILE_REGEN_GRANT_VERDICTS and not exempt):
 					# The grant was never recorded (interrupted turn, failed

@@ -2436,12 +2436,48 @@ def test_lockfile_regen_folder_only_change_fails_against_the_owner_lock(tmp_path
 	(work / "packages" / "engine-protocol" / "package.json").write_text(
 		json.dumps({"name": "engine-protocol", "version": "1.0.0", "dependencies": {"ws": "^8.0.0"}}) + "\n")
 	plan, candidates = _plan(tmp_path, work, manifest)
-	assert plan == [{"path": "packages/engine-protocol", "lock": "package-lock.json", "mode": "npm", "skip": "file_dependency"}]
+	assert plan == [{"path": "packages/engine-protocol", "lock": "package-lock.json", "mode": "npm", "skip": "file_dependency",
+		"file_folder_member": True}]
 	assert candidates == ["package-lock.json"]
 	plan_path, stage, staged = _staged(tmp_path, work, manifest, {"package-lock.json": "granted"})
 	assert staged == 0
 	assert _handoff(stage, work, plan_path, manifest) == [
 		"CODEX_ISOLATION lockfile_regen project=packages/engine-protocol outcome=failed reason=file_dependency refresh=none"]
+
+
+@pytest.mark.parametrize("verdict", ["no_grant", "not_in_grant"])
+def test_lockfile_regen_folder_only_change_fails_against_an_ungranted_owner_lock(tmp_path, verdict):
+	# Issue #12515 review: an ungranted owner lockfile is stale too, so the
+	# folder member fails naming it (issue #12220) instead of being skipped.
+	host, work, manifest = _folder_tree(tmp_path)
+	(host / "package.json").write_text(FOLDER_BODY)
+	(work / "package.json").write_text(FOLDER_BODY)
+	run("snapshot-workspace", host, work, manifest)
+	(work / "packages" / "engine-protocol" / "package.json").write_text(
+		json.dumps({"name": "engine-protocol", "version": "1.0.0", "dependencies": {"ws": "^8.0.0"}}) + "\n")
+	verdicts = {} if verdict == "no_grant" else {"package-lock.json": verdict}
+	plan_path, stage, staged = _staged(tmp_path, work, manifest, verdicts)
+	assert staged == 0
+	(line,) = _handoff(stage, work, plan_path, manifest)
+	assert line.startswith(f"CODEX_ISOLATION lockfile_regen project=packages/engine-protocol outcome=failed reason={verdict} ")
+	assert line.endswith("lock=package-lock.json")
+
+
+def test_lockfile_regen_dependency_neutral_folder_change_stays_skipped_when_ungranted(tmp_path):
+	host, work, manifest = _folder_tree(tmp_path)
+	(host / "package.json").write_text(FOLDER_BODY)
+	(work / "package.json").write_text(FOLDER_BODY)
+	run("snapshot-workspace", host, work, manifest)
+	(work / "packages" / "engine-protocol" / "package.json").write_text(
+		json.dumps({"name": "engine-protocol", "version": "1.0.0", "description": "x"}) + "\n")
+	plan_path, granted, stage = tmp_path / "plan.json", tmp_path / "granted.txt", tmp_path / "stage"
+	run("lockfile-regen-plan", work, manifest, plan_path, host)
+	assert json.loads(plan_path.read_text())[0]["deps_unchanged"] is True
+	granted.write_text("")
+	stage.mkdir()
+	run("lockfile-regen-stage", work, plan_path, granted, stage)
+	assert _handoff(stage, work, plan_path, manifest) == [
+		"CODEX_ISOLATION lockfile_regen project=packages/engine-protocol outcome=skipped reason=file_dependency refresh=none"]
 
 
 def test_lockfile_regen_folder_change_is_covered_by_a_regenerated_owner(tmp_path):
