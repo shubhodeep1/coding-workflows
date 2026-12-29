@@ -1994,6 +1994,15 @@ _gh_read_app_refresh_if_due()
 	# otherwise the current token is kept until it expires (then the job
 	# token takes over), so the runner never holds an unmasked App token.
 	if [ "${GITHUB_ACTIONS:-false}" = "true" ] && ! [[ "${_GH_READ_APP_MASK_FD:-}" =~ ^[0-9]+$ ]]; then
+		# The skip is logged once per job (token-free line; the marker sits
+		# next to the App latches and is created with noclobber, so parallel
+		# callers log it once); an unwritable RUNNER_TEMP logs nothing.
+		local app_skip_key="${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_${GITHUB_JOB:-job}"
+		app_skip_key="${app_skip_key//[^A-Za-z0-9_.-]/_}"
+		local app_skip_mark="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_read_app_refresh_skipped_${app_skip_key}"
+		if [ ! -e "${app_skip_mark}" ] && ( set -C; : > "${app_skip_mark}" ) 2>/dev/null; then
+			echo "GH_APP_READ_TOKEN op=refresh outcome=skipped reason=no_mask_fd" >&2
+		fi
 		return 0
 	fi
 	app_log="$(umask 077; mktemp "${TMPDIR:-/tmp}/gh_read_app_refresh.XXXXXX" 2>/dev/null)" || return 0

@@ -1763,3 +1763,41 @@ def test_no_mask_fd_from_a_discarded_stderr_and_no_unmasked_refresh(tmp_path: Pa
 	assert APP_REFRESHED_TOKEN not in result.stdout + result.stderr
 	if sink == "file":
 		assert APP_REFRESHED_TOKEN not in Path(target).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("twin", (False, True))
+def test_refresh_skip_without_mask_fd_is_logged_once_per_job(tmp_path: Path, twin: bool) -> None:
+	# Review of #12485: inside Actions, a caller that sourced the helper with
+	# `2>/dev/null` gets no mask fd, so the near-expiry refresh is skipped; the
+	# skip is logged once per job (token-free) instead of silently.
+	helper_dir = tmp_path / "fake-helper"
+	helper_dir.mkdir()
+	(helper_dir / "gh_app_read_token.sh").write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+	env = _app_env(
+		tmp_path,
+		folder=False,
+		FAKE_APP_TOKEN=APP_OLD_TOKEN,
+		FAKE_REFRESH_TOKEN=APP_REFRESHED_TOKEN,
+		GITHUB_ACTIONS="true",
+	)
+	folder = _app_folder(tmp_path, expires_in=60, token=APP_OLD_TOKEN)
+	(folder / "last_attempt").write_text(str(int(time.time()) - 600), encoding="utf-8")
+	if twin:
+		helper, dir_var = RELEASE_GH_API, "_GH_API_SAFE_APP_HELPER_DIR"
+		call = f'gh_api_safe_quiet_print_read "repos/{REPO}/pulls/1"'
+	else:
+		helper, dir_var = GH_HELPERS, "_GH_READ_APP_HELPER_DIR"
+		call = f'gh_read api "repos/{REPO}/pulls/1"'
+	script = tmp_path / "poller.sh"
+	script.write_text(
+		f"set -euo pipefail\nsource '{helper}' 2>/dev/null\n{dir_var}='{helper_dir}'\n{call}\necho\n{call}\n",
+		encoding="utf-8",
+	)
+	result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=60, check=False)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "app-output\napp-output"
+	assert _tokens(env) == [APP_OLD_TOKEN, APP_OLD_TOKEN]
+	assert (folder / "token").read_text(encoding="utf-8") == APP_OLD_TOKEN
+	assert result.stderr.splitlines().count("GH_APP_READ_TOKEN op=refresh outcome=skipped reason=no_mask_fd") == 1
+	assert (tmp_path / "runner_temp" / "gh_read_app_refresh_skipped_9888_1_poll").exists()
+	assert APP_REFRESHED_TOKEN not in result.stdout + result.stderr

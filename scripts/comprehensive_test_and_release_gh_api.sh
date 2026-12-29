@@ -465,6 +465,13 @@ _gh_api_safe_app_token_read_run()
 			fi
 			grep -a '^GH_APP_READ_TOKEN ' "${app_log}" >&2 2>/dev/null || true
 			rm -f -- "${app_log}" 2>/dev/null || true
+		elif [ -f "${app_helper}" ] && [ "${GITHUB_ACTIONS:-false}" = "true" ] \
+			&& ! [[ "${_GH_API_SAFE_APP_MASK_FD:-}" =~ ^[0-9]+$ ]] \
+			&& [ ! -e "${app_refused%/*}/gh_read_app_refresh_skipped_${app_run_key}" ] \
+			&& ( set -C; : > "${app_refused%/*}/gh_read_app_refresh_skipped_${app_run_key}" ) 2>/dev/null; then
+			# The skip (no mask fd inside Actions) is logged once per job with
+			# the marker gh_read uses; the line holds no token.
+			echo "GH_APP_READ_TOKEN op=refresh outcome=skipped reason=no_mask_fd" >&2
 		fi
 	fi
 	if [ ! -f "${app_dir}/token" ] || [ -L "${app_dir}/token" ] || [ ! -s "${app_dir}/token" ]; then
