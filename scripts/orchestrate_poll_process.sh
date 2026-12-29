@@ -11604,7 +11604,8 @@ ${status_lines}" || true
 # Enclosing symbol (deterministic input 2): read from the cited file at the
 # audited head only (local git), scanning back at most 400 lines from the
 # cited line.  Python files: the nearest `def`/`class` indented less than
-# every non-blank line between it and the cited line.  Other files: the
+# every non-blank line between it and the cited line, qualified with its
+# enclosing `def`/`class` names (`Class.method`).  Other files: the
 # nearest shell `name() {` / `function name`, JS/TS `function name` or Go
 # `func (recv) name` header with no column-0 `}` line between it and the cited
 # line.  The name keeps [A-Za-z0-9_:.$-], at most 120 characters.  No match or
@@ -11675,12 +11676,9 @@ def indent_of(line: str) -> int:
 	return len(line) - len(line.lstrip(" \t"))
 
 
-def python_symbol(lines: list[str], index: int) -> str:
-	match = PY_HEADER_RE.match(lines[index])
-	if match:
-		return match.group(2)
-	limit = indent_of(lines[index]) if lines[index].strip() else 10**6
-	for position in range(index - 1, max(-1, index - SCAN_LIMIT - 1), -1):
+def python_header_at_or_above(lines: list[str], index: int, limit: int, floor: int) -> tuple[int, str] | None:
+	"""Nearest def/class header above <index> indented less than <limit>."""
+	for position in range(index - 1, max(floor - 1, -1), -1):
 		line = lines[position]
 		stripped = line.strip()
 		if not stripped or stripped.startswith("#") or stripped.startswith("@"):
@@ -11690,11 +11688,35 @@ def python_symbol(lines: list[str], index: int) -> str:
 			continue
 		match = PY_HEADER_RE.match(line)
 		if match:
-			return match.group(2)
+			return position, match.group(2)
 		limit = depth
 		if limit == 0:
-			return ""
-	return ""
+			return None
+	return None
+
+
+def python_symbol(lines: list[str], index: int) -> str:
+	floor = max(0, index - SCAN_LIMIT)
+	match = PY_HEADER_RE.match(lines[index])
+	if match:
+		found: tuple[int, str] | None = (index, match.group(2))
+	else:
+		found = python_header_at_or_above(
+			lines, index, indent_of(lines[index]) if lines[index].strip() else 10**6, floor
+		)
+	if found is None:
+		return ""
+	# Qualify with every enclosing def/class (`Class.method`), so same-named
+	# methods of different classes in one file never share a key.
+	names = [found[1]]
+	position = found[0]
+	while indent_of(lines[position]) > 0:
+		outer = python_header_at_or_above(lines, position, indent_of(lines[position]), floor)
+		if outer is None:
+			break
+		position = outer[0]
+		names.insert(0, outer[1])
+	return ".".join(names)
 
 
 def other_symbol(lines: list[str], index: int) -> str:
@@ -12516,9 +12538,13 @@ security_pass_file_deferred_advisory_followups() {
 	[ "${cited_default_fetch_ok}" = "true" ] || row_cited_status="unknown"
 	echo "SECURITY_PASS_ADVISORY_CITED_CODE tracking_issue=${TRACKING_NUM} finding=$(printf '%s' "${row_json}" | jq -r '.finding_id' | tr -d '\r\n') default_branch=${default_branch} status=${row_cited_status}"
     SECURITY_PASS_SHARED_FIX_OUTCOME="unkeyed"
-    if [ "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}" = "true" ] && [ "${row_source}" = "line_ownership" ]; then
+    if [ "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}" = "true" ] && [ "${row_source}" = "line_ownership" ] \
+      && [ "${row_cited_status}" != "absent" ]; then
       # Pre-existing-line rows go to the shared default-branch fix, never a
       # per-project duplicate; an unkeyed row keeps the legacy filer below.
+      # Cited code gone from the default branch (`absent`) also keeps the
+      # legacy filer: the shared-fix body says the defect is on the default
+      # branch, which would send the planner to missing code.
       # A pending row may already carry a report comment (lost response).
       _SECURITY_PASS_SHARED_FIX_RETRYING=true
       security_pass_file_shared_fix "${row_finding}" "${integration_branch}" "${row_head_sha}" "${row_justification}"
@@ -33438,13 +33464,14 @@ STALL_EOF
         fi
       fi
 
-      local orig_title orig_body orig_issue_json orig_issue_is_heal orig_issue_is_managed orig_issue_is_check_triage
-      orig_issue_json="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${issue_num}" --jq '{title: (.title // ""), body: (.body // ""), heal: ([.labels[]?.name] | index("ai:workflow-heal") != null), managed: ([.labels[]?.name] | index("ai:orchestrator-managed") != null), check_triage: ([.labels[]?.name] | index("ai:check-triage") != null)}' || echo "")"
+      local orig_title orig_body orig_issue_json orig_issue_is_heal orig_issue_is_managed orig_issue_is_check_triage orig_issue_is_security
+      orig_issue_json="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${issue_num}" --jq '{title: (.title // ""), body: (.body // ""), heal: ([.labels[]?.name] | index("ai:workflow-heal") != null), managed: ([.labels[]?.name] | index("ai:orchestrator-managed") != null), check_triage: ([.labels[]?.name] | index("ai:check-triage") != null), security: ([.labels[]?.name] | index("ai:security") != null)}' || echo "")"
       orig_title="$(printf '%s' "${orig_issue_json}" | jq -r '.title // ""' 2>/dev/null || echo "")"
       orig_body="$(printf '%s' "${orig_issue_json}" | jq -r '.body // ""' 2>/dev/null || echo "")"
       orig_issue_is_heal="$(printf '%s' "${orig_issue_json}" | jq -r '.heal // false' 2>/dev/null || echo false)"
       orig_issue_is_managed="$(printf '%s' "${orig_issue_json}" | jq -r '.managed // false' 2>/dev/null || echo false)"
       orig_issue_is_check_triage="$(printf '%s' "${orig_issue_json}" | jq -r '.check_triage // false' 2>/dev/null || echo false)"
+      orig_issue_is_security="$(printf '%s' "${orig_issue_json}" | jq -r '.security // false' 2>/dev/null || echo false)"
       if [ -z "${orig_title}" ]; then
         echo "::warning::Could not read source issue #${issue_num} for re-issue; keeping it and its PR open."
         # Spend a recovery attempt so a persistent failure reaches skip/escalate.
@@ -33506,6 +33533,14 @@ REISSUE_EOF
       if [ "${orig_issue_is_check_triage}" = true ]; then
         ensure_label_exists 'ai:check-triage'
         _check_triage_reissue_label_args=(--label 'ai:check-triage')
+      fi
+      # Refs #11872 D1: a security-pass fix-up that waits for a shared
+      # default-branch fix keeps `ai:security`; the copied body carries the
+      # `- Depends on:` line and finding marker, and the security dependency
+      # hold verifies them only with that label.
+      if [ "${orig_issue_is_security}" = true ]; then
+        ensure_label_exists 'ai:security'
+        _check_triage_reissue_label_args+=(--label 'ai:security')
       fi
       # Issue #11690: only a wave item (local_id set, so TRACKING_LABELS is this
       # project's) inherits ai:priority; standalone recovery runs after the
@@ -46430,16 +46465,18 @@ STALL_EOF
         local orig_issue_json
         local orig_issue_is_heal
         local orig_issue_is_check_triage
+        local orig_issue_is_security
         local new_body
         local new_url
         local new_url_clean
         local bt='`'
         local new_num
-        orig_issue_json="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${issue_num}" --jq '{title: (.title // ""), body: (.body // ""), heal: ([.labels[]?.name] | index("ai:workflow-heal") != null), check_triage: ([.labels[]?.name] | index("ai:check-triage") != null)}' || echo "")"
+        orig_issue_json="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${issue_num}" --jq '{title: (.title // ""), body: (.body // ""), heal: ([.labels[]?.name] | index("ai:workflow-heal") != null), check_triage: ([.labels[]?.name] | index("ai:check-triage") != null), security: ([.labels[]?.name] | index("ai:security") != null)}' || echo "")"
         orig_title="$(printf '%s' "${orig_issue_json}" | jq -r '.title // ""' 2>/dev/null || echo "")"
         orig_body="$(printf '%s' "${orig_issue_json}" | jq -r '.body // ""' 2>/dev/null || echo "")"
         orig_issue_is_heal="$(printf '%s' "${orig_issue_json}" | jq -r '.heal // false' 2>/dev/null || echo false)"
         orig_issue_is_check_triage="$(printf '%s' "${orig_issue_json}" | jq -r '.check_triage // false' 2>/dev/null || echo false)"
+        orig_issue_is_security="$(printf '%s' "${orig_issue_json}" | jq -r '.security // false' 2>/dev/null || echo false)"
 
         local _std_reissue_extra="" _std_reissue_close_msg=""
         if [ -n "${STALL_REISSUE_EXTRA_GUIDANCE_ISSUE:-}" ] && [ "${STALL_REISSUE_EXTRA_GUIDANCE_ISSUE}" = "${issue_num}" ]; then
@@ -46496,6 +46533,11 @@ REISSUE_EOF
         if [ "${orig_issue_is_check_triage}" = true ] || printf '%s' "${labels_json:-[]}" | jq -e 'index("ai:check-triage") != null' >/dev/null 2>&1; then
           ensure_label_exists 'ai:check-triage'
           _check_triage_reissue_label_args=(--label 'ai:check-triage')
+        fi
+        # Keep ai:security (Refs #11872 D1, see the managed close_and_reissue).
+        if [ "${orig_issue_is_security}" = true ]; then
+          ensure_label_exists 'ai:security'
+          _check_triage_reissue_label_args+=(--label 'ai:security')
         fi
         new_url=""
         if [ -n "${orig_title}" ]; then

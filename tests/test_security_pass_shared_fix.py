@@ -311,6 +311,47 @@ def test_shared_fix_key_falls_back_to_line_bucket_without_symbol(tmp_path: Path)
 	assert harness.identity(_finding(10, file="config/app.conf"), "0" * 40)["key"] == line10["key"]
 
 
+def test_shared_fix_key_qualifies_python_methods_with_their_class(tmp_path: Path) -> None:
+	"""Same-named methods of different classes must not share a key."""
+	source = (
+		"def run(x):\n"
+		"    return eval(x)\n"
+		"\n"
+		"class A:\n"
+		"    def run(self, x):\n"
+		"        return eval(x)\n"
+		"\n"
+		"class B:\n"
+		"    @staticmethod\n"
+		"    def run(x):\n"
+		"        def inner():\n"
+		"            return eval(x)\n"
+		"        return eval(x)\n"
+	)
+	repo = tmp_path / "repo"
+	head = _commit(repo, {"app/svc.py": source})
+	harness = _Harness(tmp_path, repo)
+	top = harness.identity(_finding(2, file="app/svc.py"), head)
+	in_a = harness.identity(_finding(6, file="app/svc.py"), head)
+	in_b = harness.identity(_finding(13, file="app/svc.py"), head)
+	nested = harness.identity(_finding(12, file="app/svc.py"), head)
+	assert top["symbol"] == "run"
+	assert in_a["symbol"] == "A.run"
+	assert in_b["symbol"] == "B.run"
+	assert nested["symbol"] == "B.run.inner"
+	assert len({top["key"], in_a["key"], in_b["key"], nested["key"]}) == 4
+	# The cited header line itself is qualified the same way.
+	assert harness.identity(_finding(5, file="app/svc.py"), head)["key"] == in_a["key"]
+
+
+def test_shared_fix_reissue_paths_keep_security_label_and_absent_rows_stay_legacy() -> None:
+	text = POLLER_PATH.read_text(encoding="utf-8")
+	assert text.count('security: ([.labels[]?.name] | index("ai:security") != null)') >= 3
+	assert text.count("_check_triage_reissue_label_args+=(--label 'ai:security')") == 2
+	deferred = _poller_function_text("security_pass_file_deferred_advisory_followups")
+	assert '&& [ "${row_cited_status}" != "absent" ]; then' in deferred
+
+
 def test_shared_fix_second_project_comments_instead_of_filing(tmp_path: Path) -> None:
 	repo = tmp_path / "repo"
 	head = _commit(repo, {"scripts/tool.sh": SHELL_TOOL})
