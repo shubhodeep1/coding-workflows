@@ -11,7 +11,7 @@
       "run_id": 52531090952,
       "run_status": "in_progress",
       "started_at": "2026-12-29T13:30:14Z",
-      "substate": "InitializingSession",
+      "substate": "StreamingTurn",
       "tracking_issue": 12405,
       "wave": 4,
       "workflow": "Internal: AI Review & Autofix"
@@ -35,13 +35,41 @@
       "tracking_issue": 12501,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12505,
+      "head_branch": "ai/issue-12505",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52535009369",
+      "issue_status": "done",
+      "local_id": "wfopt1227-g1-sweep-api-calls",
+      "phase": "ai:done",
+      "run_id": 52535009369,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T13:52:46Z",
+      "tracking_issue": 12501,
+      "wave": 1,
+      "workflow": "CI quick"
+    },
+    {
+      "github_issue": 12510,
+      "head_branch": "ai/issue-12510",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52535686675",
+      "issue_status": "in_progress",
+      "local_id": "semble-python-fallback-cause",
+      "phase": "ai:implementing",
+      "run_id": 52535686675,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T13:56:39Z",
+      "tracking_issue": 12507,
+      "wave": 1,
+      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T13:52:40Z",
+  "tick_at": "2026-12-29T14:02:48Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 4,
     "tokens": {
       "input": 4,
       "output": 1625,
@@ -97,9 +125,9 @@
       "integration_ahead_by": "0",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 2,
         "implementation_failed": 0,
-        "in_progress": 3,
+        "in_progress": 2,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
