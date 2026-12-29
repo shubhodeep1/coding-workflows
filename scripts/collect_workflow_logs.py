@@ -163,6 +163,31 @@ IMPLEMENT_RUN_RESULT_PREFIX = "IMPLEMENT_RUN_RESULT "
 IMPLEMENT_RUN_RESULT_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?IMPLEMENT_RUN_RESULT ((?:[a-z_]+=\S*)(?: [a-z_]+=\S*)*)$"
 )
+# workflow-optimization-2026-12-27 R3: emitted by
+# scripts/implement_step_preflight_destructive_guard.sh (contract #12503)
+# immediately before every failing exit:
+#   IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=<token>
+# The line carries no other fields and the token set is fixed, so the parser
+# accepts only that exact field set and a reason from
+# IMPLEMENT_PREFLIGHT_GUARD_REASONS (tests check the set against the script).
+# Anchored like IMPLEMENT_RUN_RESULT_LINE so echoed script text and set -x
+# traces never match.
+IMPLEMENT_PREFLIGHT_GUARD_PREFIX = "IMPLEMENT_PREFLIGHT_GUARD "
+IMPLEMENT_PREFLIGHT_GUARD_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?IMPLEMENT_PREFLIGHT_GUARD ((?:[a-z_]+=\S*)(?: [a-z_]+=\S*)*)$"
+)
+IMPLEMENT_PREFLIGHT_GUARD_REASONS = frozenset({
+    "canonical_delete",
+    "bulk_delete",
+    "ledger_missing",
+    "base_missing",
+    "ledger_invalid",
+    "automation_path",
+    "heal_scope_empty",
+    "heal_scope_error",
+    "out_of_scope",
+})
+IMPLEMENT_PREFLIGHT_ROOT_FAILURE_PREFIX = "implement_preflight_"
 # workflow-optimization-2026-12-28 R2: updater verify outcome lines emitted by
 # .github/workflows/update_workflows.yml (consumer updater):
 #   ::error::UPDATER_PR_VERIFY outcome=rejected reason=<token> stage=<stage>
@@ -3131,6 +3156,50 @@ def _root_failure_class_from_implement_run_result(full_logs: Any) -> str | None:
         return None
 
 
+def _root_failure_class_from_implement_preflight_guard(full_logs: Any) -> str | None:
+    """Map the last IMPLEMENT_PREFLIGHT_GUARD line to implement_preflight_<reason>.
+
+    Fallback only: the REVIEW_AUTOFIX_RUN_SUMMARY_V1 and IMPLEMENT_RUN_RESULT
+    parsers take precedence at the apply site (the preflight guard step runs
+    after the implementation step, whose successful result yields None). The
+    last matching line across all steps decides. Fails open: a duplicate key,
+    a missing or extra key, an outcome other than rejected, or a reason outside
+    IMPLEMENT_PREFLIGHT_GUARD_REASONS yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        last_body: str | None = None
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or IMPLEMENT_PREFLIGHT_GUARD_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                match = IMPLEMENT_PREFLIGHT_GUARD_LINE.fullmatch(line.rstrip())
+                if match is not None:
+                    last_body = match.group(1)
+        if last_body is None:
+            return None
+        fields: dict[str, str] = {}
+        for token in last_body.split(" "):
+            key, separator, value = token.partition("=")
+            if not separator or not key or key in fields:
+                return None
+            fields[key] = value
+        if set(fields) != {"outcome", "reason"}:
+            return None
+        if fields["outcome"] != "rejected":
+            return None
+        reason = fields["reason"]
+        if reason not in IMPLEMENT_PREFLIGHT_GUARD_REASONS:
+            return None
+        return _root_failure_class_from_value(IMPLEMENT_PREFLIGHT_ROOT_FAILURE_PREFIX + reason)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _root_failure_class_from_updater_pr_verify(full_logs: Any) -> str | None:
     """Map the last UPDATER_PR_VERIFY line to updater_verify_<reason> when rejected.
 
@@ -3255,6 +3324,8 @@ def _apply_root_failure_class_from_full_logs(run: dict[str, Any], full_logs: lis
         root_failure_class = _root_failure_class_from_full_logs(full_logs)
         if root_failure_class is None:
             root_failure_class = _root_failure_class_from_implement_run_result(full_logs)
+        if root_failure_class is None:
+            root_failure_class = _root_failure_class_from_implement_preflight_guard(full_logs)
         if root_failure_class is None:
             root_failure_class = _root_failure_class_from_updater_pr_verify(full_logs)
         if root_failure_class is None:

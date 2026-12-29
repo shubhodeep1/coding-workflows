@@ -3589,6 +3589,137 @@ def test_main_root_failure_class_from_implement_run_result():
 	assert row["root_failure_class"] == "empty_output_streak"
 
 
+_PREFLIGHT_GUARD_TOKENS = (
+	"canonical_delete",
+	"bulk_delete",
+	"ledger_missing",
+	"base_missing",
+	"ledger_invalid",
+	"automation_path",
+	"heal_scope_empty",
+	"heal_scope_error",
+	"out_of_scope",
+)
+
+
+def _preflight_guard_line(reason: str, outcome: str = "rejected", timestamp: bool = True) -> str:
+	prefix = "2026-12-27T10:00:00.0000000Z " if timestamp else ""
+	return f"{prefix}IMPLEMENT_PREFLIGHT_GUARD outcome={outcome} reason={reason}\n"
+
+
+def test_root_failure_class_from_implement_preflight_guard_each_token():
+	parse = collector._root_failure_class_from_implement_preflight_guard
+	for token in _PREFLIGHT_GUARD_TOKENS:
+		stamped = [{"step_name": "s", "content": "noise\n" + _preflight_guard_line(token)}]
+		assert parse(stamped) == f"implement_preflight_{token}", token
+		plain = [{"step_name": "s", "content": _preflight_guard_line(token, timestamp=False)}]
+		assert parse(plain) == f"implement_preflight_{token}", token
+	assert set(_PREFLIGHT_GUARD_TOKENS) == collector.IMPLEMENT_PREFLIGHT_GUARD_REASONS
+	full_logs = [{"step_name": "Preflight destructive guard", "content": _preflight_guard_line("canonical_delete")}]
+	row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "Preflight destructive guard"}}
+	collector._apply_root_failure_class_from_full_logs(row, full_logs)
+	assert row["root_failure_class"] == "implement_preflight_canonical_delete"
+	assert row["symptom_step"] == "Preflight destructive guard"
+
+
+def test_root_failure_class_from_implement_preflight_guard_rejects_invalid():
+	parse = collector._root_failure_class_from_implement_preflight_guard
+	for content in (
+		_preflight_guard_line("not_a_token"),
+		"IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=BULK_DELETE\n",
+		_preflight_guard_line(""),
+		"IMPLEMENT_PREFLIGHT_GUARD outcome=rejected\n",
+		"IMPLEMENT_PREFLIGHT_GUARD reason=bulk_delete\n",
+		_preflight_guard_line("bulk_delete", outcome="passed"),
+		"IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=bulk_delete reason=out_of_scope\n",
+		"IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=bulk_delete stage=preflight\n",
+		"IMPLEMENT_PREFLIGHT_GUARD outcome=rejected  reason=bulk_delete\n",
+		"IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=bulk_delete junk\n",
+		"+ echo 'IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=bulk_delete'\n",
+		"echo IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=bulk_delete\n",
+	):
+		assert parse([{"step_name": "s", "content": content}]) is None, content
+	assert parse(None) is None
+	assert parse("IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=bulk_delete") is None
+	assert parse([None, {"step_name": "s", "content": None}]) is None
+	rejected = [{"step_name": "s", "content": _preflight_guard_line("bulk_delete")}]
+	fork_row = {"origin_trust": "fork", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}}
+	collector._apply_root_failure_class_from_full_logs(fork_row, rejected)
+	assert fork_row["root_failure_class"] is None
+	success_row = {"origin_trust": "trusted", "conclusion": "success", "failure_point": {"job_name": None, "step_name": None}}
+	collector._apply_root_failure_class_from_full_logs(success_row, rejected)
+	assert success_row["root_failure_class"] is None
+
+
+def test_root_failure_class_implement_run_result_failure_wins_over_preflight_guard():
+	full_logs = [
+		{"step_name": "a", "content": _implement_result_line("failure", "blocked")},
+		{"step_name": "b", "content": _preflight_guard_line("out_of_scope")},
+	]
+	row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "b"}}
+	collector._apply_root_failure_class_from_full_logs(row, full_logs)
+	assert row["root_failure_class"] == "blocked"
+	with_summary = [
+		{"step_name": "a", "content": _summary_line('{"finalize_reason":"editor_changes_lost"}')},
+		{"step_name": "b", "content": _preflight_guard_line("out_of_scope")},
+	]
+	summary_row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "b"}}
+	collector._apply_root_failure_class_from_full_logs(summary_row, with_summary)
+	assert summary_row["root_failure_class"] == "editor_changes_lost"
+
+
+def test_root_failure_class_preflight_guard_after_successful_implement_run_result():
+	full_logs = [
+		{"step_name": "Run Codex implementation", "content": _implement_result_line("success", "none")},
+		{"step_name": "Preflight destructive guard", "content": _preflight_guard_line("bulk_delete")},
+	]
+	row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "Preflight destructive guard"}}
+	collector._apply_root_failure_class_from_full_logs(row, full_logs)
+	assert row["root_failure_class"] == "implement_preflight_bulk_delete"
+	empty_row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}}
+	collector._apply_root_failure_class_from_full_logs(empty_row, [{"step_name": "s", "content": "plain failure output\n"}])
+	assert empty_row["root_failure_class"] is None
+
+
+def test_root_failure_class_implement_preflight_guard_last_line_wins():
+	parse = collector._root_failure_class_from_implement_preflight_guard
+	two_steps = [
+		{"step_name": "a", "content": _preflight_guard_line("ledger_missing")},
+		{"step_name": "b", "content": "other\n" + _preflight_guard_line("heal_scope_error")},
+	]
+	assert parse(two_steps) == "implement_preflight_heal_scope_error"
+	then_malformed = [{
+		"step_name": "a",
+		"content": _preflight_guard_line("automation_path") + "IMPLEMENT_PREFLIGHT_GUARD outcome=rejected  reason=bulk_delete\n",
+	}]
+	assert parse(then_malformed) == "implement_preflight_automation_path"
+
+
+def test_implement_preflight_guard_reasons_match_guard_script():
+	import re
+
+	script = (REPO_ROOT / "scripts" / "implement_step_preflight_destructive_guard.sh").read_text(encoding="utf-8")
+	pattern = re.compile(r'IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=([a-z_]+)"')
+	tokens: set[str] = set()
+	for line in script.splitlines():
+		if line.lstrip().startswith("#"):
+			continue
+		tokens.update(pattern.findall(line))
+	assert tokens
+	assert tokens == collector.IMPLEMENT_PREFLIGHT_GUARD_REASONS
+
+
+def test_main_root_failure_class_from_implement_preflight_guard():
+	log_text = "step output\n" + _preflight_guard_line("out_of_scope") + "trailer\n"
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert fetched == [3]
+	row = report["runs"][0]
+	assert row["root_failure_class"] == "implement_preflight_out_of_scope"
+
+
 def _promote_failed_line(reason: str, detail: str = "", timestamp: bool = True) -> str:
 	prefix = "2026-12-28T05:00:00.0000000Z " if timestamp else ""
 	suffix = f" {detail}" if detail else ""
