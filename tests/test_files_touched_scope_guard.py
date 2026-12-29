@@ -3660,7 +3660,61 @@ def test_decision_scope_grant_markers_use_only_chosen_option_paths() -> None:
 		run = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "files_touched_scope_guard.py"),
 			"--decision-scope-grant-markers", "--decisions-file", str(decisions_file), "--issue-meta-file",
 			str(meta_file), "--issue-number", "1"], capture_output=True, text=True, check=False)
-		assert run.returncode == 0 and json.loads(run.stdout) == {"markers": [], "grants": [], "error": True}
+		assert run.returncode == 0 and json.loads(run.stdout) == {"markers": [], "grants": [], "protected": [],
+			"error": True}
+
+
+def test_decision_scope_grant_markers_report_protected_paths() -> None:
+	"""#12463: chosen options' protected files outside files_touched are reported, never granted."""
+	render = {"new_entries": [{"ad": "AD-1", "qid": "Q1"}, {"ad": "AD-2", "qid": "Q2"}]}
+
+	def one(text: str, meta: dict | None = None) -> dict:
+		decisions = {"decisions": [{"qid": "Q1", "question": "Where?", "pick": "A", "why": "",
+			"picked": [{"letter": "A", "text": text}], "alternatives": []}]}
+		return guard.build_decision_scope_grant_markers(decisions, render, meta or _DSG_META, "5937")
+
+	# A scripts/ path outside files_touched: reported, and no marker.
+	result = one("Move the fix to `scripts/x.py`")
+	assert result["protected"] == ["scripts/x.py"] and result["markers"] == [] and result["grants"] == []
+	# A docs/ path still gets a marker and is not protected.
+	result = one("Document it in `docs/guide.md`")
+	assert result["protected"] == [] and result["markers"] == [_dsg_marker(["docs/guide.md"], decision="AD-1")]
+	# db/contracts/ and every automation prefix are protected.
+	assert one("Edit `db/contracts/foo.yml`")["protected"] == ["db/contracts/foo.yml"]
+	assert one("Edit `.github/workflows/a.yml`, `.claude/x.md`, `prompts/p.txt` and `workflow-templates/w.yml`")[
+		"protected"] == [".github/workflows/a.yml", ".claude/x.md", "prompts/p.txt", "workflow-templates/w.yml"]
+	# Mixed option: the non-protected path keeps its marker (unchanged behaviour).
+	result = one("Change `scripts/x.py` and `ft.games/profile.py`")
+	assert result["protected"] == ["scripts/x.py"] and result["grants"] == [{"decision": "AD-1",
+		"paths": ["ft.games/profile.py"]}]
+	# Negated wording contributes nothing.
+	assert one("Only the handler; `scripts/x.py` stays untouched")["protected"] == []
+	# Globs, directories and parent paths are not exact paths.
+	assert one("Change `scripts/*.py`, `scripts/` and `scripts/../x.py`")["protected"] == []
+	# A protected path listed in files_touched is in scope.
+	listed = dict(_DSG_META, body=_DSG_BODY + "  - scripts/x.py\n")
+	assert one("Move the fix to `scripts/x.py`", listed)["protected"] == []
+	# No files_touched list: nothing to hold, nothing reported.
+	assert one("Move the fix to `scripts/x.py`", dict(_DSG_META, body="no list"))["protected"] == []
+	# Merged across decisions, de-duplicated in order.
+	decisions = {"decisions": [
+		{"qid": "Q1", "question": "a", "pick": "A", "why": "", "alternatives": [],
+			"picked": [{"letter": "A", "text": "`scripts/x.py`"}]},
+		{"qid": "Q2", "question": "b", "pick": "B", "why": "", "alternatives": [],
+			"picked": [{"letter": "B", "text": "`scripts/x.py` and `prompts/y.txt`"}]},
+	]}
+	assert guard.build_decision_scope_grant_markers(decisions, render, _DSG_META, "5937")["protected"] == [
+		"scripts/x.py", "prompts/y.txt"]
+	# The CLI output carries the protected key.
+	with tempfile.TemporaryDirectory() as tmp:
+		decisions_file = Path(tmp) / "d.json"
+		meta_file = Path(tmp) / "m.json"
+		decisions_file.write_text(json.dumps(decisions), encoding="utf-8")
+		meta_file.write_text(json.dumps(_DSG_META), encoding="utf-8")
+		run = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "files_touched_scope_guard.py"),
+			"--decision-scope-grant-markers", "--decisions-file", str(decisions_file), "--issue-meta-file",
+			str(meta_file), "--issue-number", "5937"], capture_output=True, text=True, check=False)
+		assert run.returncode == 0 and json.loads(run.stdout)["protected"] == ["scripts/x.py", "prompts/y.txt"], run
 
 
 
