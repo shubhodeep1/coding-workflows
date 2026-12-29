@@ -6,6 +6,6 @@
 | Extra API calls per merge attempt | 1 issue list (plus 1 identity read only when a follow-up matches) |
 | Extra API calls per sweep tick with held PRs | 1 GraphQL call per 100 follow-up issues |
 | Sweep review re-runs per head | at most 3 |
-| New variables | 0 (`REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false` turns the hold off, except on the orchestrator's final project merge, whose workflow does not pass the variable yet) |
+| New variables | 0 (`REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false` turns the hold off, except on the orchestrator's final project merge and the deterministic-skip merge, whose workflow jobs do not pass the variable yet) |
 
 What this means for operators: a consumer PR with an open must-fix follow-up stays open without `ai:ready-to-merge` until the follow-up closes. To release one by hand, close the follow-up issue. The security-hold sweep step now also runs when `SINGLE_ISSUE_SECURITY_PASS_ENABLED` is off, and only its must-fix part runs then.
