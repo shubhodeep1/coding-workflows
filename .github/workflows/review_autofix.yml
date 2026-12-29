@@ -1407,6 +1407,11 @@ jobs:
           CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
+          # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           SECURITY_PASS_PENDING_MARKER_ATTEMPTS: ${{ vars.SECURITY_PASS_PENDING_MARKER_ATTEMPTS || '3' }}
           SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS: ${{ vars.SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS || '5' }}
           SECURITY_PASS_DISPATCH_RETRIES: ${{ vars.SECURITY_PASS_DISPATCH_RETRIES || '2' }}
@@ -4503,6 +4508,11 @@ jobs:
           # "Single-issue security pass".
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
+          # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           SECURITY_PASS_PENDING_MARKER_ATTEMPTS: ${{ vars.SECURITY_PASS_PENDING_MARKER_ATTEMPTS || '3' }}
           SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS: ${{ vars.SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS || '5' }}
           SECURITY_PASS_DISPATCH_RETRIES: ${{ vars.SECURITY_PASS_DISPATCH_RETRIES || '2' }}
