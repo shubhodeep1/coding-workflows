@@ -8,6 +8,10 @@
 set -euo pipefail
 export LANG=C
 
+# Push-step sentinel (#12378): the iteration summary reads this to tell a push
+# that ran and failed (push_failed) from one that never ran (push_not_attempted).
+echo "AUTOFIX_PUSH_ATTEMPTED=true" >> "$GITHUB_ENV"
+
 # Consumer-updater PRs (#7004): only update_workflows.yml writes these
 # branches and only its verify job may merge them. A review push
 # (editor, [ai-merge-resolve]) would land an unverified head.
