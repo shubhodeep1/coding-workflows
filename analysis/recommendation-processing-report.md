@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (152)
+## Processed source docs (153)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -157,6 +157,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-23-2.md`
 - `analysis/workflow-optimization-2026-12-26.md`
 - `analysis/workflow-optimization-2026-12-28.md`
+- `analysis/workflow-optimization-2026-12-29.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2604,3 +2605,18 @@ Source commit: `dbff546289d1fde14d0dae947e526fc52c896596`
 | Cost Optimizations, GH API Call Audit, Prompt Cache & Memory System, fail-open and MCP status, Orchestrator Health notes | rejected | The doc proposes no change. |
 | Doc-dropped "already fixed on this ref" (wedged queued-run guard for 47900652161; Semble contract-test fallback exclusion, PR 11910) | already-implemented | Already on the ref, per the doc's own notes (Metrics Appendix, "dropped: already fixed on this ref"). |
 | Doc-dropped "previously decided" (fun-token dependency audit gate; Finalize Project 26; CI runner queue / re-sharding; Semble bootstrap/index cache; poller `SEMBLE_AVAILABLE=false` under lazy mode; skipped-run fan-out / comment router; prompt-cache layout and instrumentation; promote-candidate unfreeze; poller per-phase timing line) | rejected | Decided earlier, as the doc itself records. |
+
+### `analysis/workflow-optimization-2026-12-29.md`
+Source doc: `analysis/workflow-optimization-2026-12-29.md`
+Processed: 2026-12-29
+Source commit: `1230022a7b975acf7caa71c429d725407e1e437b`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| R1 / S1 (Reliability 1 / Speed 1): AI-memory read clone timeout, `AI_MEMORY_READ_CLONE_TIMEOUT_SECS` default 120, `_run_git` `timeout` | applied | `AI_MEMORY_READ_CLONE_TIMEOUT_SECS` and the `_run_git` timeout in `scripts/ai_memory_lib.py`; a timeout counts as a `network` failure for the existing read retry. Changelog `changelog.d/wfopt-2026-12-29-memory-read-clone-timeout.md`, fragment `agents.d/wfopt-2026-12-29-memory-read-clone-timeout.md`. Merged as PR 12518 (issue 12508). |
+| R2 / S2 (Reliability 2 / Speed 2): closed-PR clean exit | applied | The `not_found` PR-state recheck in `scripts/review_autofix_step_checkout_pr_head_branch.sh` logs `REVIEW_HEAD_CHECKOUT stage=pr_closed outcome=skipped_closed`; `GH_TOKEN` comes from `GH_PAT` on the step in `.github/workflows/review_autofix.yml`. Changelog `changelog.d/wfopt-2026-12-29-review-checkout-pr-closed.md`, fragment `agents.d/wfopt-2026-12-29-review-checkout-pr-closed.md`. Merged as PR 12522 (issue 12509). |
+| R3 (Reliability 3): Python Semble overflow fallback `cause=` parity | applied | `cause=` on the overflow `SEMBLE_FALLBACK reason=binary-unavailable` line in `scripts/targeted_file_context.py`, matching `semble_query_block` in `scripts/semble_helpers.sh`. Changelog `changelog.d/wfopt-2026-12-29-semble-python-fallback-cause.md`; no agents fragment. Merged as PR 12516 (issue 12510). |
+| R4 (Reliability 4): collector `runner_setup_failed` `root_failure_class` | applied | The `runner_setup_failed` fallback class in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-29-collector-runner-setup-failed.md`; no agents fragment. Merged as PR 12540 (issue 12539). |
+| Cost Optimizations, AI Memory Health push contention, GH API Call Audit, Prompt Cache & Memory System, Orchestrator Health, Pipeline Flow, Per-Repo restatements, Reviewer Findings, Data gaps | rejected | The doc proposes no separate change. |
+| Doc-dropped "already fixed on this ref" (overflow Semble fallback volume, PR 12077; `consolidator_missing` detail already printed as `warnings=` in `scripts/review_findings_record.py`; reviewer `memory_limit` attribution, PR 11945) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (CI runner queue and re-sharding; fun-token-multi-chain dependency audit gate; Semble bootstrap and index cache; clarify prompt-cache layout; memory push batching and contention; skipped-run fan-out and comment router; consumer lint step for run 52481848586; poller `SEMBLE_AVAILABLE=false` under lazy mode) | rejected | Decided earlier, as the doc itself records. |
