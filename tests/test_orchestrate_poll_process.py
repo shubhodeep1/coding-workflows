@@ -35047,7 +35047,8 @@ def _run_unrouted_detector(runs_pages: list | None, *, command: str = "/answer",
 		env.update(env_extra or {})
 		result = subprocess.run(["bash", "-c", _UNROUTED_DETECTOR_HARNESS], cwd=tmp, env=env,
 			capture_output=True, text=True, timeout=60)
-		read = lambda name: (work / name).read_text(encoding="utf-8") if (work / name).exists() else ""
+		def read(name):
+			return (work / name).read_text(encoding="utf-8") if (work / name).exists() else ""
 		return {
 			"stdout": result.stdout,
 			"stderr": result.stderr,
@@ -43530,7 +43531,7 @@ def test_retrigger_review_rearm_marker_skips_invalid_head_and_unknown_mergeable(
 		issue_labels={10: ["ai:done"]}, issue_linked_prs={10: 99}, prs=prs,
 		mock_git_push_success=True,
 	)
-	assert "outcome=posted" not in "\n".join(l for l in result["stdout"].splitlines() if "STALL_RETRIGGER_REVIEW_REARM" in l)
+	assert "outcome=posted" not in "\n".join(rearm_line for rearm_line in result["stdout"].splitlines() if "STALL_RETRIGGER_REVIEW_REARM" in rearm_line)
 	assert "ai:stall-retrigger-review:v1" not in json.dumps(result["issues"].get("99", {}))
 
 
@@ -44686,7 +44687,39 @@ def test_security_pass_verified_fixed_empty_or_absent_logs_nothing() -> None:
 
 
 def test_security_pass_verified_fixed_malformed_type_fails_closed() -> None:
-	for malformed_value in ("prior-a", [1], [""], {"a": 1}, None):
+	# Following the #11504 pattern: every rejected shape is checked against
+	# the validator expression taken from run_security_pass_inline, and two
+	# of them also run end to end through the poller's fail-closed path.
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	security_runner = poller.split("run_security_pass_inline() {", 1)[1].split("\n}", 1)[0]
+	validator_program = security_runner.split("if ! jq -e '", 1)[1].split("' \"${findings_file}\"", 1)[0]
+	assert "verified_fixed_finding_ids" in validator_program
+	shape_cases = (
+		("absent", False, True),
+		("empty", [], True),
+		("valid", ["prior-a"], True),
+		("string", "prior-a", False),
+		("number item", [1], False),
+		("empty string item", [""], False),
+		("object", {"a": 1}, False),
+		("null", None, False),
+	)
+	with tempfile.TemporaryDirectory(prefix="security-pass-verified-fixed-") as shape_tmp:
+		for shape_name, shape_value, shape_accepted in shape_cases:
+			shape_payload = _security_audit_findings_payload()
+			if shape_name != "absent":
+				shape_payload["verified_fixed_finding_ids"] = shape_value
+			shape_path = Path(shape_tmp) / "findings.json"
+			shape_path.write_text(json.dumps(shape_payload), encoding="utf-8")
+			shape_check = subprocess.run(
+				["jq", "-e", validator_program, str(shape_path)],
+				capture_output=True,
+				text=True,
+				check=False,
+			)
+			assert (shape_check.returncode == 0) is shape_accepted, (shape_name, shape_check.stdout, shape_check.stderr)
+
+	for malformed_value in ("prior-a", None):
 		payload = _security_audit_findings_payload()
 		payload["verified_fixed_finding_ids"] = malformed_value
 		result = _run_security_pass_verified_fixed_poller(payload)
