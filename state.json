@@ -4,16 +4,17 @@
     {
       "github_issue": 12535,
       "head_branch": "ai/issue-12535",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52606849220",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52606849250",
       "issue_status": "done",
       "local_id": "spc-b-poller-verified-fixed-log",
       "phase": "ai:done",
-      "run_id": 52606849220,
+      "run_id": 52606849250,
       "run_status": "in_progress",
       "started_at": "2026-12-29T20:26:20Z",
+      "substate": "Succeeded",
       "tracking_issue": 11872,
       "wave": 7,
-      "workflow": "CI quick"
+      "workflow": "Internal: AI Review & Autofix"
     },
     {
       "github_issue": 12530,
@@ -59,21 +60,40 @@
       "run_id": 52604780521,
       "run_status": "in_progress",
       "started_at": "2026-12-29T20:14:49Z",
-      "substate": "LaunchingAgentProcess",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 6,
+        "output": 1737,
+        "total": 1743
+      },
       "tracking_issue": 12507,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12539,
+      "head_branch": "ai/issue-12539",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52608808964",
+      "issue_status": "done",
+      "local_id": "collector-runner-setup-failed-class",
+      "phase": "ai:done",
+      "run_id": 52608808964,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T20:37:25Z",
+      "tracking_issue": 12507,
+      "wave": 2,
+      "workflow": "CI [pr:12540] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T20:32:55Z",
+  "tick_at": "2026-12-29T20:42:49Z",
   "totals": {
     "deferred": 0,
-    "running": 4,
+    "running": 5,
     "tokens": {
-      "input": 4,
-      "output": 1644,
-      "total": 1648
+      "input": 10,
+      "output": 3381,
+      "total": 3391
     },
     "tracking_issues": 4
   },
