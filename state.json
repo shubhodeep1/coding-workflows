@@ -11,7 +11,12 @@
       "run_id": 52412936456,
       "run_status": "in_progress",
       "started_at": "2026-12-28T23:59:12Z",
-      "substate": "LaunchingAgentProcess",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 16,
+        "output": 7728,
+        "total": 7744
+      },
       "tracking_issue": 11872,
       "wave": 4,
       "workflow": "Internal: AI Review & Autofix"
@@ -19,27 +24,42 @@
     {
       "github_issue": 12436,
       "head_branch": "ai/issue-12436",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52404759854",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52416569481",
       "issue_status": "done",
       "local_id": "s2-slow-run-jobs-fetch",
       "phase": "ai:done",
-      "run_id": 52404759854,
+      "run_id": 52416569481,
       "run_status": "in_progress",
-      "started_at": "2026-12-28T23:04:05Z",
+      "started_at": "2026-12-29T00:24:32Z",
       "tracking_issue": 12360,
       "wave": 5,
-      "workflow": "CI [pr:12438] [delta]"
+      "workflow": "CI quick"
+    },
+    {
+      "github_issue": 12445,
+      "head_branch": "ai/issue-12445",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52414553180",
+      "issue_status": "done",
+      "local_id": "p1-broker-route",
+      "phase": "ai:done",
+      "run_id": 52414553180,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T00:10:14Z",
+      "substate": "LaunchingAgentProcess",
+      "tracking_issue": 12405,
+      "wave": 2,
+      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T00:21:13Z",
+  "tick_at": "2026-12-29T00:30:34Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 3,
     "tokens": {
-      "input": 0,
-      "output": 0,
-      "total": 0
+      "input": 16,
+      "output": 7728,
+      "total": 7744
     },
     "tracking_issues": 4
   },
