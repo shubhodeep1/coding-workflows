@@ -35875,6 +35875,7 @@ _fetch_linked_pr_status_graphql() {
                     number state merged isDraft title
                     labels(first: 100) { nodes { name } }
                     baseRefName
+                    headRefOid
                     repository { nameWithOwner }
                     commits(last: 1) { nodes { commit { pushedDate committedDate } } }
                   }
@@ -35919,6 +35920,9 @@ _fetch_linked_pr_status_graphql() {
                   merged: (.merged // false),
                   labels: [(.labels.nodes // [])[]?.name],
                   base_ref: (.baseRefName // null),
+                  # Issue #12461: the head lets _stall_pr_ai_hold_reason match
+                  # the `.claude` live-copy hold marker on this payload.
+                  head_sha: (.headRefOid // null),
                   draft: (.isDraft // null),
                   title: (.title // null),
                   headPushedAt: (
@@ -36196,6 +36200,17 @@ _stall_merge_lease_queue_progress_minutes()
 # backstops never read progress. The lapse line ends with
 # `queue_progress_minutes=<q|unknown>` (<q> only when progress was read and
 # is older than the threshold).
+# `.claude` live-copy hold (issue #12461): with the second argument, a PR
+# parked by the live-copy pre-merge hold (scripts/pr_checks_lib.sh
+# _claude_live_copy_premerge_hold_apply) also prints `claude_live_copy_hold`,
+# after `draft` and `skip_ai_title` and before `merge_lease_wait`. Only a
+# person can clear that hold (push the copies or `/release-claude-live`), so
+# judging or re-triggering review on it only burns review and final-CI
+# cycles. See _stall_pr_claude_live_copy_hold below for the gates; it makes
+# at most one paginated PR-comments read per held PR head per poller process,
+# and none for a PR without `ai:needs-human` or outside
+# CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY. Without the second argument (the
+# conflict sweep) the output is unchanged.
 _stall_pr_ai_hold_reason()
 {
   local _spahr_json="$1"
@@ -36235,6 +36250,9 @@ _stall_pr_ai_hold_reason()
     printf 'draft\n'
   elif [[ "${_spahr_title}" == *"[skip ai]"* ]]; then
     printf 'skip_ai_title\n'
+  elif [ -n "${_spahr_stall_minutes}" ] && type _stall_pr_claude_live_copy_hold >/dev/null 2>&1 \
+    && [ -n "$(_stall_pr_claude_live_copy_hold "${_spahr_json}")" ]; then
+    printf 'claude_live_copy_hold\n'
   elif [ -n "${_spahr_stall_minutes}" ] && [ "${_spahr_lease}" = "lease" ]; then
     local _spahr_max="${STALL_MERGE_LEASE_WAIT_MAX_MINUTES:-1440}"
     if ! [[ "${_spahr_max}" =~ ^[0-9]+$ ]]; then
@@ -36314,6 +36332,110 @@ _stall_pr_ai_hold_reason()
   fi
   return 0
 }
+
+# _stall_pr_claude_live_copy_hold <pr_json> (issue #12461): prints
+# `claude_live_copy_hold` when the PR is parked by the `.claude` live-copy
+# pre-merge hold on its CURRENT head, and nothing otherwise. Always returns 0.
+# Held only when all of these are true:
+#   - the repository matches CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY (same
+#     default, `*` meaning and case-insensitive compare as
+#     _claude_live_copy_premerge_hold in scripts/pr_checks_lib.sh), so
+#     consumers never pay for a read;
+#   - the payload is an open, unmerged PR with a numeric number, a 40-hex head
+#     (.head.sha, .head_sha, .headRefOid or .headSha: REST, the batched
+#     GraphQL projections and the test fixtures) and the `ai:needs-human`
+#     label (REST [{name}], batched GraphQL [string] or .labels.nodes shape);
+#   - a trusted PR comment (login ending in `[bot]`, or author_association
+#     OWNER / MEMBER / COLLABORATOR: the writer's own rule) carries the exact
+#     marker `<!-- ai:claude-live-copy-premerge-hold:v1 pr=<n> head=<head> -->`.
+# A marker for an older head is ignored, so a push resumes recovery; removing
+# the label (the latch release) does too. Any missing field prints nothing
+# with no API call. A failed comments read prints nothing (fail open: this
+# hold saves cost, it is not a safety control; the merge path refuses an
+# ai:needs-human PR on its own) and is not cached, so the next check reads
+# again. `held` / `clear` verdicts are cached per `<pr> <head>` in the
+# per-process file _STALL_CLAUDE_LIVE_HOLD_CACHE_FILE (callers run in $(...)).
+# Logs one stderr line per evaluation that reaches the cache or the read:
+# `STALL_CLAUDE_LIVE_HOLD pr=<n> head=<sha12> outcome=held|clear|unavailable source=read|cache`
+# (only the validated number and hex head; no comment text).
+_stall_pr_claude_live_copy_hold()
+{
+  local _spclh_json="$1"
+  [ -n "${_spclh_json}" ] && [ "${_spclh_json}" != "null" ] && [ "${_spclh_json}" != "{}" ] || return 0
+  local _spclh_repo="${GITHUB_REPOSITORY:-}"
+  [[ "${_spclh_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
+  local _spclh_gate="${CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY:-shubhodeep1/coding-workflows}"
+  if [ "${_spclh_gate}" != "*" ] \
+    && [ "$(printf '%s' "${_spclh_gate}" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "${_spclh_repo}" | tr '[:upper:]' '[:lower:]')" ]; then
+    return 0
+  fi
+  local _spclh_fields=""
+  _spclh_fields="$(printf '%s' "${_spclh_json}" | jq -r '
+    select(type == "object")
+    | select(((.state // "open") | tostring | ascii_downcase) == "open")
+    | select((.merged // false) != true)
+    | select([(.labels // [])
+              | (if type == "object" then (.nodes // []) elif type == "array" then . else [] end)
+              | .[]?
+              | if type == "string" then .
+                elif type == "object" then (.name // empty)
+                else empty
+                end] | index("ai:needs-human") != null)
+    | [ ((.number // "") | tostring),
+        ((if (.head | type) == "object" then (.head.sha // "") else "" end) as $rest_head
+          | (if ($rest_head | type) == "string" and $rest_head != "" then $rest_head
+             else (.head_sha // .headRefOid // .headSha // "") end)
+          | if type == "string" then . else "" end) ]
+    | join(" ")
+  ' 2>/dev/null)" || return 0
+  local _spclh_pr="" _spclh_head=""
+  read -r _spclh_pr _spclh_head <<< "${_spclh_fields}" || true
+  [[ "${_spclh_pr}" =~ ^[1-9][0-9]*$ ]] && [[ "${_spclh_head}" =~ ^[0-9a-f]{40}$ ]] || return 0
+  local _spclh_cache="${_STALL_CLAUDE_LIVE_HOLD_CACHE_FILE:-}" _spclh_outcome=""
+  if [ -n "${_spclh_cache}" ] && [ -f "${_spclh_cache}" ]; then
+    _spclh_outcome="$(awk -v k="${_spclh_pr} ${_spclh_head}" '($1 " " $2) == k { v = $3 } END { print v }' "${_spclh_cache}" 2>/dev/null || true)"
+  fi
+  if [ "${_spclh_outcome}" = "held" ] || [ "${_spclh_outcome}" = "clear" ]; then
+    echo "STALL_CLAUDE_LIVE_HOLD pr=${_spclh_pr} head=${_spclh_head:0:12} outcome=${_spclh_outcome} source=cache" >&2
+    [ "${_spclh_outcome}" != "held" ] || printf 'claude_live_copy_hold\n'
+    return 0
+  fi
+  # §14 audit: release_head_bound_needs_human_latches reads these PR comments
+  # too, but it runs after run_standalone_stall_recovery in the tick; the
+  # stall judge's issue_comments_json covers the issue, not the PR; and the
+  # candidate-details GraphQL keeps only the last 20 PR comments without
+  # author_association, so it cannot apply the writer's trust rule. No
+  # existing read in the stall path carries trusted PR comments, so this one
+  # paginated read runs, only for a labelled PR head, once per process.
+  # The read is captured before jq: piped straight into `jq -s`, a failed
+  # read would look like an empty list (same rule as the writer).
+  local _spclh_comments=""
+  if ! _spclh_comments="$(gh_retry gh api --paginate "repos/${_spclh_repo}/issues/${_spclh_pr}/comments?per_page=100" 2>/dev/null)" \
+    || ! _spclh_comments="$(jq -s 'add // []' <<< "${_spclh_comments}" 2>/dev/null)" \
+    || ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${_spclh_comments}"; then
+    echo "STALL_CLAUDE_LIVE_HOLD pr=${_spclh_pr} head=${_spclh_head:0:12} outcome=unavailable source=read" >&2
+    return 0
+  fi
+  _spclh_outcome="clear"
+  if jq -e --arg m "<!-- ai:claude-live-copy-premerge-hold:v1 pr=${_spclh_pr} head=${_spclh_head} -->" 'any(.[]; type == "object"
+    and ((((.user.login // "") | tostring | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
+    and ((.body // "") | tostring | contains($m)))' >/dev/null 2>&1 <<< "${_spclh_comments}"; then
+    _spclh_outcome="held"
+  fi
+  [ -z "${_spclh_cache}" ] || printf '%s %s %s\n' "${_spclh_pr}" "${_spclh_head}" "${_spclh_outcome}" >> "${_spclh_cache}" 2>/dev/null || true
+  echo "STALL_CLAUDE_LIVE_HOLD pr=${_spclh_pr} head=${_spclh_head:0:12} outcome=${_spclh_outcome} source=read" >&2
+  [ "${_spclh_outcome}" != "held" ] || printf 'claude_live_copy_hold\n'
+  return 0
+}
+
+# Per-process cache of `<pr> <head40> held|clear` verdicts for
+# _stall_pr_claude_live_copy_hold (issue #12461, §14: at most one PR-comments
+# read per held PR head per poller process). Same mktemp pattern as the lease
+# files below (the check runs in $(...) subshells; tests may preset the
+# path). Empty on failure, in which case every check reads again. No API call.
+if [ -z "${_STALL_CLAUDE_LIVE_HOLD_CACHE_FILE:-}" ]; then
+  _STALL_CLAUDE_LIVE_HOLD_CACHE_FILE="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stall_claude_live_hold.XXXXXX" 2>/dev/null || true)"
+fi
 
 # Per-process dedupe marker for STALL_MERGE_LEASE_HOLD_LAPSED (issue #9892).
 # Created once here with mktemp (unpredictable name) because the hold check
