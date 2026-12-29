@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/12466-acceptance-unmet-at-merge.md:2 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The changelog advertises a new `acceptance_unmet_at_merge` signal, but scripts/issue_pr_audit.py:1393-1394 emits `merged_acceptance_unmet`, and tests/test_issue_pr_audit.py:1709-1711 asserts that `acceptance_unmet_at_merge` is absent.\n  WHY: Consumers who filter audit reports by the signal name in the changelog will find no matching entries. The source severity was NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/12466-acceptance-unmet-at-merge.md:Line 2; scripts/issue_pr_audit.py:1393-1394; tests/test_issue_pr_audit.py:1709-1711 | severity=NIT | confidence=5\n  PROBLEM: The changelog says the audit emits a new `acceptance_unmet_at_merge` signal, but the implementation emits `merged_acceptance_unmet`, and the test explicitly asserts that `acceptance_unmet_at_merge` is absent.\n  WHY: Consumers filtering audit reports by the signal name advertised in the changelog will not find the matching entries.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "27c86ce74331f421943c0b6c8f8096025b562fd629f6180de508187797b3938d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12478,
+    "run_id": "52577419280",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52577419280",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229175622_3a1e946a35",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12478,
+    "run_id": "52577419280"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-29T17:56:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
