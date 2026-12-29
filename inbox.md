@@ -454,3 +454,9 @@
 - symptom (exact error line): Runner scaler: 2 CI droplet boots failed in a row (droplet do-runner-ci-52423314355-35a93313 reported: no boot report); new final-CI runs go to GitHub-hosted runners for 30 min, then one trial run is admitted.
 - first seen / how many runs: 2026-12-29 01:24Z, one alert (two boots). At 01:49Z the scaler reported 106 of 200 CI droplets, so it may have recovered already.
 - suspected cause (optional): not known. #12435 (swap on 8 GB droplets) merged at 00:50Z, about half an hour before; not checked whether it is related.
+
+## 2026-12-29T04:52Z R48
+- repo / run or PR link: https://github.com/shubhodeep1/coding-workflows/actions/runs/52448499234 (CI droplets); tele-funtoken-msg-scoring (one create)
+- symptom (exact error line): "Runner scaler: 2 CI droplet boots failed in a row (droplet do-runner-ci-52448499234-aa8cd078 reported: no boot report); new final-CI runs go to GitHub-hosted runners for 30 min" (04:40:25Z) and "Runner scaler: droplet create failed for shubhodeep1/tele-funtoken-msg-scoring (HTTP 422)." (03:57:51Z)
+- first seen / how many runs: the boot pause came back 3.5 hours after R47 (first at 01:15Z); the 422 was seen once
+- suspected cause (optional): not proven. Slow starts at DigitalOcean, as in R47, would fit: an app build there also took 31 minutes instead of 2 (03:11-03:42Z). The 422 body is not in the alert, so its reason is unknown to us.
