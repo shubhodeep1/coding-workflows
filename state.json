@@ -4,22 +4,16 @@
     {
       "github_issue": 12535,
       "head_branch": "ai/issue-12535",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52596136166",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52606849220",
       "issue_status": "done",
       "local_id": "spc-b-poller-verified-fixed-log",
       "phase": "ai:done",
-      "run_id": 52596136166,
+      "run_id": 52606849220,
       "run_status": "in_progress",
-      "started_at": "2026-12-29T19:25:34Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 18,
-        "output": 5774,
-        "total": 5792
-      },
+      "started_at": "2026-12-29T20:26:20Z",
       "tracking_issue": 11872,
       "wave": 7,
-      "workflow": "Internal: AI Review & Autofix"
+      "workflow": "CI quick"
     },
     {
       "github_issue": 12530,
@@ -42,29 +36,44 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
+      "github_issue": 12530,
+      "head_branch": "ai/issue-12530",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52604915306",
+      "issue_status": "done",
+      "local_id": "p3-plan-clarify",
+      "phase": "ai:done",
+      "run_id": 52604915306,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T20:15:32Z",
+      "tracking_issue": 12405,
+      "wave": 5,
+      "workflow": "CI [pr:12538] [delta]"
+    },
+    {
       "github_issue": 12539,
       "head_branch": "ai/issue-12539",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52604780462",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52604780521",
       "issue_status": "done",
       "local_id": "collector-runner-setup-failed-class",
       "phase": "ai:done",
-      "run_id": 52604780462,
+      "run_id": 52604780521,
       "run_status": "in_progress",
       "started_at": "2026-12-29T20:14:49Z",
+      "substate": "LaunchingAgentProcess",
       "tracking_issue": 12507,
       "wave": 2,
-      "workflow": "CI quick"
+      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T20:24:06Z",
+  "tick_at": "2026-12-29T20:32:55Z",
   "totals": {
     "deferred": 0,
-    "running": 3,
+    "running": 4,
     "tokens": {
-      "input": 22,
-      "output": 7418,
-      "total": 7440
+      "input": 4,
+      "output": 1644,
+      "total": 1648
     },
     "tracking_issues": 4
   },
