@@ -139,6 +139,8 @@ SCAN_GRACE_SECONDS = 60
 DO_LIST_FAILURES_BEFORE_ALERT = 3
 # Overdue queued jobs re-read per repository per pass before a queued_without_supply page.
 STALE_CHECKS_PER_PASS = 5
+# DigitalOcean's refusal (HTTP 422) while a region has no capacity for a size.
+SIZE_SOLD_OUT = "size is not available"
 # A job re-read by _oldest_still_queued is not re-read again for this long, so
 # an overdue queue costs at most 12 get_job calls an hour per job.
 STALE_CHECK_RETRY_SECONDS = 300
@@ -1660,6 +1662,25 @@ class Scaler:
 			oldest = min(oldest, first_seen)
 		return oldest
 
+	def _create_droplet_in_a_region(self, *, repo: str, name: str, size: str, tags: list[str], user_data: str) -> str:
+		"""Create the droplet and return the fallback region's slug, or "" for the main region.
+
+		Only a refusal because the size is sold out moves to the fallback region.
+		Any other error, a transport failure included, is raised: DigitalOcean may
+		have accepted that create, and a second one would be a duplicate.
+		"""
+		spec = {"name": name, "size": size, "image": self.config.image, "tags": tags, "user_data": user_data, "ssh_keys": self.config.ssh_keys}
+		try:
+			self.do.create_droplet(region=self.config.region, vpc_uuid=self.config.vpc_uuid, **spec)
+			return ""
+		except ApiError as exc:
+			fallback = self.config.fallback_region
+			if exc.status != 422 or SIZE_SOLD_OUT not in exc.message.lower() or not fallback or not self.config.fallback_vpc_uuid or fallback == self.config.region:
+				raise
+			self.log("region_fallback", repo=repo, droplet=name, size=size, region=fallback, refused=self.config.region)
+		self.do.create_droplet(region=fallback, vpc_uuid=self.config.fallback_vpc_uuid, **spec)
+		return fallback
+
 	def _create(self, pool: str, now: float, warm: bool = False, *, ci_run: int | None = None, ci_size: str = "") -> bool:
 		repo = self._pool_repo(pool)
 		slug = repo_slug(repo)
@@ -1692,15 +1713,12 @@ class Scaler:
 				report_token=boot_report_token(self.config.webhook_secret, name) if report_url else "",
 				profile=profile,
 			)
-			self.do.create_droplet(
+			region = self._create_droplet_in_a_region(
+				repo=repo,
 				name=name,
-				region=self.config.region,
 				size=size,
-				image=self.config.image,
 				tags=[DROPLET_TAG, f"{REPO_TAG_PREFIX}{slug}"] + ([f"{LABEL_TAG_PREFIX}{label}"] if label in self.size_by_label else []),
 				user_data=user_data,
-				vpc_uuid=self.config.vpc_uuid,
-				ssh_keys=self.config.ssh_keys,
 			)
 		except (ApiError, ValueError) as exc:
 			status = exc.status if isinstance(exc, ApiError) else 0
@@ -1723,9 +1741,9 @@ class Scaler:
 			return False
 		self.created[name] = (now, pool)
 		if warm:
-			self.log("created", repo=repo, droplet=name, size=size, warm=1, label=label if label in self.size_by_label else None)
+			self.log("created", repo=repo, droplet=name, size=size, warm=1, label=label if label in self.size_by_label else None, region=region or None)
 		else:
-			self.log("created", repo=repo, droplet=name, size=size, label=label if label in self.size_by_label else None)
+			self.log("created", repo=repo, droplet=name, size=size, label=label if label in self.size_by_label else None, region=region or None)
 		return True
 
 	# --- self-hosted final CI of coding-workflows (issue #11421) ---------------

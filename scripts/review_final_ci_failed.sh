@@ -603,6 +603,41 @@ review_final_ci_failed_full_run_dispatch()
 	gh workflow run "${fcfd_wf}" --repo "${REPOSITORY}" --ref "${fcfd_ref}" -f pr_number="${PR_NUMBER}" -f head_sha="${PR_HEAD_SHA}" >/dev/null 2>&1
 }
 
+# `review_final_ci_failed_mc_owned <actor> <base ref> <head repo>` (merge
+# queue controller Phase 3, issue #12389; Refs #12239): 0, with one
+# `MERGE_CONTROLLER_STANDDOWN actor=<actor> pr=<n>` line, when
+# MERGE_CONTROLLER_MODE is `on` and _mc_owns (scripts/pr_checks_lib.sh,
+# loaded from this script's directory only in that mode) says the controller
+# owns PR_NUMBER at PR_HEAD_SHA. The caller then skips only its dispatch; the
+# failure marker and analysis comment still post. 1 otherwise (off and shadow
+# load nothing and make no call).
+review_final_ci_failed_mc_owned()
+{
+	local fcf_mc_mode="${MERGE_CONTROLLER_MODE:-}"
+	if [ -z "${fcf_mc_mode}" ]; then
+		if [ "$(printf '%s' "${REPOSITORY:-}" | tr '[:upper:]' '[:lower:]')" = "shubhodeep1/coding-workflows" ]; then
+			fcf_mc_mode="shadow"
+		else
+			fcf_mc_mode="off"
+		fi
+	fi
+	[ "$(printf '%s' "${fcf_mc_mode}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" = "on" ] || return 1
+	if ! declare -F _mc_owns >/dev/null 2>&1; then
+		if ! declare -F gh_retry >/dev/null 2>&1 && [ -f "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/gh_helpers.sh" ]; then
+			# shellcheck source=/dev/null
+			source "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/gh_helpers.sh" >/dev/null 2>&1 || true
+		fi
+		# shellcheck source=/dev/null
+		[ -f "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/pr_checks_lib.sh" ] \
+			&& source "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/pr_checks_lib.sh" >/dev/null 2>&1
+		declare -F _mc_owns >/dev/null 2>&1 || return 1
+	fi
+	PR_CHECKS_REPOSITORY="${PR_CHECKS_REPOSITORY:-${REPOSITORY:-}}" \
+		_mc_owns "${2:-}" "${3:--}" - - "${PR_NUMBER:-}" "${PR_HEAD_SHA:-}" || return 1
+	echo "MERGE_CONTROLLER_STANDDOWN actor=${1:-final_ci_failed} pr=${PR_NUMBER}"
+	return 0
+}
+
 # `review_final_ci_failed_dispatch_full_run <head ref> <head repo>`: the
 # full-suite dispatch a failed sync-quick or delta run gets. Issue #10916: a
 # delta-own hand-back that cannot record its marker falls back to it too, so
@@ -611,6 +646,11 @@ review_final_ci_failed_dispatch_full_run()
 {
 	local final_ci_failed_head_ref="$1" final_ci_failed_head_repo="$2" final_ci_failed_wf
 	final_ci_failed_wf="${FINAL_CI_FAILED_CI_WORKFLOW:-ci.yml}"
+	# Issue #12389: an owned PR's full suite is the controller's to dispatch.
+	if review_final_ci_failed_mc_owned final_ci_failed_full_suite "${final_ci_failed_base_ref:-}" "${final_ci_failed_head_repo:--}"; then
+		review_final_ci_failed_log merge_controller_owned "dispatch=full_suite"
+		return 0
+	fi
 	if [[ "${final_ci_failed_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
 		&& [ "${final_ci_failed_head_repo}" = "${REPOSITORY}" ] \
 		&& [[ "${final_ci_failed_head_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${final_ci_failed_head_ref}" != *..* ]] && [[ "${final_ci_failed_head_ref}" != -* ]] \
@@ -862,6 +902,12 @@ ${final_ci_failed_marker_line}"
 		|| ! type freshness_ci_failed_dispatch_review_workflow >/dev/null 2>&1; then
 		echo "::warning::scripts/review_freshness_ci_failed.sh is unavailable; the next push or stall recovery re-runs review for PR #${PR_NUMBER}."
 		review_final_ci_failed_log dispatch_failed "reason=helper_missing"
+		return 0
+	fi
+	# Issue #12389: the marker is posted; an owned PR's review dispatch is the
+	# merge queue controller's.
+	if review_final_ci_failed_mc_owned final_ci_failed_review "${final_ci_failed_base_ref:-}" "${final_ci_failed_head_repo:--}"; then
+		review_final_ci_failed_log merge_controller_owned "dispatch=review"
 		return 0
 	fi
 	if candidate="$(REVIEW_AUTOFIX_CALLER_WORKFLOW_REF="" freshness_ci_failed_dispatch_review_workflow)"; then

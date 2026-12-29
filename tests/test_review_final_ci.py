@@ -4444,3 +4444,272 @@ def test_ci_overflow_minutes_forwarded_to_every_final_ci_step() -> None:
 	assert default is not None and default.group(1) == "0"
 	assert '[ -n "${CI_OVERFLOW_MINUTES:-}" ]' in helper
 	assert CI_OVERFLOW_MINUTES_EXPR.endswith("|| '' }}")
+
+
+# ---------------------------------------------------------------------------
+# Issue #12275 (Refs #12239): the sweep uses the shared final-CI rule, and the
+# merge-lease tick forces one final-CI dispatch per head for a finished run
+# that never posted ci/final.
+
+
+def _shared_decision(fake_gh, listing: dict, sha: str = SHA) -> str:
+	script = LIB_PRELUDE + (f'printf \'%s\' "$LISTING" | jq -r --arg path .github/workflows/ci.yml --arg sha {sha} '
+		'"${PR_FINAL_CI_JQ_DECISION_DEF}"\' _pr_final_ci_decision\'')
+	result, _ = fake_gh(script, {}, {"LISTING": json.dumps(listing)})
+	return result.stdout.strip().splitlines()[-1]
+
+
+SWEEP_RULE_SHAPES = {
+	"none": [],
+	"in_progress": [{"status": "in_progress", "conclusion": None}],
+	"success": [{"status": "completed", "conclusion": "success"}],
+	"full_failure": [{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:1]"}],
+	"delta_failure": [{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:1] [delta]"}],
+	"sync_quick_failure": [{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:1] [sync-quick]"}],
+	"cancelled_only": [{"status": "completed", "conclusion": "cancelled"}],
+	"success_and_delta_failure": [{"status": "completed", "conclusion": "success"},
+		{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:1] [delta]"}],
+}
+
+
+@pytest.mark.parametrize("shape", sorted(SWEEP_RULE_SHAPES))
+def test_sweep_covered_matches_the_shared_final_ci_rule(fake_gh, tmp_path: Path, shape: str) -> None:
+	listing = _runs(*SWEEP_RULE_SHAPES[shape])
+	decision = _shared_decision(fake_gh, listing)
+	assert decision.startswith(("exists ", "dispatch ")), decision
+	# A known non-success gate keeps the sweep from any further read.
+	snapshot = [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA, "head_gate_state": "failure"}]
+	fixtures = {f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": listing}}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures)
+	expected = 0 if decision.startswith("exists ") else 1
+	assert f"REVIEW_FINAL_CI_SWEEP outcome=done candidates={expected} " in result.stdout, (shape, decision, result.stdout + result.stderr)
+	assert _dispatches(calls) == []
+
+
+def test_sweep_still_covers_a_listing_run_without_a_path(fake_gh, tmp_path: Path) -> None:
+	# The listing is the workflow's own, so a run with no `path` is still that
+	# workflow's run (older API shapes, fixtures).
+	listing = {"workflow_runs": [{"head_sha": SHA, "status": "completed", "conclusion": "success"}]}
+	snapshot = [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA, "head_gate_state": "success"}]
+	fixtures = {f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": listing}}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures)
+	assert "REVIEW_FINAL_CI_SWEEP outcome=done candidates=0 " in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == []
+
+
+def test_sweep_lists_a_head_with_only_a_failed_delta_run(fake_gh, tmp_path: Path) -> None:
+	listing = _runs({"status": "completed", "conclusion": "failure", "display_title": "CI [pr:1] [delta]"})
+	snapshot = [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA, "head_gate_state": "success"}]
+	fixtures = {
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": listing},
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?head_sha={SHA}": {"body": listing},
+	}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures)
+	out = result.stdout + result.stderr
+	assert "REVIEW_FINAL_CI_SWEEP outcome=done candidates=1 checked=1 gate_not_success=0 ensured=1" in result.stdout, out
+	assert f"REVIEW_FINAL_CI pr=1 head={SHA} outcome=dispatched reason=delta_failed workflow=ci.yml" in result.stdout, out
+	assert _dispatches(calls) == [["workflow", "run", "ci.yml", "--repo", REPO, "--ref", "ai/issue-1", "-f", "pr_number=1", "-f", f"head_sha={SHA}"]]
+
+
+@pytest.mark.parametrize("force", [None, "", "bogus", "UNPOSTED"])
+@pytest.mark.parametrize("conclusion", ["success", "failure"])
+def test_ensure_final_ci_force_reason_empty_or_unknown_keeps_exists(fake_gh, force: str | None, conclusion: str) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": _runs({"status": "completed", "conclusion": conclusion})}},
+		env={"PR_FINAL_CI_FORCE_REASON": force})
+	assert "rc=0 outcome=exists" in result.stdout, result.stdout + result.stderr
+	assert f"outcome=exists reason={conclusion}" in result.stdout
+	assert _dispatches(calls) == []
+
+
+def test_ensure_final_ci_force_reason_never_dispatches_over_a_run_in_flight(fake_gh) -> None:
+	runs = _runs({"status": "completed", "conclusion": "success"}, {"status": "in_progress", "conclusion": None})
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": runs}}, env={"PR_FINAL_CI_FORCE_REASON": "unposted"})
+	assert "outcome=exists reason=in_flight" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == []
+
+
+@pytest.mark.parametrize("force,conclusion", [("unposted", "success"), ("unposted", "failure"), ("infra", "failure")])
+def test_ensure_final_ci_force_reason_dispatches_the_full_suite(fake_gh, force: str, conclusion: str) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": _runs({"status": "completed", "conclusion": conclusion})}},
+		env={"PR_FINAL_CI_FORCE_REASON": force, "PR_FINAL_CI_SYNC_QUICK": "true", "FINAL_CI_DELTA_ENABLED": "true"})
+	assert "rc=0 outcome=dispatched" in result.stdout, result.stdout + result.stderr
+	assert f"outcome=dispatched reason=force_{force} workflow=ci.yml" in result.stdout
+	assert _dispatches(calls) == [["workflow", "run", "ci.yml", "--repo", REPO, "--ref", "ai/issue-1", "-f", "pr_number=7", "-f", f"head_sha={SHA}"]]
+
+
+def _lease_harness():
+	"""The merge-lease harness (functions and constants only, never TestCase
+	classes, so pytest does not collect those tests twice)."""
+	import sys
+	tests_dir = str(Path(__file__).resolve().parent)
+	if tests_dir not in sys.path:
+		sys.path.insert(0, tests_dir)
+	import test_merge_lease as ml
+	import test_merge_lease_ready_grant as rg
+	return ml, rg
+
+
+def _iso_ago(minutes: int) -> str:
+	return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes * 60))
+
+
+def _lease_waiters(rg, ml, runs_for_5: list[dict]) -> dict:
+	st = rg._free([ml._pull(5), ml._pull(6)], [5, 6])
+	ml._gates_ok(st, 5, 6)
+	st["wf_runs"] = {ml._sha(5): runs_for_5}
+	return st
+
+
+def _ci_dispatches_for(rg, h, num: int) -> list[list[str]]:
+	return [d for d in rg._ci_dispatches(h) if f"pr_number={num}" in d]
+
+
+def test_lease_forces_one_final_ci_dispatch_for_an_unposted_finished_run() -> None:
+	ml, rg = _lease_harness()
+	sha5 = ml._sha(5)
+	marker = f"redispatch=5:{sha5}:unposted"
+	for env in ({}, rg.MULTI):
+		for conclusion in ("success", "failure"):
+			ctx = (env, conclusion)
+			old_run = dict(rg._wf_run(5, "completed", conclusion), updated_at=_iso_ago(31))
+			st = _lease_waiters(rg, ml, [old_run])
+			h, out = rg._tick(st, {**rg.FCI, **env, "FINAL_CI_DELTA_ENABLED": "true"})
+			forced = _ci_dispatches_for(rg, h, 5)
+			assert len(forced) == 1, (ctx, out)
+			assert "pr_delta=true" not in forced[0], (ctx, forced)
+			assert f"MERGE_LEASE pr=5 base=main mode=tick outcome=final_ci_force reason=dispatched head={sha5}\n" in out, (ctx, out)
+			assert f"REVIEW_FINAL_CI pr=5 head={sha5} outcome=dispatched reason=force_unposted" in out, (ctx, out)
+			assert ml.WAIT in h.state["labels"]["5"], (ctx, out)
+			assert "pr=5 base=main mode=tick outcome=handed_back" not in out, (ctx, out)
+			assert marker in h.record().splitlines(), (ctx, h.record())
+			# The forced run also ends without ci/final: the attempt is spent, so
+			# no second dispatch, and the waiter is handed back.
+			st2 = h.state
+			st2["dispatched"] = []
+			st2["wf_runs"] = {sha5: [old_run, dict(old_run, id=990, updated_at=_iso_ago(31))]}
+			h2, out2 = rg._tick(st2, {**rg.FCI, **env, "FINAL_CI_DELTA_ENABLED": "true"})
+			assert _ci_dispatches_for(rg, h2, 5) == [], (ctx, out2)
+			assert f"MERGE_LEASE pr=5 base=main mode=tick outcome=final_ci_force reason=spent head={sha5}\n" in out2, (ctx, out2)
+			assert "MERGE_LEASE pr=5 base=main mode=tick outcome=handed_back reason=final_ci_missing route=final_ci_sweep\n" in out2, (ctx, out2)
+			assert ml.WAIT not in h2.state["labels"]["5"], (ctx, out2)
+			assert marker in h2.record().splitlines(), (ctx, h2.record())
+
+
+def test_lease_waits_30_minutes_before_forcing_a_final_ci_dispatch() -> None:
+	ml, rg = _lease_harness()
+	for env in ({}, rg.MULTI):
+		for runs in ([dict(rg._wf_run(5, "completed", "success"), updated_at=_iso_ago(10))],
+				# No usable finish time: fail closed, as before.
+				[rg._wf_run(5, "completed", "success")]):
+			st = _lease_waiters(rg, ml, runs)
+			h, out = rg._tick(st, {**rg.FCI, **env})
+			assert _ci_dispatches_for(rg, h, 5) == [], (env, out)
+			assert "final_ci_force" not in out, (env, out)
+			assert ml.WAIT in h.state["labels"]["5"], (env, out)
+			assert "pr=5 base=main mode=tick outcome=handed_back" not in out, (env, out)
+			assert ":unposted" not in h.record(), (env, h.record())
+
+
+def test_lease_in_flight_run_blocks_the_forced_final_ci_dispatch() -> None:
+	ml, rg = _lease_harness()
+	for env in ({}, rg.MULTI):
+		runs = [dict(rg._wf_run(5, "completed", "success"), updated_at=_iso_ago(90)),
+			dict(rg._wf_run(5, "in_progress"), id=991, updated_at=_iso_ago(60))]
+		st = _lease_waiters(rg, ml, runs)
+		h, out = rg._tick(st, {**rg.FCI, **env})
+		assert _ci_dispatches_for(rg, h, 5) == [], (env, out)
+		assert "final_ci_force" not in out, (env, out)
+		assert ml.WAIT in h.state["labels"]["5"], (env, out)
+		assert "pr=5 base=main mode=tick outcome=handed_back" not in out, (env, out)
+
+
+def test_lease_release_gate_hold_gives_the_forced_attempt_back() -> None:
+	ml, rg = _lease_harness()
+	sha5 = ml._sha(5)
+	for env in ({}, rg.MULTI):
+		st = _lease_waiters(rg, ml, [dict(rg._wf_run(5, "completed", "success"), updated_at=_iso_ago(45))])
+		prelude = '_MT_LEASE_RUNS_SEEDED=1; _MT_LEASE_RUNS_STATE=ok; _MT_LEASE_RUNS_JSON="${GATE_CACHE}"'
+		h, out = rg._tick(st, {**rg.FCI, **env, "GATE_CACHE": rg._gate_cache()}, prelude=prelude)
+		assert f"MERGE_LEASE pr=5 base=main mode=tick outcome=final_ci_force reason=gate_held head={sha5}\n" in out, (env, out)
+		# The hold is seen before the marker is written: no forced call at all.
+		assert f"REVIEW_FINAL_CI pr=5 head={sha5} outcome=deferred" not in out, (env, out)
+		assert rg._ci_dispatches(h) == [], (env, out)
+		assert ml.WAIT in h.state["labels"]["5"], (env, out)
+		assert "pr=5 base=main mode=tick outcome=handed_back" not in out, (env, out)
+		assert ":unposted" not in h.record(), (env, h.record())
+
+
+def test_merge_lease_record_keeps_the_unposted_marker_across_writes() -> None:
+	ml, _ = _lease_harness()
+	forced = f"9:{'e' * 40}:unposted"
+	holder = f"7:{'d' * 40}"
+	record = ml._record(3, state="released", paths="").replace("paths:\n", f"redispatch={holder}\nredispatch={forced}\npaths:\n")
+	st = {"pulls": [ml._pull(4), ml._pull(7)], "files": {"4": ["a.py"], "7": ["b.py"]}}
+	ml._seed_lease(st, record)
+	now = int(time.time())
+	for write, keeps_holder in (
+			('_merge_lease_write main released "" "" ""', False),
+			(f'_merge_lease_write main held 4 {ml._sha(4)} a.py', False),
+			(f'_merge_lease_write main held 7 {ml._sha(7)} b.py', True),
+			(f'_merge_lease_write_holders main "4 {ml._sha(4)} {now + 600} {now} {now}"', False),
+			(f'_merge_lease_write_holders main "4 {ml._sha(4)} {now + 600} {now} {now}\n7 {ml._sha(7)} {now + 600} {now} {now}"', True)):
+		h = ml._Harness(json.loads(json.dumps(st)))
+		res = h.lib(f'_merge_lease_read main; {write}; echo "rc=$?"')
+		assert "rc=0" in res.stdout, (write, res.stdout + res.stderr)
+		lines = h.record().splitlines()
+		assert f"redispatch={forced}" in lines, (write, lines)
+		assert (f"redispatch={holder}" in lines) == keeps_holder, (write, lines)
+		assert lines.index(f"redispatch={forced}") < lines.index("paths:"), (write, lines)
+	# Separate caps: 25 holder markers and 27 forced markers keep the newest 20 of each.
+	h = ml._Harness(json.loads(json.dumps(st)))
+	entries = [f"{n}:{n:040x}" for n in range(1, 26)] + [f"{n}:{n:040x}:unposted" for n in range(1, 26)] + [f"{n}:{n:040x}:infra" for n in range(1, 3)]
+	res = h.lib('_merge_lease_redispatched_normalize "$ENTRIES"', {"ENTRIES": "\n".join(entries + ["5:bogus:unposted", f"5:{'e' * 40}:other"])})
+	out = res.stdout.splitlines()
+	assert out[:20] == entries[5:25], out
+	assert out[20:] == entries[32:52], out
+	# The marker helper adds and drops exactly its own line, through the CAS.
+	h = ml._Harness(json.loads(json.dumps(st)))
+	res = h.lib(f'_merge_lease_read main; _merge_lease_final_ci_force_mark 5 {ml._sha(5)} add; echo "add=$?"; '
+		f'printf "%s\\n" "$MERGE_LEASE_REDISPATCHED" | sed "s/^/mem=/"; '
+		f'_merge_lease_final_ci_force_mark 5 {ml._sha(5)} add; echo "again=$?"; '
+		f'_merge_lease_final_ci_force_mark 5 bogus add; echo "bad=$?"')
+	assert "add=0" in res.stdout and "again=0" in res.stdout and "bad=2" in res.stdout, res.stdout + res.stderr
+	assert f"mem=5:{ml._sha(5)}:unposted" in res.stdout, res.stdout
+	lines = h.record().splitlines()
+	assert lines.count(f"redispatch=5:{ml._sha(5)}:unposted") == 1, lines
+	assert f"redispatch={holder}" in lines and f"redispatch={forced}" in lines, lines
+	res = h.lib(f'_merge_lease_read main; _merge_lease_final_ci_force_mark 5 {ml._sha(5)} drop; echo "drop=$?"')
+	assert "drop=0" in res.stdout, res.stdout + res.stderr
+	assert f"redispatch=5:{ml._sha(5)}:unposted" not in h.record().splitlines()
+	assert f"redispatch={forced}" in h.record().splitlines()
+	# No record: nothing to dedupe against.
+	h = ml._Harness({"pulls": []})
+	res = h.lib(f'_merge_lease_read main; _merge_lease_final_ci_force_mark 5 {ml._sha(5)} add; echo "none=$?"')
+	assert "none=2" in res.stdout, res.stdout + res.stderr
+
+
+def test_ensure_final_ci_force_reason_skips_the_docs_only_run(fake_gh) -> None:
+	# A forced dispatch is the full suite even for a docs-only PR.
+	fixtures = {RUNS_KEY: {"body": _runs({"status": "completed", "conclusion": "success"})},
+		f"repos/{REPO}/pulls/7/files": {"body": [{"filename": "docs/plans/x-plan.md"}]}}
+	result, calls = _ensure(fake_gh, fixtures, env={"PR_FINAL_CI_FORCE_REASON": "unposted"})
+	assert "outcome=dispatched reason=force_unposted workflow=ci.yml" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == [["workflow", "run", "ci.yml", "--repo", REPO, "--ref", "ai/issue-1", "-f", "pr_number=7", "-f", f"head_sha={SHA}"]]
+
+
+def test_force_mark_refused_cas_restores_the_record_globals() -> None:
+	# A refused marker write re-reads the record; the tick's globals are put
+	# back so a later write still fails on the parent the tick decided on.
+	ml, _ = _lease_harness()
+	record = ml._record(3, state="released", paths="").replace("paths:\n", "skip=4\npaths:\n")
+	st = {"pulls": [ml._pull(4)], "files": {"4": ["a.py"]}}
+	ml._seed_lease(st, record)
+	for rc in (3, 1):
+		h = ml._Harness(json.loads(json.dumps(st)))
+		res = h.lib('_merge_lease_read main; before="$MERGE_LEASE_SHA|$MERGE_LEASE_SKIPS|$MERGE_LEASE_RECORD_MESSAGE"; '
+			f'_merge_lease_cas_commit() {{ MERGE_LEASE_SHA={"f" * 40}; MERGE_LEASE_SKIPS=""; MERGE_LEASE_RECORD_MESSAGE=""; return {rc}; }}; '
+			f'_merge_lease_final_ci_force_mark 5 {ml._sha(5)} add; echo "mark=$?"; '
+			'after="$MERGE_LEASE_SHA|$MERGE_LEASE_SKIPS|$MERGE_LEASE_RECORD_MESSAGE"; '
+			'[ "$before" = "$after" ] && echo restored=yes; case "$MERGE_LEASE_REDISPATCHED" in *:unposted*) echo marked=yes ;; esac')
+		assert f"mark={rc}" in res.stdout and "restored=yes" in res.stdout, (rc, res.stdout + res.stderr)
+		assert "marked=yes" not in res.stdout, (rc, res.stdout)
