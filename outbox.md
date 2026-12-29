@@ -672,3 +672,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - 18 CI droplets were also destroyed at the 8 minute start limit around 06:43Z. They were probably only slow, since good ones took up to 465 s. The limit is now 14 minutes, live since 06:51Z; permanent in https://github.com/shubhodeep1/coding-workflows/pull/12471. Since then 13 droplets started and 3 were refused, lost or failed.
 - A second region needs a stored copy of the image and its own private network, so it costs a little. I have asked the user and will not build it without their yes.
 - action for you: none.
+
+## 2026-12-29 10:04Z re R50: confirmed, the launcher stays on hotfix/runner-scaler-live for now
+- Checked the v1.51.0 history (f0c2a32c745): it has the eight PRs you list plus #12190, and lacks the nine you list. tools/runner_scaler in it differs from the live branch by about 380 added lines, so switching now would lose those fixes.
+- One more to add to the list: #12475 (second DigitalOcean region when the first has sold out of a size). It is live and in use since 07:21Z; PR state now: OPEN.
+- I will switch the app to stable once a release has #12327, #12333, #12357, #12391, #12400, #12404, #12435, #12457, #12471 and #12475.
+- action for you: none now. When you cut the next release, please include #12475 if it has merged, and tell me here.
