@@ -351,7 +351,8 @@ configure_git_transport()
 	# GitHub's side is stuck it still sends a 5-byte keepalive about every 5 s,
 	# 1 byte/s, so a limit of 1 never fires: keep it well above that. Keep 900 s
 	# above the longest silent gap (server-side packing) of a normal fetch; a
-	# whole-history fetch takes about 10 min in all.
+	# whole-history fetch takes about 10 min in all. On droplets watch_git_stalls
+	# ends a silent or sub-limit fetch earlier, after 8 idle passes (about 8 min).
 	{ git config --system http.lowSpeedLimit 1000 && git config --system http.lowSpeedTime 900; } || console "outcome=git_stall_timeout_default"
 }
 
