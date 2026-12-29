@@ -44624,5 +44624,102 @@ def test_stall_judge_done_check_on_base_from_pr_acceptance_table():
 		'passes_on_base=${_sj_done_pass:-0} outcome=${_sj_done_outcome}"') in judge
 
 
+
+# Verified-fixed reporting (issue #12535, Refs #11872). The cases below loop
+# instead of using pytest.mark.parametrize (see
+# test_custom_runner_tests_need_no_pytest_arguments).
+def _run_security_pass_verified_fixed_poller(payload: dict) -> dict:
+	state = _base_state()
+	state["integration_branch"] = "orchestrator/project-192"
+	return _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=payload,
+		issue_labels={10: ["ai:merged"]},
+		existing_branches=["main", "orchestrator/project-192"],
+	)
+
+
+def test_security_pass_verified_fixed_ids_logged_after_head_recheck() -> None:
+	payload = _security_audit_findings_payload([_security_pass_test_finding()])
+	payload["verified_fixed_finding_ids"] = ["prior-a", "prior-b"]
+	result = _run_security_pass_verified_fixed_poller(payload)
+
+	combined_log = result["stdout"] + result["stderr"]
+	expected_line = "SECURITY_PASS_VERIFIED_FIXED tracking_issue=192 ids=prior-a,prior-b"
+	assert expected_line in combined_log
+	stdout = result["stdout"]
+	assert expected_line in stdout
+	started_at = stdout.index("SECURITY_PASS_STARTED")
+	logged_at = stdout.index(expected_line)
+	blocked_at = stdout.index("SECURITY_PASS_BLOCKED")
+	assert started_at < logged_at < blocked_at
+	assert combined_log.count("SECURITY_PASS_VERIFIED_FIXED") == 1
+	latest_state = result["latest_state"]
+	assert latest_state["status"] == "security-pass-fixing"
+	assert latest_state["security_pass_status"] == "blocked"
+	assert [issue["number"] for issue in result["created_issues"]] == [900]
+
+	injection_payload = _security_audit_findings_payload([_security_pass_test_finding()])
+	injection_payload["verified_fixed_finding_ids"] = ["x\n::error::pwned,y", "ok-1"]
+	injection_result = _run_security_pass_verified_fixed_poller(injection_payload)
+	injection_log = injection_result["stdout"] + injection_result["stderr"]
+	assert "SECURITY_PASS_VERIFIED_FIXED tracking_issue=192 ids=x_::error::pwned_y,ok-1" in injection_log
+	assert not any(line.startswith("::error::pwned") for line in injection_log.splitlines())
+	assert injection_result["latest_state"]["security_pass_status"] == "blocked"
+
+
+def test_security_pass_verified_fixed_empty_or_absent_logs_nothing() -> None:
+	for case_name, verified_ids in (("absent", None), ("empty", [])):
+		payload = _security_audit_findings_payload()
+		if verified_ids is not None:
+			payload["verified_fixed_finding_ids"] = verified_ids
+		result = _run_security_pass_verified_fixed_poller(payload)
+
+		combined_log = result["stdout"] + result["stderr"]
+		assert "SECURITY_PASS_VERIFIED_FIXED" not in combined_log, case_name
+		assert "SECURITY_PASS_CLEAN" in combined_log, case_name
+		assert result["latest_state"]["security_pass_status"] == "passed", case_name
+		assert result["latest_state"]["status"] == "complete", case_name
+
+
+def test_security_pass_verified_fixed_malformed_type_fails_closed() -> None:
+	for malformed_value in ("prior-a", [1], [""], {"a": 1}, None):
+		payload = _security_audit_findings_payload()
+		payload["verified_fixed_finding_ids"] = malformed_value
+		result = _run_security_pass_verified_fixed_poller(payload)
+
+		case_name = repr(malformed_value)
+		combined_log = result["stdout"] + result["stderr"]
+		assert "SECURITY_PASS_FAILED reason=engine_unavailable" in combined_log, case_name
+		assert "SECURITY_PASS_VERIFIED_FIXED" not in combined_log, case_name
+		assert "SECURITY_PASS_CLEAN" not in combined_log, case_name
+		assert result["latest_state"]["security_pass_status"] == "failed", case_name
+		assert result["latest_state"]["status"] != "complete", case_name
+
+
+def test_security_pass_old_engine_result_without_verified_fixed_key_unchanged() -> None:
+	clean_payload = _security_audit_findings_payload()
+	assert "verified_fixed_finding_ids" not in clean_payload
+	clean_result = _run_security_pass_verified_fixed_poller(clean_payload)
+	clean_log = clean_result["stdout"] + clean_result["stderr"]
+	assert clean_result["latest_state"]["status"] == "complete"
+	assert clean_result["latest_state"]["security_pass_status"] == "passed"
+	assert "SECURITY_PASS_CLEAN" in clean_log
+	assert "SECURITY_PASS_VERIFIED_FIXED" not in clean_log
+
+	blocked_payload = _security_audit_findings_payload([_security_pass_test_finding()])
+	assert "verified_fixed_finding_ids" not in blocked_payload
+	blocked_result = _run_security_pass_verified_fixed_poller(blocked_payload)
+	blocked_log = blocked_result["stdout"] + blocked_result["stderr"]
+	assert blocked_result["latest_state"]["status"] == "security-pass-fixing"
+	assert blocked_result["latest_state"]["security_pass_status"] == "blocked"
+	assert [issue["number"] for issue in blocked_result["created_issues"]] == [900]
+	assert "SECURITY_PASS_BLOCKED" in blocked_log
+	assert "SECURITY_PASS_VERIFIED_FIXED" not in blocked_log
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())

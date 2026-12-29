@@ -13840,6 +13840,9 @@ run_security_pass_inline() {
       and (.exploit_scenario | type) == "string" and (.exploit_scenario | length) > 0
       and (.recommendation | type) == "string" and (.recommendation | length) > 0
       and (.advisory == null or (.advisory | type) == "boolean"))
+    and ((has("verified_fixed_finding_ids") | not)
+      or ((.verified_fixed_finding_ids | type) == "array"
+        and all(.verified_fixed_finding_ids[]; (type == "string") and (length > 0))))
   ' "${findings_file}" >/dev/null 2>&1; then
     security_pass_fail_closed "engine_unavailable" "The findings-JSON security audit output was missing or invalid." "${prior_security_status}"
     return 1
@@ -13869,6 +13872,19 @@ run_security_pass_inline() {
     post_state_comment || true
     echo "SECURITY_PASS_BLOCKED tracking_issue=${TRACKING_NUM} reason=head_changed_during_audit"
     return 1
+  fi
+
+  # Verified-fixed reporting (Refs #11872, plan D2' Phase B). The engine's
+  # optional `verified_fixed_finding_ids` lists prior finding ids it did not
+  # re-emit this cycle. Informational only: no state write, comment or API
+  # call, and gating still depends only on `.findings`. The ids are
+  # model-influenced, so every character outside [A-Za-z0-9._:-] becomes `_`;
+  # an id cannot start a new line (no `::` workflow command) or split the list.
+  # Logged after the head recheck so a discarded audit reports nothing.
+  local security_pass_verified_fixed_ids=""
+  security_pass_verified_fixed_ids="$(jq -r '(.verified_fixed_finding_ids // []) | map(gsub("[^A-Za-z0-9._:-]"; "_")) | join(",")' "${findings_file}" 2>/dev/null || true)"
+  if [ -n "${security_pass_verified_fixed_ids}" ]; then
+    echo "SECURITY_PASS_VERIFIED_FIXED tracking_issue=${TRACKING_NUM} ids=${security_pass_verified_fixed_ids}"
   fi
 
   security_pass_apply_waivers_to_findings "${findings_file}"
