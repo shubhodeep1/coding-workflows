@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_verify_integration_fingerprints_post_capture_evolution.py:next to `test_working_tree_evolution_ref_missing_value_is_ignored`\n  PROBLEM: no test covers the guard added at scripts/verify_integration_fingerprints.py line 2903 (`args[1].startswith(\"--\")`).\n  WHY: If the guard is removed later, `--evolution-ref --list-violated-files fp.json` would again use `--list-violated-files` as the ref and silently drop list mode, and no test would fail. Suggested fix: a test using `_seed_false_positive_repo` and `_run_verifier(mod, [\"--evolution-ref\", \"--list-violated-files\", str(fp_path)], repo)` that asserts rc == 0, stripped stdout == `_TARGET_PATH`, and stderr contains \"--evolution-ref requires an argument\" (about 9 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_verify_integration_fingerprints_post_capture_evolution.py:next to `test_working_tree_evolution_ref_missing_value_is_ignored`\n  PROBLEM: The last run's parser guard has no direct test.\n  WHY: Suggested fix: one test that runs `[\"--evolution-ref\", \"--list-violated-files\", fp_path]` in the false-positive sandbox and asserts rc 0, stdout equal to the target path, and stderr containing \"requires an argument\" (about 9 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_verify_integration_fingerprints_post_capture_evolution.py:`test_working_tree_evolution_ref_missing_value_is_ignored` (line 849) | severity=NIT\n  PROBLEM: The test checks the ref resolver directly but does not exercise the parser guard added at `scripts/verify_integration_fingerprints.py:2903`.\n  WHY: Suggested fix: a parser-level regression case passing `--evolution-ref --list-violated-files <fingerprints>` that asserts list mode stays active, the expected path is printed, and stderr reports the missing argument (8 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_verify_integration_fingerprints_post_capture_evolution.py:next to test_working_tree_evolution_ref_missing_value_is_ignored (near line 868)\n  PROBLEM: The argv-parsing guard added by the last run (scripts/verify_integration_fingerprints.py:2903, `args[1].startswith(\"--\")`) has no test.\n  WHY: If the guard is removed later, `--evolution-ref --list-violated-files fp.json` would again consume `--list-violated-files` as the ref and silently lose list mode, with no test failing. Suggested fix: a sandbox-repo test with [\"--evolution-ref\", \"--list-violated-files\", str(fp_path)] that asserts rc == 0, stdout equals _TARGET_PATH, and stderr contains \"--evolution-ref requires an argument\" (9 lines). HARDENING_RISK_SCORE: 1\n- HARDENING_SUGGESTION (not a finding): scripts/verify_integration_fingerprints.py:line 2883 (`--ref` missing-value guard)\n  PROBLEM: `--ref` followed by another option consumes that option as the ref value, which is the same bug shape the last run fixed for `--evolution-ref`.\n  WHY: This is pre-existing behaviour, and no in-repo caller passes an option directly after `--ref`, so nothing fails at runtime today. Suggested fix: change the guard to `if len(args) < 2 or args[1].startswith(\"--\"):`, mirroring line 2903 (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e6c013e509fb03055a5dc9fd9d8e0902f63dd6438b1bbf626901a16c364bfe35",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12449,
+    "run_id": "52434961562",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52434961562",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229025639_9c82d6bf04",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12449,
+    "run_id": "52434961562"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-29T02:56:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
