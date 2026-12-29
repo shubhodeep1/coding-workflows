@@ -21,6 +21,38 @@ fi
 command -v docker >/dev/null && command -v python3 >/dev/null || { echo '::error::Review isolation requires Docker and Python' >&2; exit 1; }
 [ -f "${support}/review_untrusted_workspace.py" ] && [ -f "${support}/clarify_openrouter_broker.py" ] && [ -f "${support}/review_sandbox/Dockerfile" ] || { echo '::error::Review isolation support missing' >&2; exit 1; }
 
+# GitHub App read-token folder (#12484, Refs #12405): scripts/gh_app_read_token.sh
+# keeps the token in ${GH_APP_READ_TOKEN_DIR}/token (default folder
+# ${RUNNER_TEMP:-/tmp}/gh-app-read). `review_gh_app_read_dir_reaches <path>`
+# returns 0 when the resolved path is that folder, sits inside it, or
+# contains it; 1 otherwise, and always 1 while the folder does not exist.
+# `review_gh_app_read_dir_guard <path>...` runs before every `docker run`
+# over each mount source and exits 1 on a match. The path is never printed.
+review_gh_app_read_dir_reaches()
+{
+	local token_dir candidate
+	token_dir="$(realpath -e -- "${GH_APP_READ_TOKEN_DIR:-${RUNNER_TEMP:-/tmp}/gh-app-read}" 2>/dev/null)" || return 1
+	[ -n "${token_dir}" ] || return 1
+	[ -n "${1:-}" ] || return 1
+	candidate="$(realpath -m -- "$1" 2>/dev/null)" || candidate="$1"
+	case "${candidate%/}/" in "${token_dir%/}/"*) return 0 ;; esac
+	case "${token_dir%/}/" in "${candidate%/}/"*) return 0 ;; esac
+	return 1
+}
+
+review_gh_app_read_dir_guard()
+{
+	local candidate
+	for candidate in "$@"; do
+		[ -n "${candidate}" ] || continue
+		if review_gh_app_read_dir_reaches "${candidate}"; then
+			echo '::error::Review isolation: mount source reaches the App read-token folder' >&2
+			exit 1
+		fi
+	done
+	return 0
+}
+
 # `_review_sandbox_build_image <timeout_seconds|0> <docker build args...>`
 # prints the built image id, built (or pulled) through `review_image_builder`.
 # The base image comes from Docker Hub, whose token and registry endpoints
@@ -325,6 +357,7 @@ if [ "${action}" = prepare ] || [ "${action}" = prepare-ephemeral ]; then
 	fi
 	dep_rc=0
 	dep_started_at="${SECONDS}"
+	review_gh_app_read_dir_guard "${root}" "${root}/source" "${root}/socket" "${root}/dependency_registry_proxy.py"
 	timeout --signal=TERM --kill-after=10s 900s env -i PATH="${PATH}" HOME="${HOME:-/tmp}" docker run --rm --name "${dep_container}" --user "$(id -u):$(id -g)" \
 		--network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 3g --cpus 2 \
 		--mount "type=bind,src=${root}/source,dst=/source" \
@@ -618,6 +651,10 @@ case "${claude_role}" in
 			if [ -L "${review_static_agents_dir}" ] || [ -L "${review_static_agents_file}" ] || { [ -e "${review_static_agents_file}" ] && [ ! -f "${review_static_agents_file}" ]; }; then
 				review_static_agents_state=refused
 				review_static_agents_refusal=symlink_or_not_regular
+			elif [ -f "${review_static_agents_file}" ] && review_gh_app_read_dir_reaches "${review_static_agents_file}"; then
+				# #12484: never mount the agents file from the App read-token folder.
+				review_static_agents_state=refused
+				review_static_agents_refusal=app_read_dir
 			elif [ -f "${review_static_agents_file}" ]; then
 				review_static_agents_src="$(realpath -e -- "${review_static_agents_file}" 2>/dev/null)" || review_static_agents_src=""
 				# A comma or newline would break the --mount argument; refuse it.
@@ -643,6 +680,8 @@ case "${claude_role}" in
 				echo '::warning::Review static-context agents file path could not be resolved; not mounted.' >&2 ;;
 			unsafe_path_chars)
 				echo '::warning::Review static-context agents file path contains a comma or newline; not mounted.' >&2 ;;
+			app_read_dir)
+				echo '::warning::Review static-context agents file resolves to the App read-token folder; not mounted.' >&2 ;;
 		esac
 		echo "REVIEW_SANDBOX_STATIC_CONTEXT agents=${review_static_agents_state} role=${claude_role} reason=${review_static_agents_refusal}" >&2
 		;;
@@ -874,6 +913,8 @@ if [ "${engine}" = claude ]; then
 		progress_pid=$!
 		# No host checkout, HOME, Docker socket, tokens or Git remote is mounted.
 		run_rc=0
+		review_gh_app_read_dir_guard "${root}" "${claude_home}" "${support}/claude_anthropic_relay.py" "${instructions}" "${guard_hook}" \
+			"${review_static_agents_src:-}"
 		env -i PATH="${PATH}" HOME="${HOME:-/tmp}" docker run --rm --name "${container}" \
 			--user "$(id -u):$(id -g)" --network none --read-only --cap-drop ALL \
 			--security-opt no-new-privileges --pids-limit 128 --memory 3g --cpus 2 \
@@ -1069,6 +1110,7 @@ if [ "${engine}" = chatgpt ]; then
 	[ -S "${root}/socket/provider.sock" ] || chatgpt_unavailable chatgpt_pool_unavailable
 	# No host checkout, HOME, Docker socket, auth.json or Git remote is mounted.
 	run_rc=0
+	review_gh_app_read_dir_guard "${root}" "${chatgpt_home}" "${support}/chatgpt_codex_relay.py"
 	env -i PATH="${PATH}" HOME="${HOME:-/tmp}" docker run --rm --name "${container}" \
 		--user "$(id -u):$(id -g)" --network none --read-only --cap-drop ALL \
 		--security-opt no-new-privileges --pids-limit 128 --memory 3g --cpus 2 \
@@ -1240,6 +1282,7 @@ case "${claude_role}" in
 		fi
 		;;
 esac
+review_gh_app_read_dir_guard "${root}" "${root}/home" "${support}/clarify_openrouter_broker.py" "${review_static_agents_src:-}"
 env -i PATH="${PATH}" HOME="${HOME:-/tmp}" docker run --rm --name "${container}" \
 	--user "$(id -u):$(id -g)" --network none --read-only --cap-drop ALL \
 	--security-opt no-new-privileges --pids-limit 128 --memory 3g --cpus 2 \
