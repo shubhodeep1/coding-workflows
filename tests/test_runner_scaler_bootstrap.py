@@ -1286,6 +1286,9 @@ def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
 	fmt = re.search(r'printf "(job=%s[^"]*)\\n"', report).group(1)
 	assert [field.split("=")[0] for field in fmt.split()] == list(JOB_RESOURCE_KEYS)
 	assert main.index("> /tmp/runner-oom-base") < main.index("exec ./run.sh")
+	# Pages swapped out before the job are not the job's either.
+	assert '-v swap_base="$(cat /tmp/runner-swap-base' in report and "if (swapped < 0) swapped = 0" in report
+	assert main.index("> /tmp/runner-swap-base") < main.index("exec ./run.sh")
 
 
 def test_size_labels_parse_and_reject_bad_entries() -> None:
@@ -1350,3 +1353,16 @@ def test_bake_installs_security_updates_and_fails_without_them() -> None:
 	bake = TEXT[TEXT.index("bake()\n{"):TEXT.index("self_check()\n{")]
 	assert "retry install_security_updates || fail_boot security_updates_failed" in bake
 	assert bake.index("install_security_updates") < bake.index("cloud-init clean")
+
+
+def test_rebake_copies_the_verified_image_to_the_fallback_region_before_deploying() -> None:
+	main = (BOOT_SCRIPT.parent / "rebake.sh").read_text(encoding="utf-8").split("main()", 1)[1]
+	copy = 'if timeout "${TRANSFER_TIMEOUT_SECONDS}" doctl compute image-action transfer "${snapshot}" --region "${fallback_region}" --wait'
+	# The copy runs before the spec re-read, so the re-read, the image_changed
+	# check and the write-back stay back to back.
+	reread = main.index("doctl apps spec get", main.index("outcome=verified"))
+	assert main.index("outcome=verified") < main.index(copy) < reread < main.index("reason=image_changed") < main.index("doctl apps update")
+	assert '[ -n "${fallback_vpc}" ]' in main[main.index("outcome=verified"):main.index(copy)]
+	# A failed copy warns and the deploy goes on.
+	failed = main[main.index("outcome=transfer_failed"):reread]
+	assert "::warning::" in failed and "exit" not in failed and "return" not in failed

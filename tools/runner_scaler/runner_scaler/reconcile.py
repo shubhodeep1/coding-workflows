@@ -756,7 +756,8 @@ class Scaler:
 		# Per size, (when, droplet, reason) of each main-region droplet that vanished or
 		# is slow to boot, without a replacement yet.
 		self.vanished_credits: dict[str, list[tuple[float, str, str]]] = {}
-		# Droplets whose slow boot already gave a credit (_credit_slow_boot).
+		# Droplets that already gave a credit, slow boot (_credit_slow_boot) or vanish
+		# (_track_vanished): one credit per droplet, whatever the reason.
 		self.slow_credited: set[str] = set()
 		# Region of the create_droplet call last made ("" is the main region), so an
 		# ambiguous create records where it was sent.
@@ -1084,8 +1085,10 @@ class Scaler:
 					self._destroy(droplet, "boot_failed", summary, alive_names)
 				else:
 					# The runner is gone (GitHub removes an ephemeral runner after its
-					# job), or the droplet is not ours: no boot verdict.
-					self._destroy(droplet, "powered_off", summary, alive_names)
+					# job), or the droplet is not ours: no boot verdict. With its runner
+					# list unread, a droplet of ours that never ran may have failed its
+					# boot, so it keeps an unused fallback credit for its replacement.
+					self._destroy(droplet, "powered_off", summary, alive_names, keep_credit=name in self.created and runners is None)
 				continue
 			if age > self.config.max_lifetime_minutes * 60:
 				self._destroy(droplet, "max_lifetime", summary, alive_names)
@@ -1223,10 +1226,15 @@ class Scaler:
 		missing = {name for name in self.created if name not in listed_names}
 		self.unlisted_since = {name: self.unlisted_since.get(name, now) for name in missing}
 		self.created_in = {name: where for name, where in self.created_in.items() if name in self.created}
+		self.slow_credited &= set(self.created)
 		# A vanished droplet listed again needs no replacement: drop its unused credit.
 		returned = {name for name in self.vanished if name in listed_names}
 		if returned:
+			# A droplet whose credit was still unused may earn one again (still slow);
+			# one whose credit a replacement used keeps its mark, so it gets no second.
+			unused = {credit[1] for entries in self.vanished_credits.values() for credit in entries} & returned
 			self._drop_credit(returned)
+			self.slow_credited -= unused
 		self.vanished &= missing
 		for name, since in self.unlisted_since.items():
 			if name in self.vanished or now - since < UNLISTED_SECONDS:
@@ -1234,7 +1242,8 @@ class Scaler:
 			self.vanished.add(name)
 			size, region = self.created_in.get(name, ("", ""))
 			self.log("droplet_vanished", droplet=name, repo=self._pool_repo(self.created[name][1]), size=size or None, region=region or None)
-			if size and not region and self._fallback_region():
+			if size and not region and self._fallback_region() and name not in self.slow_credited:
+				self.slow_credited.add(name)
 				self.vanished_credits.setdefault(size, []).append((now, name, "vanished"))
 
 	def _credit_slow_boot(self, name: str, now: float) -> None:
@@ -1365,7 +1374,7 @@ class Scaler:
 		self._destroy(droplet, reason, summary, alive_names)
 		return True
 
-	def _destroy(self, droplet: dict[str, Any], reason: str, summary: dict[str, int], alive_names: set[str]) -> None:
+	def _destroy(self, droplet: dict[str, Any], reason: str, summary: dict[str, int], alive_names: set[str], *, keep_credit: bool = False) -> None:
 		droplet_id = int(droplet.get("id") or 0)
 		name = str(droplet.get("name") or "")
 		if self.config.dry_run:
@@ -1382,6 +1391,11 @@ class Scaler:
 				self.alerter.alert("destroy_failed", f"droplet delete failed (HTTP {exc.status}); it is retried every pass and counts against the cap.")
 				return
 		self.deleted[droplet_id] = self.clock()
+		if name in self.slow_credited and not keep_credit and reason in ("job_completed", "job_done_powered_off", "powered_off"):
+			# It ran or is gone without a boot failure: its unused credit replaces nothing.
+			# A boot failure or timeout keeps it for the replacement.
+			self._drop_credit({name})
+			self.slow_credited.discard(name)
 		ci_run = self._ci_droplet_run(name)
 		if ci_run is not None:
 			born = self.created[name][0] if name in self.created else _epoch(droplet.get("created_at"))

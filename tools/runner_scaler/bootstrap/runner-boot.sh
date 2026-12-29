@@ -351,7 +351,10 @@ configure_git_transport()
 	# GitHub's side is stuck it still sends a 5-byte keepalive about every 5 s,
 	# 1 byte/s, so a limit of 1 never fires: keep it well above that. Keep 900 s
 	# above the longest silent gap (server-side packing) of a normal fetch; a
-	# whole-history fetch takes about 10 min in all.
+	# whole-history fetch takes about 10 min in all. On droplets watch_git_stalls
+	# ends a fetch earlier when its helper passes under 100 kB on to git (under
+	# about 200 B/s) in 8 idle passes (8 to 9 min); a slower trickle below
+	# 1000 bytes/s still runs until this 900 s limit.
 	{ git config --system http.lowSpeedLimit 1000 && git config --system http.lowSpeedTime 900; } || console "outcome=git_stall_timeout_default"
 }
 
@@ -369,7 +372,8 @@ add_swap()
 	total="$(awk '/^MemTotal:/ { print int($2 / 1024) }' "${meminfo}")" || return 1
 	swap="$(awk '/^SwapTotal:/ { print int($2 / 1024) }' "${meminfo}")" || return 1
 	[ "${total:-0}" -ge 6000 ] && [ "${total}" -le 12000 ] && [ "${swap:-0}" -eq 0 ] || return 0
-	if (umask 077 && fallocate -l 8G "${file}") && mkswap "${file}" > /dev/null && swapon "${file}"; then
+	# chmod too: umask only sets the mode of a newly created file, not a leftover one.
+	if (umask 077 && fallocate -l 8G "${file}") && chmod 600 "${file}" && mkswap "${file}" > /dev/null && swapon "${file}"; then
 		# Swap only under real memory pressure, not to grow the page cache.
 		sysctl -q -w vm.swappiness=10 || true
 		console "outcome=swap_added size_mb=8192"
@@ -918,7 +922,7 @@ main()
 	local git_watch=$!
 	# System-wide OOM kills so far (bootstrap), left out of the job's oom_kills.
 	dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory' > /tmp/runner-oom-base 2> /dev/null || true
-	# Pages swapped out so far (bootstrap, a warm spare's wait), left out of the job's swapped_out_mb.
+	# Pages swapped out so far (bootstrap), left out of the job's swapped_out_mb.
 	{ awk '$1 == "pswpout" { print $2 }' /proc/vmstat; } > /tmp/runner-swap-base 2> /dev/null || true
 	set +e
 	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
