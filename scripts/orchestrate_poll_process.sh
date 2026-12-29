@@ -27544,7 +27544,11 @@ close_linked_pr() {
     # The projection above carries `number`, `labels` and `updated_at`, plus
     # `head_sha` so the `.claude` live-copy hold can match its per-head
     # marker on this backstop too (issue #12461; same response, no new call).
-    pr_hold_reason="$(_stall_pr_ai_hold_reason "${pr_meta_json}" "${_clp_stall_minutes}")"
+    # This backstop closes the PR, so it ignores a cached `clear` live-copy
+    # verdict (_STALL_CLAUDE_LIVE_HOLD_FRESH_READ=1): a hold marker posted on
+    # the same head after an earlier check in this process must still keep
+    # the PR open. A cached `held` is still honoured.
+    pr_hold_reason="$(_STALL_CLAUDE_LIVE_HOLD_FRESH_READ=1 _stall_pr_ai_hold_reason "${pr_meta_json}" "${_clp_stall_minutes}")"
     if [ -n "${pr_hold_reason}" ]; then
       echo "  close_linked_pr: skipping PR #${pr_num} for issue #${issue_num} (owner hold: reason=pr_ai_hold detail=${pr_hold_reason})."
       CLOSE_LINKED_PR_HELD_PRS="${CLOSE_LINKED_PR_HELD_PRS:+${CLOSE_LINKED_PR_HELD_PRS} }${pr_num}"
@@ -36357,6 +36361,9 @@ _stall_pr_ai_hold_reason()
 # ai:needs-human PR on its own) and is not cached, so the next check reads
 # again. `held` / `clear` verdicts are cached per `<pr> <head>` in the
 # per-process file _STALL_CLAUDE_LIVE_HOLD_CACHE_FILE (callers run in $(...)).
+# With _STALL_CLAUDE_LIVE_HOLD_FRESH_READ=1 (the close_linked_pr backstop) a
+# cached `clear` is ignored and the comments are read again; the newest cache
+# line for a key wins.
 # Logs one stderr line per evaluation that reaches the cache or the read:
 # `STALL_CLAUDE_LIVE_HOLD pr=<n> head=<sha12> outcome=held|clear|unavailable source=read|cache`
 # (only the validated number and hex head; no comment text).
@@ -36396,6 +36403,13 @@ _stall_pr_claude_live_copy_hold()
   local _spclh_cache="${_STALL_CLAUDE_LIVE_HOLD_CACHE_FILE:-}" _spclh_outcome=""
   if [ -n "${_spclh_cache}" ] && [ -f "${_spclh_cache}" ]; then
     _spclh_outcome="$(awk -v k="${_spclh_pr} ${_spclh_head}" '($1 " " $2) == k { v = $3 } END { print v }' "${_spclh_cache}" 2>/dev/null || true)"
+  fi
+  # A caller about to act destructively (close_linked_pr) sets
+  # _STALL_CLAUDE_LIVE_HOLD_FRESH_READ=1 (default empty): a cached `clear`
+  # may predate a marker posted on the same head, so it reads again; a
+  # cached `held` is still trusted (the safe direction).
+  if [ "${_STALL_CLAUDE_LIVE_HOLD_FRESH_READ:-}" = "1" ] && [ "${_spclh_outcome}" = "clear" ]; then
+    _spclh_outcome=""
   fi
   if [ "${_spclh_outcome}" = "held" ] || [ "${_spclh_outcome}" = "clear" ]; then
     echo "STALL_CLAUDE_LIVE_HOLD pr=${_spclh_pr} head=${_spclh_head:0:12} outcome=${_spclh_outcome} source=cache" >&2

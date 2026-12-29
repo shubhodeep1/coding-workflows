@@ -267,6 +267,43 @@ def test_close_linked_pr_projection_carries_head_and_holds(tmp_path):
 	assert result["outs"] == [TOKEN]
 
 
+def test_fresh_read_ignores_cached_clear_and_sees_new_marker(tmp_path):
+	# close_linked_pr sets _STALL_CLAUDE_LIVE_HOLD_FRESH_READ=1: a `clear`
+	# cached before the marker was posted on the same head must not let the
+	# backstop close the now-held PR.
+	cache = tmp_path / "hold_cache"
+	fixture = tmp_path / "comments.json"
+	fixture.write_text(json.dumps([_trusted_comment()]), encoding="utf-8")
+	script = "\n".join([
+		"set -euo pipefail",
+		f"gh_retry() {{ cat {str(fixture)!r}; }}",
+		_extract_function("_stall_pr_claude_live_copy_hold"),
+		_extract_function("_stall_pr_ai_hold_reason"),
+		"printf 'CACHED=%s\\n' \"$(_stall_pr_ai_hold_reason \"$PAYLOAD\" 30)\"",
+		"printf 'FRESH=%s\\n' \"$(_STALL_CLAUDE_LIVE_HOLD_FRESH_READ=1 _stall_pr_ai_hold_reason \"$PAYLOAD\" 30)\"",
+		"printf 'AFTER=%s\\n' \"$(_stall_pr_ai_hold_reason \"$PAYLOAD\" 30)\"",
+	])
+	cache.write_text(f"77 {HEAD} clear\n", encoding="utf-8")
+	env = {
+		"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+		"HOME": str(tmp_path),
+		"GITHUB_REPOSITORY": REPO,
+		"_STALL_CLAUDE_LIVE_HOLD_CACHE_FILE": str(cache),
+		"PAYLOAD": json.dumps(_rest_pr()),
+	}
+	proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
+	assert proc.returncode == 0, proc.stderr
+	assert "CACHED=\n" in proc.stdout
+	assert f"FRESH={TOKEN}\n" in proc.stdout
+	assert f"AFTER={TOKEN}\n" in proc.stdout
+	assert f"{PREFIX} pr=77 head={HEAD[:12]} outcome=held source=read" in proc.stderr
+
+
+def test_close_linked_pr_requests_fresh_read():
+	func = _extract_function("close_linked_pr")
+	assert '_STALL_CLAUDE_LIVE_HOLD_FRESH_READ=1 _stall_pr_ai_hold_reason "${pr_meta_json}"' in func
+
+
 def test_linked_pr_graphql_selects_and_projects_head():
 	func = _extract_function("_fetch_linked_pr_status_graphql")
 	assert re.search(r"number state merged isDraft title\n\s+labels\(first: 100\) \{ nodes \{ name \} \}\n\s+baseRefName\n\s+headRefOid\n", func)
