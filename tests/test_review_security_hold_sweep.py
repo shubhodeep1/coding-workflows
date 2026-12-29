@@ -557,7 +557,10 @@ def test_must_fix_unreadable_retries_every_30_minutes_up_to_3(capsys) -> None:
 	assert SWEEP.must_fix_hold_candidates(_pr(_mf_hold(0, 90), _mf_dispatch(0, 1, 10)), logins, NOW) == []
 	assert SWEEP.must_fix_hold_candidates(_pr(_mf_hold(0, 90), _mf_dispatch(0, 1, 40)), logins, NOW) == [(42, HEAD, 0, 2)]
 	capped = _pr(_mf_hold(0, 200), _mf_dispatch(0, 1, 150), _mf_dispatch(0, 2, 100), _mf_dispatch(0, 3, 50))
+	capsys.readouterr()
 	assert SWEEP.must_fix_hold_candidates(capped, logins, NOW) == []
+	capped_out = capsys.readouterr().out
+	assert "kind=must_fix_hold outcome=skip reason=retry_cap" in capped_out and "::error::PR #42" in capped_out
 	# A newer hold for a real issue supersedes the unreadable one.
 	assert SWEEP.must_fix_hold_candidates(_pr(_mf_hold(0, 90), _mf_hold(901, 5)), logins, NOW) == [(42, HEAD, 901, 1)]
 	# The per-head cap stops further issues too.
@@ -640,3 +643,12 @@ def test_must_fix_issue_states_one_call_for_many_candidates(monkeypatch) -> None
 	monkeypatch.setattr(SWEEP, "_run_gh", fake_run)
 	assert SWEEP._issue_states("o", "r", [7, 5, 7, 0]) == {5: "OPEN", 7: "CLOSED"}
 	assert len(calls) == 1
+
+
+def test_must_fix_marker_post_failure_warns(monkeypatch, capsys) -> None:
+	monkeypatch.setattr(SWEEP, "_post_dispatch_marker", lambda *args, **kwargs: False)
+	closed = '{"data":{"repository":{"i900":{"state":"CLOSED"}}}}'
+	calls = _run_must_fix_main(monkeypatch, [_mf_hold(900, 5)], issue_state_stdout=closed)
+	assert _dispatched(calls)
+	out = capsys.readouterr().out
+	assert "outcome=dispatched marker=failed" in out and "::warning::Dispatched ai-review.yml for the must-fix hold on PR #42" in out

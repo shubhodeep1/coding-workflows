@@ -235,6 +235,9 @@ if [ "${review_must_fix_hold_state}" != "clear" ] && type _pr_unreachable_must_f
 	_pr_unreachable_must_fix_hold "${GITHUB_REPOSITORY}" "${PR_NUMBER}" >/dev/null || true
 	review_must_fix_hold_state="${PR_UNREACHABLE_MUST_FIX_HOLD_RESULT:-unreadable}"
 	review_must_fix_hold_issue="${PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE:-0}"
+elif [ "${review_must_fix_hold_state}" = "unreadable" ]; then
+	# A staging fault: the hold fails closed and no sweep marker can be posted.
+	echo "::warning::pr_checks_lib.sh is not loaded; the must-fix hold cannot be read, so the merge of PR #${PR_NUMBER} is held (fail closed) and no sweep marker is posted."
 fi
 if [ "${review_must_fix_hold_state}" != "clear" ]; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA:-unknown} action=refuse reason=unreachable_must_fix_hold"

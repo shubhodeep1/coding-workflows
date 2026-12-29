@@ -1243,7 +1243,7 @@ fi
 # single-attempt PATCH. A failed read or PATCH warns and keeps today's
 # behaviour (the poller's unreachable_followup_route stays the backstop).
 review_unreachable_followup_route_patch() {
-  local rp_json="" rp_state="" rp_body_file="" rp_new_file="" rp_blocking=0
+  local rp_json="" rp_state="" rp_body_file="" rp_new_file="" rp_blocking=0 rp_decision=""
   [[ "${ru_followup:-}" =~ ^[1-9][0-9]{0,9}$ ]] || return 0
   [[ "${ru_pr:-}" =~ ^[1-9][0-9]{0,9}$ ]] || return 0
   [[ "${ru_blocking:-0}" =~ ^[1-9][0-9]{0,6}$ ]] || return 0
@@ -1261,7 +1261,38 @@ review_unreachable_followup_route_patch() {
     rm -f "${rp_body_file}" "${rp_new_file}"
     return 0
   fi
-  if grep -q 'AI_REVIEW_UNREACHABLE_ROUTE' "${rp_body_file}" || grep -qi 'Target branch:' "${rp_body_file}"; then
+  # Skip when the body already routes itself or names a branch. The route
+  # marker counts only on a line outside code fences, as the hold reader
+  # (_pr_must_fix_hold_candidates in pr_checks_lib.sh) reads it, so a marker
+  # quoted in a fenced reviewer excerpt cannot suppress the real one. Branch
+  # lines use the poller's patterns (Integration branch: and Target branch:,
+  # INTEGRATION_BRANCH_LINE_RE / TARGET_BRANCH_LINE_RE in
+  # scripts/dependency_wait_resume.py), so no second branch line is added.
+  # A failed check keeps today's behaviour (no PATCH).
+  rp_decision="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c '
+import re, sys
+body = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+branch_re = re.compile(r"^\s*(?:-\s*)?(?:\*\*(?:Integration|Target) branch:\*\*|(?:Integration|Target) branch:)", re.MULTILINE | re.IGNORECASE)
+if branch_re.search(body):
+	print("skip")
+	sys.exit(0)
+route_re = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=[0-9]{1,10} route=[a-z_]{1,32} blocking=[0-9]{1,7} -->")
+fence_re = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+fence = None
+for raw in body.splitlines():
+	match = fence_re.match(raw)
+	if fence is None:
+		if match:
+			fence = match.group(1)
+			continue
+		if route_re.fullmatch(raw.strip()):
+			print("skip")
+			sys.exit(0)
+	elif match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and not match.group(2).strip():
+		fence = None
+print("patch")
+' "${rp_body_file}" 2>/dev/null)" || rp_decision=""
+  if [ "${rp_decision}" != "patch" ]; then
     rm -f "${rp_body_file}" "${rp_new_file}"
     return 0
   fi

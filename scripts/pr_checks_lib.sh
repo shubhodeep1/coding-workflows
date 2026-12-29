@@ -11274,9 +11274,10 @@ _pr_must_fix_hold_candidates()
 import json, re, sys
 pr = sys.argv[1]
 raw = sys.stdin.read()
-# gh prints [] for no issues; an empty stdout on exit 0 means the same.
+# gh prints [] for no issues, so an empty stdout is an unusable read
+# (unreadable, fail closed), not an empty list.
 if not raw.strip():
-	sys.exit(0)
+	sys.exit(3)
 try:
 	rows = json.loads(raw)
 except ValueError:
@@ -11442,11 +11443,13 @@ _pr_must_fix_hold_marker_post()
 	else
 		mp_comments="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${mp_repo}/issues/${mp_pr}/comments?per_page=100" 2>/dev/null)" || mp_comments=""
 	fi
-	if [ -n "${mp_comments}" ] && [ -n "${mp_login}" ]; then
+	# A failed identity read still dedupes against the signed-comment bot, so
+	# it does not post a second marker every round.
+	if [ -n "${mp_comments}" ]; then
 		mp_found="$(printf '%s' "${mp_comments}" | jq -r --arg login "${mp_login}" --arg marker "${mp_marker}" '
 			[ .[]? | if type == "array" then .[] else . end
 			  | select(type == "object")
-			  | select(((.user.login // "") | ascii_downcase) as $l | $l == $login or $l == "github-actions[bot]")
+			  | select(((.user.login // "") | ascii_downcase) as $l | ($login != "" and $l == $login) or $l == "github-actions[bot]")
 			  | (.body // "") | select(type == "string")
 			  | select(split("\n") | map(gsub("^\\s+|\\s+$"; "")) | index($marker) != null) ]
 			| length' 2>/dev/null | tail -n1)" || mp_found=""

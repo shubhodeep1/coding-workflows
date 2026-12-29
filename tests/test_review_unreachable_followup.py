@@ -610,7 +610,7 @@ def test_judge_merge_gate_holds_on_unreachable_security(tmp_path: Path) -> None:
 	# no-change fix) calls rb_security_merge_gate; the wrapper holds them all.
 	text = RB_JUDGE.read_text(encoding="utf-8")
 	start = text.index("rb_unreachable_security_hold_active() {\n")
-	end = text.index("  _rb_unreachable_inner_merge_gate\n}\n", start) + len("  _rb_unreachable_inner_merge_gate\n}\n")
+	end = text.index("  rb_unreachable_must_fix_hold_check\n}\n", start) + len("  rb_unreachable_must_fix_hold_check\n}\n")
 	driver = tmp_path / "judge_gate_driver.sh"
 	driver.write_text(
 		"set -euo pipefail\n"
@@ -2749,7 +2749,7 @@ def test_must_fix_hold_blocks_clean_marker() -> None:
 def test_judge_merge_gate_holds_on_must_fix_followup(tmp_path: Path) -> None:
 	text = RB_JUDGE.read_text(encoding="utf-8")
 	start = text.index("rb_unreachable_security_hold_active() {\n")
-	end = text.index("  _rb_unreachable_inner_merge_gate\n}\n", start) + len("  _rb_unreachable_inner_merge_gate\n}\n")
+	end = text.index("  rb_unreachable_must_fix_hold_check\n}\n", start) + len("  rb_unreachable_must_fix_hold_check\n}\n")
 	driver = tmp_path / "judge_mf_driver.sh"
 	driver.write_text(
 		"set -euo pipefail\n"
@@ -2757,13 +2757,14 @@ def test_judge_merge_gate_holds_on_must_fix_followup(tmp_path: Path) -> None:
 		"_pr_unreachable_must_fix_hold() { PR_UNREACHABLE_MUST_FIX_HOLD_RESULT=\"${MF_STATE}\"; PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE=\"${MF_ISSUE}\"; echo x; }\n"
 		"_pr_must_fix_hold_marker_post() { echo \"MARKER $*\"; }\n"
 		+ text[start:end]
-		+ 'if rb_security_merge_gate; then echo ALLOW; else echo "HOLD=${RB_SECURITY_HOLD_REASON} ISSUE=${RB_MUST_FIX_HOLD_ISSUE}"; fi\n',
+		+ 'if rb_security_merge_gate; then echo ALLOW; else echo "HOLD=${RB_SECURITY_HOLD_REASON} ISSUE=${RB_MUST_FIX_HOLD_ISSUE:-}"; fi\n',
 		encoding="utf-8",
 	)
 	env = {**_env(tmp_path), "REPOSITORY": "o/r", "RB_JUDGED_HEAD_SHA": MF_HEAD}
 	for action in ("merge", "merge_with_followup", "fix"):
 		held = subprocess.run(["bash", str(driver)], cwd=tmp_path, env={**env, "RB_ACTION": action, "MF_STATE": "held", "MF_ISSUE": "907"}, capture_output=True, text=True, check=True).stdout
-		assert "HOLD=unreachable_must_fix_hold ISSUE=907" in held and "INNER" not in held
+		# The single-issue security-pass gate runs first and allowed here.
+		assert "HOLD=unreachable_must_fix_hold ISSUE=907" in held and "INNER" in held
 		assert f"judge_action={action}" in held and f"MARKER o/r {PR} {MF_HEAD} 907" in held
 	unreadable = subprocess.run(["bash", str(driver)], cwd=tmp_path, env={**env, "MF_STATE": "unreadable", "MF_ISSUE": "0"}, capture_output=True, text=True, check=True).stdout
 	assert "HOLD=unreachable_must_fix_hold ISSUE=0" in unreadable
@@ -2771,6 +2772,14 @@ def test_judge_merge_gate_holds_on_must_fix_followup(tmp_path: Path) -> None:
 	assert "INNER" in clear and "ALLOW" in clear
 	off = subprocess.run(["bash", str(driver)], cwd=tmp_path, env={**env, "MF_STATE": "held", "MF_ISSUE": "907", "REVIEW_UNREACHABLE_FOLLOWUP_ENABLED": "false"}, capture_output=True, text=True, check=True).stdout
 	assert "ALLOW" in off
+	# A security-pass hold keeps its own reason; the must-fix check does not run.
+	inner_hold = driver.read_text(encoding="utf-8").replace(
+		"rb_security_merge_gate() { echo INNER; return 0; }\n",
+		"rb_security_merge_gate() { echo INNER; RB_SECURITY_HOLD_REASON=audit_pending; return 1; }\n",
+	)
+	driver.write_text(inner_hold, encoding="utf-8")
+	sec = subprocess.run(["bash", str(driver)], cwd=tmp_path, env={**env, "MF_STATE": "held", "MF_ISSUE": "907"}, capture_output=True, text=True, check=True).stdout
+	assert "HOLD=audit_pending" in sec and "MARKER" not in sec
 
 
 RP_FAKE_GH = """#!/usr/bin/env bash
@@ -2828,6 +2837,17 @@ def test_followup_naming_another_branch_or_closed_is_left_alone(tmp_path: Path) 
 	assert "ROUTE=after_merge" in other.stdout and not any("PATCH" in c for c in other_calls)
 	closed, closed_calls = _route_patch_run(tmp_path / "closed", "Body", state="CLOSED")
 	assert "ROUTE=after_merge" in closed.stdout and not any("PATCH" in c for c in closed_calls)
+	integration, integration_calls = _route_patch_run(tmp_path / "integration", "Body\n\n- **Integration branch:** `orchestrator/project-7`\n")
+	assert "ROUTE=after_merge" in integration.stdout and not any("PATCH" in c for c in integration_calls)
+
+
+def test_followup_fenced_route_marker_does_not_suppress_patch(tmp_path: Path) -> None:
+	# A marker quoted inside a fenced reviewer excerpt is not a route; the
+	# hold reader ignores it, so the real route lines are still added.
+	body = f"Body\n\n```text\n{MF_ROUTE}\n```\n\n{MF_FOLLOWUP}"
+	result, calls = _route_patch_run(tmp_path, body)
+	assert "ROUTE=pr_branch" in result.stdout
+	assert sum(1 for c in calls if c.startswith("api -X PATCH repos/o/r/issues/901")) == 1
 
 
 def test_followup_route_patch_failure_warns_and_keeps_route(tmp_path: Path) -> None:

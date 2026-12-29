@@ -181,5 +181,9 @@ jobs:
           SECURITY_PASS_FOLLOWUP_STALE_HOURS: ${{ vars.SECURITY_PASS_FOLLOWUP_STALE_HOURS || '24' }}
           SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES: ${{ vars.SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES || '30' }}
           REVIEW_UNREACHABLE_FOLLOWUP_ENABLED: ${{ vars.REVIEW_UNREACHABLE_FOLLOWUP_ENABLED || 'true' }}
+          # Issue #12533: the review signs its must-fix hold markers when
+          # signing is on; the sweep strips the signature line locally
+          # (_normalize_signed_nodes), as the source-repo sweep step does.
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           SECURITY_HOLD_REVIEW_WORKFLOW: ai-review.yml
         run: PYTHONDONTWRITEBYTECODE=1 python3 .provider-outage-support/scripts/review_security_hold_sweep.py

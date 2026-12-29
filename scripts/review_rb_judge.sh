@@ -100,7 +100,8 @@ rb_unreachable_security_hold_active() {
 # to this PR's head branch holds every judge merge path while that issue is
 # open (_pr_unreachable_must_fix_hold in scripts/pr_checks_lib.sh, sourced
 # below before any gate call; the result is cached for the run). Checked
-# after the security hold, which keeps its precedence. Returns 1 on a hold
+# after the security hold and the single-issue security-pass gate, which
+# keep their precedence. Returns 1 on a hold
 # with RB_SECURITY_HOLD_REASON=unreachable_must_fix_hold and
 # RB_MUST_FIX_HOLD_ISSUE (0: the state was unreadable, or the library is
 # missing; fail closed) and posts the ai:must-fix-hold:v1 PR marker that the
@@ -115,6 +116,10 @@ rb_unreachable_must_fix_hold_check() {
     _pr_unreachable_must_fix_hold "${REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${PR_NUMBER:-}" >/dev/null || true
     rb_mf_state="${PR_UNREACHABLE_MUST_FIX_HOLD_RESULT:-unreadable}"
     RB_MUST_FIX_HOLD_ISSUE="${PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE:-0}"
+  else
+    # A staging fault (pr_checks_lib.sh is a required bootstrap script): the
+    # hold fails closed with no sweep marker and no Telegram alert, so say so.
+    echo "::warning::pr_checks_lib.sh is not loaded; the judge holds the merge of PR #${PR_NUMBER:-?} (fail closed) and cannot post the must-fix hold marker the sweep resumes from."
   fi
   [ "${rb_mf_state}" = "clear" ] && return 0
   [[ "${RB_MUST_FIX_HOLD_ISSUE}" =~ ^[0-9]+$ ]] || RB_MUST_FIX_HOLD_ISSUE="0"
@@ -132,10 +137,14 @@ rb_security_merge_gate() {
     echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER:-?} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} action=refuse reason=unreachable_security_hold judge_action=${RB_ACTION:-unknown}"
     return 1
   fi
-  if ! rb_unreachable_must_fix_hold_check; then
+  # The single-issue security-pass gate runs before the #12533 must-fix
+  # check, so its audit dispatch, its hold reasons and its CRITICAL page for
+  # a stuck pass keep their precedence; the must-fix hold only refuses a
+  # merge that gate would allow.
+  if ! _rb_unreachable_inner_merge_gate; then
     return 1
   fi
-  _rb_unreachable_inner_merge_gate
+  rb_unreachable_must_fix_hold_check
 }
 OPENCODE_HELPERS_PATH="${OPENCODE_HELPERS_PATH:-${SUPPORT_SCRIPTS_DIR}/opencode_helpers.sh}"
 OPENCODE_CONFIG_WRITER_PATH="${OPENCODE_CONFIG_WRITER_PATH:-${SUPPORT_SCRIPTS_DIR}/write_opencode_config.sh}"
@@ -4807,7 +4816,14 @@ if [ "${RB_MERGE_ACTION}" = "true" ] && [ "${PR_ALREADY_MERGED:-false}" != "true
   if [ "${RB_ACTION}" = "fix" ]; then
     RB_SECURITY_FINAL_FIX_NOTE="The final-attempt fix is treated as a merge because judge fix retries are exhausted; no fix commit was created. "
   fi
-  echo "Judge chose ${RB_ACTION} for PR #${PR_NUMBER}; ${RB_SECURITY_FINAL_FIX_NOTE}the single-issue security pass holds the merge."
+  RB_SECURITY_HOLD_HEADING="merge held for the security pass"
+  if [ "${RB_SECURITY_HOLD_REASON:-}" = "unreachable_must_fix_hold" ]; then
+    # Issue #12533: name the must-fix follow-up, not the security pass.
+    RB_SECURITY_HOLD_HEADING="merge held for a must-fix follow-up"
+    echo "Judge chose ${RB_ACTION} for PR #${PR_NUMBER}; ${RB_SECURITY_FINAL_FIX_NOTE}an open must-fix follow-up holds the merge."
+  else
+    echo "Judge chose ${RB_ACTION} for PR #${PR_NUMBER}; ${RB_SECURITY_FINAL_FIX_NOTE}the single-issue security pass holds the merge."
+  fi
   RB_SECURITY_HOLD_DETAIL="This PR's single-issue security audit has not passed for its current head, so the merge waits. The audit result re-runs the review, and the judge decides again then."
   if [ "${RB_SECURITY_HOLD_REASON:-}" = "unreachable_security_hold" ]; then
     # Issue #10057: the hold comes from the review ledger, not the audit.
@@ -4821,7 +4837,7 @@ if [ "${RB_MERGE_ACTION}" = "true" ] && [ "${PR_ALREADY_MERGED:-false}" != "true
     fi
   fi
   rb_judge_post_issue_comment \
-    -f body="## Review-Blocked Judge — merge held for the security pass
+    -f body="## Review-Blocked Judge — ${RB_SECURITY_HOLD_HEADING}
 
 The judge chose **${RB_ACTION}**. ${RB_SECURITY_FINAL_FIX_NOTE}${RB_SECURITY_HOLD_DETAIL}" >/dev/null 2>&1 || true
   echo "judge_handled=true" >> "$GITHUB_OUTPUT"

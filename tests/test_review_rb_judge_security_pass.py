@@ -734,7 +734,9 @@ def test_must_fix_hold_wraps_every_judge_merge_path_and_names_the_followup() -> 
 	text = (ROOT / "scripts" / "review_rb_judge.sh").read_text(encoding="utf-8")
 	wrapper = text[text.index("rb_security_merge_gate() {\n  if rb_unreachable_security_hold_active; then"):]
 	wrapper = wrapper[: wrapper.index("\n}\n")]
-	assert wrapper.index("rb_unreachable_security_hold_active") < wrapper.index("rb_unreachable_must_fix_hold_check") < wrapper.index("_rb_unreachable_inner_merge_gate")
+	# The security hold and the single-issue security-pass gate keep their
+	# precedence over the must-fix check.
+	assert wrapper.index("rb_unreachable_security_hold_active") < wrapper.index("_rb_unreachable_inner_merge_gate") < wrapper.index("rb_unreachable_must_fix_hold_check")
 	check = text[text.index("rb_unreachable_must_fix_hold_check() {\n"):]
 	check = check[: check.index("\n}\n")]
 	assert 'RB_SECURITY_HOLD_REASON="unreachable_must_fix_hold"' in check

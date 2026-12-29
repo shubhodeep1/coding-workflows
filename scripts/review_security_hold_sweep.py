@@ -309,6 +309,7 @@ def must_fix_hold_candidates(pr_payload: Any, marker_logins: Any, now: dt.dateti
 	total_dispatches = sum(len(items) for items in dispatches.values())
 	retry_window = dt.timedelta(minutes=MUST_FIX_UNREADABLE_RETRY_MINUTES)
 	pending: list[tuple[int, str, int, int]] = []
+	unreadable_capped = False
 	for issue_number in sorted(holds):
 		hold_at = holds[issue_number]
 		issue_dispatches = dispatches.get(issue_number, [])
@@ -321,13 +322,16 @@ def must_fix_hold_candidates(pr_payload: Any, marker_logins: Any, now: dt.dateti
 			if now - hold_at < retry_window:
 				continue
 			if len(issue_dispatches) >= MUST_FIX_HOLD_MAX_DISPATCHES_PER_HEAD:
+				unreadable_capped = True
 				continue
 			if issue_dispatches and now - max(issue_dispatches) < retry_window:
 				continue
 		pending.append((pr_number, head_sha, issue_number, len(issue_dispatches) + 1))
-	if not pending:
+	if not pending and not unreadable_capped:
 		return []
-	if total_dispatches >= MUST_FIX_HOLD_MAX_DISPATCHES_PER_HEAD:
+	# An issue=0 hold that used its retries reports the cap too, so the PR is
+	# not left held without the documented operator signal.
+	if unreadable_capped or total_dispatches >= MUST_FIX_HOLD_MAX_DISPATCHES_PER_HEAD:
 		_log(f"pr={pr_number} head={head_sha} kind=must_fix_hold outcome=skip reason=retry_cap")
 		print(f"::error::PR #{pr_number} is still held by a must-fix follow-up (head {head_sha}) after {MUST_FIX_HOLD_MAX_DISPATCHES_PER_HEAD} review re-runs; the sweep stopped retrying. Needs a human: check the follow-up issue and the PR's merge-hold comments.", flush=True)
 		return []
@@ -437,6 +441,9 @@ def _resume_must_fix_holds(repository: str, owner: str, repo_name: str, workflow
 		)
 		marker_state = "posted" if _post_dispatch_marker(repository, pr_number, marker_body) else "failed"
 		_log(f"pr={pr_number} head={head_sha} kind=must_fix_hold issue={issue_number} outcome=dispatched marker={marker_state}")
+		if marker_state == "failed":
+			# The per-head cap and the issue=0 spacing count posted markers only.
+			print(f"::warning::Dispatched {workflow_name} for the must-fix hold on PR #{pr_number} (head {head_sha}) but could not record the dispatch marker; the next sweep may dispatch it again.", flush=True)
 		dispatched += 1
 	return dispatched
 
