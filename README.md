@@ -6424,7 +6424,7 @@ agent" below).
 | `RUNNER_SCALER_LABEL` | `do-runner` | Runner label; must match the `runs-on` expression in the reusable workflows. |
 | `RUNNER_SCALER_DROPLET_SIZE` | `s-4vcpu-8gb` | Droplet size slug. |
 | `RUNNER_SCALER_REGION` | `nyc3` | Droplet region. |
-| `RUNNER_SCALER_FALLBACK_REGION` | (empty: no fallback) | Region a droplet is created in when `RUNNER_SCALER_REGION` refuses it with HTTP 422 "Size is not available in this region" (`outcome=region_fallback`). No other failure uses it. Needs `RUNNER_SCALER_FALLBACK_VPC_UUID`. A snapshot image must be copied there; the Runner Image Rebake workflow does so for each new image. |
+| `RUNNER_SCALER_FALLBACK_REGION` | (empty: no fallback) | Region a droplet is created in when `RUNNER_SCALER_REGION` refuses it with HTTP 422 "Size is not available in this region" (`outcome=region_fallback`). No other failure uses it. Needs `RUNNER_SCALER_FALLBACK_VPC_UUID`. A snapshot image must be copied there; the Runner Image Rebake workflow does so for each new image it bakes, but not for the image already deployed, so after first setting the fallback run that workflow with `force`. |
 | `RUNNER_SCALER_FALLBACK_VPC_UUID` | (empty) | The dedicated VPC in `RUNNER_SCALER_FALLBACK_REGION`. |
 | `RUNNER_SCALER_IMAGE` | `ubuntu-26-04-x64` | Droplet image: a public image slug, or the numeric id of a prebuilt snapshot (see "Prebuilt runner image" below). Keep it on the Ubuntu release `ubuntu-latest` uses. |
 | `RUNNER_SCALER_MAX_DROPLETS` | `60` | Cap on scaler droplets at once (60 × $0.07143/hr is at most $4.29/hr). `0` stops creating. |

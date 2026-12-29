@@ -1358,7 +1358,11 @@ def test_bake_installs_security_updates_and_fails_without_them() -> None:
 def test_rebake_copies_the_verified_image_to_the_fallback_region_before_deploying() -> None:
 	main = (BOOT_SCRIPT.parent / "rebake.sh").read_text(encoding="utf-8").split("main()", 1)[1]
 	copy = 'if timeout "${TRANSFER_TIMEOUT_SECONDS}" doctl compute image-action transfer "${snapshot}" --region "${fallback_region}" --wait'
-	assert main.index("outcome=verified") < main.index("reason=image_changed") < main.index(copy) < main.index("doctl apps update")
+	# The copy runs before the spec re-read, so the re-read, the image_changed
+	# check and the write-back stay back to back.
+	reread = main.index("doctl apps spec get", main.index("outcome=verified"))
+	assert main.index("outcome=verified") < main.index(copy) < reread < main.index("reason=image_changed") < main.index("doctl apps update")
+	assert '[ -n "${fallback_vpc}" ]' in main[main.index("outcome=verified"):main.index(copy)]
 	# A failed copy warns and the deploy goes on.
-	failed = main[main.index("outcome=transfer_failed"):main.index("doctl apps update")]
+	failed = main[main.index("outcome=transfer_failed"):reread]
 	assert "::warning::" in failed and "exit" not in failed and "return" not in failed

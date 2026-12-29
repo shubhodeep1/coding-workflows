@@ -298,6 +298,28 @@ main()
 	PENDING_SNAPSHOT_NAME=""
 	log "outcome=verified snapshot=${snapshot}"
 
+	# Copy before the spec re-read below, so the re-read, the image_changed check
+	# and the write-back stay back to back (the copy can take up to 15 minutes).
+	# The fallback settings come from the spec read at the start; the scaler uses
+	# the fallback only with both set, so the copy needs both too.
+	local fallback_region fallback_vpc transfer_rc
+	fallback_region="$(spec_field RUNNER_SCALER_FALLBACK_REGION)"
+	fallback_vpc="$(spec_field RUNNER_SCALER_FALLBACK_VPC_UUID)"
+	if [[ "${fallback_region}" =~ ^[a-z0-9-]{1,63}$ ]] && [ -n "${fallback_vpc}" ] && [ "${fallback_region}" != "${REGION}" ]; then
+		transfer_rc=0
+		if timeout "${TRANSFER_TIMEOUT_SECONDS}" doctl compute image-action transfer "${snapshot}" --region "${fallback_region}" --wait > /dev/null; then
+			log "outcome=transferred snapshot=${snapshot} region=${fallback_region}"
+		else
+			transfer_rc=$?
+			log "outcome=transfer_failed snapshot=${snapshot} region=${fallback_region} rc=${transfer_rc}"
+			if [ "${transfer_rc}" -eq 124 ]; then
+				echo "::warning::The runner image copy to ${fallback_region} did not finish within ${TRANSFER_TIMEOUT_SECONDS}s; the scaler cannot use that region until the copy completes."
+			else
+				echo "::warning::The runner image was not copied to ${fallback_region}; the scaler cannot use that region until it is (the token needs image update)."
+			fi
+		fi
+	fi
+
 	# Re-read the spec: the bake and verify took up to 40 minutes, and writing
 	# back the copy from the start would revert any change made meanwhile.
 	doctl apps spec get "${APP_ID}" --format json > "${WORK}/spec.json"
@@ -311,16 +333,6 @@ main()
 	if [ "${now_image}" != "${current_image}" ]; then
 		log "outcome=skipped reason=image_changed image=${now_image} was=${current_image} snapshot=${snapshot}"
 		return 0
-	fi
-	local fallback_region
-	fallback_region="$(spec_field RUNNER_SCALER_FALLBACK_REGION)"
-	if [[ "${fallback_region}" =~ ^[a-z0-9-]{1,63}$ ]] && [ "${fallback_region}" != "${REGION}" ]; then
-		if timeout "${TRANSFER_TIMEOUT_SECONDS}" doctl compute image-action transfer "${snapshot}" --region "${fallback_region}" --wait > /dev/null; then
-			log "outcome=transferred snapshot=${snapshot} region=${fallback_region}"
-		else
-			log "outcome=transfer_failed snapshot=${snapshot} region=${fallback_region}"
-			echo "::warning::The runner image was not copied to ${fallback_region}; the scaler cannot use that region until it is (the token needs image update)."
-		fi
 	fi
 	python3 "${RENDER_PY}" set-image "${WORK}/spec.json" "${snapshot}" > "${WORK}/spec-new.json"
 	doctl apps update "${APP_ID}" --spec "${WORK}/spec-new.json" --wait > /dev/null
