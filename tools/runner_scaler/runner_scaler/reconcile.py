@@ -141,6 +141,13 @@ DO_LIST_FAILURES_BEFORE_ALERT = 3
 STALE_CHECKS_PER_PASS = 5
 # DigitalOcean's refusal (HTTP 422) while a region has no capacity for a size.
 SIZE_SOLD_OUT = "size is not available"
+# While short of capacity DigitalOcean also accepts creates whose droplet then
+# never shows up, or disappears, in its list (34 of 435 in one hour on 2026-12-29).
+# One missing from the list this long gets a replacement, in the fallback region
+# if there is one. A normal create is listed within seconds.
+UNLISTED_SECONDS = 60
+# A replacement not needed within this time no longer goes to the fallback region.
+VANISHED_CREDIT_SECONDS = 600
 # A job re-read by _oldest_still_queued is not re-read again for this long, so
 # an overdue queue costs at most 12 get_job calls an hour per job.
 STALE_CHECK_RETRY_SECONDS = 300
@@ -740,6 +747,18 @@ class Scaler:
 		self.ci_boot_paused_until = 0.0
 		self.ci_boot_trial_run: int | None = None
 		self.created: dict[str, tuple[float, str]] = {}
+		# (size, region) of each droplet in self.created; "" is the main region.
+		self.created_in: dict[str, tuple[str, str]] = {}
+		# Droplets in self.created the list lacks: when that was first seen, and
+		# those missing for UNLISTED_SECONDS.
+		self.unlisted_since: dict[str, float] = {}
+		self.vanished: set[str] = set()
+		# Per size, (when, droplet) of each droplet that vanished from the main region
+		# without a replacement yet.
+		self.vanished_credits: dict[str, list[tuple[float, str]]] = {}
+		# Region of the create_droplet call last made ("" is the main region), so an
+		# ambiguous create records where it was sent.
+		self.last_create_region = ""
 		self.online_seen: set[str] = set()
 		self.counted: set[str] = set()
 		# Overdue job id -> when _oldest_still_queued last re-read it, so a stuck
@@ -1028,6 +1047,9 @@ class Scaler:
 		warm_kept = {pool: 0 for pool in self.warm_pools}
 		trial_in_flight = False
 		listed_names = {str(droplet.get("name") or "") for droplet in droplets}
+		# Before the listed loop's _slow_boot, so a vanished droplet listed again
+		# counts as supply in this pass.
+		self._track_vanished(listed_names, now)
 		# A retired droplet that left the listing another way needs no retry.
 		for gone in [item for item in self.retired if item not in listed_names]:
 			self.retired.pop(gone, None)
@@ -1184,8 +1206,39 @@ class Scaler:
 				return self._pool(repo, label) if label in self.size_by_label else None
 		return repo
 
+	def _track_vanished(self, listed_names: set[str], now: float) -> None:
+		"""Find own droplets DigitalOcean accepted but no longer (or never) lists.
+
+		They stop counting as supply (_slow_boot) but keep their cap slot until
+		create_lost, so one that shows up after all is used and never duplicated
+		beyond its one replacement.
+		"""
+		missing = {name for name in self.created if name not in listed_names}
+		self.unlisted_since = {name: self.unlisted_since.get(name, now) for name in missing}
+		self.created_in = {name: where for name, where in self.created_in.items() if name in self.created}
+		# A vanished droplet listed again needs no replacement: drop its unused credit.
+		returned = {name for name in self.vanished if name in listed_names}
+		if returned:
+			self.vanished_credits = {size: [credit for credit in entries if credit[1] not in returned] for size, entries in self.vanished_credits.items()}
+		self.vanished &= missing
+		for name, since in self.unlisted_since.items():
+			if name in self.vanished or now - since < UNLISTED_SECONDS:
+				continue
+			self.vanished.add(name)
+			size, region = self.created_in.get(name, ("", ""))
+			self.log("droplet_vanished", droplet=name, repo=self._pool_repo(self.created[name][1]), size=size or None, region=region or None)
+			if size and not region and self._fallback_region():
+				self.vanished_credits.setdefault(size, []).append((now, name))
+
+	def _fallback_region(self) -> str:
+		"""The usable fallback region, or "" when there is none."""
+		fallback = self.config.fallback_region
+		return fallback if fallback != self.config.region and self.config.fallback_vpc_uuid else ""
+
 	def _slow_boot(self, name: str, now: float) -> bool:
-		"""A droplet this process created is past the slow end of a normal boot."""
+		"""A droplet this process created is past the slow end of a normal boot, or vanished."""
+		if name in self.vanished:
+			return True
 		# A spare age at or above the boot or register timeout is inert (config_invalid),
 		# also for a created droplet the listing does not show yet.
 		if self.config.boot_spare_seconds >= min(self.config.boot_timeout_seconds, self.config.register_timeout_seconds):
@@ -1665,19 +1718,46 @@ class Scaler:
 	def _create_droplet_in_a_region(self, *, repo: str, name: str, size: str, tags: list[str], user_data: str) -> str:
 		"""Create the droplet and return the fallback region's slug, or "" for the main region.
 
-		Only a refusal because the size is sold out moves to the fallback region.
-		Any other error, a transport failure included, is raised: DigitalOcean may
-		have accepted that create, and a second one would be a duplicate.
+		The fallback region is used after a refusal because the size is sold out,
+		and once for each droplet of this size that vanished from the main region
+		(_track_vanished). Any other error, a transport failure included, is raised:
+		DigitalOcean may have accepted that create, and a second one would be a
+		duplicate.
 		"""
 		spec = {"name": name, "size": size, "image": self.config.image, "tags": tags, "user_data": user_data, "ssh_keys": self.config.ssh_keys}
+		fallback = self._fallback_region()
+		self.last_create_region = ""
+		credits = [credit for credit in self.vanished_credits.pop(size, []) if self.clock() - credit[0] < VANISHED_CREDIT_SECONDS]
+		if credits and fallback:
+			self.vanished_credits[size] = credits[1:]
+			# No refused=: the main region refused nothing here.
+			self.log("region_fallback", reason="vanished", repo=repo, droplet=name, size=size, region=fallback)
+			try:
+				self.last_create_region = fallback
+				self.do.create_droplet(region=fallback, vpc_uuid=self.config.fallback_vpc_uuid, **spec)
+				return fallback
+			except ApiError as exc:
+				# A transient error (429, a 403 RateLimited, 5xx) keeps the credit for
+				# the next try. A transport failure (status 0) uses it up: the fallback
+				# may have accepted that create. Any other status (422, other 4xx) is a
+				# definite refusal: the main region is tried at once, with no duplicate risk.
+				if isinstance(exc, RateLimited) or exc.status == 429 or exc.status >= 500:
+					self.vanished_credits.setdefault(size, []).insert(0, credits[0])
+					raise
+				if not exc.status:
+					raise
+				self.log("region_fallback_refused", reason="vanished", repo=repo, droplet=name, size=size, region=fallback, status=exc.status)
+				# Refused there: the main region gets its normal try, without the fallback.
+				fallback = ""
 		try:
+			self.last_create_region = ""
 			self.do.create_droplet(region=self.config.region, vpc_uuid=self.config.vpc_uuid, **spec)
 			return ""
 		except ApiError as exc:
-			fallback = self.config.fallback_region
-			if exc.status != 422 or SIZE_SOLD_OUT not in exc.message.lower() or not fallback or not self.config.fallback_vpc_uuid or fallback == self.config.region:
+			if exc.status != 422 or SIZE_SOLD_OUT not in exc.message.lower() or not fallback:
 				raise
 			self.log("region_fallback", repo=repo, droplet=name, size=size, region=fallback, refused=self.config.region)
+		self.last_create_region = fallback
 		self.do.create_droplet(region=fallback, vpc_uuid=self.config.fallback_vpc_uuid, **spec)
 		return fallback
 
@@ -1728,6 +1808,9 @@ class Scaler:
 				# shows it, it is dropped as create_lost after the register timeout and
 				# its offline runner is then deleted as an orphan.
 				self.created[name] = (now, pool)
+				# The region the create was sent to: if a main-region droplet never
+				# shows up its replacement may go to the fallback region.
+				self.created_in[name] = (size, self.last_create_region)
 				self.log("create_failed", reason="droplet_create_ambiguous", repo=repo, droplet=name, status=status)
 				self.alerter.alert("do_api_error", f"droplet create for {repo} got no response; counted as booting until it shows up or times out.")
 				return False
@@ -1740,6 +1823,7 @@ class Scaler:
 				pass
 			return False
 		self.created[name] = (now, pool)
+		self.created_in[name] = (size, region)
 		if warm:
 			self.log("created", repo=repo, droplet=name, size=size, warm=1, label=label if label in self.size_by_label else None, region=region or None)
 		else:

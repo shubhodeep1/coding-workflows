@@ -814,25 +814,65 @@ jobs:
           set -euo pipefail
           MEMORY_BRANCH="${AI_MEMORY_BRANCH:-ai-memory}"
           refspecs=('+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*')
+          # Issue #12514: a fetch that hangs without an error used the whole
+          # 15-minute step in attempt 1. Each attempt now has its own limit, so
+          # 3 attempts and their pauses (3 x (240 + 15) + 15 = 780 s) fit.
+          attempt_limit=240 # Issue #12514: seconds per fetch attempt.
+          kill_after=15 # Issue #12514: seconds from TERM to KILL for a fetch that ignores TERM.
+          step_limit=900 # Issue #12514: timeout-minutes (15) in seconds; bounds the fallback.
           fetch_history()
           {
+            local limit="$1"
+            shift
             local depth=()
             if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
               depth=(--unshallow)
             fi
-            git fetch --quiet --no-tags --prune --no-recurse-submodules ${depth[@]+"${depth[@]}"} origin "$@"
+            timeout --kill-after="${kill_after}" "${limit}" git fetch --quiet --no-tags --prune --no-recurse-submodules ${depth[@]+"${depth[@]}"} origin "$@"
+          }
+          # Called only after timeout has returned, so the fetch has ended and
+          # the shallow.lock it may have left behind is safe to remove.
+          history_fetch_failed()
+          {
+            local which="$1" rc="$2" limit="$3" outcome=failed lock=""
+            case "${rc}" in
+              124|137) outcome=timeout ;;
+            esac
+            echo "POLL_HISTORY_FETCH attempt=${which} outcome=${outcome} exit=${rc} limit=${limit}"
+            lock="$(git rev-parse --git-path shallow.lock 2>/dev/null)" || lock=""
+            if [ -n "${lock}" ] && [ -e "${lock}" ]; then
+              rm -f -- "${lock}"
+              echo "POLL_HISTORY_FETCH attempt=${which} outcome=lock_removed"
+            fi
           }
           for attempt in 1 2 3; do
-            if fetch_history "${refspecs[@]}" "^refs/heads/${MEMORY_BRANCH}"; then
+            if fetch_history "${attempt_limit}" "${refspecs[@]}" "^refs/heads/${MEMORY_BRANCH}"; then
               echo "Fetched every branch and tag except ${MEMORY_BRANCH} (attempt ${attempt})."
               exit 0
+            else
+              rc=$?
+              history_fetch_failed "${attempt}" "${rc}" "${attempt_limit}"
             fi
             if [ "${attempt}" -lt 3 ]; then
               sleep "$((attempt * 5))"
             fi
           done
           echo "::warning::Fetching history without ${MEMORY_BRANCH} failed 3 times; fetching every branch."
-          fetch_history "${refspecs[@]}"
+          # The fallback gets only what is left of the step limit, minus its own
+          # kill-after and some slack, so it never outlives the step.
+          fallback_limit=$(( step_limit - SECONDS - 2 * kill_after ))
+          if [ "${fallback_limit}" -lt 1 ]; then
+            echo "POLL_HISTORY_FETCH attempt=fallback outcome=no_time limit=0"
+            exit 1
+          fi
+          echo "POLL_HISTORY_FETCH attempt=fallback outcome=started limit=${fallback_limit}"
+          if fetch_history "${fallback_limit}" "${refspecs[@]}"; then
+            exit 0
+          else
+            rc=$?
+            history_fetch_failed fallback "${rc}" "${fallback_limit}"
+            exit "${rc}"
+          fi
 
       - name: Configure git auth for memory helper clones
         env:

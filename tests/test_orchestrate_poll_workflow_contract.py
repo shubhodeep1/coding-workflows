@@ -1016,12 +1016,33 @@ def _shallow_poll_checkout(tmp_path: Path) -> tuple[Path, Path]:
 	return origin, work
 
 
-def _run_history_step(work: Path, path_prefix: Path | None = None) -> subprocess.CompletedProcess[str]:
+def _run_history_step(
+	work: Path,
+	path_prefix: Path | None = None,
+	replacements: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
 	env = {k: v for k, v in _scratch_git_env().items() if k != "AI_MEMORY_BRANCH"}
 	if path_prefix is not None:
 		env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
 	script = _poll_steps()[_history_step_index()]["run"]
+	for old, new in (replacements or {}).items():
+		# A missed swap would silently run the real (long) limits.
+		assert old in script, old
+		script = script.replace(old, new)
 	return subprocess.run(["bash", "-c", script], cwd=work, env=env, capture_output=True, text=True, timeout=60)
+
+
+def _real_tool(name: str) -> str:
+	return subprocess.run(["bash", "-c", f"command -v {name}"], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _write_shims(shim: Path, git_body: str, stub_sleep: bool = True) -> None:
+	shim.mkdir()
+	(shim / "git").write_text(git_body)
+	if stub_sleep:
+		(shim / "sleep").write_text("#!/bin/bash\n")
+	for tool in shim.iterdir():
+		tool.chmod(0o755)
 
 
 def test_poll_checkout_is_shallow_and_history_step_follows_it() -> None:
@@ -1030,6 +1051,19 @@ def test_poll_checkout_is_shallow_and_history_step_follows_it() -> None:
 	assert steps[index - 1]["name"] == "Checkout repository"
 	assert steps[index - 1]["with"]["fetch-depth"] == 1
 	assert "if" not in steps[index] and "continue-on-error" not in steps[index]
+	# Issue #12514: every fetch runs under its own limit inside the 15-minute step.
+	assert steps[index]["timeout-minutes"] == 15
+	run = steps[index]["run"]
+	for text in (
+		'timeout --kill-after="${kill_after}" "${limit}" git fetch --quiet --no-tags --prune --no-recurse-submodules',
+		"attempt_limit=240 ",
+		"kill_after=15 ",
+		"step_limit=900 ",
+		"'+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'",
+		'"^refs/heads/${MEMORY_BRANCH}"',
+		"fallback_limit=$(( step_limit - SECONDS - 2 * kill_after ))",
+	):
+		assert text in run, text
 
 
 def test_history_step_fetches_all_history_except_the_memory_branch(tmp_path: Path) -> None:
@@ -1061,6 +1095,88 @@ def test_history_step_falls_back_to_every_branch(tmp_path: Path) -> None:
 	assert "::warning::" in result.stdout
 	assert _git(work, "rev-list", "--count", "origin/ai-memory") == "5"
 	assert _git(work, "rev-list", "--count", "origin/main") == "3"
+	for attempt in (1, 2, 3):
+		assert f"POLL_HISTORY_FETCH attempt={attempt} outcome=failed exit=128 limit=240" in result.stdout
+	match = re.search(r"POLL_HISTORY_FETCH attempt=fallback outcome=started limit=(\d+)", result.stdout)
+	assert match, result.stdout
+	assert 0 < int(match.group(1)) <= 900
+
+
+def test_history_step_kills_a_hung_fetch_and_retries(tmp_path: Path) -> None:
+	"""Issue #12514: a hung first fetch is killed, its lock removed, and attempt 2 succeeds."""
+	_origin, work = _shallow_poll_checkout(tmp_path)
+	real_git = _real_tool("git")
+	real_sleep = _real_tool("sleep")
+	marker = tmp_path / "hung_once"
+	shim = tmp_path / "bin"
+	_write_shims(
+		shim,
+		"#!/bin/bash\n"
+		f'if [ "${{1:-}}" = "fetch" ] && [ ! -e "{marker}" ]; then\n'
+		f'  touch "{marker}"\n'
+		f'  touch "$("{real_git}" rev-parse --git-path shallow.lock)"\n'
+		f'  exec "{real_sleep}" 600\n'
+		"fi\n"
+		f'exec "{real_git}" "$@"\n',
+	)
+	result = _run_history_step(work, shim, {"attempt_limit=240 ": "attempt_limit=2 "})
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert marker.exists()
+	assert "POLL_HISTORY_FETCH attempt=1 outcome=timeout exit=124 limit=2" in result.stdout
+	assert "POLL_HISTORY_FETCH attempt=1 outcome=lock_removed" in result.stdout
+	assert "(attempt 2)." in result.stdout
+	assert "::warning::" not in result.stdout
+	assert not (work / ".git" / "shallow.lock").exists()
+	assert _git(work, "rev-parse", "--is-shallow-repository") == "false"
+	assert _git(work, "rev-list", "--count", "origin/main") == "3"
+	assert "origin/ai-memory" not in _git(work, "for-each-ref", "--format=%(refname:short)")
+
+
+def test_history_step_first_attempt_success_fetches_once(tmp_path: Path) -> None:
+	_origin, work = _shallow_poll_checkout(tmp_path)
+	real_git = _real_tool("git")
+	count = tmp_path / "fetch_count"
+	shim = tmp_path / "bin"
+	_write_shims(
+		shim,
+		"#!/bin/bash\n"
+		f'[ "${{1:-}}" = "fetch" ] && echo x >> "{count}"\n'
+		f'exec "{real_git}" "$@"\n',
+	)
+	result = _run_history_step(work, shim)
+	assert result.returncode == 0, result.stderr
+	assert count.read_text(encoding="utf-8").count("x") == 1
+	assert "POLL_HISTORY_FETCH" not in result.stdout
+	assert "(attempt 1)." in result.stdout
+
+
+def test_history_step_fallback_never_outlives_the_step_limit(tmp_path: Path) -> None:
+	"""Issue #12514: with no step time left, the fallback fetch is never started."""
+	_origin, work = _shallow_poll_checkout(tmp_path)
+	real_git = _real_tool("git")
+	real_sleep = _real_tool("sleep")
+	count = tmp_path / "fetch_count"
+	shim = tmp_path / "bin"
+	_write_shims(
+		shim,
+		"#!/bin/bash\n"
+		'if [ "${1:-}" = "fetch" ]; then\n'
+		f'  echo x >> "{count}"\n'
+		f'  exec "{real_sleep}" 600\n'
+		"fi\n"
+		f'exec "{real_git}" "$@"\n',
+	)
+	result = _run_history_step(
+		work,
+		shim,
+		{"attempt_limit=240 ": "attempt_limit=1 ", "kill_after=15 ": "kill_after=1 ", "step_limit=900 ": "step_limit=3 "},
+	)
+	assert result.returncode != 0
+	for attempt in (1, 2, 3):
+		assert f"POLL_HISTORY_FETCH attempt={attempt} outcome=timeout" in result.stdout
+	assert "POLL_HISTORY_FETCH attempt=fallback outcome=no_time limit=0" in result.stdout
+	assert "outcome=started" not in result.stdout
+	assert count.read_text(encoding="utf-8").count("x") == 3
 
 
 def test_orchestrate_poll_passes_security_pass_shared_fix_immediate_switch() -> None:
@@ -1207,6 +1323,9 @@ def main() -> int:
 	test_poll_checkout_is_shallow_and_history_step_follows_it()
 	_with_tmp(test_history_step_fetches_all_history_except_the_memory_branch)
 	_with_tmp(test_history_step_falls_back_to_every_branch)
+	_with_tmp(test_history_step_kills_a_hung_fetch_and_retries)
+	_with_tmp(test_history_step_first_attempt_success_fetches_once)
+	_with_tmp(test_history_step_fallback_never_outlives_the_step_limit)
 	test_orchestrate_poll_passes_security_pass_shared_fix_immediate_switch()
 	test_project_judge_receives_workflow_pin_facts()
 	return 0
