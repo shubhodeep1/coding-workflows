@@ -1266,6 +1266,13 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	if ((isinstance(commits, int) and commits > settings["commits_flag"]) or (isinstance(reviews, int) and reviews > 6)) \
 		and not trusted_integration_pr:
 		signals.append("many_review_rounds")
+	# AUD-003 (#12462; PR #12401): a merged PR whose check rollup is red. The rollup is read at audit time from the
+	# PR's last commit (`commits(last: 1)` in the GraphQL detail), not at merge time, so a stale superseded `[delta]`
+	# failure left on that commit while `ci/final` passed is a false positive the deep review clears. Trusted
+	# orchestrator integration PRs are exempt, reusing the AUD-004 (#12102) rule above. SUCCESS, PENDING, EXPECTED
+	# and an empty (unknown) rollup are never flagged. No new API call: the field is already in the detail.
+	if item["is_pr"] and merged_at is not None and detail.get("rollup") in ("FAILURE", "ERROR") and not trusted_integration_pr:
+		signals.append("merged_checks_failing")
 	closers = [event.get("closer") for event in events if event.get("type") == "ClosedEvent"]
 	closed_by_pr = any(closer == "PullRequest" for closer in closers)
 	# AUD-004: sweep-closed ai:merged children and validated tracking issues are delivered, not noop (#10722).
