@@ -2,6 +2,21 @@
   "deferred": [],
   "running": [
     {
+      "github_issue": 12535,
+      "head_branch": "ai/issue-12535",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52596136166",
+      "issue_status": "done",
+      "local_id": "spc-b-poller-verified-fixed-log",
+      "phase": "ai:done",
+      "run_id": 52596136166,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T19:25:34Z",
+      "substate": "PreparingWorkspace",
+      "tracking_issue": 11872,
+      "wave": 7,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
       "github_issue": 12532,
       "head_branch": "ai/issue-12532",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52589428577",
@@ -37,10 +52,10 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T19:29:26Z",
+  "tick_at": "2026-12-29T19:40:39Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 3,
     "tokens": {
       "input": 4,
       "output": 1619,
@@ -54,9 +69,9 @@
       "integration_ahead_by": "22",
       "issue_counts": {
         "closed": 0,
-        "done": 0,
+        "done": 1,
         "implementation_failed": 0,
-        "in_progress": 1,
+        "in_progress": 0,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
