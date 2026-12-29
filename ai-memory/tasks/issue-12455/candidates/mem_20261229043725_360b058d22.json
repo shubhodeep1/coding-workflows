@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12455,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12455\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12456\",\"pr_number\":12456,\"branch\":\"ai/issue-12455\",\"run_id\":\"52446267094\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52446267094\",\"changed_files\":[\"agents.d/github-app-read-fetch-helper.md\",\"changelog.d/github-app-read-fetch-helper.md\",\"docs/INVENTORY.md\",\"docs/scripts-pending-removal.md\",\"scripts/gh_app_read_token.sh\",\"tests/test_gh_app_read_token.py\"]}",
+  "fingerprint": "37822866bebcc05185f0d734318a65d377e58909e075bdeb8022329ed94f16c1",
+  "lineage": {
+    "issue_number": 12455,
+    "parent_ids": [],
+    "pr_number": 12456,
+    "run_id": "52446267094",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52446267094",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12456"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261229043725_360b058d22",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12455,
+    "level": "run",
+    "pr_number": 12456,
+    "run_id": "52446267094"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12455: https://github.com/shubhodeep1/coding-workflows/pull/12456",
+  "timestamps": {
+    "created_at": "2026-12-29T04:37:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
