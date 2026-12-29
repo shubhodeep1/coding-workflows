@@ -12,6 +12,11 @@
       "run_status": "in_progress",
       "started_at": "2026-12-29T20:26:20Z",
       "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1623,
+        "total": 1627
+      },
       "tracking_issue": 11872,
       "wave": 7,
       "workflow": "Internal: AI Review & Autofix"
@@ -69,31 +74,17 @@
       "tracking_issue": 12507,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12539,
-      "head_branch": "ai/issue-12539",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52608808964",
-      "issue_status": "done",
-      "local_id": "collector-runner-setup-failed-class",
-      "phase": "ai:done",
-      "run_id": 52608808964,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T20:37:25Z",
-      "tracking_issue": 12507,
-      "wave": 2,
-      "workflow": "CI [pr:12540] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T20:42:49Z",
+  "tick_at": "2026-12-29T20:55:33Z",
   "totals": {
     "deferred": 0,
-    "running": 5,
+    "running": 4,
     "tokens": {
-      "input": 10,
-      "output": 3381,
-      "total": 3391
+      "input": 14,
+      "output": 5004,
+      "total": 5018
     },
     "tracking_issues": 4
   },
