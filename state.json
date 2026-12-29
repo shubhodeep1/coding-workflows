@@ -4,47 +4,27 @@
     {
       "github_issue": 12454,
       "head_branch": "ai/issue-12454",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52469374919",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52480533126",
       "issue_status": "done",
       "local_id": "icdf-d2c-superseded-fingerprint-consumers",
       "phase": "ai:done",
-      "run_id": 52469374919,
+      "run_id": 52480533126,
       "run_status": "in_progress",
-      "started_at": "2026-12-29T07:02:50Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 2043,
-        "total": 2047
-      },
+      "started_at": "2026-12-29T08:20:01Z",
       "tracking_issue": 11872,
       "wave": 5,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12454,
-      "head_branch": "ai/issue-12454",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52473870940",
-      "issue_status": "done",
-      "local_id": "icdf-d2c-superseded-fingerprint-consumers",
-      "phase": "ai:done",
-      "run_id": 52473870940,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T07:34:08Z",
-      "tracking_issue": 11872,
-      "wave": 5,
-      "workflow": "CI [pr:12458] [delta]"
+      "workflow": "CI [pr:12458]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T08:28:03Z",
+  "tick_at": "2026-12-29T08:47:23Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 1,
     "tokens": {
-      "input": 4,
-      "output": 2043,
-      "total": 2047
+      "input": 0,
+      "output": 0,
+      "total": 0
     },
     "tracking_issues": 4
   },
