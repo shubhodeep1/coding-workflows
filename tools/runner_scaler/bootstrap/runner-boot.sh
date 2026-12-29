@@ -352,7 +352,9 @@ configure_git_transport()
 	# 1 byte/s, so a limit of 1 never fires: keep it well above that. Keep 900 s
 	# above the longest silent gap (server-side packing) of a normal fetch; a
 	# whole-history fetch takes about 10 min in all. On droplets watch_git_stalls
-	# ends a silent or sub-limit fetch earlier, after 8 idle passes (about 8 min).
+	# ends a fetch earlier when its helper passes under 100 kB on to git (under
+	# about 200 B/s) in 8 idle passes (8 to 9 min); a slower trickle below
+	# 1000 bytes/s still runs until this 900 s limit.
 	{ git config --system http.lowSpeedLimit 1000 && git config --system http.lowSpeedTime 900; } || console "outcome=git_stall_timeout_default"
 }
 
