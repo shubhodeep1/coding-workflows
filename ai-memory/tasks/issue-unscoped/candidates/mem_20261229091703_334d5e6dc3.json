@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:886-887 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The PR added a second \"- **Tier 1 (rules, no model):**\" bullet at line 886 instead of editing the existing one at line 887, so the two bullets conflict: line 886 lists `merged_acceptance_unmet` (AUD-004) but leaves out `merged_checks_failing` (AUD-003), and line 887 (from #12462, kept by merge 9fdcee9e \"[ai-merge-resolve]\") lists `merged_checks_failing` but leaves out `merged_acceptance_unmet`.\n  WHY: No code path fails, but this README section is the operator-facing contract for the tier-1 signals, and neither bullet fully lists what `waste_signals` in `scripts/issue_pr_audit.py` emits (`merged_checks_failing` at line 1275, `merged_acceptance_unmet` at line 1329), so the two lists will drift further apart. The fix is to delete the line 886 bullet and add `merged_acceptance_unmet` plus its AUD-004 clause to the line 887 bullet. Severity disagreement: three reviewers rated it MAJOR and openai_gpt-6-luna rated it NIT; the highest (MAJOR \u2192 high) is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:886-887 | severity=MAJOR | confidence=5\n  PROBLEM: The PR added a whole new Tier 1 bullet (line 886) instead of adding `merged_acceptance_unmet` to the existing bullet (line 887). Line 886 leaves out `merged_checks_failing` and its AUD-003 explanation. Line 887, which came in with #12462 through merge 9fdcee9e (\"[ai-merge-resolve]\"), leaves out `merged_acceptance_unmet`. Apart from those two signals, the bullets repeat the same text word for word.\n  WHY: No code path fails, but neither bullet correctly lists what `waste_signals` in `scripts/issue_pr_audit.py` emits (`merged_checks_failing` line 1275, `merged_acceptance_unmet` line 1329), and the next edit to one bullet will leave the other out of date. Minimal fix: delete the line 886 bullet, and in the line 887 bullet add `merged_acceptance_unmet` after `failure_label_at_close` with the AUD-004 clause.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:886-887 | severity=MAJOR | confidence=5\n  PROBLEM: This PR added a new Tier 1 bullet next to the existing one instead of editing it. The bullet at line 886 leaves out `merged_checks_failing` and its AUD-003 explanation. The bullet at line 887 (from #12462) leaves out `merged_acceptance_unmet`.\n  WHY: Nothing breaks at runtime, but the README is the documented contract for the tier-1 signals and neither bullet is complete. `waste_signals` emits both `merged_checks_failing` (line 1275) and `merged_acceptance_unmet` (line 1329). Suggested fix: delete the line 886 bullet and add `merged_acceptance_unmet` with the AUD-004 clause to line 887.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:886-887 | severity=NIT | confidence=5\n  PROBLEM: The added bullet lists `merged_acceptance_unmet` but omits `merged_checks_failing`. The adjacent existing bullet lists `merged_checks_failing` but omits `merged_acceptance_unmet`. No single complete list of the tier-1 signals exists.\n  WHY: No code path fails, but readers of the audit documentation get conflicting signal lists and cannot work out the complete set of tier-1 rules from either bullet.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:886-887 | severity=MAJOR | confidence=5\n  PROBLEM: The PR inserted a second Tier 1 bullet at line 886 instead of updating the existing one at line 887, so the documented tier-1 signal list is duplicated and contradicts itself. Line 886 omits `merged_checks_failing` (AUD-003, #12462). Line 887 omits `merged_acceptance_unmet` (AUD-004). Merge commit 9fdcee9e (\"[ai-merge-resolve]\") kept both copies, and the text after the signal lists is identical.\n  WHY: No code path fails, but this is the operator-facing contract and neither bullet fully lists what `waste_signals` emits (`merged_acceptance_unmet` at line 1329, `merged_checks_failing` at line ~1275). The lists will drift further apart. Fix: keep the line 887 bullet and add `merged_acceptance_unmet` plus its AUD-004 clause, or keep line 886 and add `merged_checks_failing` plus its AUD-003 clause.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b32aed4ee7e8f8df771b8a8f5f6b2fcd775811d8fc09dc67037364579316cd27",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12474,
+    "run_id": "52486230605",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52486230605",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229091703_334d5e6dc3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12474,
+    "run_id": "52486230605"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T09:17:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
