@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:338-344 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: PREPUSH_RESOLVER_UNVERIFIED_SKIP_LINE matches only `outcome=skipped reason=(step_budget|gate_dir)`, so the scope-recheck `outcome=warning reason=(scope_selected_none|scope_inherited) fallback=unverified` path in scripts/review_conflict_resolve.sh:2066-2071 gets no prepush_unverified_reasons.\n  WHY: The resolver deletes result.json, so no resolver_detail line is printed and the park cannot be attributed. The parser may also attach stale reasons from an earlier attempt (opus). All four reviewers rated it NIT.\n- scripts/collect_workflow_logs.py:325 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The constant PREPUSH_RESOLVER_DETAIL_MARKER is dead code. Nothing reads it since the filters switched to PREPUSH_RESOLVER_GATE_LINE_MARKER.\n  WHY: It was added in this PR and suggests a filter that is never applied. Opus listed it as a hardening suggestion, and the other two as a NIT finding.\n- scripts/collect_workflow_logs.py:2533-2535 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The sort key ranks every never-fetched run ahead of every failed fetch, regardless of duration.\n  WHY: When at least `--slow-jobs-max` never-fetched runs remain in each collection, failed rows are never retried. The other reviewers judged this deliberate and pinned by a test.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/collect_workflow_logs.py:338-342 (PREPUSH_RESOLVER_UNVERIFIED_SKIP_LINE; used at 3533-3536) | severity=NIT | confidence=4\n  PROBLEM: The pattern misses the `outcome=warning reason=(scope_selected_none|scope_inherited) fallback=unverified` exit in review_conflict_resolve.sh (_resolver_prepush_gate_scope_recheck, lines 2066-2071).\n  WHY: Parks caused by this budget fallback get no prepush_unverified_reasons. The parser may also attach stale reasons from an earlier attempt.\n- scripts/collect_workflow_logs.py:325 (hardening suggestion) | HARDENING_RISK_SCORE=1\n  PROBLEM: PREPUSH_RESOLVER_DETAIL_MARKER is unused after the filter switch.\n  WHY: It is dead code added in this PR. Suggested fix: delete it (1 line).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py:339-342 | severity=NIT | confidence=4\n  PROBLEM: The skip-line pattern misses the scope-recheck `outcome=warning ... fallback=unverified` path in review_conflict_resolve.sh (lines 2066-2072).\n  WHY: A park through this fallback gets no prepush_unverified_reasons. This is a diagnostic gap only.\n- scripts/collect_workflow_logs.py:325 | severity=NIT | confidence=4\n  PROBLEM: PREPUSH_RESOLVER_DETAIL_MARKER is an unused constant.\n  WHY: It is dead code, and removing it affects no contract. Hardening: delete the line, or extend the skip-line regex (1-3 lines). HARDENING_RISK_SCORE=1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:2533-2535 | severity=NIT | confidence=4\n  PROBLEM: The sort key ranks every never-fetched run ahead of every failed fetch.\n  WHY: Failed rows are never retried while enough never-fetched runs remain, so job metrics stay missing for them.\n- scripts/collect_workflow_logs.py:3533-3537 | severity=NIT | confidence=4\n  PROBLEM: The parser does not capture the scoped-recheck `fallback=unverified` warning.\n  WHY: review_conflict_resolve.sh emits it at line 2067 and then removes the result file, so the detail logger prints nothing and the run row has no prepush_unverified_reasons.\n- HARDENING_SUGGESTIONS: NONE | HARDENING_RISK_SCORE=0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:325 | severity=NIT | confidence=4\n  PROBLEM: PREPUSH_RESOLVER_DETAIL_MARKER is dead. Its only occurrence is the definition, since the filter switched to PREPUSH_RESOLVER_GATE_LINE_MARKER (lines 338, 3528, 3531).\n  WHY: It is unused code from this PR and may mislead the next editor. Hardening: delete it (1 line). HARDENING_RISK_SCORE=1.\n- scripts/collect_workflow_logs.py:339-344 and 3535 | severity=NIT | confidence=4\n  PROBLEM: The early-exit parser misses the `_resolver_prepush_gate_scope_recheck` path (review_conflict_resolve.sh:2066-2071, called from lines 1626 and 1776), which sets gate_status=unverified with no detail line.\n  WHY: A resolver_terminal entry parked through the scoped-recheck budget fallback has no prepush_unverified_reasons. This is the same gap shape the last run fixed for gate_dir/step_budget.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1a2392f5d7d1a559e5c145240510e9011c5f68c686266309a3e0e378cf8d9902",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12374,
+    "run_id": "52451804292",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52451804292",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229054052_d705d1e775",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12374,
+    "run_id": "52451804292"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T05:40:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
