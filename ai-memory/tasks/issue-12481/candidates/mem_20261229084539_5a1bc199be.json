@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12481,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12481\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12483\",\"pr_number\":12483,\"branch\":\"ai/issue-12481\",\"run_id\":\"52479135503\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52479135503\",\"changed_files\":[\"agents.d/12481-already-in-scope-replan.md\",\"changelog.d/12481-already-in-scope-replan.md\",\"scripts/plan_scope_block_route.sh\",\"scripts/run_plan_codex.sh\",\"tests/test_plan_scope_block_route.py\"]}",
+  "fingerprint": "48e9c54f42cba0985f0030e0f76f4cf883e58dad5391c01c424974ce1131cf47",
+  "lineage": {
+    "issue_number": 12481,
+    "parent_ids": [],
+    "pr_number": 12483,
+    "run_id": "52479135503",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52479135503",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12483"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261229084539_5a1bc199be",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12481,
+    "level": "run",
+    "pr_number": 12483,
+    "run_id": "52479135503"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12481: https://github.com/shubhodeep1/coding-workflows/pull/12483",
+  "timestamps": {
+    "created_at": "2026-12-29T08:45:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
