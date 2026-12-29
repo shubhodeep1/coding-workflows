@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "The prepush affected-tests gate has a template hook (`workflow-templates/.claude/hooks/prepush_affected_tests.py`) and a runner (`scripts/prepush_test_gate_run.sh`). Fixes to hard-end, large-changed-file and no-exec handling must be tested in `tests/test_prepush_affected_tests.py`.",
   "timestamps": {
     "created_at": "2026-12-29T11:23:44Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-29T11:24:33Z",
     "superseded_at": null
   }
 }
