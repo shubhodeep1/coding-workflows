@@ -540,6 +540,11 @@ _DECISION_IMPERATIVE_LEAD_WORDS = frozenset((
 	"start", "introduce", "ensure", "let", "close", "closing",
 ))
 _DECISION_LEAD_STRIP_RE = re.compile(r"^(?:[\s\-*+>\"'`(\[]|\d+[.)])+")
+# A rationale sentence with a work word asks for work when it carries an obligation.
+_DECISION_RATIONALE_WORK_ASK_RE = re.compile(
+	r"\b(?:should|must|needs?\s+to|has\s+to|have\s+to|ought\s+to|please|let['\u2019]s)\b",
+	re.IGNORECASE,
+)
 # A path cited as evidence: an audit-report line reference right after it.
 HEAL_REFILE_AUDIT_LINE_REF_RE = re.compile(r"(?:analysis/)?issue-pr-audit-\d{4}-\d{2}-\d{2}(?:-\d+)?\.md:\d+")
 HEAL_REFILE_EVIDENCE_DIR = "analysis/"
@@ -556,9 +561,46 @@ def _decision_rationale(questions_text: str, answer_body: str, qid: str) -> str:
 		if isinstance(item, dict) and item.get("qid") == qid), "")
 
 
+def _decision_explicit_rationale(answer_body: str, qid: str) -> str:
+	"""The answer's own RATIONALE entry for qid, without the picked-option fallback.
+
+	`auto_decisions.from_answers` fills `why` with the picked option's text when
+	the answer has no rationale for qid, so a "Build nothing" option would
+	satisfy the no-work rationale check by itself. The no-work checks read only
+	this explicit entry; a missing one is "" (fail closed).
+	"""
+	try:
+		import auto_decisions  # noqa: PLC0415
+	except ImportError:
+		return ""
+	_picks, rationales, _setup = auto_decisions._answer_sections(_answer_text(answer_body))
+	return str(rationales.get(qid) or "").strip()
+
+
+def _decision_question_text(questions_text: str, qid: str) -> str:
+	"""The question text for qid ("" when it cannot be read)."""
+	try:
+		import auto_decisions  # noqa: PLC0415
+	except ImportError:
+		return ""
+	questions, _order = auto_decisions._question_blocks(questions_text)
+	question = questions.get(qid) if isinstance(questions, dict) else None
+	return str(question.get("question") or "") if isinstance(question, dict) else ""
+
+
 def _rationale_says_no_work(rationale: str) -> bool:
-	"""True when the rationale has an un-negated plain no-work statement."""
+	"""True when the rationale has an un-negated plain no-work statement and asks for no work."""
 	text = rationale if isinstance(rationale, str) else ""
+	# A rationale that also asks for work ("... as designed, but we must add a
+	# check") does not say plainly that nothing is to be built (fail closed).
+	for part in _DECISION_SENTENCE_SPLIT_RE.split(text):
+		if not part or not NO_WORK_ASKS_FOR_WORK_RE.search(part):
+			continue
+		lead = _DECISION_WORD_RE.match(_DECISION_LEAD_STRIP_RE.sub("", part))
+		lead_word = lead.group(0) if lead else ""
+		if (_DECISION_RATIONALE_WORK_ASK_RE.search(part) or lead_word.lower() in _DECISION_IMPERATIVE_LEAD_WORDS
+			or (lead_word and NO_WORK_ASKS_FOR_WORK_RE.fullmatch(lead_word))):
+			return False
 	for match in DECISION_NO_WORK_RATIONALE_RE.finditer(text):
 		before = _DECISION_WORD_RE.findall(text[max(0, match.start() - 80): match.start()])[-3:]
 		if any(_DECISION_NEGATION_WORD_RE.match(word) for word in before):
@@ -625,7 +667,12 @@ def _heal_no_work_close_allowed(meta: dict, labels: set[str], option_text: str, 
 		return False
 	if not _option_no_work_sentence_safe(option_text, meta.get("number")):
 		return False
-	return _rationale_says_no_work(_decision_rationale(questions_text, answer_body, qid))
+	# Re-file or outside-the-heal-scope wording anywhere in the decision wins:
+	# heal-refile handles it instead of a close.
+	if _has_refile_statement(_decision_question_text(questions_text, qid), option_text,
+		_decision_rationale(questions_text, answer_body, qid)):
+		return False
+	return _rationale_says_no_work(_decision_explicit_rationale(answer_body, qid))
 
 
 def _heal_refile_scope_paths(texts: list[str]) -> list[str]:
@@ -1045,7 +1092,10 @@ def heal_refile_decision(output_text: str, comments: object, meta: object, pipel
 	# Issue #12543: a plain no-work rationale with no re-file wording in the
 	# option is a no-work decision, never new work; and a re-file needs the
 	# decision to say the fix belongs outside this issue.
-	if _rationale_says_no_work(rationale) and not HEAL_REFILE_STATEMENT_RE.search(option_text):
+	# Only the answer's own rationale entry counts here (never the picked-option
+	# fallback), and re-file or outside-the-heal-scope wording wins over it.
+	if (_rationale_says_no_work(_decision_explicit_rationale(context["answer_body"], context["qid"]))
+		and not _has_refile_statement(question_text, option_text, rationale)):
 		return skip("decision_no_work")
 	if not _has_refile_statement(question_text, option_text, rationale):
 		return skip("no_refile_statement")

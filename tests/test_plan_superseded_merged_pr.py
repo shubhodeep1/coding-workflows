@@ -858,3 +858,29 @@ def test_not_planned_heal_no_work_sentence_closes_only_when_safe():
 	thread = hr_thread(NW_ANSWER, questions=questions)
 	result = psm.not_planned_decision(NW_OUTPUT, thread, nw_meta(), PIPELINE, REPO)
 	assert (result["outcome"], result["reason"]) == ("plan", "auto_not_recommended")
+
+
+def test_heal_no_work_rationale_must_be_explicit_and_not_ask_for_work():
+	# No RATIONALE entry: the picked-option fallback never counts as a no-work rationale.
+	bare = "/answer [auto-answered-by-orchestrator]\n\nDECISIONS:\nQ1: A\nQ2: A\n"
+	result = psm.not_planned_decision(NW_OUTPUT, nw_thread(answer=bare), nw_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work")
+	refile = psm.heal_refile_decision(NW_OUTPUT, nw_thread(answer=bare), nw_meta(), PIPELINE, REPO)
+	assert (refile["outcome"], refile["reason"]) == ("skip", "no_refile_statement")
+	# A rationale that also asks for work does not say plainly that nothing is built.
+	asks = NW_ANSWER.replace(" The plan for this heal issue is no code change.", "").replace(
+		"The watchdog escalated as designed;", "The watchdog escalated as designed, but we must add a footer check;")
+	result = psm.not_planned_decision(NW_OUTPUT, nw_thread(answer=asks), nw_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work")
+
+
+def test_heal_outside_scope_wording_wins_over_no_work_rationale():
+	option = "Build nothing here; close this issue as not planned. The fix belongs in `scripts/foo.py`."
+	questions = HR_QUESTIONS.replace(
+		"Build nothing here; close this issue as not planned and re-file the fix in `scripts/foo.py`", option)
+	answer = HR_ANSWER.replace("Q1: The cause is in", "Q1: No code change in this heal. The cause is in")
+	thread = hr_thread(answer, questions=questions)
+	assert psm.not_planned_decision(HR_OUTPUT, thread, hr_meta(), PIPELINE, REPO)["reason"] == "option_not_no_work"
+	result = psm.heal_refile_decision(HR_OUTPUT, thread, hr_meta(), PIPELINE, REPO)
+	assert result["outcome"] == "refile", result
+	assert result["paths"] == [".github/workflows/bar.yml", "scripts/foo.py"]
