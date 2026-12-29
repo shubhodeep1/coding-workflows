@@ -2200,6 +2200,32 @@ def test_host_only_reissue_closes_source_issue_once(tmp_path):
 	assert body.index(".ops |= map(select(.source_issue != true))") < body.index("ops_prefix.json")
 
 
+def test_resolver_gate_logs_gate_dir_skip_before_unverified(tmp_path: Path) -> None:
+	# The mkdir failure exit logs its reason before recording unverified, so a
+	# PR parked with prov_reason=prepush_unverified can be traced to it.
+	body = _gate_function_body()
+	branch = (
+		'if ! mkdir -p "${gate_dir}" 2>/dev/null; then\n'
+		'    echo "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=gate_dir" >&2\n'
+		'    _resolver_prepush_gate_status=unverified\n'
+		'    return 0'
+	)
+	assert branch in body
+	echo = body.index('echo "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=gate_dir" >&2')
+	assert echo < body.index("_resolver_prepush_gate_status=unverified", echo)
+	# A regular file where the gate directory should be makes mkdir -p fail,
+	# even when the tests run as root.
+	blocked = tmp_path / "blocked_runtime"
+	blocked.mkdir()
+	(blocked / "prepush_gate_resolver").write_text("not a directory\n", encoding="utf-8")
+	proc, work, repo, env = _run_resolver_gate_fixture(tmp_path, "printf 'fixed\\n' > tests/test_a.py",
+		extra_env={"RUNTIME_DIR": str(blocked)})
+	assert "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=gate_dir" in proc.stderr
+	assert "reason=step_budget" not in proc.stderr
+	assert not (work / "count").exists() and not (work / "attempts").exists()
+	assert subprocess.run(["git", "show", "HEAD:a.py"], cwd=repo, capture_output=True, text=True, env=env).stdout == "x = 2\n"
+
+
 # --- scoped resolver gate selection (issue #12311) ---------------------------------------
 #
 # Heal #12311 / PR #12246 (run 52183287144): the resolver gate's base was the

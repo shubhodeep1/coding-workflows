@@ -14,7 +14,9 @@ import pytest
 from review_autofix_step_scripts import REVIEW_AUTOFIX_STEP_SCRIPTS, expanded_review_autofix_text
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-REVIEW = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+REVIEW_RAW = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+# Moved step bodies are inlined again (#12447); wrapper checks read REVIEW_RAW.
+REVIEW = expanded_review_autofix_text()
 SWEEP = (REPO_ROOT / ".github" / "workflows" / "review_autofix_sweep.yml").read_text(encoding="utf-8")
 CONSUMER = (REPO_ROOT / "workflow-templates" / "ai-review.yml").read_text(encoding="utf-8")
 STAGE = (REPO_ROOT / "scripts" / "stage_workflow_support.sh").read_text(encoding="utf-8")
@@ -91,7 +93,7 @@ def test_step_scripts_registered_and_staged() -> None:
 	):
 		script, _mode = REVIEW_AUTOFIX_STEP_SCRIPTS[name]
 		assert script in STAGE
-		assert f'REVIEW_AUTOFIX_STEP_SCRIPT="${{SUPPORT_SCRIPTS_DIR:-}}/{script}"' in REVIEW
+		assert f'REVIEW_AUTOFIX_STEP_SCRIPT="${{SUPPORT_SCRIPTS_DIR:-}}/{script}"' in REVIEW_RAW
 	assert re.search(r'^OPTIONAL_BOOTSTRAP_SCRIPTS="[^"]*\bprovider_outage\.py\b', STAGE, re.M)
 	assert "workflow_failure_heal_autofix_report.sh provider_outage.py" in REVIEW
 
