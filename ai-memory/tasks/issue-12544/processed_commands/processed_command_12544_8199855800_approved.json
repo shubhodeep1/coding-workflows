@@ -5,13 +5,30 @@
   "entry_id": "processed_command_12544_8199855800_approved",
   "issue_number": 12544,
   "metadata": {
+    "branch": "ai/issue-12544",
+    "changed_files": [
+      "changelog.d/12544-followup-parent-names-pr.md",
+      "scripts/files_touched_scope_guard.py",
+      "scripts/orphan_fixup_close.py",
+      "scripts/plan_superseded_merged_pr.py",
+      "scripts/review_rb_judge.sh",
+      "tests/test_files_touched_scope_guard.py",
+      "tests/test_orphan_fixup_close.py",
+      "tests/test_plan_superseded_merged_pr.py",
+      "tests/test_review_rb_judge_label_propagation.py"
+    ],
+    "issue_number": 12544,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12544",
+    "pr_number": 12550,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12550",
+    "run_attempt": "1",
+    "run_id": "52613680982",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52613680982"
   },
   "run_attempt": 1,
   "run_id": "52613680982",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-29T21:07:49Z",
+  "status": "completed",
+  "timestamp": "2026-12-29T21:51:39Z",
   "workflow": "implement"
 }
