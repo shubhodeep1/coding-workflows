@@ -140,11 +140,14 @@ class McOwns(unittest.TestCase):
 		self.assertEqual(sum("matching-refs/merge-controller" in c for c in _calls(h)), 1)
 
 	def test_other_refusals(self) -> None:
-		st = _seed_mc({}, _mc_record(_since(8), _since(9, "wait", "facts_unreadable"), _since(10, "hold", "live_copy:unverified")))
+		st = _seed_mc({}, _mc_record(_since(8), _since(9, "wait", "facts_unreadable"), _since(10, "hold", "live_copy:unverified"),
+			_since(11, "hold", "live_copy")))
 		cases = {
 			"facts_unreadable": f"main owner/repo - - 9 {_sha(9)}",
 			# No cached live-copy verdict: handed back so the lease path runs the check.
 			"live_copy_unverified": f"main owner/repo - - 10 {_sha(10)}",
+			# A confirmed live-copy hold is handed back too, so the lease path keeps the verdict fresh.
+			"live_copy_confirmed": f"main owner/repo - - 11 {_sha(11)}",
 			"no_entry": f"main owner/repo - - 7 {_sha(7)}",
 			"other_head": f"main owner/repo - - 8 {_sha(1)}",
 			"head_repo": f"main fork/repo - - 8 {_sha(8)}",

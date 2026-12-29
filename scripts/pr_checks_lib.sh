@@ -10161,9 +10161,9 @@ _merge_lease_security_priority_apply()
 #     grant no ownership and the old actors keep acting. An act pass
 #     interrupted after its tick claim leaves PRs owned until the next release
 #     pass re-decides them, and never for longer than the 3600 s bound above.
-#     A `live_copy:unverified` entry also returns 1: the old merge-lease path
-#     is what runs the live-copy check and fills the verdict the controller
-#     reads on its next decision.
+#     A `live_copy` or `live_copy:unverified` entry also returns 1: the old
+#     merge-lease path is what runs the live-copy check and fills the verdict
+#     the controller reads on its next decision.
 # On 0 it sets _MC_OWNS_DECISION, and _MC_OWNS_HOLD=true when the decision is
 # `hold`, or `wait` for at least MERGE_CONTROLLER_STALL_HOURS (default 6,
 # 1-48, anything else 6, as in scripts/merge_controller.py).
@@ -10254,8 +10254,13 @@ _mc_owns()
 	# `hold live_copy:unverified` only means no live-copy verdict was cached
 	# this tick. The verdict comes from the merge-lease path
 	# (_claude_live_copy_premerge_hold check), so such a PR is handed back to
-	# the old actors instead of being stood down forever.
-	[ "${mco_reason}" != "live_copy:unverified" ] || return 1
+	# the old actors instead of being stood down forever. A confirmed
+	# `live_copy` hold is handed back too: standing the lease path down would
+	# leave the cache empty, so the next decision would flip to
+	# `live_copy:unverified` and back on every tick (comment and alert churn).
+	case "${mco_reason}" in
+		live_copy|live_copy:unverified) return 1 ;;
+	esac
 	[[ "${mco_since:-}" =~ ^[0-9]{1,12}$ ]] || return 1
 	[[ "${mco_stall}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${mco_stall}))" -ge 1 ] && [ "$((10#${mco_stall}))" -le 48 ] || mco_stall=6
 	_MC_OWNS_DECISION="${mco_decision}"
