@@ -549,13 +549,28 @@ def test_protected_scope_guard_logs_failed_operator_step_but_still_escalates(tmp
 	assert answer.splitlines()[1] == "Q1: ESCALATE"
 
 
+def test_protected_scope_guard_still_checks_an_answer_that_already_escalates(tmp_path: Path) -> None:
+	# Q2 already escalates; Q1's protected pick still gets its ESCALATE line,
+	# its ESCALATION entry (after the worker's own block, which the poster
+	# quotes to the end) and the operator step.
+	answer = "DECISIONS:\nQ1: A+C\nQ2: ESCALATE\n\nESCALATION:\nQ2:\n  missing: x\n"
+	after, stdout, helper_log = _run_protected_guard(tmp_path, answer)
+	assert ("PLAN_DECISION_SCOPE_GRANT outcome=unsatisfiable issue=6262 paths=1 questions=1 operator_step=written "
+		"answer=escalated source=clarify_respond_guard") in stdout
+	assert after.splitlines()[:3] == ["DECISIONS:", "Q1: ESCALATE", "Q2: ESCALATE"]
+	escalation = after[after.index("\nESCALATION:\n") + 1:]
+	assert escalation.startswith("ESCALATION:\nQ2:\n  missing: x\n")
+	assert "Q1:\n  missing: a files_touched list that covers `scripts/helper.sh`\n" in escalation
+	assert helper_log.exists()
+
+
 @pytest.mark.parametrize("answer", [
 	"DECISIONS:\nQ1: A\nQ2: B\n\nRATIONALE:\nQ1: A\nQ2: B\n",
-	"DECISIONS:\nQ1: A+C\nQ2: ESCALATE\n\nESCALATION:\nQ2:\n  missing: x\n",
+	"DECISIONS:\nQ1: A\nQ2: ESCALATE\n\nESCALATION:\nQ2:\n  missing: x\n",
 ])
 def test_protected_scope_guard_leaves_other_answers_alone(tmp_path: Path, answer: str) -> None:
-	# No protected path chosen, or an answer that already escalates: nothing
-	# changes and no operator step is written.
+	# No protected path chosen (also when another question already
+	# escalates): nothing changes and no operator step is written.
 	after, stdout, helper_log = _run_protected_guard(tmp_path, answer)
 	assert after == answer
 	assert "outcome=unsatisfiable" not in stdout

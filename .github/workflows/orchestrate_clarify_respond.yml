@@ -1556,10 +1556,11 @@ jobs:
             || [ ! -f "${RUNTIME_DIR}/clarification_comment.txt" ] || [ ! -s "${CODEX_OUTPUT_FILE}" ]; then
             exit 0
           fi
-          # An answer that already escalates is never posted as /answer.
-          if grep -qE '^Q[0-9]+:\s*ESCALATE' "${CODEX_OUTPUT_FILE}"; then
-            exit 0
-          fi
+          # An answer that already escalates one question is still checked:
+          # an ESCALATE pick names no option (no protected paths), but another
+          # question's protected pick still gets its log line, operator step
+          # and ESCALATION entry, so the escalation comment carries the
+          # files_touched gap too (the poster quotes every ESCALATION block).
           PS_DECISIONS_FILE="${RUNTIME_DIR}/protected_scope_decisions.json"
           if ! python3 "${PS_AUTO}" from-answers \
             --questions-file "${RUNTIME_DIR}/clarification_comment.txt" \
