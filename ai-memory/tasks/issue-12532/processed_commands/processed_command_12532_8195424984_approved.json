@@ -5,13 +5,24 @@
   "entry_id": "processed_command_12532_8195424984_approved",
   "issue_number": 12532,
   "metadata": {
+    "branch": "ai/issue-12532",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-27-force-tick-clone-detail.md",
+      "scripts/memory_helpers.sh",
+      "tests/test_memory_helpers_fail_open_telemetry.py"
+    ],
+    "issue_number": 12532,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12532",
+    "pr_number": 12534,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12534",
+    "run_attempt": "1",
+    "run_id": "52584464259",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52584464259"
   },
   "run_attempt": 1,
   "run_id": "52584464259",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-29T18:25:50Z",
+  "status": "completed",
+  "timestamp": "2026-12-29T18:48:35Z",
   "workflow": "implement"
 }
