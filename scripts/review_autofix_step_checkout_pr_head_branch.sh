@@ -14,18 +14,23 @@ set -euo pipefail
 
 # REVIEW_HEAD_CHECKOUT diagnostics (analysis/workflow-optimization-2026-10-08.md
 # Speed #1, Reliability #2): the EXIT trap below prints exactly one
-#   REVIEW_HEAD_CHECKOUT stage=<code> outcome=<ok|skipped_stale|skipped_no_push|failed>
+#   REVIEW_HEAD_CHECKOUT stage=<code> outcome=<ok|skipped_stale|skipped_no_push|skipped_closed|failed>
 #   duration_ms=<n> fetch_ms=<n|na> switch_ms=<n|na> fetch_attempts=<n>
 #   git_exit_class=<none|transport_5xx|network|auth|not_found|other>
 #   head_match=<true|false|na> exit_code=<n>
 # line per step run, so a slow or failed run shows whether the guards, the
-# ref-health repair, the fetch or the branch switch ended it. Purely additive:
-# the retry count, backoff, guards, exit codes and $GITHUB_ENV writes are
-# unchanged. The trap never calls exit (bash keeps the original status) and
+# ref-health repair, the fetch or the branch switch ended it. Purely additive
+# except on the stage=pr_closed path described below: the retry count, backoff,
+# guards, exit codes and $GITHUB_ENV writes are unchanged. The trap never calls exit (bash keeps the original status) and
 # every statement in it runs in an `|| true` context. Values are integers or
 # enum tokens only; git stderr text never reaches the summary line. The step
 # sources this file, so the trap fires once when the step shell exits; that
 # covers explicit exits, `set -e` aborts and normal completion.
+# stage=pr_closed with exit 0 (outcome=skipped_closed) means `git fetch` failed
+# with git_exit_class=not_found and one bounded `gh pr view` then reported the
+# PR CLOSED or MERGED, so the script wrote PR_CLOSED=true to $GITHUB_ENV and the
+# later PR_CLOSED-gated steps skip. That path makes the step's only API call;
+# any other gh result keeps the retry/backoff and the final exit 1.
 REVIEW_HEAD_CHECKOUT_STAGE="pr_metadata"
 REVIEW_HEAD_CHECKOUT_FETCH_ATTEMPTS=0
 REVIEW_HEAD_CHECKOUT_GIT_EXIT_CLASS="none"
@@ -102,6 +107,34 @@ review_head_checkout_elapsed_ms()
   return 0
 }
 
+# Prints exactly one token: CLOSED, MERGED, OPEN or unknown. Always returns 0.
+# Prints unknown without calling gh when PR_NUMBER is not numeric, no token was
+# passed to the step, the repository is malformed, or `timeout` is missing (so
+# the call is always bounded). Callers treat everything but CLOSED/MERGED as
+# "fall through" to the existing retry and final exit 1 (fail closed).
+review_head_checkout_read_pr_state()
+{
+  local review_head_checkout_pr_state_repo="${REVIEW_HEAD_CHECKOUT_REPOSITORY:-${GITHUB_REPOSITORY:-}}" review_head_checkout_pr_state_raw=""
+  if ! [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] \
+    || [ -z "${review_head_checkout_gh_token:-}" ] \
+    || ! [[ "${review_head_checkout_pr_state_repo}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] \
+    || ! command -v timeout >/dev/null 2>&1; then
+    printf 'unknown'
+    return 0
+  fi
+  # GitHub API audit (unattended_system_instructions.md §14): PR_META_FILE and
+  # the "Check PR state" step are snapshots taken before the PR closed, so no
+  # existing call in this step can say whether the PR is closed now. This call
+  # runs only on the not_found fetch-failure path, at most once per step run;
+  # gh stderr is discarded so nothing token-related reaches the log.
+  review_head_checkout_pr_state_raw="$(GH_TOKEN="${review_head_checkout_gh_token}" timeout 30 gh pr view "${PR_NUMBER}" --repo "${review_head_checkout_pr_state_repo}" --json state --jq .state 2>/dev/null || true)"
+  case "${review_head_checkout_pr_state_raw}" in
+    CLOSED|MERGED|OPEN) printf '%s' "${review_head_checkout_pr_state_raw}" ;;
+    *) printf 'unknown' ;;
+  esac
+  return 0
+}
+
 review_head_checkout_on_exit()
 {
   local review_head_checkout_exit_rc="${1:-}" review_head_checkout_exit_now="" review_head_checkout_exit_duration=0
@@ -120,7 +153,7 @@ review_head_checkout_on_exit()
   review_head_checkout_exit_fetch_ms="$(review_head_checkout_elapsed_ms "${REVIEW_HEAD_CHECKOUT_FETCH_START_MS:-}" "${REVIEW_HEAD_CHECKOUT_FETCH_END_MS:-}" "${review_head_checkout_exit_now}" 2>/dev/null || true)"
   review_head_checkout_exit_switch_ms="$(review_head_checkout_elapsed_ms "${REVIEW_HEAD_CHECKOUT_SWITCH_START_MS:-}" "${REVIEW_HEAD_CHECKOUT_SWITCH_END_MS:-}" "${review_head_checkout_exit_now}" 2>/dev/null || true)"
   case "${review_head_checkout_exit_stage}" in
-    pr_metadata|head_match_guard|workspace_guard|opencode_guard|head_ref_invalid|head_repo_foreign|ref_health_repair|fetch|branch_switch|head_moved_guard|publish_env|done) ;;
+    pr_metadata|head_match_guard|workspace_guard|opencode_guard|head_ref_invalid|head_repo_foreign|ref_health_repair|fetch|pr_closed|branch_switch|head_moved_guard|publish_env|done) ;;
     *) review_head_checkout_exit_stage="other" ;;
   esac
   if ! [[ "${review_head_checkout_exit_rc}" =~ ^[0-9]+$ ]]; then
@@ -132,6 +165,7 @@ review_head_checkout_on_exit()
     case "${review_head_checkout_exit_stage}" in
       head_match_guard|head_moved_guard) review_head_checkout_exit_outcome="skipped_stale" ;;
       head_ref_invalid|head_repo_foreign) review_head_checkout_exit_outcome="skipped_no_push" ;;
+      pr_closed) review_head_checkout_exit_outcome="skipped_closed" ;;
       *) review_head_checkout_exit_outcome="ok" ;;
     esac
   fi
@@ -156,6 +190,11 @@ review_head_checkout_on_exit()
 
 REVIEW_HEAD_CHECKOUT_START_MS="$(review_head_checkout_now_ms 2>/dev/null || true)"
 trap 'review_head_checkout_on_exit "$?" || true' EXIT
+
+# Keep the PAT out of the step shell's environment: only the one gh call in
+# review_head_checkout_read_pr_state gets it, never git or the ref-health helper.
+review_head_checkout_gh_token="${GH_TOKEN:-}"
+unset GH_TOKEN
 
 HEAD_REF="$(jq -r '.headRefName' "${PR_META_FILE}")"
 HEAD_REPO="$(jq -r '.headRepoFullName' "${PR_META_FILE}")"
@@ -247,6 +286,7 @@ REVIEW_HEAD_CHECKOUT_FETCH_STDERR_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/review-he
 fetch_attempt=1
 fetch_max_attempts=4
 fetch_backoff=2
+review_head_checkout_pr_state_checked=false
 while true; do
   REVIEW_HEAD_CHECKOUT_FETCH_ATTEMPTS="${fetch_attempt}"
   if [ -n "${REVIEW_HEAD_CHECKOUT_FETCH_STDERR_FILE}" ] && [ -f "${REVIEW_HEAD_CHECKOUT_FETCH_STDERR_FILE}" ]; then
@@ -261,6 +301,21 @@ while true; do
       break
     fi
     REVIEW_HEAD_CHECKOUT_GIT_EXIT_CLASS="other"
+  fi
+  # A head ref that is no longer fetchable usually means the PR closed after
+  # "Collect PR metadata" (run 52488362256). Ask GitHub once; only an explicit
+  # CLOSED/MERGED skips cleanly, anything else keeps the retries and exit 1.
+  if [ "${REVIEW_HEAD_CHECKOUT_GIT_EXIT_CLASS}" = "not_found" ] && [ "${review_head_checkout_pr_state_checked}" != "true" ]; then
+    review_head_checkout_pr_state_checked=true
+    review_head_checkout_pr_state="$(review_head_checkout_read_pr_state 2>/dev/null || true)"
+    case "${review_head_checkout_pr_state}" in
+      CLOSED|MERGED)
+        echo "::warning::PR #${PR_NUMBER} is ${review_head_checkout_pr_state} (head ref no longer fetchable); setting PR_CLOSED to skip downstream work."
+        echo "PR_CLOSED=true" >> "$GITHUB_ENV"
+        REVIEW_HEAD_CHECKOUT_STAGE="pr_closed"
+        exit 0
+        ;;
+    esac
   fi
   if [ "${fetch_attempt}" -ge "${fetch_max_attempts}" ]; then
     echo "::error::git fetch origin +refs/heads/${HEAD_REF}:refs/remotes/origin/${HEAD_REF} failed after ${fetch_max_attempts} attempts; giving up."
