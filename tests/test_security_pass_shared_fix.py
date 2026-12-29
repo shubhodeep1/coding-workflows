@@ -344,6 +344,33 @@ def test_shared_fix_key_qualifies_python_methods_with_their_class(tmp_path: Path
 	assert harness.identity(_finding(5, file="app/svc.py"), head)["key"] == in_a["key"]
 
 
+def test_shared_fix_key_never_bare_when_class_header_is_beyond_scan_window(tmp_path: Path) -> None:
+	"""A class header more than 400 lines above must not yield a bare `run`."""
+	source = (
+		"def run(x):\n"
+		"    return eval(x)\n"
+		"\n"
+		"class Big:\n"
+		"    def pad(self):\n"
+		+ "        x = 1\n" * 450
+		+ "    def run(self, x):\n"
+		"        return eval(x)\n"
+	)
+	cited = source.count("\n")
+	repo = tmp_path / "repo"
+	head = _commit(repo, {"app/big.py": source})
+	harness = _Harness(tmp_path, repo)
+	top = harness.identity(_finding(2, file="app/big.py"), head)
+	far = harness.identity(_finding(cited, file="app/big.py"), head)
+	assert top["symbol"] == "run"
+	assert far["symbol"] == "" and far["anchor"] == f"lines:{cited // 50}"
+	assert far["key"] != top["key"]
+	# A real top-level boundary within the window keeps the name found.
+	near = "x = 0\n" * 420 + "if True:\n    def run(x):\n        return eval(x)\n"
+	head = _commit(repo, {"app/near.py": near})
+	assert harness.identity(_finding(423, file="app/near.py"), head)["symbol"] == "run"
+
+
 def test_shared_fix_reissue_paths_keep_security_label_and_absent_rows_stay_legacy() -> None:
 	text = POLLER_PATH.read_text(encoding="utf-8")
 	assert text.count('security: ([.labels[]?.name] | index("ai:security") != null)') >= 3

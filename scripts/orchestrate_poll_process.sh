@@ -11605,7 +11605,8 @@ ${status_lines}" || true
 # audited head only (local git), scanning back at most 400 lines from the
 # cited line.  Python files: the nearest `def`/`class` indented less than
 # every non-blank line between it and the cited line, qualified with its
-# enclosing `def`/`class` names (`Class.method`).  Other files: the
+# enclosing `def`/`class` names (`Class.method`); an enclosing scope beyond
+# the 400-line window gives no symbol (bucket key), never a bare name.  Other files: the
 # nearest shell `name() {` / `function name`, JS/TS `function name` or Go
 # `func (recv) name` header with no column-0 `}` line between it and the cited
 # line.  The name keeps [A-Za-z0-9_:.$-], at most 120 characters.  No match or
@@ -11713,6 +11714,16 @@ def python_symbol(lines: list[str], index: int) -> str:
 	while indent_of(lines[position]) > 0:
 		outer = python_header_at_or_above(lines, position, indent_of(lines[position]), floor)
 		if outer is None:
+			# Scan cut at the floor with no top-level line seen: the enclosing
+			# scope is unknown, so a bare name could merge two defects' keys.
+			# No symbol (line-bucket key) instead; a real top-level boundary
+			# (a column-0 line in range) keeps the name found so far.
+			if floor > 0 and not any(
+				candidate.strip() and indent_of(candidate) == 0
+				and not candidate.lstrip().startswith(("#", "@"))
+				for candidate in lines[floor:position]
+			):
+				return ""
 			break
 		position = outer[0]
 		names.insert(0, outer[1])
