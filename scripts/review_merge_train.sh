@@ -5618,7 +5618,7 @@ _mc_context_json()
 				printf '%s\n' "${MERGE_LEASE_HOLDER_PATHS:-}" | sed '/^$/d; s/^/path=/'
 			fi
 		)" || mcc_rc=1
-		case "$(printf '%s\n' "${mcc_lease_out}" | head -n1)" in
+		case "$(head -n1 <<<"${mcc_lease_out}")" in
 			rc=0|rc=2)
 				mcc_lease="$(printf '%s\n' "${mcc_lease_out}" | jq -Rsc --argjson m "$((10#${mcc_max}))" '
 					split("\n") as $l
@@ -5777,7 +5777,7 @@ _mc_tick_run()
 	case "${mct_record_rc}" in
 		0)
 			mct_record_present=1
-			if [ "$(printf '%s\n' "${_MC_RECORD_MSG}" | head -n1)" = "merge-controller v1" ]; then
+			if [ "$(head -n1 <<<"${_MC_RECORD_MSG}")" = "merge-controller v1" ]; then
 				printf '%s\n' "${_MC_RECORD_MSG}" > "${mct_tmp}/record.txt"
 			else
 				# An unreadable record is replaced (its SHA is known, so the CAS

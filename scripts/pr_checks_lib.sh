@@ -6593,7 +6593,7 @@ _merge_lease_final_ci_force_mark()
 		*) return 2 ;;
 	esac
 	[ -n "${MERGE_LEASE_RECORD_MESSAGE:-}" ] || return 2
-	[ "$(printf '%s\n' "${MERGE_LEASE_RECORD_MESSAGE}" | head -n1)" = "merge-lease v1" ] || return 2
+	[ "$(head -n1 <<<"${MERGE_LEASE_RECORD_MESSAGE}")" = "merge-lease v1" ] || return 2
 	[[ "${MERGE_LEASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 2
 	grep -qx 'paths:' <<< "${MERGE_LEASE_RECORD_MESSAGE}" || return 2
 	fm_base="$(printf '%s\n' "${MERGE_LEASE_RECORD_MESSAGE}" | sed -n '/^paths:$/q; s/^base=//p' | head -n1)"
@@ -10161,6 +10161,9 @@ _merge_lease_security_priority_apply()
 #     grant no ownership and the old actors keep acting. An act pass
 #     interrupted after its tick claim leaves PRs owned until the next release
 #     pass re-decides them, and never for longer than the 3600 s bound above.
+#     A `live_copy:unverified` entry also returns 1: the old merge-lease path
+#     is what runs the live-copy check and fills the verdict the controller
+#     reads on its next decision.
 # On 0 it sets _MC_OWNS_DECISION, and _MC_OWNS_HOLD=true when the decision is
 # `hold`, or `wait` for at least MERGE_CONTROLLER_STALL_HOURS (default 6,
 # 1-48, anything else 6, as in scripts/merge_controller.py).
@@ -10236,7 +10239,7 @@ _mc_owns()
 		_MC_OWNS_CACHE_STATE="ok"
 	fi
 	[ "${_MC_OWNS_CACHE_STATE}" = "ok" ] || return 1
-	[ "$(printf '%s\n' "${_MC_OWNS_CACHE_MSG}" | head -n1)" = "merge-controller v1" ] || return 1
+	[ "$(head -n1 <<<"${_MC_OWNS_CACHE_MSG}")" = "merge-controller v1" ] || return 1
 	mco_tick="$(printf '%s\n' "${_MC_OWNS_CACHE_MSG}" | sed -n 's/^tick=\([0-9]\{1,12\}\)$/\1/p' | head -n1)"
 	[[ "${mco_tick}" =~ ^[0-9]{1,12}$ ]] || return 1
 	mco_now="$(date -u +%s 2>/dev/null)"
@@ -10248,6 +10251,11 @@ _mc_owns()
 	read -r mco_decision mco_reason mco_since _ <<< "${mco_entry}" || true
 	[[ "${mco_decision:-}" =~ ^(wait|hold|merge|sync_base|dispatch_review|dispatch_final_ci)$ ]] || return 1
 	[[ "${mco_reason:-}" =~ ^[A-Za-z0-9:._/=@,-]{1,120}$ ]] && [ "${mco_reason}" != "facts_unreadable" ] || return 1
+	# `hold live_copy:unverified` only means no live-copy verdict was cached
+	# this tick. The verdict comes from the merge-lease path
+	# (_claude_live_copy_premerge_hold check), so such a PR is handed back to
+	# the old actors instead of being stood down forever.
+	[ "${mco_reason}" != "live_copy:unverified" ] || return 1
 	[[ "${mco_since:-}" =~ ^[0-9]{1,12}$ ]] || return 1
 	[[ "${mco_stall}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${mco_stall}))" -ge 1 ] && [ "$((10#${mco_stall}))" -le 48 ] || mco_stall=6
 	_MC_OWNS_DECISION="${mco_decision}"

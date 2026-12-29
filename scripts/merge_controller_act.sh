@@ -67,6 +67,7 @@ _mc_act_who()
 		stalled:*) printf 'INFO\tautomation: the controller keeps waiting on this step; no action is needed yet' ;;
 		source_issue_not_planned) printf 'WARNING\tthe repository owner: the linked issue was closed as not planned' ;;
 		label:*) printf 'WARNING\ta maintainer: remove the hold label once its cause is fixed' ;;
+		live_copy:unverified) printf 'INFO\tautomation: the live-copy check has not run for this head yet; the merge-lease path runs it' ;;
 		live_copy*) printf 'WARNING\ta maintainer: the PR changes the live .claude/ copy and needs a manual merge' ;;
 		attempts_exhausted:*) printf 'WARNING\ta maintainer: the controller used all its attempts for this step' ;;
 		*) printf 'WARNING\ta maintainer' ;;
@@ -125,7 +126,7 @@ _mc_act_run()
 	local mca_tmp="${1:-}" mca_base="${2:-}" mca_repo="${MT_REPO:-${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}}"
 	local mca_rows mca_pr mca_head mca_decision mca_reason mca_run mca_line mca_attempts="" mca_holds="" mca_prev_holds=""
 	local mca_n mca_key mca_msg mca_who mca_level mca_body mca_failed_run mca_cid mca_row mca_ref mca_rc mca_outcome mca_why
-	local mca_tg_rc mca_hold_retry=0 mca_tg_due mca_prev_line
+	local mca_tg_rc mca_hold_retry=0 mca_tg_due mca_prev_line mca_holds_shown=""
 	local -A mca_decided=() mca_attempt_n=() mca_attempt_run=() mca_hold_now=()
 	local -a mca_attempt_keys=()
 	_MC_ACT_RECORD_STATE="skipped"
@@ -172,9 +173,22 @@ _mc_act_run()
 			printf 'attempt=%s %s %s\n' "${mcat_k}" "${mca_attempt_n["${mcat_k}"]}" "${mca_attempt_run["${mcat_k}"]}"
 		done
 	}
-	# 1. Tick claim.
+	# 1. Tick claim. It carries only hold= lines a previous tick already
+	# showed (the exact line, else that PR's previous line). A hold entered
+	# this tick is recorded only after its comment landed (follow-up claim
+	# below), so a pass interrupted between the claim and the comment leaves
+	# it unrecorded and the next tick posts the comment again.
+	for mca_pr in $(printf '%s\n' "${!mca_hold_now[@]}" | sort -n); do
+		read -r mca_head mca_reason <<< "${mca_hold_now[${mca_pr}]}"
+		if grep -Fxq -- "${mca_pr} ${mca_head} ${mca_reason}" <<< "${mca_prev_holds}"; then
+			mca_holds_shown+="hold=${mca_pr} ${mca_head} ${mca_reason}"$'\n'
+		else
+			mca_prev_line="$(awk -v p="${mca_pr}" '$1 == p { print "hold=" $1 " " $2 " " $3; exit }' <<< "${mca_prev_holds}")"
+			[ -z "${mca_prev_line}" ] || mca_holds_shown+="${mca_prev_line}"$'\n'
+		fi
+	done
 	mca_attempts="$(_mc_act_attempts_text)"
-	mca_msg="$(_mc_act_compose "${mca_tmp}/record-next.txt" "${mca_attempts}" "${mca_holds}")"
+	mca_msg="$(_mc_act_compose "${mca_tmp}/record-next.txt" "${mca_attempts}" "${mca_holds_shown}")"
 	if ! _mc_act_claim "${mca_base}" "${mca_msg}"; then
 		[ "${_MC_ACT_RECORD_STATE}" != "conflict" ] || _mc_act_log "MERGE_CONTROLLER outcome=claim_lost base=${mca_base}"
 		return 0
@@ -233,7 +247,7 @@ The controller takes this PR up again on its own once the reason is gone."
 			mca_hold_retry=1
 		fi
 	done
-	if [ "${mca_hold_retry}" -eq 1 ]; then
+	if [ "${mca_hold_retry}" -eq 1 ] || [ "${mca_holds}" != "${mca_holds_shown}" ]; then
 		mca_msg="$(_mc_act_compose "${mca_tmp}/record-next.txt" "${mca_attempts}" "${mca_holds}")"
 		if ! _mc_act_claim "${mca_base}" "${mca_msg}"; then
 			[ "${_MC_ACT_RECORD_STATE}" != "conflict" ] || _mc_act_log "MERGE_CONTROLLER outcome=claim_lost base=${mca_base}"

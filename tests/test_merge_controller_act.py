@@ -140,9 +140,11 @@ class McOwns(unittest.TestCase):
 		self.assertEqual(sum("matching-refs/merge-controller" in c for c in _calls(h)), 1)
 
 	def test_other_refusals(self) -> None:
-		st = _seed_mc({}, _mc_record(_since(8), _since(9, "wait", "facts_unreadable")))
+		st = _seed_mc({}, _mc_record(_since(8), _since(9, "wait", "facts_unreadable"), _since(10, "hold", "live_copy:unverified")))
 		cases = {
 			"facts_unreadable": f"main owner/repo - - 9 {_sha(9)}",
+			# No cached live-copy verdict: handed back so the lease path runs the check.
+			"live_copy_unverified": f"main owner/repo - - 10 {_sha(10)}",
 			"no_entry": f"main owner/repo - - 7 {_sha(7)}",
 			"other_head": f"main owner/repo - - 8 {_sha(1)}",
 			"head_repo": f"main fork/repo - - 8 {_sha(8)}",
@@ -168,7 +170,7 @@ _mt_dispatch_review() { echo "CALL review $1 $2"; }
 _pr_base_fresh_for_merge() { echo "CALL sync $1 $2 $3"; PR_BASE_FRESHNESS_OUTCOME=overlap; PR_BASE_FRESH_UPDATE_OUTCOME="${STUB_UPDATE:-accepted}"; return 1; }
 _merge_lease_gate() { echo "CALL gate $1 $2 $3 $4"; MERGE_LEASE_REASON=holder_shares_paths; return "${STUB_GATE_RC:-0}"; }
 _mt_merge_lease_grant_merge() { echo "CALL grant $(jq -r .number <<< "$1") $2"; return 0; }
-_mt_upsert_comment() { echo "CALL upsert $1"; printf '%s' "$3" > "$T/body.txt"; return "${STUB_UPSERT_RC:-0}"; }
+_mt_upsert_comment() { [ -z "${STUB_UPSERT_EXIT:-}" ] || exit 0; echo "CALL upsert $1"; printf '%s' "$3" > "$T/body.txt"; return "${STUB_UPSERT_RC:-0}"; }
 _mt_find_marker_comment_id() { echo 55; }
 _mt_replace_comment() { echo "CALL replace $1"; }
 '''
@@ -343,6 +345,24 @@ class ActStep(unittest.TestCase):
 		_h, out = self._run([{"pr": 8, "decision": "merge", "reason": "ready"}],
 			prev=_mc_record(f"hold=8 {_sha(1)} label:ai:needs-human"))
 		self.assertIn("CALL replace 55", out)
+
+	def test_interrupted_pass_retries_new_hold_comment(self) -> None:
+		# The tick claim records no hold= line for a hold entered this tick, so
+		# a pass that dies before its comment lands posts it on the next tick.
+		hold = {"pr": 8, "decision": "hold", "reason": "label:ai:needs-human"}
+		h, out = self._run([hold], env={"STUB_UPSERT_EXIT": "1"})
+		self.assertNotIn("CALL upsert", out)
+		self.assertNotIn("hold=8", self._record(h))
+		h, out = self._run([hold], prev=self._record(h))
+		self.assertIn("CALL upsert 8", out)
+		self.assertIn(f"hold=8 {_sha(8)} label:ai:needs-human", self._record(h))
+
+	def test_live_copy_unverified_hold_is_info(self) -> None:
+		res = subprocess.run(["bash", "-c", f"source {str(ACT)!r}\n_mc_act_who live_copy:unverified; echo; _mc_act_who live_copy"],
+			capture_output=True, text=True, timeout=60)
+		lines = res.stdout.splitlines()
+		self.assertTrue(lines[0].startswith("INFO\tautomation"), lines)
+		self.assertTrue(lines[1].startswith("WARNING\ta maintainer"), lines)
 
 	def test_new_head_refreshes_comment_without_second_alert(self) -> None:
 		tmp = Path(_Harness({}).dir)
