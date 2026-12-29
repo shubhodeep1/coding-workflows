@@ -369,9 +369,16 @@ refresh_due()
 	fi
 	# The job's broker requests are used up: never due again (a silent no-op,
 	# so per-read callers do not repeat the refusal), but still drop an
-	# expired token, as after any other failed attempt.
+	# expired token, as after any other failed attempt. The prune runs only
+	# under the refresh lock (`refresh_due locked`), so it cannot delete a
+	# token the lock holder is still writing; before the lock this answers
+	# "due" only when an expired token is left to drop.
 	if [ "$(read_int_file "${gh_app_read_dir}/broker_requests")" -ge "${gh_app_read_request_cap}" ]; then
-		prune_expired_token
+		if [ "${1:-}" = locked ]; then
+			prune_expired_token
+			return 1
+		fi
+		[ -f "${gh_app_read_dir}/token" ] && [ "${expires}" -le "${now}" ] && return 0
 		return 1
 	fi
 	last="$(read_int_file "${gh_app_read_dir}/last_attempt")"
@@ -407,7 +414,7 @@ cmd_refresh()
 		gh_app_read_lock_dir_held="${gh_app_read_dir}/lock.d"
 	fi
 	# Re-check under the lock, so N parallel callers make one request.
-	refresh_due || finish_quiet
+	refresh_due locked || finish_quiet
 	scope="$(head -c 16 -- "${gh_app_read_dir}/scope" 2>/dev/null || true)"
 	case "${scope}" in own|fleet) ;; *) scope=own ;; esac
 	resolve_route refresh
