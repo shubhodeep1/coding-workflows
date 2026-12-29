@@ -1053,6 +1053,7 @@ def test_project_judge_context_names_superseded_entries_past_itemised_cap(tmp_pa
 	assert lines[2] == "- #1: delivered by the default branch (by #1001)"
 	assert lines[201] == "- #200: delivered by the default branch (by #1200)"
 	assert lines[202] == (
-		"- Also delivered by the default branch (5 more, not itemised): #201, #202, #203, #204, #205"
+		"- Also delivered by the default branch (5 more, not itemised): "
+		"#201 (by #1201), #202 (by #1202), #203 (by #1203), #204 (by #1204), #205 (by #1205)"
 	)
 	assert len(lines) == 203
