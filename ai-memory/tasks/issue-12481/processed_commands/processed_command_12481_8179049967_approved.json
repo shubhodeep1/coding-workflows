@@ -5,13 +5,26 @@
   "entry_id": "processed_command_12481_8179049967_approved",
   "issue_number": 12481,
   "metadata": {
+    "branch": "ai/issue-12481",
+    "changed_files": [
+      "agents.d/12481-already-in-scope-replan.md",
+      "changelog.d/12481-already-in-scope-replan.md",
+      "scripts/plan_scope_block_route.sh",
+      "scripts/run_plan_codex.sh",
+      "tests/test_plan_scope_block_route.py"
+    ],
+    "issue_number": 12481,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12481",
+    "pr_number": 12483,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12483",
+    "run_attempt": "1",
+    "run_id": "52479135503",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52479135503"
   },
   "run_attempt": 1,
   "run_id": "52479135503",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-29T08:13:07Z",
+  "status": "completed",
+  "timestamp": "2026-12-29T08:46:15Z",
   "workflow": "implement"
 }
