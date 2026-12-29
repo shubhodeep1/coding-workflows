@@ -89,7 +89,57 @@ for f in gh_helpers.sh pr_checks_lib.sh git_ref_health_check.sh tg_helpers.sh la
   fi
 done
 bash "${SUPPORT_SCRIPTS_DIR}/git_ref_health_check.sh" repair
-git fetch --no-tags --prune origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"
+# Guarded base fetch (#12499). A stacked PR's base branch can be deleted
+# while the review runs (its own PR merged and the head was auto-deleted);
+# the bare fetch then died with exit 128 under `set -e` and turned a clean
+# review into a workflow failure plus ai:review-blocked
+# (fun-token-multi-chain#1200, run 52516736439). Only a base that is
+# provably missing on origin skips detection; any other fetch failure still
+# fails the step with git's own exit code so real conflicts are never
+# hidden behind an unrelated git error.
+_detect_base_fetch_rc=0
+_detect_base_fetch_stderr="$(git fetch --no-tags --prune origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}" 2>&1 >/dev/null)" || _detect_base_fetch_rc=$?
+if [ -n "${_detect_base_fetch_stderr}" ]; then
+  printf '%s\n' "${_detect_base_fetch_stderr}" >&2
+fi
+if [ "${_detect_base_fetch_rc}" -ne 0 ]; then
+  _detect_base_missing=false
+  # An empty BASE_BRANCH makes an invalid refspec; never treat it as missing.
+  if [ -n "${BASE_BRANCH:-}" ]; then
+    # Here-string, not `printf | grep -q`: under pipefail an early-exiting
+    # grep -q can turn a match into a SIGPIPE false negative.
+    if grep -qiF "couldn't find remote ref" <<<"${_detect_base_fetch_stderr}"; then
+      _detect_base_missing=true
+    else
+      _detect_base_ls_remote_rc=0
+      git ls-remote --exit-code --heads origin "refs/heads/${BASE_BRANCH}" >/dev/null 2>&1 || _detect_base_ls_remote_rc=$?
+      # Exit 2 is "no matching ref"; anything else (128 for network or auth
+      # trouble) is not proof the branch is gone, so it fails closed below.
+      if [ "${_detect_base_ls_remote_rc}" -eq 2 ]; then
+        _detect_base_missing=true
+      fi
+    fi
+  fi
+  # Restore the staged dirs wiped by the git clean above on both exit paths,
+  # so later steps (success or failure path) still have scripts/ and prompts/.
+  for d in scripts prompts; do
+    if [ -d "${UNTRACKED_BACKUP}/${d}" ]; then
+      cp -a "${UNTRACKED_BACKUP}/${d}" .
+    fi
+  done
+  rm -rf "${UNTRACKED_BACKUP}"
+  _detect_base_branch_annot="$(printf '%s' "${BASE_BRANCH:-}" | sed 's/%/%25/g; s/\r/%0D/g')"
+  if [ "${_detect_base_missing}" = "true" ]; then
+    # MERGE_CONFLICT=false was already written at the top of this script.
+    echo "AUTOFIX_MERGE_CONFLICT_SKIPPED pr=${PR_NUMBER:-unknown} reason=base_branch_missing base_branch=${BASE_BRANCH}"
+    echo "::warning::Base branch origin/${_detect_base_branch_annot} no longer exists (it was deleted or the PR was retargeted); merge conflict detection was skipped. The next review run uses the PR's current base."
+    exit 0
+  fi
+  _detect_base_fetch_stderr_oneline="$(printf '%s' "${_detect_base_fetch_stderr}" | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//; s/%/%25/g; s/\r/%0D/g')"
+  _detect_base_fetch_stderr_oneline="${_detect_base_fetch_stderr_oneline:-<git fetch produced no stderr>}"
+  echo "::error::git fetch of origin/${_detect_base_branch_annot} failed (exit ${_detect_base_fetch_rc}) during merge conflict detection. git stderr: ${_detect_base_fetch_stderr_oneline}"
+  exit "${_detect_base_fetch_rc}"
+fi
 
 # Ensure the merge-base between HEAD and origin/<base> is reachable
 # in the local clone before invoking `git merge --no-commit` below.
