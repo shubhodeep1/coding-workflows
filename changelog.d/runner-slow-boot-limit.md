@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **The runner scaler no longer destroys droplets that are only slow to start.** While DigitalOcean was short of capacity on 29 December, good droplets took up to 465 seconds to register, and 28 were destroyed at the limit of 480 seconds. Two such failures in a row also send new CI runs to GitHub-hosted runners for up to 30 minutes. `RUNNER_SCALER_BOOT_TIMEOUT_SECONDS` now defaults to 840. Jobs do not wait longer, because a replacement still starts after 240 seconds.
