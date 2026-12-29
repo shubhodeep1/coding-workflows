@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12502,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12502\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12511\",\"pr_number\":12511,\"branch\":\"ai/issue-12502\",\"run_id\":\"52529005837\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52529005837\",\"changed_files\":[\"changelog.d/wfopt-2026-12-27-collector-resolver-combined-prior.md\",\"scripts/collect_workflow_logs.py\",\"tests/test_analyze_workflow_logs.py\",\"tests/test_collect_workflow_logs.py\"]}",
+  "fingerprint": "2489297c20da61ef4ccde2faa848e809695fe7c0d202acd7c4075ba5a8b64bb5",
+  "lineage": {
+    "issue_number": 12502,
+    "parent_ids": [],
+    "pr_number": 12511,
+    "run_id": "52529005837",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52529005837",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12511"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261229132804_1addf97a29",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12502,
+    "level": "run",
+    "pr_number": 12511,
+    "run_id": "52529005837"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12502: https://github.com/shubhodeep1/coding-workflows/pull/12511",
+  "timestamps": {
+    "created_at": "2026-12-29T13:28:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
