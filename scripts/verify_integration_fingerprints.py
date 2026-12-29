@@ -2898,7 +2898,9 @@ def main(argv: list[str] | None = None) -> int:
 			args = args[1:]
 			continue
 		if args[0] == "--evolution-ref":
-			if len(args) < 2:
+			# A following option (e.g. --list-violated-files) is a missing
+			# value, not the ref: consuming it would silently drop that mode.
+			if len(args) < 2 or args[1].startswith("--"):
 				print(
 					"::warning::verify_integration_fingerprints: --evolution-ref requires an argument; ignoring.",
 					flush=True,
