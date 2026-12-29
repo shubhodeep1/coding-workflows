@@ -28,7 +28,9 @@ for/with/walrus target stops the lookup from falling through to an outer scope
 (an ordinary assignment to that name in the same scope is still followed), a
 comprehension target binds only inside its comprehension, an attribute is
 followed only on a ``self`` / ``cls`` receiver, and ``PATHS["a"]`` /
-``PATHS[-1]`` covers only the literal entry under that constant key. A name passed to
+``PATHS[-1]`` covers only the literal entry under that constant key; a chained
+``ROWS[0][0]`` is resolved one level at a time, and a level that cannot be resolved
+covers nothing. A name passed to
 the helper is trusted for all its uses in that scope; a second, direct read of
 that same name is not detected.
 Synthetic fragment names that only live in a temporary repo are not flagged,
@@ -38,6 +40,8 @@ at a ``tmp``-named path (``tmp_path / "agents.d" / ...``,
 written on one line with the fragment directory. A synthetic name that collides
 with a real fragment under any other root, or a tmp-rooted expression wrapped
 across lines, is still flagged; rename it or keep it on one line.
+A mention that ends a sentence (a fragment path followed by a period and then
+whitespace or the end of the text) counts as a reference too.
 Names held in a variable cannot be resolved statically and are not checked.
 A test file that does not parse counts as reading every fragment it names.
 """
@@ -49,6 +53,8 @@ import re
 import sys
 from pathlib import Path
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TESTS_DIR = REPO_ROOT / "tests"
 # Each fragment directory needs the helper that falls back to its own folded file.
@@ -58,8 +64,9 @@ _HELPER_FOR_DIR = {"agents.d": "fragment_or_agents_text", "changelog.d": "change
 # chained (ROOT / "agents.d").joinpath("x.md") / Path("agents.d").joinpath("x.md").
 _FRAGMENT_REF = re.compile(
 	r"""(?P<dir>agents\.d|changelog\.d)(?:/|["']\s*\)?\s*[/,]\s*["']|["']\s*\)\s*\.\s*joinpath\(\s*["'])"""
-	# The lookahead keeps "x.md.bak" / "x.mdx" from matching as the fragment "x.md".
-	r"""(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*\.md)(?![A-Za-z0-9._-])"""
+	# The lookaheads keep "x.md.bak" / "x.mdx" / "x.md.." from matching as the fragment "x.md";
+	# a period that ends a sentence ("x.md." before whitespace or the end of the text) is accepted.
+	r"""(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*\.md)(?![A-Za-z0-9_-])(?!\.(?!\s|\Z))"""
 )
 # A reference rooted directly at a tmp-named path never reads the checkout.
 # The comma form counts only as the first argument of a join call, so a plain
@@ -197,9 +204,14 @@ def _helper_read_spans(text: str) -> dict[str, list[tuple[tuple[int, int], tuple
 				else:
 					continue
 				# PATHS["a"] covers only the entry it selects, never the sibling entries of the literal.
-				container = parents.get(sub)
-				if isinstance(container, ast.Subscript) and container.value is sub:
+				# A chained ROWS[0][0] is resolved one level at a time; a level that cannot be
+				# resolved selects nothing, so from there on the chain covers nothing.
+				subscript_cur = sub
+				container = parents.get(subscript_cur)
+				while isinstance(container, ast.Subscript) and container.value is subscript_cur:
 					values = [entry for value in values for entry in _subscript_entries(value, container.slice)]
+					subscript_cur = container
+					container = parents.get(subscript_cur)
 				for value in values:
 					_add(helper, value)
 	return spans
@@ -347,4 +359,47 @@ def test_offenders_end_to_end(tmp_path, monkeypatch):
 		"tests/test_subscript.py": ["agents.d/2-y.md"],
 		"tests/test_tmp_arg.py": ["agents.d/1-x.md"],
 		"tests/test_wrong_helper.py": ["changelog.d/1-x.md"],
+	}
+
+
+def test_static_checks_step_runs_the_fold_guard():
+	# static-checks has no `if:`, so the guard runs on quick, delta and full CI runs alike.
+	workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+	job = workflow["jobs"]["static-checks"]
+	assert "if" not in job
+	steps = [step for step in job["steps"] if step.get("name") == "agents.d fragment check and tests"]
+	assert len(steps) == 1
+	pytest_lines = [line for line in steps[0]["run"].splitlines() if "python3 -m pytest" in line]
+	assert len(pytest_lines) == 1
+	assert "tests/test_fragment_reads_survive_release_fold.py" in pytest_lines[0].split()
+
+
+def test_pattern_accepts_a_mention_that_ends_a_sentence():
+	accepted = ["See agents.d/10389-d.md.", "See changelog.d/10389-d.md. Next", "agents.d/10390-e.md.\nmore"]
+	rejected = ["agents.d/10391-f.md.bak", "agents.d/10391-f.md..", '"agents.d/10391-f.md."']
+	found = {m.group("dir") + "/" + m.group("name") for shape in accepted + rejected for m in _FRAGMENT_REF.finditer(shape)}
+	assert found == {"agents.d/10389-d.md", "changelog.d/10389-d.md", "agents.d/10390-e.md"}
+
+
+def test_chained_subscript_covers_only_the_selected_entry(tmp_path, monkeypatch):
+	(tmp_path / "agents.d").mkdir()
+	(tmp_path / "agents.d" / "1-x.md").write_text("x", encoding="utf-8")
+	(tmp_path / "agents.d" / "2-y.md").write_text("y", encoding="utf-8")
+	tests_dir = tmp_path / "tests"
+	tests_dir.mkdir()
+	(tests_dir / "test_chained.py").write_text(
+		'ROWS = [[ROOT / "agents.d" / "1-x.md", ROOT / "agents.d" / "2-y.md"]]\n'
+		"fragment_or_agents_text(ROWS[0][0])\nROWS[0][1].read_text()\n",
+		encoding="utf-8",
+	)
+	# A level keyed by a name cannot be resolved, so the chain covers nothing.
+	(tests_dir / "test_chained_unknown.py").write_text(
+		'ROWS = [{"k": ROOT / "agents.d" / "1-x.md"}]\nfragment_or_agents_text(ROWS[0][key])\n',
+		encoding="utf-8",
+	)
+	monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+	monkeypatch.setattr(sys.modules[__name__], "TESTS_DIR", tests_dir)
+	assert _offenders() == {
+		"tests/test_chained.py": ["agents.d/2-y.md"],
+		"tests/test_chained_unknown.py": ["agents.d/1-x.md"],
 	}
