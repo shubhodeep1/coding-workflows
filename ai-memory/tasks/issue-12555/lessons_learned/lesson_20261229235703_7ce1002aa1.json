@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-29T23:57:03Z",
+  "issue_number": 12555,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=scripts/issue_pr_audit_run.sh:205-206; cited_path=scripts/issue_pr_audit_run.sh; files_touched=.github/workflows/security-audit.yml, .github/workflows/workflow-failure-heal-intake.yml, .github/workflows/workflow-log-analysis.yml, changelog.d/github-app-read-source-jobs.md, tests/test_gh_app_read_workflow_source_jobs.py.",
+  "phase": "review_autofix",
+  "pr_number": 12562,
+  "record_id": "lesson_20261229235703_7ce1002aa1",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/issue_pr_audit_run.sh",
+    ".github/workflows/security-audit.yml",
+    ".github/workflows/workflow-failure-heal-intake.yml",
+    ".github/workflows/workflow-log-analysis.yml",
+    "changelog.d/github-app-read-source-jobs.md",
+    "tests/test_gh_app_read_workflow_source_jobs.py"
+  ]
+}
