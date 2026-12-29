@@ -3147,6 +3147,7 @@ def _run_git(
     *,
     inherit_location_env: bool = False,
     input_text: str | None = None,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     # Mutating memory git subprocesses (clone/fetch/checkout/commit/push) MUST
     # run with the repo-pinning git vars stripped so they resolve their
@@ -3155,15 +3156,34 @@ def _run_git(
     # ``git remote get-url origin`` when ``cwd`` is a bare work tree whose
     # ``.git`` lives elsewhere via GIT_DIR — sets ``inherit_location_env`` so
     # the inherited GIT_DIR/GIT_WORK_TREE locate the host repo instead.
-    process = subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        check=False,
-        text=True,
-        capture_output=True,
-        env=dict(os.environ) if inherit_location_env else _git_subprocess_env(),
-        input=input_text,
-    )
+    #
+    # ``timeout`` (issue #12508) bounds the subprocess; ``None`` keeps the old
+    # unbounded behaviour. On expiry the message names only ``args[0]``: the
+    # full args (and ``exc.cmd``/``exc.stdout``/``exc.stderr``) can hold the
+    # origin URL with its injected token. The text contains ``timed out`` so
+    # ``_classify_memory_push_retry_reason`` reads it as ``network``.
+    try:
+        process = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            check=False,
+            text=True,
+            capture_output=True,
+            env=dict(os.environ) if inherit_location_env else _git_subprocess_env(),
+            input=input_text,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        git_op = args[0] if args else ""
+        timeout_message = f"git {git_op} timed out after {timeout:g}s (operation timed out)"
+        if check:
+            raise MemoryGitError(timeout_message) from None
+        return subprocess.CompletedProcess(
+            ["git", git_op] if git_op else ["git"],
+            _MEMORY_GIT_TIMEOUT_RETURNCODE,
+            stdout="",
+            stderr=timeout_message,
+        )
     if check and process.returncode != 0:
         message = (
             f"git {' '.join(args)} failed with exit {process.returncode}\n"
@@ -3621,6 +3641,38 @@ _MEMORY_READ_RETRY_ATTEMPTS = 3
 _MEMORY_READ_RETRY_BACKOFF_BASE_SECONDS = 5.0
 _MEMORY_READ_RETRY_BACKOFF_CAP_SECONDS = 20.0
 _MEMORY_READ_RETRY_TRANSIENT_REASONS = frozenset({"rate_limited", "network"})
+# Read-clone subprocess timeout (issue #12508). Run 52458768207 spent 1,805 s
+# in a hung `git clone` of the memory branch inside the fail-open reviewer
+# memory step: `_run_git` had no timeout and the retry above only fires on an
+# error git returns. Only the read clone in `read_memory_root_from_branch` is
+# bounded; write clones, fetches and pushes are not. A timed-out clone returns
+# rc 124 with `timed out` in stderr, which classifies as `network`, so it is
+# retried like any other transient read failure. Rollback: set
+# AI_MEMORY_READ_CLONE_TIMEOUT_SECS very high.
+_MEMORY_GIT_TIMEOUT_RETURNCODE = 124
+_MEMORY_READ_CLONE_TIMEOUT_DEFAULT_SECS = 120.0
+
+
+def _read_clone_timeout_secs() -> float:
+    """Seconds allowed for one memory-branch read clone.
+
+    Reads AI_MEMORY_READ_CLONE_TIMEOUT_SECS; an unset, empty, non-numeric,
+    NaN, infinite or <= 0 value falls back to the default silently (no new
+    log keys, issue #12508). NaN and inf are rejected because either would
+    disable the bound.
+    """
+    raw_value = os.environ.get("AI_MEMORY_READ_CLONE_TIMEOUT_SECS")
+    if raw_value is None:
+        return _MEMORY_READ_CLONE_TIMEOUT_DEFAULT_SECS
+    try:
+        parsed_value = float(raw_value.strip())
+    except (TypeError, ValueError):
+        return _MEMORY_READ_CLONE_TIMEOUT_DEFAULT_SECS
+    if not math.isfinite(parsed_value) or parsed_value <= 0:
+        return _MEMORY_READ_CLONE_TIMEOUT_DEFAULT_SECS
+    return parsed_value
+
+
 # One budget per step: when the write clone ("write-clone") has just used all
 # its attempts on a transient failure, the next read clone ("read-clone") in
 # this process within the window fails at once without cloning. That keeps a
@@ -4174,6 +4226,7 @@ def read_memory_root_from_branch(
                 str(clone_temp_dir),
             ],
             check=False,
+            timeout=_read_clone_timeout_secs(),
         )
         if clone.returncode != 0:
             shutil.rmtree(clone_temp_dir, ignore_errors=True)

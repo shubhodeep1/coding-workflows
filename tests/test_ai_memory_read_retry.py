@@ -690,3 +690,199 @@ def test_fast_clone_non_transient_failure_still_falls_back_to_full_clone(monkeyp
 	finally:
 		if path is not None:
 			shutil.rmtree(path, ignore_errors=True)
+
+
+# --- Read-clone subprocess timeout (issue #12508) ---------------------------
+
+
+def test_read_clone_timeout_is_retried_then_raises(monkeypatch, capsys) -> None:
+	# Run 52458768207: a hung read clone ran for 1,805 s. The real _run_git now
+	# turns subprocess.TimeoutExpired into rc 124 + `timed out`, which the read
+	# retry classifies as `network` and retries up to the fixed attempt count.
+	import subprocess as real_subprocess
+
+	monkeypatch.setenv("GH_TOKEN", FAKE_TOKEN)
+	monkeypatch.delenv("AI_MEMORY_READ_CLONE_TIMEOUT_SECS", raising=False)
+	counters = {"clone": 0, "sleep": 0}
+	seen_timeouts: list[object] = []
+
+	def fake_subprocess_run(cmd, *args, **kwargs):
+		if len(cmd) > 1 and cmd[1] == "clone":
+			counters["clone"] += 1
+			seen_timeouts.append(kwargs.get("timeout"))
+			raise real_subprocess.TimeoutExpired(
+				cmd=list(cmd),
+				timeout=kwargs.get("timeout") or 1,
+				output=f"Cloning from {TOKEN_URL}",
+				stderr=f"fatal: {TOKEN_URL}",
+			)
+		return real_subprocess.CompletedProcess(list(cmd), 0, stdout="", stderr="")
+
+	def fake_sleep(_seconds):
+		counters["sleep"] += 1
+
+	with _patched_module_attrs(
+		ai_memory_lib,
+		_resolve_origin_url=lambda _repo_root: TOKEN_URL,
+	), _patched_module_attrs(ai_memory_lib.subprocess, run=fake_subprocess_run), _patched_module_attrs(
+		ai_memory_lib.time, sleep=fake_sleep
+	), pytest.raises(ai_memory_lib.MemoryGitError) as excinfo:
+		ai_memory_lib.read_memory_root_from_branch(
+			REPO_ROOT,
+			memory_branch="ai-memory",
+			memory_root_relative="ai-memory",
+		)
+	assert counters["clone"] == ai_memory_lib._MEMORY_READ_RETRY_ATTEMPTS
+	assert counters["sleep"] == ai_memory_lib._MEMORY_READ_RETRY_ATTEMPTS - 1
+	assert seen_timeouts == [120.0] * ai_memory_lib._MEMORY_READ_RETRY_ATTEMPTS
+	message = str(excinfo.value)
+	assert message.startswith("Unable to read memory branch ai-memory:")
+	assert "timed out" in message
+	assert FAKE_TOKEN not in message
+	assert "github.com" not in message
+	assert "https://" not in message
+	stderr = capsys.readouterr().err
+	assert FAKE_TOKEN not in stderr
+	assert "github.com" not in stderr
+	lines = _telemetry_lines(stderr)
+	retry_lines = [line for line in lines if "retry_reason" in line]
+	assert retry_lines
+	assert all(line["retry_reason"] == "network" for line in retry_lines)
+	assert all(line["target"] == "read-clone" for line in retry_lines)
+
+
+@pytest.mark.parametrize(
+	("env_value", "expected"),
+	[
+		(None, 120.0),
+		("", 120.0),
+		("abc", 120.0),
+		("0", 120.0),
+		("-5", 120.0),
+		("nan", 120.0),
+		("inf", 120.0),
+		("45", 45.0),
+		(" 45 ", 45.0),
+	],
+)
+def test_read_clone_receives_env_timeout(monkeypatch, env_value, expected) -> None:
+	if env_value is None:
+		monkeypatch.delenv("AI_MEMORY_READ_CLONE_TIMEOUT_SECS", raising=False)
+	else:
+		monkeypatch.setenv("AI_MEMORY_READ_CLONE_TIMEOUT_SECS", env_value)
+	assert ai_memory_lib._read_clone_timeout_secs() == expected
+	seen: list[object] = []
+
+	def fake_run_git(cwd, args, check: bool = True, **kwargs):  # noqa: ANN001 - test stub
+		if args and args[0] == "clone":
+			seen.append(kwargs.get("timeout"))
+			Path(args[-1]).mkdir(parents=True, exist_ok=True)
+		return _FakeProc(returncode=0)
+
+	path = None
+	with _patched_module_attrs(
+		ai_memory_lib,
+		_run_git=fake_run_git,
+		_resolve_origin_url=lambda _repo_root: TOKEN_URL,
+	):
+		try:
+			path = ai_memory_lib.read_memory_root_from_branch(
+				REPO_ROOT,
+				memory_branch="ai-memory",
+				memory_root_relative="ai-memory",
+			)
+			assert seen == [expected]
+		finally:
+			if path is not None:
+				shutil.rmtree(path, ignore_errors=True)
+
+
+def test_run_git_timeout_message_has_no_url_or_token(monkeypatch) -> None:
+	import subprocess as real_subprocess
+
+	monkeypatch.setenv("GH_TOKEN", FAKE_TOKEN)
+
+	def fake_subprocess_run(cmd, *args, **kwargs):
+		raise real_subprocess.TimeoutExpired(
+			cmd=list(cmd),
+			timeout=kwargs.get("timeout"),
+			output=b"Cloning " + TOKEN_URL.encode(),
+			stderr=TOKEN_URL.encode(),
+		)
+
+	clone_args = ["clone", "--no-tags", "--depth", "1", "--branch", "ai-memory", TOKEN_URL, "/tmp/x"]
+	with _patched_module_attrs(ai_memory_lib.subprocess, run=fake_subprocess_run):
+		proc = ai_memory_lib._run_git(REPO_ROOT, clone_args, check=False, timeout=7.5)
+		assert proc.returncode == ai_memory_lib._MEMORY_GIT_TIMEOUT_RETURNCODE == 124
+		assert "timed out" in proc.stderr
+		assert proc.stdout == ""
+		assert proc.args == ["git", "clone"]
+		for text in (proc.stderr, " ".join(proc.args)):
+			assert FAKE_TOKEN not in text
+			assert "https://" not in text
+			assert "github.com" not in text
+		assert ai_memory_lib._is_transient_memory_read_failure(proc.stderr)
+		assert ai_memory_lib._classify_memory_push_retry_reason(proc.stderr) == "network"
+
+		with pytest.raises(ai_memory_lib.MemoryGitError) as excinfo:
+			ai_memory_lib._run_git(REPO_ROOT, clone_args, check=True, timeout=7.5)
+	message = str(excinfo.value)
+	assert "timed out" in message
+	assert message.startswith("git clone")
+	assert FAKE_TOKEN not in message
+	assert "https://" not in message
+	assert "github.com" not in message
+	assert excinfo.value.__cause__ is None
+	assert excinfo.value.__suppress_context__ is True
+	assert ai_memory_lib._is_transient_memory_read_failure(message)
+
+
+def test_write_clone_gets_no_timeout(monkeypatch) -> None:
+	monkeypatch.delenv("AI_MEMORY_SINGLE_BRANCH_CLONE_ENABLED", raising=False)
+	monkeypatch.setenv("AI_MEMORY_READ_CLONE_TIMEOUT_SECS", "45")
+	recorded_kwargs: list[dict] = []
+	created: list[Path] = []
+	real_mkdtemp = tempfile.mkdtemp
+
+	def tracking_mkdtemp(*args, **kwargs):
+		path = real_mkdtemp(*args, **kwargs)
+		created.append(Path(path))
+		return path
+
+	def fake_run_git(cwd, args, check: bool = True, **kwargs):  # noqa: ANN001 - test stub
+		recorded_kwargs.append(dict(kwargs))
+		if args and args[0] == "ls-remote":
+			return _FakeProc(returncode=0, stdout="0123456789abcdef\trefs/heads/ai-memory\n")
+		if args and args[0] == "clone":
+			Path(args[-1]).mkdir(parents=True, exist_ok=True)
+		return _FakeProc(returncode=0)
+
+	path = None
+	try:
+		with _patched_module_attrs(
+			ai_memory_lib,
+			_run_git=fake_run_git,
+			_resolve_origin_url=lambda _repo_root: TOKEN_URL,
+		), _patched_module_attrs(ai_memory_lib.tempfile, mkdtemp=tracking_mkdtemp):
+			path = ai_memory_lib._clone_for_memory_branch(REPO_ROOT, "ai-memory")
+		assert recorded_kwargs
+		assert all(kwargs.get("timeout") is None for kwargs in recorded_kwargs)
+	finally:
+		if path is not None:
+			shutil.rmtree(path, ignore_errors=True)
+		for created_path in created:
+			shutil.rmtree(created_path, ignore_errors=True)
+
+	# The real _run_git passes timeout=None to subprocess.run by default.
+	import subprocess as real_subprocess
+
+	spied: list[object] = []
+
+	def spy_subprocess_run(cmd, *args, **kwargs):
+		spied.append(kwargs.get("timeout", "missing"))
+		return real_subprocess.CompletedProcess(list(cmd), 0, stdout="git version x\n", stderr="")
+
+	with _patched_module_attrs(ai_memory_lib.subprocess, run=spy_subprocess_run):
+		proc = ai_memory_lib._run_git(REPO_ROOT, ["--version"])
+	assert proc.returncode == 0
+	assert spied == [None]
