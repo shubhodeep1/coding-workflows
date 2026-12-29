@@ -6536,7 +6536,7 @@ print(m.group(1) if m else "")
         # FIRST_ISSUE set the line is unchanged. A value that is not a positive
         # number keeps today's empty line, which the guard still refuses.
         RB_FOLLOWUP_PARENT_NUM="${FIRST_ISSUE:-${PR_NUMBER}}"
-        if ! [[ "${RB_FOLLOWUP_PARENT_NUM}" =~ ^[1-9][0-9]*$ ]]; then
+        if ! [[ "${RB_FOLLOWUP_PARENT_NUM}" =~ ^[1-9][0-9]{0,9}$ ]]; then
           RB_FOLLOWUP_PARENT_NUM=""
         fi
         if [ -z "${FIRST_ISSUE}" ] && [ -n "${RB_FOLLOWUP_PARENT_NUM}" ]; then
