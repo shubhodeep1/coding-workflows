@@ -2274,7 +2274,9 @@ _judge_verified_noop_prompt_section()
 # verdict). Each entry is re-checked like review_conflict_prepare.sh does: a
 # positive-integer key, an object value and a `by` that is a 40-hex SHA or
 # `#<digits>`. Only the issue number and `by` are printed (never approved_by
-# or at), capped at 200 entries. Prints nothing when the field is missing,
+# or at), itemised for the first 200 entries; any further valid entries are
+# named on one compact line (issue numbers only) so none is silently dropped
+# from the judge context. Prints nothing when the field is missing,
 # empty or malformed, or STATE_FILE is unreadable, so the prompt stays
 # byte-identical for projects without superseded sub-issues.
 _judge_superseded_prompt_section()
@@ -2288,10 +2290,13 @@ _judge_superseded_prompt_section()
 				and (.value | type) == "object"
 				and (.value.by | type) == "string"
 				and (.value.by | test("\\A(?:[0-9a-f]{40}|#[0-9]+)\\z")))]
-			| sort_by(.key | tonumber)
-			| .[0:200]
-			| .[]
-			| "- #\(.key): delivered by the default branch (by \(.value.by))"
+			| sort_by(.key | tonumber) as $jsp_valid
+			| ($jsp_valid[0:200][]
+				| "- #\(.key): delivered by the default branch (by \(.value.by))"),
+			(if ($jsp_valid | length) > 200 then
+				"- Also delivered by the default branch (\(($jsp_valid | length) - 200) more, not itemised): "
+				+ ([$jsp_valid[200:][] | "#\(.key)"] | join(", "))
+			else empty end)
 		else empty end' "${STATE_FILE}" 2>/dev/null || true)"
 	[ -n "${jsp_lines}" ] || return 0
 	echo

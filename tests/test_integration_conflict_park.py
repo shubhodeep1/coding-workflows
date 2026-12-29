@@ -1040,3 +1040,19 @@ def test_judge_prompts_count_superseded_sub_issues_as_delivered() -> None:
 		assert text.index(lines[0]) > text.index("\n## Rules\n"), path
 		rule_lines.append(lines[0])
 	assert rule_lines[0] == rule_lines[1]
+
+
+def test_project_judge_context_names_superseded_entries_past_itemised_cap(tmp_path: Path) -> None:
+	state_file = tmp_path / "state.json"
+	superseded = {str(n): {"by": f"#{n + 1000}"} for n in range(1, 206)}
+	state_file.write_text(json.dumps({"superseded_issue_fingerprints": superseded}), encoding="utf-8")
+	result = _run_superseded_section(state_file)
+	assert result.returncode == 0, result.stderr
+	lines = result.stdout.splitlines()
+	assert lines[0] == "" and lines[1] == SUPERSEDED_HEADER
+	assert lines[2] == "- #1: delivered by the default branch (by #1001)"
+	assert lines[201] == "- #200: delivered by the default branch (by #1200)"
+	assert lines[202] == (
+		"- Also delivered by the default branch (5 more, not itemised): #201, #202, #203, #204, #205"
+	)
+	assert len(lines) == 203
