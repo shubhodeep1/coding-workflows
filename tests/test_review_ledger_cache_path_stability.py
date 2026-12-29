@@ -19,10 +19,14 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expand_review_autofix_step_scripts  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REVIEW_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "review_autofix.yml"
@@ -38,6 +42,9 @@ VALIDATE_LEDGER_PATH_EXPR = (
 	"steps.behavioural_smoke_pr.outputs.pr_number) }}"
 )
 WORKSPACE_PATH_EXPR = "${{ steps.workspace_state.outputs.workspace_path }}"
+# #12447: the two review stage-out step bodies live in scripts/ and read the
+# workspace path from this step env: entry instead of WORKSPACE_PATH_EXPR.
+REVIEW_STAGE_OUT_WORKSPACE_ENV = "REVIEW_LEDGER_STAGE_OUT_WORKSPACE_PATH"
 VALIDATE_PR_NUMBER_EXPR = "${{ steps.behavioural_smoke_pr.outputs.pr_number }}"
 VALIDATE_HINTS_HASH_EXPR = (
 	"${{ hashFiles('docker-compose*.yml', 'compose*.yml', '**/Dockerfile', '**/Dockerfile.*', "
@@ -148,6 +155,7 @@ def test_review_stage_steps_are_ordered_and_gated_like_their_cache_steps() -> No
 		assert _step_index(REVIEW_WORKFLOW, stage_name) + 1 == _step_index(REVIEW_WORKFLOW, save_name), stage_name
 		assert stage_step.get("if") == save_step.get("if"), f"{stage_name} must run exactly when {save_name} runs"
 		assert stage_step.get("continue-on-error") is True
+		assert (stage_step.get("env") or {}).get(REVIEW_STAGE_OUT_WORKSPACE_ENV) == WORKSPACE_PATH_EXPR, stage_name
 
 	stage_in_step = _step(REVIEW_WORKFLOW, REVIEW_STAGE_IN_STEP)
 	restore_step = _step(REVIEW_WORKFLOW, REVIEW_RESTORE_STEP)
@@ -173,7 +181,7 @@ def test_review_stage_steps_are_ordered_and_gated_like_their_cache_steps() -> No
 def _run_step_script(step: dict[str, object], workspace: Path | str, runner_temp: Path | str, ledger_rel: str,
 		extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
 	script = (
-		str(step.get("run", ""))
+		expand_review_autofix_step_scripts(str(step.get("run", "")))
 		.replace(WORKSPACE_PATH_EXPR, str(workspace))
 		.replace(VALIDATE_PR_NUMBER_EXPR, TEST_PR_NUMBER)
 		.replace(VALIDATE_HINTS_HASH_EXPR, TEST_VALIDATE_HINTS_HASH)
@@ -186,6 +194,10 @@ def _run_step_script(step: dict[str, object], workspace: Path | str, runner_temp
 		"RUNNER_TEMP": str(runner_temp),
 		"REVIEW_LEDGER_PATH": ledger_rel,
 	}
+	# Step env: entries that carry the workspace path expression (#12447).
+	for env_name, env_value in (step.get("env") or {}).items():
+		if env_value == WORKSPACE_PATH_EXPR:
+			env[str(env_name)] = str(workspace)
 	env.update(extra_env or {})
 	return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
 
