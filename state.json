@@ -29,13 +29,43 @@
       "tracking_issue": 11872,
       "wave": 5,
       "workflow": "CI [pr:12458] [delta]"
+    },
+    {
+      "github_issue": 12484,
+      "head_branch": "ai/issue-12484",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52504595448",
+      "issue_status": "done",
+      "local_id": "p1-isolation",
+      "phase": "ai:done",
+      "run_id": 52504595448,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T10:50:03Z",
+      "substate": "Succeeded",
+      "tracking_issue": 12405,
+      "wave": 4,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12485,
+      "head_branch": "ai/issue-12485",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52503942652",
+      "issue_status": "done",
+      "local_id": "p1-gh-read-app",
+      "phase": "ai:done",
+      "run_id": 52503942652,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T10:45:53Z",
+      "substate": "StreamingTurn",
+      "tracking_issue": 12405,
+      "wave": 4,
+      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T10:46:55Z",
+  "tick_at": "2026-12-29T11:14:18Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 4,
     "tokens": {
       "input": 0,
       "output": 0,
@@ -90,9 +120,9 @@
       "integration_ahead_by": "7",
       "issue_counts": {
         "closed": 0,
-        "done": 0,
+        "done": 2,
         "implementation_failed": 0,
-        "in_progress": 2,
+        "in_progress": 0,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
