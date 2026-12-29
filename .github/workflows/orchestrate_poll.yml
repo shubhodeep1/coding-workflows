@@ -343,7 +343,7 @@ jobs:
           # helper_unavailable without them. The last two are what a final-CI
           # dispatch reads (droplet overflow, docs-only); without them it stays
           # on GitHub-hosted runners with the full suite.
-          for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py final_ci_overflow.sh ci_docs_only_paths.sh; do
+          for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py claude_live_sync_auto_approve.py final_ci_overflow.sh ci_docs_only_paths.sh; do
             src=".codex-workflow-src/scripts/${helper}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
               src=".codex-workflow-src-main/scripts/${helper}"
@@ -398,6 +398,8 @@ jobs:
           MERGE_TRAIN_IDLE_SKIP_ENABLED: ${{ vars.MERGE_TRAIN_IDLE_SKIP_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          # Issue #12257: the hold reads this switch too (mirror-release via=auto_check).
+          CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
           MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
@@ -1460,6 +1462,7 @@ jobs:
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
+          STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED: ${{ vars.STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS || '3' }}
           STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED: ${{ vars.STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED || 'true' }}
@@ -2110,6 +2113,8 @@ jobs:
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          # Issue #12257: the hold reads this switch too (mirror-release via=auto_check).
+          CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           # PR #9839: release a PR's head-bound ai:needs-human latch once its head moved; false turns it off.
           NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
           UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}
@@ -2178,6 +2183,7 @@ jobs:
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
+          STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED: ${{ vars.STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS || '3' }}
           STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED: ${{ vars.STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED || 'true' }}
@@ -2188,6 +2194,8 @@ jobs:
           # Issue #9732: standalone attempt_merge waits on the review auto-merge rule;
           # self-repo ci.yml has no pull_request trigger, so the wait dispatches final CI (same value as the sweep).
           STALL_MERGE_REQUIRED_CHECKS_ENABLED: ${{ vars.STALL_MERGE_REQUIRED_CHECKS_ENABLED || 'true' }}
+          # Issue #12440: auto-merge switch for the rb-judge merge_with_followup merge and the stall merge (auto_merge_disabled).
+          ENABLE_AUTO_MERGE: ${{ vars.ENABLE_AUTO_MERGE || 'true' }}
           # Issue #11227: off switch for the merge-lease waiter recovery on a lease_wait refusal.
           MERGE_LEASE_WAITER_RECOVERY_ENABLED: ${{ vars.MERGE_LEASE_WAITER_RECOVERY_ENABLED || 'true' }}
           REVIEW_FINAL_CI_WORKFLOW: ${{ github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '' }}
@@ -2332,6 +2340,7 @@ jobs:
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
+          STALL_BASE_RED_CHECK_JUDGE_ENABLED: ${{ vars.STALL_BASE_RED_CHECK_JUDGE_ENABLED || 'true' }}
           AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE: ${{ vars.AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE || '5' }}
           # Standalone conflict / no-op sweeps page for real standalone PRs even
           # when every tracking issue is a smoke fixture (find_tracking's SILENT
@@ -2518,6 +2527,8 @@ jobs:
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          # Issue #12257: the hold reads this switch too (mirror-release via=auto_check).
+          CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           # PR #9839: release a PR's head-bound ai:needs-human latch once its head moved; false turns it off.
           NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
           UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}
@@ -2584,6 +2595,7 @@ jobs:
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
+          STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED: ${{ vars.STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS || '3' }}
           STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED: ${{ vars.STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED || 'true' }}
@@ -2594,6 +2606,8 @@ jobs:
           # Issue #9732: standalone attempt_merge waits on the review auto-merge rule;
           # self-repo ci.yml has no pull_request trigger, so the wait dispatches final CI (same value as the sweep).
           STALL_MERGE_REQUIRED_CHECKS_ENABLED: ${{ vars.STALL_MERGE_REQUIRED_CHECKS_ENABLED || 'true' }}
+          # Issue #12440: auto-merge switch for the rb-judge merge_with_followup merge and the stall merge (auto_merge_disabled).
+          ENABLE_AUTO_MERGE: ${{ vars.ENABLE_AUTO_MERGE || 'true' }}
           # Issue #11227: off switch for the merge-lease waiter recovery on a lease_wait refusal.
           MERGE_LEASE_WAITER_RECOVERY_ENABLED: ${{ vars.MERGE_LEASE_WAITER_RECOVERY_ENABLED || 'true' }}
           REVIEW_FINAL_CI_WORKFLOW: ${{ github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '' }}
@@ -2720,6 +2734,7 @@ jobs:
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
+          STALL_BASE_RED_CHECK_JUDGE_ENABLED: ${{ vars.STALL_BASE_RED_CHECK_JUDGE_ENABLED || 'true' }}
           AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE: ${{ vars.AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE || '5' }}
           STANDALONE_SWEEP_ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
           MAX_STALL_RECOVERIES_DONE: ${{ vars.MAX_STALL_RECOVERIES_DONE || '99' }}
@@ -2813,6 +2828,7 @@ jobs:
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
+          STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED: ${{ vars.STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS || '3' }}
           STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED: ${{ vars.STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED || 'true' }}
@@ -2850,6 +2866,8 @@ jobs:
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          # Issue #12257: the hold reads this switch too (mirror-release via=auto_check).
+          CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           # PR #9839: release a PR's head-bound ai:needs-human latch once its head moved; false turns it off.
           NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
           UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}
@@ -2907,6 +2925,7 @@ jobs:
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
+          STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED: ${{ vars.STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS || '3' }}
           STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED: ${{ vars.STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED || 'true' }}
@@ -2981,6 +3000,7 @@ jobs:
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
+          STALL_BASE_RED_CHECK_JUDGE_ENABLED: ${{ vars.STALL_BASE_RED_CHECK_JUDGE_ENABLED || 'true' }}
           AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE: ${{ vars.AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE || '5' }}
           # The stuck auto-merge pass parks PRs in the needs-human digest; honour
           # the digest kill switch on idle ticks too (#10791).
@@ -2995,6 +3015,8 @@ jobs:
           MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          # Issue #12257: the hold reads this switch too (mirror-release via=auto_check).
+          CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
           MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}

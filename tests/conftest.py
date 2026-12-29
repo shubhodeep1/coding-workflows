@@ -70,6 +70,10 @@ locally but failed final CI on system-Python shards 18 and 31 because the
 runner's value leaked in. The session fixture strips it, so a test only sees
 a step id it sets itself.
 
+``GITHUB_RUN_NUMBER`` is stripped the same way. The poller rotates its capped
+work windows by it, so a test that expects the first window passed locally
+and failed in every final CI run (PR #12363).
+
 Runner command files
 --------------------
 ``GITHUB_PATH`` and ``GITHUB_ENV`` name the runner's command files: a line a
@@ -157,10 +161,11 @@ COMMENT_SIGNING_ENV_VARS = (
 	"AI_COMMENT_SIG_SHIM_DIR",
 )
 
-# Runner variables whose value names the running step, so they differ between
-# steps and between CI and a local run (see the module docstring).
+# Runner variables whose value names the running step or run, so they differ
+# between steps and between CI and a local run (see the module docstring).
 RUNNER_STEP_ENV_VARS = (
 	"GITHUB_ACTION",
+	"GITHUB_RUN_NUMBER",
 )
 
 # Runner command files: a line appended there changes PATH or the environment

@@ -7313,7 +7313,7 @@ def test_push_step_exports_edits_pushed_sentinel_for_summary_contract() -> None:
 def test_review_pipeline_summary_finalize_reason_distinguishes_push_not_allowed() -> None:
 	block = _step_block("Append review pipeline iteration summary")
 	assert re.search(
-		r'if max_iterations_reached and not skip_judge:.*?return "rb_judge_review_blocked"\n\s+if push_needed and not push_allowed:\n\s+return "push_not_allowed"\n\s+if push_needed and not edits_pushed:\n\s+return "push_failed"',
+		r'if max_iterations_reached and not skip_judge:.*?return "rb_judge_review_blocked"\n\s+if push_needed and not push_allowed:\n\s+return "push_not_allowed"\n(?:\s*#[^\n]*\n)*\s+if push_needed and not edits_pushed and not bool_env\("AUTOFIX_PUSH_ATTEMPTED"\):\n\s+return "push_not_attempted"\n\s+if push_needed and not edits_pushed:\n\s+return "push_failed"',
 		block,
 		re.S,
 	), "Summary finalize_reason contract must distinguish push-disabled runs before push_failed"
@@ -9426,7 +9426,7 @@ def test_push_pending_commits_transient_retry_contract() -> None:
 	)
 	server = "grep -qiE 'Internal Server Error|The requested URL returned error: 5[0-9][0-9]|HTTP 5[0-9][0-9]'"
 	rejected_failed = "grep -qiE 'remote rejected.*\\(failed\\)'"
-	network = "grep -qiE 'RPC failed|unexpected disconnect|early EOF|Connection reset|Could not resolve host|Operation timed out'"
+	network = "grep -qiE 'RPC failed|unexpected disconnect|early EOF|Connection reset|Could not resolve host|Operation timed out|handshake failed|TLS connection was non-properly terminated|GnuTLS recv error|SSL_ERROR_SYSCALL|Failed to connect|Connection timed out|Recv failure'"
 	for needle in (protected, server, rejected_failed, network):
 		assert needle in block, needle
 	assert block.index(protected) < block.index(server) < block.index(rejected_failed) < block.index(network)
@@ -9513,6 +9513,38 @@ def test_push_pending_commits_protected_rejection_is_never_retried(tmp_path: Pat
 	assert result["pushes"] == 1
 	assert "AUTOFIX_PUSH_TRANSIENT_RETRY" not in str(result["output"])
 	assert "for a reason other than [rejected]" in str(result["output"])
+
+
+@pytest.mark.parametrize(
+	"push_error",
+	[
+		# Run 52377935630 (PR #12430): the whole editor round was lost.
+		"fatal: unable to access 'https://github.com/o/r/': GnuTLS, handshake failed: The TLS connection was non-properly terminated.\n",
+		"fatal: unable to access 'https://github.com/o/r/': OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443\n",
+		"fatal: unable to access 'https://github.com/o/r/': Failed to connect to github.com port 443 after 21000 ms\n",
+		"fatal: unable to access 'https://github.com/o/r/': Recv failure: Connection timed out\n",
+	],
+)
+def test_push_pending_commits_transient_retry_covers_dropped_tls_connection(tmp_path: Path, push_error: str) -> None:
+	result = _run_push_pending_commits_step(tmp_path, [(128, push_error), (0, "")])
+	assert result["returncode"] == 0, result["output"]
+	assert result["pushes"] == 2
+	assert "class=network outcome=retry" in str(result["stdout"])
+	assert "AUTOFIX_EDITS_PUSHED=true" in str(result["github_env"])
+
+
+@pytest.mark.parametrize(
+	"push_error",
+	[
+		"fatal: unable to access 'https://github.com/o/r/': SSL certificate problem: unable to get local issuer certificate\n",
+		# GnuTLS reports a failed certificate check as a failed handshake.
+		"fatal: unable to access 'https://github.com/o/r/': GnuTLS, handshake failed: Error in the certificate verification.\n",
+	],
+)
+def test_push_pending_commits_certificate_error_is_not_retried(tmp_path: Path, push_error: str) -> None:
+	result = _run_push_pending_commits_step(tmp_path, [(128, push_error), (0, "")])
+	assert result["returncode"] == 128
+	assert result["pushes"] == 1
 
 
 def test_push_pending_commits_transient_retry_kill_switch(tmp_path: Path) -> None:
@@ -11878,7 +11910,8 @@ def test_post_sync_test_repair_skips_every_reviewer_and_editor_step() -> None:
 	):
 		assert _POST_SYNC_REPAIR_SKIP_CLAUSE in _step_block(name), name
 	# 31 since #12191: the cross-repository workflow pin facts step.
-	assert raw.count(_POST_SYNC_REPAIR_SKIP_CLAUSE) == 31
+	# 32 since #12257: the pre-merge .claude live-copy check.
+	assert raw.count(_POST_SYNC_REPAIR_SKIP_CLAUSE) == 32
 
 
 def test_post_sync_test_repair_commit_is_pushed() -> None:
@@ -12120,9 +12153,11 @@ def test_repeated_reviewer_failure_workflow_wiring() -> None:
 	# The base-sync carry kill switch reaches every security-pass step. The
 	# fourth copy is the deterministic-skip-merge "Mark PR review-skipped ..."
 	# step, which runs the same pass inline after a merge-base update
-	# (merge-lease Phase 4, #10198, _pr_base_sync_inline_merge).
+	# (merge-lease Phase 4, #10198, _pr_base_sync_inline_merge). The fifth is
+	# "Pre-merge .claude live-copy check" (issue #12257), which reads the pass's
+	# status on the head (a merge-base sync head depends on the carry).
 	workflow_text = (_RRF_REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
-	assert workflow_text.count("SECURITY_PASS_BASE_SYNC_CARRY_ENABLED: ${{ vars.SECURITY_PASS_BASE_SYNC_CARRY_ENABLED || 'true' }}") == 4
+	assert workflow_text.count("SECURITY_PASS_BASE_SYNC_CARRY_ENABLED: ${{ vars.SECURITY_PASS_BASE_SYNC_CARRY_ENABLED || 'true' }}") == 5
 
 
 _RRF_MARK_BLOCKED = _RRF_REPO_ROOT / "scripts" / "review_autofix_step_mark_review_blocked_workflow_failure.sh"

@@ -355,6 +355,31 @@ configure_git_transport()
 	{ git config --system http.lowSpeedLimit 1000 && git config --system http.lowSpeedTime 900; } || console "outcome=git_stall_timeout_default"
 }
 
+add_swap()
+{
+	# Images come without swap, so a job that needs more memory than the droplet
+	# has gets a process killed at once: on 2026-12-28 that hit about 1 in 5
+	# review jobs on 8 GB CI droplets, each time an AI reviewer. Swap lets
+	# such a peak pass. Only on droplets of about 8 GB: a 4 GB one must keep
+	# reporting its OOM kills, which move that job to 8 GB, and 16 GB has not
+	# run out. Set at boot, so it needs no new image; a failure leaves the
+	# droplet without swap and never stops a boot.
+	# add_swap [<meminfo> <swap file>] (the arguments are for the tests)
+	local meminfo="${1:-/proc/meminfo}" file="${2:-/swapfile}" total swap
+	total="$(awk '/^MemTotal:/ { print int($2 / 1024) }' "${meminfo}")" || return 1
+	swap="$(awk '/^SwapTotal:/ { print int($2 / 1024) }' "${meminfo}")" || return 1
+	[ "${total:-0}" -ge 6000 ] && [ "${total}" -le 12000 ] && [ "${swap:-0}" -eq 0 ] || return 0
+	# chmod too: umask only sets the mode of a newly created file, not a leftover one.
+	if (umask 077 && fallocate -l 8G "${file}") && chmod 600 "${file}" && mkswap "${file}" > /dev/null && swapon "${file}"; then
+		# Swap only under real memory pressure, not to grow the page cache.
+		sysctl -q -w vm.swappiness=10 || true
+		console "outcome=swap_added size_mb=8192"
+		return 0
+	fi
+	rm -f "${file}"
+	return 1
+}
+
 stalled_git_fetches()
 {
 	# stalled_git_fetches <proc dir> <state file> <samples>: one pass of the stall
@@ -805,18 +830,22 @@ job_resources_report()
 	p95="$(printf '%s\n' "${job_samples}" | awk '{print $3}' | sort -n | awk '{v[NR] = $1} END {i = int(NR * 0.95); if (i < 1) i = 1; print v[i] + 0}')"
 	# oom_kills counts system-wide OOM kills only: a container killed at its own
 	# memory cgroup cap would hit that cap on a bigger droplet too. Kills logged
-	# before the runner started (main's /tmp/runner-oom-base) are not the job's.
+	# before the runner started (main's /tmp/runner-oom-base) are not the job's,
+	# and neither are pages swapped out before it (main's /tmp/runner-swap-base).
 	printf '%s\n' "${job_samples}" | awk -v job="${job_name}" -v cores="$(nproc)" -v p95="${p95}" \
 		-v disk="$(df -BG --output=used / | tail -n 1 | tr -dc 0-9)" \
 		-v total="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || echo 0)" \
 		-v cpu="$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo 2> /dev/null | head -n 1 | tr -c 'A-Za-z0-9._\n-' '_' | cut -c1-40)" \
 		-v ooms="$(dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory' || true)" \
-		-v oom_base="$(cat /tmp/runner-oom-base 2> /dev/null || echo 0)" '
+		-v oom_base="$(cat /tmp/runner-oom-base 2> /dev/null || echo 0)" \
+		-v swapped="$(awk '$1 == "pswpout" { print $2 }' /proc/vmstat 2> /dev/null || echo 0)" \
+		-v swap_base="$(cat /tmp/runner-swap-base 2> /dev/null || echo 0)" '
 		{ n++; if (n == 1) { first = $1; mem0 = $2 } last = $1; if ($2 > peak) peak = $2; sum += $3; steal += $4 }
 		END {
 			ooms -= oom_base; if (ooms < 0) ooms = 0
+			swapped = int((swapped - swap_base) * 4 / 1024); if (swapped < 0) swapped = 0  # 4 KiB pages
 			if (cpu == "") cpu = "unknown"  # no "model name" line in /proc/cpuinfo
-			printf "job=%s secs=%d samples=%d mem_start_mb=%d mem_peak_mb=%d cpu_avg_cores=%.2f cpu_p95_cores=%.2f nproc=%d disk_used_gb=%d mem_total_mb=%d oom_kills=%d steal_pct=%.1f cpu=%s\n", job, last - first + 5, n, mem0, peak, sum / n / 1000 * cores, p95 / 1000 * cores, cores, disk, total, ooms, steal / n / 10, cpu
+			printf "job=%s secs=%d samples=%d mem_start_mb=%d mem_peak_mb=%d cpu_avg_cores=%.2f cpu_p95_cores=%.2f nproc=%d disk_used_gb=%d mem_total_mb=%d oom_kills=%d steal_pct=%.1f swapped_out_mb=%d cpu=%s\n", job, last - first + 5, n, mem0, peak, sum / n / 1000 * cores, p95 / 1000 * cores, cores, disk, total, ooms, steal / n / 10, swapped, cpu
 		}' > /tmp/runner-job-resources.log 2> /dev/null || return 0
 	[ -s /tmp/runner-job-resources.log ] || return 0
 	boot_report runner_exited job_resources 0 /tmp/runner-job-resources.log
@@ -846,6 +875,9 @@ main()
 	configure_runner_env || fail_boot runner_env_failed
 	grep -qx "RUNNER_TOOL_CACHE=${TOOL_CACHE_DIR}" "${RUNNER_DIR}/.env" || fail_boot runner_env_failed
 	configure_git_transport
+	# No stderr redirect: console() writes its copy for cloud-init-output.log to
+	# stderr, and a failed fallocate/mkswap/swapon leaves its cause there too.
+	add_swap || console "outcome=swap_missing"
 	self_check
 	console "outcome=self_check_passed"
 	prune_preloaded_repos || fail_boot preload_prune_failed
@@ -881,6 +913,8 @@ main()
 	local git_watch=$!
 	# System-wide OOM kills so far (bootstrap), left out of the job's oom_kills.
 	dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory' > /tmp/runner-oom-base 2> /dev/null || true
+	# Pages swapped out so far (bootstrap), left out of the job's swapped_out_mb.
+	{ awk '$1 == "pswpout" { print $2 }' /proc/vmstat; } > /tmp/runner-swap-base 2> /dev/null || true
 	set +e
 	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?

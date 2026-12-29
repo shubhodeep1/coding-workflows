@@ -859,7 +859,7 @@ review_head_gate_forward_merge_clean()
 			echo "merge_conflict parent1=${fm_p1} parent2=${fm_p2}"
 			exit 0
 		fi
-		fm_tree="$(printf '%s\n' "${fm_mt_out}" | head -n1)"
+		fm_tree="$(head -n1 <<<"${fm_mt_out}")"
 		if [ "${fm_mt_rc}" -ne 0 ] || ! [[ "${fm_tree}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
 			echo "merge_tree_failed rc=${fm_mt_rc}"
 			exit 0

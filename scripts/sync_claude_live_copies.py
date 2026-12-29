@@ -104,6 +104,7 @@ from __future__ import annotations
 import argparse
 import filecmp
 import hashlib
+import hmac
 import importlib.util
 import json
 import os
@@ -1602,8 +1603,8 @@ def _mirror_release_trusted(item: dict) -> bool:
 	)
 
 
-def mirror_release(head: str, reviews: object, comments: object) -> dict:
-	"""Whether a person released the review-mirror `.claude` hold on <head> (issue #11344).
+def mirror_release(head: str, reviews: object, comments: object, *, auto: dict | None = None) -> dict:
+	"""Whether the review-mirror `.claude` hold on <head> is released (issues #11344, #12257).
 
 	Release by review: an APPROVED review whose commit_id is <head>, from a
 	`User` (login not ending in `[bot]`) with OWNER/MEMBER/COLLABORATOR
@@ -1612,7 +1613,11 @@ def mirror_release(head: str, reviews: object, comments: object) -> dict:
 	`/release-claude-live <sha>`, where <sha> is <head> or its 12-character
 	prefix (case-folded). A comment carrying a pipeline signature line
 	(`<!-- ai-comment-sig:v1 `), any `<!-- ai:` marker, or posted through an
-	app never counts. Raises ValueError on malformed input.
+	app never counts as a person's release. Raises ValueError on malformed input.
+
+	Release by the pre-merge check (issue #12257, `via=auto_check`), only when
+	`auto` ({git_dir, base, repository, pr}) is given: see `_auto_check_release`.
+	Both person routes are checked first and are unchanged.
 	"""
 	if not isinstance(head, str) or not MIRROR_RELEASE_SHA_RE.match(head):
 		raise ValueError("invalid head")
@@ -1640,7 +1645,325 @@ def mirror_release(head: str, reviews: object, comments: object) -> dict:
 		argument = match.group(1).lower()
 		if argument == head or argument == head[:12]:
 			return {"released": True, "via": "command"}
+	if auto is not None:
+		released, reason = _auto_check_release(head, comments, auto)
+		log(f"mirror_release auto_check={reason}")
+		if released:
+			return {"released": True, "via": "auto_check"}
 	return {"released": False, "via": "none"}
+
+
+# Issue #12257: the pre-merge `.claude` live-copy check. The review step
+# (scripts/review_autofix_step_claude_live_premerge_check.sh) runs the
+# post-merge tripwires and AI review (scripts/claude_live_sync_auto_approve.py)
+# on a head held as review_mirror_commit and records the verdict in one PR
+# comment per head whose first line is the marker below. The `sig` is the
+# comment HMAC (scripts/comment_signature.py) over the record fields, bound to
+# the repository and PR the verifier knows; `mirror_release` accepts an
+# `approve` record as a third release route only after recomputing the paths,
+# the diff digest and the tripwires on the same head.
+AUTO_CHECK_MARKER_PREFIX = "<!-- ai:claude-live-premerge-check:v1 "
+AUTO_CHECK_MARKER_RE = re.compile(
+	r"^<!-- ai:claude-live-premerge-check:v1 pr=(?P<pr>[1-9][0-9]{0,9}) head=(?P<head>[0-9a-f]{40}) "
+	r"verdict=(?P<verdict>approve|hold) reason=(?P<reason>[a-z0-9_]{1,64}) paths=(?P<paths>[A-Za-z0-9._/,-]{0,12000}) "
+	r"diff_sha256=(?P<digest>[0-9a-f]{64}) sig=(?P<sig>[0-9a-f]{64}) -->$"
+)
+AUTO_CHECK_SIGNER = "claude-live-premerge-check"
+AUTO_CHECK_SECRET_ENV = "AI_COMMENT_SIGNING_SECRET"
+AUTO_CHECK_REASON_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+_COMMENT_SIGNATURE_MODULE: object | None = None
+
+
+def _comment_signature_module() -> object | None:
+	"""Load scripts/comment_signature.py next to this script; None when it cannot load."""
+	global _COMMENT_SIGNATURE_MODULE
+	if _COMMENT_SIGNATURE_MODULE is None:
+		try:
+			spec = importlib.util.spec_from_file_location("comment_signature_claude_live", Path(__file__).resolve().parent / "comment_signature.py")
+			if spec is None or spec.loader is None:
+				return None
+			module = importlib.util.module_from_spec(spec)
+			sys.modules.setdefault(spec.name, module)
+			spec.loader.exec_module(module)
+		except Exception:  # noqa: BLE001 - an unloadable signer releases nothing
+			return None
+		_COMMENT_SIGNATURE_MODULE = module
+	return _COMMENT_SIGNATURE_MODULE
+
+
+def _premerge_git_bytes(git_dir: str, *args: str) -> subprocess.CompletedProcess[bytes]:
+	return subprocess.run(
+		["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", f"--git-dir={git_dir}", *args],
+		capture_output=True, check=False, timeout=PREMERGE_GIT_TIMEOUT,
+	)
+
+
+def _premerge_tree_entry(git_dir: str, commit: str, path: str) -> tuple[str, str, str] | None:
+	"""(mode, type, sha) of <path> at <commit>, ("", "", "") when absent; None on a git error."""
+	listing = _premerge_git_bytes(git_dir, "--literal-pathspecs", "ls-tree", "-z", commit, "--", path)
+	if listing.returncode != 0:
+		return None
+	for record in listing.stdout.split(b"\0"):
+		if not record:
+			continue
+		meta, _sep, name = record.partition(b"\t")
+		parts = meta.decode("ascii", "replace").split()
+		if name.decode("utf-8", "replace") == path and len(parts) == 3:
+			return parts[0], parts[1], parts[2]
+	return "", "", ""
+
+
+def _premerge_names(git_dir: str, merge_base: str, head: str, *pathspec: str) -> set[str] | None:
+	# --no-renames: a rename lists both its source and its destination, like
+	# the module's other name-only diffs (a template renamed out of the tree
+	# must still count as a changed template path).
+	changed = _premerge_git_bytes(git_dir, "--literal-pathspecs", "diff", "--no-renames", "--name-only", "-z", f"{merge_base}...{head}", "--", *pathspec)
+	if changed.returncode != 0:
+		return None
+	return {name.decode("utf-8", "replace") for name in changed.stdout.split(b"\0") if name}
+
+
+def auto_check_digest(paths: list[str], results: dict[str, object]) -> str:
+	"""SHA-256 over the sorted paths of `path NUL diff NUL` (the reviewed diff)."""
+	digest = hashlib.sha256()
+	for relative in sorted(paths):
+		result = results.get(relative)
+		digest.update(relative.encode("utf-8") + b"\0" + (getattr(result, "diff", "") or "").encode("utf-8") + b"\0")
+	return digest.hexdigest()
+
+
+def premerge_auto_inputs(git_dir: str, base: str, head: str) -> dict:
+	"""The pre-merge check's deterministic inputs for one head (issue #12257).
+
+	Returns {"ok", "reason", "hold", "merge_base", "paths", "results",
+	"diff_sha256", "gate_changed"}. `ok` False (with `reason`) is an error:
+	git, helper or OS failure, nothing is recorded. With `ok` True, `hold` is
+	"" when every check passed, else the content reason (extra_live_path,
+	extra_template_path, live_template_mismatch, symlink or too_many_paths;
+	recorded as a `hold`)
+	or the first tripwire rule. The checks: every mirrored path
+	(`_premerge_mirror_paths`) is the only kind of `.claude/` change in
+	merge_base...head (extra_live_path), and every changed template path is a
+	mirrored path (extra_template_path); the head's live copy and template are
+	the same blob and mode (live_template_mismatch; mode 120000 is symlink);
+	then `evaluate_paths` compares the merge-base live copy (as the live side)
+	with the head content (as the template side) in a private temporary tree,
+	with gate_changed when the PR changes a GATE_PATHS file.
+	"""
+	result: dict = {"ok": False, "reason": "", "hold": "", "merge_base": "", "paths": [], "results": {}, "diff_sha256": "", "gate_changed": False}
+	if not isinstance(base, str) or not isinstance(head, str) or not PENDING_BASE_RE.match(base) or not MIRROR_RELEASE_SHA_RE.match(head):
+		result["reason"] = "invalid_input"
+		return result
+	helper = _auto_approve_module()
+	if helper is None:
+		result["reason"] = "helper_unavailable"
+		return result
+	root: str | None = None
+	try:
+		merge_base = _premerge_git(git_dir, "merge-base", base, head)
+		merge_base_sha = merge_base.stdout.strip() if merge_base.returncode == 0 else ""
+		if not PENDING_BASE_RE.match(merge_base_sha):
+			result["reason"] = "merge_base_unavailable"
+			return result
+		result["merge_base"] = merge_base_sha
+		commit_log = _premerge_git(git_dir, "log", "--format=%x1e%B", f"{merge_base_sha}..{head}")
+		if commit_log.returncode != 0:
+			result["reason"] = "commits_unavailable"
+			return result
+		mirrored, mirror_error = _premerge_mirror_paths(git_dir, merge_base_sha, head, commit_log.stdout.split("\x1e")[1:])
+		if mirror_error or mirrored is None:
+			result["reason"] = mirror_error or "diff_failed"
+			return result
+		if not mirrored:
+			result["reason"] = "no_mirror_paths"
+			return result
+		paths = sorted(mirrored)
+		result["paths"] = paths
+		result["ok"] = True
+		result["diff_sha256"] = auto_check_digest([], {})
+		if len(paths) > PREMERGE_MAX_PATHS:
+			result["hold"] = "too_many_paths"
+			return result
+		live_changed = _premerge_names(git_dir, merge_base_sha, head, LIVE_PREFIX)
+		all_changed = _premerge_names(git_dir, merge_base_sha, head)
+		if live_changed is None or all_changed is None:
+			result.update(ok=False, reason="diff_failed")
+			return result
+		if {name[len(LIVE_PREFIX):] for name in live_changed if name.startswith(LIVE_PREFIX)} - set(paths) or any(not name.startswith(LIVE_PREFIX) for name in live_changed):
+			result["hold"] = "extra_live_path"
+			return result
+		# Same rule on the template side: a template change that is not a
+		# mirrored path is never in the reviewed diff, so the record could not
+		# vouch for it (it stays held for a person, as before this check).
+		if {name[len(TEMPLATE_PREFIX):] for name in all_changed if name.startswith(TEMPLATE_PREFIX)} - set(paths):
+			result["hold"] = "extra_template_path"
+			return result
+		gate_paths = set(getattr(helper, "GATE_PATHS", ()))
+		result["gate_changed"] = bool(all_changed & gate_paths) or not gate_paths
+		root = tempfile.mkdtemp(prefix="claude-live-premerge-")
+		for relative in paths:
+			live_head = _premerge_tree_entry(git_dir, head, LIVE_PREFIX + relative)
+			template_head = _premerge_tree_entry(git_dir, head, TEMPLATE_PREFIX + relative)
+			live_base = _premerge_tree_entry(git_dir, merge_base_sha, LIVE_PREFIX + relative)
+			if live_head is None or template_head is None or live_base is None:
+				result.update(ok=False, reason="tree_unavailable")
+				return result
+			if "120000" in (live_head[0], template_head[0], live_base[0]):
+				result["hold"] = "symlink"
+				return result
+			if live_head[1] != "blob" or live_head != template_head:
+				result["hold"] = "live_template_mismatch"
+				return result
+			for prefix, entry in ((LIVE_PREFIX, live_base), (TEMPLATE_PREFIX, live_head)):
+				if not entry[0]:
+					continue  # absent side stays absent (file_added)
+				if entry[1] != "blob":
+					result["hold"] = "live_template_mismatch"
+					return result
+				blob = _premerge_git_bytes(git_dir, "cat-file", "blob", entry[2])
+				if blob.returncode != 0:
+					result.update(ok=False, reason="blob_unavailable")
+					return result
+				target = Path(root) / prefix / relative
+				target.parent.mkdir(parents=True, exist_ok=True)
+				target.write_bytes(blob.stdout)
+				target.chmod(0o755 if entry[0] == "100755" else 0o644)
+		results = helper.evaluate_paths(Path(root), paths, gate_changed=result["gate_changed"])
+		result["results"] = results
+		result["diff_sha256"] = auto_check_digest(paths, results)
+		result["hold"] = next((item.rule for item in results.values() if item.rule), "")
+		return result
+	except (OSError, subprocess.TimeoutExpired, ValueError, UnicodeError):
+		result.update(ok=False, reason="git_error", hold="")
+		return result
+	finally:
+		if root is not None:
+			shutil.rmtree(root, ignore_errors=True)
+
+
+def _auto_check_canonical(pr: int, head: str, verdict: str, reason: str, paths: list[str], digest: str) -> str:
+	return "\n".join((
+		f"pr={int(pr)}", f"head={head}", f"verdict={verdict}", f"reason={reason}",
+		f"paths={','.join(sorted(paths))}", f"diff_sha256={digest}",
+	))
+
+
+def auto_check_record_sig(secret: str, repository: str, pr: int, head: str, verdict: str, reason: str, paths: list[str], digest: str) -> str:
+	"""HMAC of one record (comment_signature.signature over the canonical fields); raises when the signer cannot load."""
+	signer = _comment_signature_module()
+	if signer is None:
+		raise ValueError("signer_unavailable")
+	return signer.signature(secret, repository, int(pr), AUTO_CHECK_SIGNER, "Bot", _auto_check_canonical(pr, head, verdict, reason, paths, digest))
+
+
+def auto_check_marker(secret: str, repository: str, pr: int, head: str, verdict: str, reason: str, paths: list[str], digest: str) -> str:
+	sig = auto_check_record_sig(secret, repository, pr, head, verdict, reason, paths, digest)
+	return (
+		f"{AUTO_CHECK_MARKER_PREFIX}pr={int(pr)} head={head} verdict={verdict} reason={reason} "
+		f"paths={','.join(sorted(paths))} diff_sha256={digest} sig={sig} -->"
+	)
+
+
+def _auto_check_text(text: object, limit: int) -> str:
+	# Untrusted model or diff text in a PR comment: one ASCII line, no mention,
+	# no code fence, no slash command.
+	return _ascii(" ".join(str(text).split()), 1000).replace("@", "(at)").replace("`", "").replace("/", " ")[:limit]
+
+
+def auto_check_record_body(
+	secret: str, repository: str, pr: int, head: str, verdict: str, reason: str, paths: list[str], digest: str,
+	results: dict[str, object], review_reasons: list[str] | None = None,
+) -> str:
+	"""The signed record comment: the marker line first, then a person-readable explanation."""
+	lines = [
+		auto_check_marker(secret, repository, pr, head, verdict, reason, paths, digest),
+		f"Pre-merge `.claude/` live-copy check for head `{head[:12]}` (issue #12257): **{verdict}** ({reason}).",
+		"",
+	]
+	for relative in sorted(paths):
+		item = results.get(relative)
+		if item is None:
+			lines.append(f"- `{LIVE_PREFIX}{_ascii(relative, 200)}`: not compared")
+			continue
+		suffix = f" line {item.line}" if getattr(item, "line", None) else ""
+		lines.append(f"- `{LIVE_PREFIX}{_ascii(relative, 200)}`: +{item.added}/-{item.removed}, tripwire={item.rule or 'pass'}{suffix}")
+	if verdict == "approve":
+		lines.extend(["", "The tripwires passed and the AI security review approved this head. The hold is released for this head only; a new push is checked again."])
+	else:
+		lines.extend(["", f"Held: {reason}. A maintainer can still release this head with an approving review or `/release-claude-live {head[:12]}`."])
+		if results:
+			detail = _auto_check_text(_held_detail(results), 600)
+			if detail:
+				lines.extend(["", "```text", detail, "```"])
+	if review_reasons:
+		lines.extend(["", "AI security review reasons:", "", "```text"])
+		for item in list(review_reasons)[:5]:
+			lines.append(_auto_check_text(item, 200))
+		lines.append("```")
+	return "\n".join(lines) + "\n"
+
+
+def auto_check_records(comments: object, secret: str, repository: str, pr: int, head: str) -> list[dict]:
+	"""Records for exactly (pr, head) whose signature verifies; others are ignored."""
+	signer = _comment_signature_module()
+	if not secret or signer is None or not isinstance(comments, list):
+		return []
+	records: list[dict] = []
+	for comment in comments:
+		if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+			continue
+		first_line = comment["body"].lstrip().split("\n", 1)[0].rstrip("\r")
+		match = AUTO_CHECK_MARKER_RE.match(first_line)
+		if not match or int(match.group("pr")) != int(pr) or match.group("head") != head:
+			continue
+		paths = [item for item in match.group("paths").split(",") if item]
+		if paths != sorted(paths) or not all(_premerge_safe_path(item) for item in paths):
+			continue
+		try:
+			expected = auto_check_record_sig(
+				secret, repository, int(pr), head, match.group("verdict"), match.group("reason"), paths, match.group("digest"),
+			)
+		except (ValueError, TypeError):
+			continue
+		if not hmac.compare_digest(expected, match.group("sig")):
+			continue
+		records.append({"verdict": match.group("verdict"), "reason": match.group("reason"), "paths": paths, "diff_sha256": match.group("digest")})
+	return records
+
+
+def _auto_check_release(head: str, comments: object, auto: dict) -> tuple[bool, str]:
+	"""The `auto_check` release route of `mirror_release`; (released, reason). Every failure holds."""
+	try:
+		if not _auto_approve_switch():
+			return False, "disabled"
+		secret = os.environ.get(AUTO_CHECK_SECRET_ENV) or ""
+		if not secret:
+			return False, "signing_secret_unset"
+		if _comment_signature_module() is None or _auto_approve_module() is None:
+			return False, "helper_unavailable"
+		repository = auto.get("repository")
+		pr = auto.get("pr")
+		if not isinstance(repository, str) or not PREMERGE_REPO_RE.match(repository) or not isinstance(pr, int) or pr <= 0:
+			return False, "invalid_input"
+		records = auto_check_records(comments, secret, repository, pr, head)
+		if not records:
+			return False, "no_record"
+		if any(record["verdict"] != "approve" for record in records):
+			return False, "hold_recorded"
+		inputs = premerge_auto_inputs(str(auto.get("git_dir") or ""), str(auto.get("base") or ""), head)
+		if not inputs["ok"]:
+			return False, inputs["reason"] or "inputs_failed"
+		if inputs["hold"] or inputs["gate_changed"]:
+			return False, f"recheck_{inputs['hold'] or 'gate_changed_in_push'}"
+		if any(getattr(item, "rule", "x") is not None for item in inputs["results"].values()) or sorted(inputs["results"]) != inputs["paths"]:
+			return False, "recheck_tripwire"
+		for record in records:
+			if record["paths"] == inputs["paths"] and hmac.compare_digest(record["diff_sha256"], inputs["diff_sha256"]):
+				return True, "released"
+		return False, "record_mismatch"
+	except Exception as exc:  # noqa: BLE001 - any failure is "not released"
+		return False, f"exception_{type(exc).__name__}"
 
 
 def premerge_hold(
@@ -1873,6 +2196,113 @@ def premerge_hold(
 			pass
 
 
+def _premerge_auto_write_bundle(review_dir: Path, inputs: dict) -> None:
+	"""The review bundle in `load_bundle`'s layout plus state.json (paths and digest)."""
+	if review_dir.is_symlink():
+		raise ValueError("review dir is a symlink")
+	if review_dir.exists():
+		shutil.rmtree(review_dir)
+	bundle = review_dir / "bundle"
+	bundle.mkdir(parents=True)
+	manifest = []
+	for index, relative in enumerate(inputs["paths"]):
+		item = inputs["results"][relative]
+		diff_name = f"{index:03d}.diff"
+		(bundle / diff_name).write_text(item.diff, encoding="utf-8")
+		manifest.append({"path": relative, "diff": diff_name, "added": item.added, "removed": item.removed})
+	(bundle / "manifest.json").write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+	(review_dir / "state.json").write_text(json.dumps({"paths": inputs["paths"], "diff_sha256": inputs["diff_sha256"]}) + "\n", encoding="utf-8")
+
+
+def _premerge_auto_review_verdict(review_dir: Path, inputs: dict) -> tuple[str, str, list[str]]:
+	"""(verdict, reason, reasons) from the isolated review's files; anything unexpected holds."""
+	helper = _auto_approve_module()
+	if helper is None:
+		raise ValueError("helper_unavailable")
+	try:
+		state = json.loads((review_dir / "state.json").read_text(encoding="utf-8"))
+	except (OSError, ValueError):
+		raise ValueError("state_unavailable") from None
+	if not isinstance(state, dict) or state.get("paths") != inputs["paths"] or state.get("diff_sha256") != inputs["diff_sha256"]:
+		raise ValueError("bundle_mismatch")
+	try:
+		engine_rc = json.loads((review_dir / "review_result.json").read_text(encoding="utf-8")).get("engine_rc")
+	except (OSError, ValueError, AttributeError):
+		return "hold", "review_error", []
+	if engine_rc == 124:
+		return "hold", "review_timeout", []
+	if engine_rc != 0:
+		return "hold", "review_error", []
+	reply_path = review_dir / "reply.txt"
+	text = None
+	if reply_path.is_file() and not reply_path.is_symlink() and reply_path.stat().st_size <= REVIEW_REPLY_MAX_BYTES:
+		text = reply_path.read_text(encoding="utf-8", errors="replace")
+	verdict, reason, reasons = helper.parse_review_reply(text)
+	if verdict == "approve":
+		return "approve", "approved", reasons
+	if verdict == "hold":
+		return "hold", "rejected", reasons
+	return "hold", reason if AUTO_CHECK_REASON_RE.match(reason or "") else "malformed", []
+
+
+def _premerge_auto_cli(args: argparse.Namespace) -> int:
+	"""premerge-auto-find|check|record (issue #12257). Prints one JSON line; exit 0, or 3 when nothing may be recorded."""
+	def emit(payload: dict, code: int = 0) -> int:
+		_auto_log(f"phase=premerge pr={args.pr} head={args.head} step={args.command} " + " ".join(f"{key}={value}" for key, value in sorted(payload.items()) if key != "detail"))
+		print(json.dumps(payload, sort_keys=True))
+		return code
+
+	head = args.head.lower()
+	if not MIRROR_RELEASE_SHA_RE.match(head) or not re.fullmatch(r"[1-9][0-9]{0,9}", args.pr) or not PREMERGE_REPO_RE.match(args.repository):
+		return emit({"outcome": "error", "reason": "invalid_input"}, 3)
+	pr = int(args.pr)
+	secret = os.environ.get(AUTO_CHECK_SECRET_ENV) or ""
+	if not secret:
+		return emit({"outcome": "error", "reason": "signing_secret_unset"}, 3)
+	if args.command == "premerge-auto-find":
+		try:
+			with open(args.comments_file, encoding="utf-8") as handle:
+				comments = json.load(handle)
+		except (OSError, ValueError):
+			return emit({"outcome": "error", "reason": "comments_unavailable"}, 3)
+		if not isinstance(comments, list):
+			return emit({"outcome": "error", "reason": "comments_unavailable"}, 3)
+		records = auto_check_records(comments, secret, args.repository, pr, head)
+		return emit({"outcome": "found" if records else "none", "verdicts": sorted({record["verdict"] for record in records})})
+	inputs = premerge_auto_inputs(args.git_dir, args.base.lower(), head)
+	if not inputs["ok"]:
+		return emit({"outcome": "error", "reason": inputs["reason"] or "inputs_failed"}, 3)
+	review_dir = Path(args.review_dir)
+	if args.command == "premerge-auto-check":
+		if inputs["hold"]:
+			path = next((relative for relative, item in inputs["results"].items() if item.rule), "")
+			return emit({"outcome": "held", "reason": inputs["hold"], "path": path, "detail": _held_detail(inputs["results"])})
+		try:
+			_premerge_auto_write_bundle(review_dir, inputs)
+		except (OSError, ValueError):
+			return emit({"outcome": "error", "reason": "bundle_write_failed"}, 3)
+		return emit({"outcome": "review_pending", "paths": len(inputs["paths"]), "diff_sha256": inputs["diff_sha256"]})
+	review_reasons: list[str] = []
+	if inputs["hold"]:
+		verdict, reason = "hold", inputs["hold"]
+	else:
+		try:
+			verdict, reason, review_reasons = _premerge_auto_review_verdict(review_dir, inputs)
+		except (OSError, ValueError, UnicodeError) as exc:
+			return emit({"outcome": "error", "reason": str(exc) if AUTO_CHECK_REASON_RE.match(str(exc)) else "review_files_unreadable"}, 3)
+	try:
+		body = auto_check_record_body(
+			# A too_many_paths hold lists no paths, so its marker always fits
+			# AUTO_CHECK_MARKER_RE (premerge-auto-find then sees it next run).
+			secret, args.repository, pr, head, verdict, reason, [] if reason == "too_many_paths" else inputs["paths"],
+			inputs["diff_sha256"], inputs["results"], review_reasons,
+		)
+		Path(args.body_file).write_text(body, encoding="utf-8")
+	except (OSError, ValueError):
+		return emit({"outcome": "error", "reason": "record_write_failed"}, 3)
+	return emit({"outcome": "record", "verdict": verdict, "reason": reason})
+
+
 def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	parser.add_argument("--root", default=str(REPO_ROOT))
@@ -1909,15 +2339,40 @@ def main(argv: list[str] | None = None) -> int:
 	mirror_release_parser.add_argument("--head", required=True)
 	mirror_release_parser.add_argument("--reviews-file", required=True)
 	mirror_release_parser.add_argument("--comments-file", required=True)
+	# Issue #12257: all four turn on the auto_check release route.
+	mirror_release_parser.add_argument("--git-dir", default="")
+	mirror_release_parser.add_argument("--base", default="")
+	mirror_release_parser.add_argument("--repository", default="")
+	mirror_release_parser.add_argument("--pr", default="")
+	auto_find = sub.add_parser("premerge-auto-find")
+	auto_check = sub.add_parser("premerge-auto-check")
+	auto_record = sub.add_parser("premerge-auto-record")
+	for command in (auto_find, auto_check, auto_record):
+		command.add_argument("--head", required=True)
+		command.add_argument("--repository", required=True)
+		command.add_argument("--pr", required=True)
+	auto_find.add_argument("--comments-file", required=True)
+	for command in (auto_check, auto_record):
+		command.add_argument("--git-dir", required=True)
+		command.add_argument("--base", required=True)
+		command.add_argument("--review-dir", required=True)
+	auto_record.add_argument("--body-file", required=True)
 	args = parser.parse_args(argv)
 	root = Path(args.root)
+	if args.command in ("premerge-auto-find", "premerge-auto-check", "premerge-auto-record"):
+		return _premerge_auto_cli(args)
 	if args.command == "mirror-release":
 		try:
 			with open(args.reviews_file, encoding="utf-8") as handle:
 				reviews = json.load(handle)
 			with open(args.comments_file, encoding="utf-8") as handle:
 				comments = json.load(handle)
-			released = mirror_release(args.head.lower(), reviews, comments)
+			auto = None
+			if args.git_dir and args.base and args.repository and args.pr:
+				if not re.fullmatch(r"[1-9][0-9]{0,9}", args.pr):
+					raise ValueError("invalid pr")
+				auto = {"git_dir": args.git_dir, "base": args.base.lower(), "repository": args.repository, "pr": int(args.pr)}
+			released = mirror_release(args.head.lower(), reviews, comments, auto=auto)
 		except (OSError, ValueError) as exc:
 			log(f"mirror_release error reason={type(exc).__name__}")
 			return 2

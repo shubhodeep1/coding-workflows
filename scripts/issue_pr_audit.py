@@ -544,7 +544,8 @@ class GhTransport:
 			raise ApiError("gh_api_failed status=invalid_json") from exc
 
 	def raw(self, endpoint: str) -> str:
-		return self._run([endpoint], "rest")
+		# A job log carries ANSI codes; the runners' gh refuses it without the flag.
+		return self._run([endpoint, "--allow-escape-sequences"], "rest")
 
 	def graphql(self, query: str) -> dict[str, Any]:
 		text = self._run(["graphql", "-f", f"query={query}"], "graphql")

@@ -99,6 +99,7 @@ REVIEW_AUTOFIX_STEP_SCRIPTS: dict[str, tuple[str, str]] = {
 	"Post review-blocked comment on PR (autofix exhaustion)": ("review_autofix_step_post_review_blocked_comment.sh", "error"),
 	"Post editor summary comment": ("review_autofix_step_post_editor_summary.sh", "error"),
 	"Mark linked issues ready to merge": ("review_autofix_step_mark_ready_to_merge.sh", "error"),
+	"Pre-merge .claude live-copy check": ("review_autofix_step_claude_live_premerge_check.sh", "error"),
 	"Detect smoke test and tune LLM settings": ("review_autofix_step_detect_smoke_test.sh", "error"),
 	"Evaluate review gate": ("review_autofix_step_evaluate_gate.sh", "error"),
 	"Pre-push affected-test gate": ("review_autofix_step_prepush_test_gate.sh", "error"),
@@ -113,6 +114,20 @@ REVIEW_AUTOFIX_STEP_SCRIPTS: dict[str, tuple[str, str]] = {
 	"Apply identical-failure cap outcome": ("review_autofix_step_fingerprint_cap_block.sh", "error"),
 	# #11460: moved to keep the workflow 50,000+ bytes under the 430,000-byte ceiling.
 	"Mark PR review-skipped, mark linked issues ready-to-merge, enable auto-merge": ("review_autofix_step_deterministic_skip_merge.sh", "error"),
+	# #12447: moved to keep the workflow 50,000+ bytes under the 430,000-byte ceiling.
+	"Telegram editor-changes-lost warning": ("review_autofix_step_editor_changes_lost_warning.sh", "error"),
+	"Run Codex resolver, validate, stage, commit": ("review_autofix_step_conflict_resolver_commit.sh", "error"),
+	"Post AI Materiality Advisory comment": ("review_autofix_step_materiality_advisory.sh", "warning"),
+	"Review-blocked judge decision": ("review_autofix_step_rb_judge_decision.sh", "error"),
+	"Show review sandbox prepare-failure evidence (failure only)": ("review_autofix_step_sandbox_prepare_evidence.sh", "error"),
+	"Record reviewer consensus candidate in memory (fail-open)": ("review_autofix_step_record_reviewer_consensus.sh", "error"),
+	"Detect review-blocked break-glass override": ("review_autofix_step_detect_break_glass.sh", "error"),
+	"Retrieve reviewer memory context (fail-open)": ("review_autofix_step_reviewer_memory_context.sh", "error"),
+	"Cache linked issues references": ("review_autofix_step_cache_linked_issues.sh", "warning"),
+	"Mark outage-caused review-blocked labels (autofix exhaustion)": ("review_autofix_step_mark_outage_review_blocked.sh", "error"),
+	"Collect local slop-scan findings": ("review_autofix_step_slop_scan_findings.sh", "error"),
+	"Stage review-issue ledger for cache save": ("review_autofix_step_stage_ledger_cache_save.sh", "warning"),
+	"Stage review-issue ledger for partial finalize cache save": ("review_autofix_step_stage_ledger_partial_cache_save.sh", "warning"),
 }
 
 # Gate-job step scripts -> the verified checkout directory their wrapper reads.
@@ -279,3 +294,46 @@ def expand_implement_step_scripts(workflow_text: str) -> str:
 def expanded_implement_text() -> str:
 	"""implement.yml with each moved step body inlined again."""
 	return expand_implement_step_scripts(IMPLEMENT_WORKFLOW_PATH.read_text(encoding="utf-8"))
+
+
+# --- #12414: ci.yml sourced step tails ---------------------------------------
+# ci.yml stages no support bundle, so its moved bodies run from the job's own
+# checkout. The seven sharding steps keep their module arrays inline (the
+# wiring guard reads them) and end with `source scripts/ci_<slug>.sh`; the
+# script holds the rest of the body after CI_STEP_SCRIPT_MARKER_12414.
+# expanded_ci_text() splices each body back in, so the result equals ci.yml as
+# it read before the move.
+CI_WORKFLOW_PATH_12414 = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+CI_STEP_SCRIPT_MARKER_12414 = "# --- moved verbatim from ci.yml (#12414) ---"
+# Anchored on both ends, so `bash -c 'source scripts/memory_helpers.sh && ...'`
+# and the #11952 `bash scripts/ci_poll_shard_judge.sh` call do not match.
+_CI_SOURCE_LINE_RE_12414 = re.compile(r"^(?P<indent> *)source scripts/(?P<script>ci_[a-z0-9_]+\.sh)$")
+
+
+def ci_step_script_tail(script_name: str) -> str:
+	"""Return the moved body of a ci.yml sourced step script (after the marker)."""
+	text = (REVIEW_AUTOFIX_STEP_SCRIPTS_DIR / script_name).read_text(encoding="utf-8")
+	marker_line = CI_STEP_SCRIPT_MARKER_12414 + "\n"
+	if marker_line not in text:
+		raise AssertionError(f"{script_name} has no {CI_STEP_SCRIPT_MARKER_12414!r} line")
+	body = text.split(marker_line, 1)[1]
+	return body[:-1] if body.endswith("\n") else body
+
+
+def expand_ci_step_scripts(workflow_text: str) -> str:
+	"""Replace every `source scripts/ci_*.sh` line in *workflow_text* with its body."""
+	out: list[str] = []
+	for line in workflow_text.split("\n"):
+		match = _CI_SOURCE_LINE_RE_12414.match(line)
+		if not match:
+			out.append(line)
+			continue
+		indent = match.group("indent")
+		for body_line in ci_step_script_tail(match.group("script")).split("\n"):
+			out.append(indent + body_line if body_line else "")
+	return "\n".join(out)
+
+
+def expanded_ci_text() -> str:
+	"""ci.yml with each sourced step tail inlined again (#12414)."""
+	return expand_ci_step_scripts(CI_WORKFLOW_PATH_12414.read_text(encoding="utf-8"))

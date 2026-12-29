@@ -303,3 +303,6 @@ def test_base_fetch_that_keeps_failing_still_fails_the_step() -> None:
 		assert proc.returncode == 128, proc.stdout + proc.stderr
 		assert "::error::git fetch of the base branch failed 3 times" in proc.stdout
 		assert (tmp / "fetches").read_text(encoding="utf-8").split() == ["fetch"] * 3
+		# The explicit-exit MERGE_DETECT_RESULT line names the failing fetch's line (#12378).
+		fetch_line = next(n for n, text in enumerate(DETECT.read_text(encoding="utf-8").splitlines(), 1) if text.lstrip().startswith('git fetch --no-tags --prune origin "+refs/heads/${BASE_BRANCH}'))
+		assert f"MERGE_DETECT_RESULT outcome=error rc=128 line={fetch_line}\n" in proc.stdout, proc.stdout

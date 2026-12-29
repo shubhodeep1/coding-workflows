@@ -428,12 +428,17 @@ def _origin(tmp_path: Path, *, pr_live_copy: bool = False) -> tuple[Path, str]:
 
 
 def _run_lib(tmp_path: Path, body: str, *, server: Path | None, head: str, files: str = TEMPLATE,
-		comments: list | None = None, env_extra: dict | None = None, with_helper: bool = True, reviews: list | None = None) -> dict:
+		comments: list | None = None, env_extra: dict | None = None, with_helper: bool = True, reviews: list | None = None,
+		auto_helpers: bool = False) -> dict:
 	lib_dir = tmp_path / "lib"
 	lib_dir.mkdir()
 	shutil.copy(LIB, lib_dir / "pr_checks_lib.sh")
 	if with_helper:
 		shutil.copy(SCRIPT, lib_dir / "sync_claude_live_copies.py")
+	if auto_helpers:
+		# Issue #12257: staged next to the helper (stage_workflow_support.sh).
+		for name in ("claude_live_sync_auto_approve.py", "comment_signature.py"):
+			shutil.copy(REPO_ROOT / "scripts" / name, lib_dir / name)
 	(lib_dir / "operator_step_issue.py").write_text(FAKE_OPERATOR_STEP, encoding="utf-8")
 	fake_dir = tmp_path / "fake"
 	fake_dir.mkdir()
@@ -729,7 +734,7 @@ def test_switch_is_wired_into_every_lease_and_latch_env_block() -> None:
 	for name in ("orchestrate_poll.yml", "cancel_on_pr_close.yml"):
 		text = (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
 		assert "for helper in review_merge_train.sh label_helpers.sh pr_checks_lib.sh; do" in text
-		assert "for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py final_ci_overflow.sh ci_docs_only_paths.sh; do" in text
+		assert "for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py claude_live_sync_auto_approve.py final_ci_overflow.sh ci_docs_only_paths.sh; do" in text
 	assert "            scripts/sync_claude_live_copies.py\n" in (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
 
 
@@ -1326,3 +1331,227 @@ def test_implementer_mirror_commit_is_held(tmp_path: Path) -> None:
 	# for a person (#10888 unchanged).
 	expected = {"outcome": "held", "reason": "review_mirror_commit", "paths": ["hooks/guard.py"], "inherited": 0, "mirror": True}
 	assert _hold(root, base, head) == expected
+
+
+# --- issue #12257: the pre-merge check releases a mirror-held head (via=auto_check) ---
+
+SECRET = "test-signing-secret"
+BOT = {"login": "github-actions[bot]", "type": "Bot", "association": "NONE"}
+
+
+@pytest.fixture
+def auto_env(monkeypatch):
+	monkeypatch.setenv("AI_COMMENT_SIGNING_SECRET", SECRET)
+	monkeypatch.delenv("CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED", raising=False)
+	return monkeypatch
+
+
+def _auto_repo(tmp_path: Path, text: str = "v2\n") -> tuple[Path, str, str]:
+	root = _repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "ai/issue-9")
+	head = _mirror_commit(root, text)
+	return root, base, head
+
+
+def _auto(root: Path, base: str, pr: int = 7) -> dict:
+	return {"git_dir": str(root / ".git"), "base": base, "repository": REPO, "pr": pr}
+
+
+def _record(root: Path, base: str, head: str, *, pr: int = 7, verdict: str = "approve", repository: str = REPO,
+		secret: str = SECRET, digest: str | None = None, record_head: str | None = None) -> dict:
+	inputs = sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)
+	assert inputs["ok"], inputs
+	body = sync_mod.auto_check_record_body(
+		secret, repository, pr, record_head or head, verdict, "approved" if verdict == "approve" else "rejected",
+		inputs["paths"], digest or inputs["diff_sha256"], inputs["results"], ["ok"],
+	)
+	return _comment(body, login=BOT["login"], user_type=BOT["type"], association=BOT["association"])
+
+
+def test_clean_record_releases_the_head_via_auto_check(tmp_path: Path, auto_env) -> None:
+	root, base, head = _auto_repo(tmp_path)
+	inputs = sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)
+	assert (inputs["ok"], inputs["hold"], inputs["paths"], inputs["gate_changed"]) == (True, "", ["hooks/guard.py"], False)
+	record = _record(root, base, head)
+	assert record["body"].startswith(f"<!-- ai:claude-live-premerge-check:v1 pr=7 head={head} verdict=approve reason=approved paths=hooks/guard.py diff_sha256=")
+	assert sync_mod.mirror_release(head, [], [record], auto=_auto(root, base)) == {"released": True, "via": "auto_check"}
+	# Without the auto inputs the record is never a person's release.
+	assert sync_mod.mirror_release(head, [], [record])["released"] is False
+	# Both person routes still work, and win first.
+	assert sync_mod.mirror_release(head, [_review(commit=head)], [record], auto=_auto(root, base))["via"] == "review"
+	assert sync_mod.mirror_release(head, [], [_comment(f"/release-claude-live {head[:12]}")], auto=_auto(root, base))["via"] == "command"
+
+
+def test_record_problems_keep_the_hold(tmp_path: Path, auto_env) -> None:
+	root, base, head = _auto_repo(tmp_path)
+	good = _record(root, base, head)
+	sig = good["body"].split(" sig=", 1)[1][:64]
+	forged = dict(good, body=good["body"].replace(f"sig={sig}", "sig=" + ("0" * 64), 1))
+	unsigned = dict(good, body=good["body"].replace(f" sig={sig}", "", 1))
+	short = dict(good, body=good["body"].replace(f"head={head}", f"head={head[:12]}", 1))
+	cases = {
+		"forged": forged,
+		"unsigned": unsigned,
+		"short_sha": short,
+		"other_pr": _record(root, base, head, pr=8),
+		"other_repository": _record(root, base, head, repository="o/other"),
+		"wrong_secret": _record(root, base, head, secret="another-secret"),
+		"changed_digest": _record(root, base, head, digest="0" * 64),
+		"hold_verdict": _record(root, base, head, verdict="hold"),
+		"older_head": _record(root, base, head, record_head="d" * 40),
+	}
+	for name, comment in cases.items():
+		assert sync_mod.mirror_release(head, [], [comment], auto=_auto(root, base))["released"] is False, name
+	# An approve record beside a hold record for the same head holds.
+	assert sync_mod.mirror_release(head, [], [good, cases["hold_verdict"]], auto=_auto(root, base))["released"] is False
+
+
+def test_record_for_an_older_head_does_not_release_a_new_push(tmp_path: Path, auto_env) -> None:
+	root, base, head = _auto_repo(tmp_path)
+	old = _record(root, base, head)
+	new_head = _mirror_commit(root, "v3\n")
+	assert sync_mod.mirror_release(new_head, [], [old], auto=_auto(root, base))["released"] is False
+
+
+def test_switch_off_or_secret_unset_keeps_the_hold(tmp_path: Path, auto_env) -> None:
+	root, base, head = _auto_repo(tmp_path)
+	record = _record(root, base, head)
+	auto_env.setenv("CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED", "false")
+	assert sync_mod.mirror_release(head, [], [record], auto=_auto(root, base))["released"] is False
+	auto_env.delenv("CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED")
+	auto_env.delenv("AI_COMMENT_SIGNING_SECRET")
+	assert sync_mod.mirror_release(head, [], [record], auto=_auto(root, base))["released"] is False
+
+
+def _signed_anyway(root: Path, base: str, head: str) -> dict:
+	"""An approve record signed over whatever the inputs computed (a hold included)."""
+	inputs = sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)
+	body = sync_mod.auto_check_record_body(SECRET, REPO, 7, head, "approve", "approved", inputs["paths"], inputs["diff_sha256"], inputs["results"])
+	return _comment(body, login=BOT["login"], user_type=BOT["type"], association=BOT["association"])
+
+
+def test_extra_live_path_gate_change_or_tripwire_keeps_the_hold(tmp_path: Path, auto_env) -> None:
+	# An extra `.claude/` change beside the mirror.
+	root, base, head = _auto_repo(tmp_path / "extra")
+	head = _commit(root, {".claude/hooks/other.py": "o2\n"})
+	assert sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)["hold"] == "extra_live_path"
+	assert sync_mod.mirror_release(head, [], [_signed_anyway(root, base, head)], auto=_auto(root, base))["released"] is False
+	# A template-only change beside the mirror is not in the reviewed diff.
+	root, base, head = _auto_repo(tmp_path / "template")
+	head = _commit(root, {"workflow-templates/.claude/hooks/other.py": "o2\n"})
+	assert sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)["hold"] == "extra_template_path"
+	assert sync_mod.mirror_release(head, [], [_signed_anyway(root, base, head)], auto=_auto(root, base))["released"] is False
+	# An unmirrored template renamed out of the template tree (rename detection
+	# would hide its source path).
+	root, base, head = _auto_repo(tmp_path / "rename")
+	(root / "docs").mkdir()
+	_git(root, "mv", "workflow-templates/.claude/hooks/other.py", "docs/other.py")
+	head = _commit(root, {})
+	assert sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)["hold"] == "extra_template_path"
+	assert sync_mod.mirror_release(head, [], [_signed_anyway(root, base, head)], auto=_auto(root, base))["released"] is False
+	# A change to a file the check itself runs.
+	root, base, head = _auto_repo(tmp_path / "gate")
+	(root / "scripts").mkdir()
+	head = _commit(root, {"scripts/pr_checks_lib.sh": "# changed\n"})
+	inputs = sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)
+	assert (inputs["gate_changed"], inputs["hold"]) == (True, "gate_changed_in_push")
+	assert sync_mod.mirror_release(head, [], [_signed_anyway(root, base, head)], auto=_auto(root, base))["released"] is False
+	# A tripwire hit (a new process import in a hook).
+	root, base, head = _auto_repo(tmp_path / "trip", "v1\nimport subprocess\n")
+	assert sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)["hold"] in ("process", "new_import")
+	assert sync_mod.mirror_release(head, [], [_signed_anyway(root, base, head)], auto=_auto(root, base))["released"] is False
+
+
+def test_live_copy_that_differs_from_its_template_on_the_head_is_held(tmp_path: Path, auto_env) -> None:
+	root, base, head = _auto_repo(tmp_path)
+	head = _commit(root, {LIVE: "v3\n"})
+	assert sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)["hold"] == "live_template_mismatch"
+
+
+def _auto_cli(command: str, root: Path, base: str, head: str, review_dir: Path, *extra: str, env: dict | None = None) -> subprocess.CompletedProcess[str]:
+	args = [sys.executable, str(SCRIPT), command, "--git-dir", str(root / ".git"), "--base", base, "--head", head,
+		"--repository", REPO, "--pr", "7", "--review-dir", str(review_dir), *extra]
+	run_env = {**_git_env(), "PYTHONDONTWRITEBYTECODE": "1", "AI_COMMENT_SIGNING_SECRET": SECRET, **(env or {})}
+	run_env.pop("CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED", None)
+	return subprocess.run(args, capture_output=True, text=True, check=False, env=run_env, timeout=120)
+
+
+def _reviewed(tmp_path: Path, reply: str | None, engine_rc: int = 0, text: str = "v2\n") -> tuple[Path, str, str, dict, str]:
+	root, base, head = _auto_repo(tmp_path, text)
+	review_dir = tmp_path / "review"
+	check = _auto_cli("premerge-auto-check", root, base, head, review_dir)
+	assert check.returncode == 0, check.stderr
+	checked = json.loads(check.stdout)
+	if checked["outcome"] == "review_pending":
+		helper = sync_mod._auto_approve_module()
+		assert list(helper.load_bundle(review_dir / "bundle")) == ["hooks/guard.py"]
+		if reply is not None:
+			(review_dir / "reply.txt").write_text(reply, encoding="utf-8")
+		(review_dir / "review_result.json").write_text(json.dumps({"engine_rc": engine_rc}), encoding="utf-8")
+	body_file = tmp_path / "record.md"
+	record = _auto_cli("premerge-auto-record", root, base, head, review_dir, "--body-file", str(body_file))
+	assert record.returncode == 0, record.stderr
+	return root, base, head, json.loads(record.stdout), body_file.read_text(encoding="utf-8")
+
+
+def test_cli_approve_reply_records_a_releasing_comment(tmp_path: Path, auto_env) -> None:
+	root, base, head, result, body = _reviewed(tmp_path, '{"verdict": "approve", "reasons": ["behaviour preserving"]}')
+	assert (result["verdict"], result["reason"]) == ("approve", "approved")
+	for token in ("/approved", "/answer", "/reclarify"):
+		assert token not in body
+	comment = _comment(body, login=BOT["login"], user_type=BOT["type"], association=BOT["association"])
+	assert sync_mod.mirror_release(head, [], [comment], auto=_auto(root, base)) == {"released": True, "via": "auto_check"}
+	found = tmp_path / "comments.json"
+	found.write_text(json.dumps([comment]), encoding="utf-8")
+	lookup = subprocess.run(
+		[sys.executable, str(SCRIPT), "premerge-auto-find", "--head", head, "--repository", REPO, "--pr", "7", "--comments-file", str(found)],
+		capture_output=True, text=True, check=False, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "AI_COMMENT_SIGNING_SECRET": SECRET},
+	)
+	assert json.loads(lookup.stdout) == {"outcome": "found", "verdicts": ["approve"]}
+
+
+@pytest.mark.parametrize(
+	("reply", "engine_rc", "reason"),
+	[
+		('{"verdict": "hold", "reasons": ["adds a network call"]}', 0, "rejected"),
+		("Sure, approve.", 0, "malformed"),
+		('{"verdict": "approve", "reasons": ["ok"]} trailing', 0, "malformed"),
+		(None, 0, "reply_missing"),
+		('{"verdict": "approve", "reasons": ["ok"]}', 124, "review_timeout"),
+		('{"verdict": "approve", "reasons": ["ok"]}', 1, "review_error"),
+	],
+)
+def test_cli_non_approve_reviews_record_a_hold(tmp_path: Path, auto_env, reply, engine_rc: int, reason: str) -> None:
+	root, base, head, result, body = _reviewed(tmp_path, reply, engine_rc)
+	assert (result["verdict"], result["reason"]) == ("hold", reason)
+	comment = _comment(body, login=BOT["login"], user_type=BOT["type"], association=BOT["association"])
+	assert sync_mod.mirror_release(head, [], [comment], auto=_auto(root, base))["released"] is False
+
+
+def test_cli_tripwire_hit_records_a_hold_without_a_review(tmp_path: Path, auto_env) -> None:
+	_root, _base, _head, result, body = _reviewed(tmp_path, None, text="v1\nimport socket\n")
+	assert result["verdict"] == "hold" and result["reason"] in ("network", "new_import")
+	assert "tripwire=" in body and "Held:" in body
+
+
+def test_shell_hold_clears_on_a_signed_approve_record(tmp_path: Path) -> None:
+	server, head = _mirror_origin(tmp_path)
+	root = tmp_path / "repo"
+	base = _git(root, "rev-parse", "main")
+	inputs = sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)
+	body = sync_mod.auto_check_record_body(SECRET, REPO, 7, head, "approve", "approved", inputs["paths"], inputs["diff_sha256"], inputs["results"])
+	record = _comment(body, login=BOT["login"], user_type=BOT["type"], association=BOT["association"])
+	cases = (
+		({"AI_COMMENT_SIGNING_SECRET": SECRET}, [record], "rc=0 outcome=clear reason=mirror_released_auto_check"),
+		({}, [record], "rc=1 outcome=held reason=review_mirror_commit"),
+		({"AI_COMMENT_SIGNING_SECRET": SECRET, "CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED": "false"}, [record], "rc=1 outcome=held reason=review_mirror_commit"),
+		({"AI_COMMENT_SIGNING_SECRET": SECRET, "FAKE_GH_FAIL_COMMENTS_READ": "1"}, [record], "rc=2 outcome=unknown reason=mirror_release_unavailable"),
+	)
+	for index, (env_extra, comments, expected) in enumerate(cases):
+		case = tmp_path / f"case{index}"
+		case.mkdir()
+		result = _run_lib(case, HOLD_CALL.format(mode="check", head=head), server=server, head=head, comments=comments,
+			env_extra={"AI_COMMENT_SIGNING_SECRET": "", **env_extra}, auto_helpers=True)
+		assert expected in result["stdout"], (expected, result["stdout"], result["stderr"])
+		assert not list(case.glob("claude-live-copy-auto.*")), "the auto-check fetch dir must be removed"

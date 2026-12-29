@@ -159,6 +159,32 @@ IMPLEMENT_RUN_RESULT_PREFIX = "IMPLEMENT_RUN_RESULT "
 IMPLEMENT_RUN_RESULT_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?IMPLEMENT_RUN_RESULT ((?:[a-z_]+=\S*)(?: [a-z_]+=\S*)*)$"
 )
+# workflow-optimization-2026-12-28-2 R3: fallback root failure classes for
+# promote-cycle and runner env-gap runs, read from the already downloaded logs.
+# Emitted by fail_cycle in scripts/promote_main_cycle.sh:
+#   PROMOTE_CYCLE_FAILED reason=<token>[ <detail>]
+# The detail can hold failed_job=/failed_step= values containing spaces, so only
+# the first token after reason= is captured; the rest of the line is free text.
+# Anchored (optional Actions timestamp, then an optional ::error:: / ##[error]
+# annotation prefix) so echoed script text and set -x traces never match.
+PROMOTE_CYCLE_FAILED_PREFIX = "PROMOTE_CYCLE_FAILED reason="
+PROMOTE_CYCLE_FAILED_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::error::|##\[error\])?PROMOTE_CYCLE_FAILED reason=(\S+)(?: .*)?$"
+)
+# Emitted by tools/runner_scaler/env_gap_check.py: the summary line
+#   ENV_GAP_CHECK outcome=<gaps|error|partial|clean> gaps=... api_calls=...
+# and, on stderr, ENV_GAP_CHECK outcome=error reason=no_token.
+ENV_GAP_CHECK_OUTCOME_PREFIX = "ENV_GAP_CHECK outcome="
+ENV_GAP_CHECK_OUTCOME_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::error::|##\[error\])?ENV_GAP_CHECK outcome=(\S+)(?: .*)?$"
+)
+# Outcomes that mark a failing env-gap scan; mapped to env_gap_<outcome>. They
+# are only applied to runs already gated as failed or cancelled. error exits 1;
+# gaps exits 2 and fails the scan step when a repository listing also failed.
+# partial is left out on purpose: it exits 0, so the scan step passed and a
+# failed or cancelled run that logged it failed elsewhere (labelling it would
+# misattribute the cause).
+ENV_GAP_ROOT_FAILURE_OUTCOMES = frozenset({"gaps", "error"})
 # workflow-optimization-2026-12-22 R4: first failing test file of a failed CI
 # run, read from the already downloaded logs (no new API calls). The path
 # allowlist is always applied with fullmatch (anchored ^...$); the line
@@ -316,6 +342,8 @@ AI_MEMORY_SUMMARY_INT_KEYS = (
     "disabled",
     "push_retries_max",
     "retrieve_duration_ms_max",
+    # Max select_duration_ms over exact op=retrieve lines (issue #12396, finding S1).
+    "retrieve_select_duration_ms_max",
 )
 # Upper bound for a re-validated cached summary counter: a summary is a sum of
 # at most AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN per-line values, each capped
@@ -821,6 +849,9 @@ def _cached_ai_memory(row: dict[str, Any] | None) -> dict[str, Any] | None:
     # like fresh parsing does (AI_MEMORY_TELEMETRY_MAX_INT, issue #12204).
     if cleaned["retrieve_duration_ms_max"] > AI_MEMORY_TELEMETRY_MAX_INT:
         cleaned["retrieve_duration_ms_max"] = 0
+    # Same per-line bound for the select-duration max (issue #12396).
+    if cleaned["retrieve_select_duration_ms_max"] > AI_MEMORY_TELEMETRY_MAX_INT:
+        cleaned["retrieve_select_duration_ms_max"] = 0
     keyword_method = summary.get("keyword_method")
     if not isinstance(keyword_method, dict):
         keyword_method = {}
@@ -2839,6 +2870,65 @@ def _root_failure_class_from_implement_run_result(full_logs: Any) -> str | None:
         return None
 
 
+def _last_anchored_match_group(full_logs: list[Any], prefix: str, pattern: "re.Pattern[str]") -> str | None:
+    """Return group(1) of the last line across all steps that fullmatches pattern."""
+    last_value: str | None = None
+    for step in full_logs:
+        if not isinstance(step, dict):
+            continue
+        content = step.get("content")
+        if not isinstance(content, str) or prefix not in content:
+            continue
+        for line in content.splitlines():
+            match = pattern.fullmatch(line.rstrip())
+            if match is not None:
+                last_value = match.group(1)
+    return last_value
+
+
+def _root_failure_class_from_promote_cycle_failed(full_logs: Any) -> str | None:
+    """Parse reason= from the last PROMOTE_CYCLE_FAILED line.
+
+    Fallback only: the review summary and implement run result parsers take
+    precedence at the apply site. Only the first token after reason= is read,
+    because the detail fields (failed_job=, failed_step=) may contain spaces.
+    Like the sibling parsers, the last line that fullmatches the anchored regex
+    decides; marker lines that do not match (echoes, set -x traces, malformed
+    lines) are skipped. Fails open: no matching line, or an invalid reason
+    token on the deciding line, yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        reason = _last_anchored_match_group(full_logs, PROMOTE_CYCLE_FAILED_PREFIX, PROMOTE_CYCLE_FAILED_LINE)
+        if reason is None:
+            return None
+        return _root_failure_class_from_value(reason)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _root_failure_class_from_env_gap_check(full_logs: Any) -> str | None:
+    """Map the last ENV_GAP_CHECK outcome= line to env_gap_<outcome>.
+
+    Fallback only, after the promote-cycle parser. Only gaps and error yield a
+    class. Conservative assumption: a clean, partial (both exit 0) or unknown
+    outcome means the scan itself succeeded and the run failed elsewhere, so
+    labelling it would mislead; it yields None. The last line that fullmatches the anchored
+    regex decides; non-matching marker lines are skipped. Fails open: no
+    matching line yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        outcome = _last_anchored_match_group(full_logs, ENV_GAP_CHECK_OUTCOME_PREFIX, ENV_GAP_CHECK_OUTCOME_LINE)
+        if outcome not in ENV_GAP_ROOT_FAILURE_OUTCOMES:
+            return None
+        return _root_failure_class_from_value(f"env_gap_{outcome}")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _symptom_step_from_row(row: dict[str, Any]) -> Any:
     failure_point = row.get("failure_point")
     if isinstance(failure_point, dict):
@@ -2856,6 +2946,10 @@ def _apply_root_failure_class_from_full_logs(run: dict[str, Any], full_logs: lis
         root_failure_class = _root_failure_class_from_full_logs(full_logs)
         if root_failure_class is None:
             root_failure_class = _root_failure_class_from_implement_run_result(full_logs)
+        if root_failure_class is None:
+            root_failure_class = _root_failure_class_from_promote_cycle_failed(full_logs)
+        if root_failure_class is None:
+            root_failure_class = _root_failure_class_from_env_gap_check(full_logs)
     run["root_failure_class"] = root_failure_class
     run["symptom_step"] = (
         _symptom_step_from_row(run) if run.get("origin_trust", "trusted") == "trusted" else None
@@ -3237,7 +3331,7 @@ def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
             value = raw.get(key)
             if type(value) is bool:
                 payload[key] = value
-        for key in ("records_selected", "estimated_tokens", "push_attempts", "duration_ms"):
+        for key in ("records_selected", "estimated_tokens", "push_attempts", "duration_ms", "select_duration_ms"):
             value = raw.get(key)
             if type(value) is int and 0 <= value <= AI_MEMORY_TELEMETRY_MAX_INT:
                 payload[key] = value
@@ -3347,6 +3441,12 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
                     # duration_ms under other ops and must not count toward the max.
                     summary["retrieve_duration_ms_max"] = max(
                         summary["retrieve_duration_ms_max"], payload["duration_ms"]
+                    )
+                if payload["op"] == "retrieve" and "select_duration_ms" in payload:
+                    # Selection time (may include the keyword LLM call) apart from the
+                    # memory-branch read; exact op match only (issue #12396, finding S1).
+                    summary["retrieve_select_duration_ms_max"] = max(
+                        summary["retrieve_select_duration_ms_max"], payload["select_duration_ms"]
                     )
                 if payload.get("fail_open") is True:
                     summary["fail_open"] += 1

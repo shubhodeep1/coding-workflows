@@ -705,6 +705,21 @@ def test_resolver_terminal_cap_matches_collector():
 	assert int(match.group(1)) == analyzer.RESOLVER_TERMINAL_MAX_PER_RUN
 
 
+def test_normalized_run_view_passes_through_retrieve_select_duration_ms_max():
+	# Refs #12396 (finding S1): the collector's new ai_memory key reaches the analysis context.
+	ai_memory = {"op_count": 2, "retrieve_duration_ms_max": 33200, "retrieve_select_duration_ms_max": 31000}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "ai_memory": ai_memory})
+	assert view["ai_memory"]["retrieve_select_duration_ms_max"] == 31000
+	assert view["ai_memory"]["retrieve_duration_ms_max"] == 33200
+	assert view["ai_memory"] is not ai_memory
+	view["ai_memory"]["retrieve_select_duration_ms_max"] = 1
+	assert ai_memory["retrieve_select_duration_ms_max"] == 31000
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "ai_memory": ai_memory}]}}
+	)
+	assert context["failing_runs"][0]["ai_memory"]["retrieve_select_duration_ms_max"] == 31000
+
+
 # ---------- validation_summary passthrough (Refs #11197) -------------------
 
 

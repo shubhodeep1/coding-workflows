@@ -44,7 +44,8 @@ EXPECTED_WITH = {
 	"haskell": True,
 	"large-packages": False,
 	"docker-images": True,
-	"swap-storage": True,
+	# `swapoff -a` would undo runner-boot.sh's add_swap on a droplet.
+	"swap-storage": TOOL_CACHE_EXPR,
 }
 
 

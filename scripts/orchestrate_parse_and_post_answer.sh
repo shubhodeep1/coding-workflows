@@ -58,7 +58,7 @@ fi
 
 # Detect ESCALATE decisions — treat same as loop-guard block
 HAS_ESCALATE="false"
-if printf '%s' "${ANSWERS_BODY}" | grep -qE '^Q[0-9]+:\s*ESCALATE'; then
+if grep -qE '^Q[0-9]+:\s*ESCALATE' <<<"${ANSWERS_BODY}"; then
 	HAS_ESCALATE="true"
 fi
 

@@ -2285,6 +2285,9 @@ def _ftf(argv, logs=None, jobs=None, log_rc=0):
 			run_id = cmd[4].split("/actions/runs/")[1].split("/")[0]
 			return mock.Mock(returncode=0, stdout=json.dumps({"jobs": (jobs or {}).get(run_id, [])}), stderr="")
 		job_id = cmd[2].split("/actions/jobs/")[1].split("/")[0]
+		# The runners' gh refuses a job log (ANSI codes) without the flag.
+		if "--allow-escape-sequences" not in cmd:
+			return mock.Mock(returncode=1, stdout=b"", stderr=b"use `--allow-escape-sequences` to show the response")
 		return mock.Mock(returncode=log_rc, stdout=logs.get(job_id, b""), stderr=b"")
 
 	out, err = io.StringIO(), io.StringIO()

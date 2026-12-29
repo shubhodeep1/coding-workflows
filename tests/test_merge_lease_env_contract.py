@@ -143,6 +143,9 @@ READ_ONLY_LEASE_STEPS = {
 	("review_autofix.yml", "Commit changes"): frozenset({"MERGE_LEASE_ENABLED"}),
 	("review_autofix.yml", "Single-issue security pass"): frozenset({"MERGE_LEASE_ENABLED", "MERGE_LEASE_MAX_HOLDERS"}),
 	("review_autofix.yml", "Single-issue security pass (deterministic skip)"): frozenset({"MERGE_LEASE_ENABLED", "MERGE_LEASE_MAX_HOLDERS"}),
+	# Issue #12257: "Pre-merge .claude live-copy check" runs the hold check and
+	# review_single_issue_security_pass.sh status; neither writes the lease.
+	("review_autofix.yml", "Pre-merge .claude live-copy check"): frozenset({"MERGE_LEASE_ENABLED", "MERGE_LEASE_MAX_HOLDERS"}),
 }
 
 VALUE_RE = re.compile(r"^\$\{\{ vars\.([A-Z0-9_]+) \|\| '([^']*)' \}\}$")

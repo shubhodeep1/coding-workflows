@@ -1711,9 +1711,13 @@ def _failed_test_jobs(jobs: list[dict], strict: bool = True) -> dict[str, dict] 
 
 
 def _job_log_text(repo: str, job_id: int) -> str:
-	"""The job's raw log as text (one log GET). Raises ValueError("log_unreadable")."""
+	"""The job's raw log as text (one log GET). Raises ValueError("log_unreadable").
+
+	Job logs carry ANSI colour codes, and the runners' gh refuses such a
+	response without `--allow-escape-sequences`.
+	"""
 	result = subprocess.run(
-		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
+		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs", "--allow-escape-sequences"],
 		capture_output=True, timeout=60, check=False,
 	)
 	if result.returncode != 0 or len(result.stdout) > INHERITED_MAX_LOG_BYTES:
@@ -1724,7 +1728,7 @@ def _job_log_text(repo: str, job_id: int) -> str:
 def _job_failing_found(repo: str, job_id: int, heal: object) -> dict:
 	"""extract_failing_tests result for the job's log. Raises ValueError when unreadable."""
 	result = subprocess.run(
-		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
+		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs", "--allow-escape-sequences"],
 		capture_output=True, timeout=60, check=False,
 	)
 	if result.returncode != 0 or len(result.stdout) > INHERITED_MAX_LOG_BYTES:

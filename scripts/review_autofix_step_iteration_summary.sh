@@ -648,6 +648,9 @@ elif partial_finalize_edits_withheld_for_safety:
 elif push_needed and not push_allowed:
     push_phase_state = "skipped"
     push_slot = {"attempt_count": 0, "status": "skipped", "failure_class": "push_not_allowed"}
+elif push_needed and not bool_env("AUTOFIX_PUSH_ATTEMPTED"):
+    push_phase_state = "skipped"
+    push_slot = {"attempt_count": 0, "status": "skipped", "failure_class": "push_not_attempted"}
 elif push_needed:
     push_phase_state = "completed"
     push_slot = {"attempt_count": 1, "status": "failed", "failure_class": "push_failed"}
@@ -762,6 +765,10 @@ def determine_finalize_reason() -> str:
         return "rb_judge_review_blocked"
     if push_needed and not push_allowed:
         return "push_not_allowed"
+    # Additive outcome (CLAUDE.md §6): the push step never ran, usually
+    # because an earlier step failed and the push step requires success().
+    if push_needed and not edits_pushed and not bool_env("AUTOFIX_PUSH_ATTEMPTED"):
+        return "push_not_attempted"
     if push_needed and not edits_pushed:
         return "push_failed"
     if bool_env("LEDGER_ONLY_COMMIT_STRICT"):

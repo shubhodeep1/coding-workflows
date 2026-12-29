@@ -25,6 +25,19 @@
 # reads live in another job and predate its failure comment, so neither can be
 # reused; the event payload's issue copy is not used because a long body can
 # push a step's environment past the kernel's per-variable limit.
+# The three reads go through `gh_api_retry --idempotent` with
+# GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS set to WORKFLOW_HEAL_REPORT_RL_MAX_WAIT_SECS
+# for those calls only: a rate-limit wait beyond that cap gives up (and the
+# reporter skips with exit 0) instead of outlasting the heal-report job's
+# 10-minute timeout (issue #12395, run 52219061532). The cap bounds one wait,
+# not the sum, so the reads also run with GH_RETRY_MAX_ATTEMPTS=2: each read
+# waits at most once (at most one cap), instead of up to four times under
+# gh_api_retry's default of 5 attempts. The dispatch POSTs stay on gh_retry.
+# Residual tradeoff: gh_api_retry uses the same attempt count for transient
+# 5xx / network errors, so each read also gets only one 2-4 s backoff for those
+# (gh_retry allowed about 15 s); a longer blip on the issue read skips the
+# report (exit 0), and raising WORKFLOW_HEAL_REPORT_RL_MAX_WAIT_SECS does not
+# change that. Three attempts would let one read wait twice at the cap.
 #
 # The reporter never fails the job: every exit is 0 and every outcome is a
 # stable log line prefixed WORKFLOW_HEAL_PHASE_REPORT.
@@ -40,6 +53,10 @@
 # Optional env (have defaults):
 #   WORKFLOW_HEAL_ENABLED                "false" to disable; default on
 #   WORKFLOW_HEAL_PHASE_FAILURE_STREAK   consecutive failed runs before reporting (default 1)
+#   WORKFLOW_HEAL_REPORT_RL_MAX_WAIT_SECS longest rate-limit wait, in seconds, for the issue,
+#                                        identity and comment reads (default 240; a value that
+#                                        is not a non-negative integer of at most 6 digits
+#                                        falls back to 240; 600 restores the earlier wait)
 #   WORKFLOW_HEAL_UPSTREAM_REPO          dispatch target (default shubhodeep1/coding-workflows)
 #   WORKFLOW_HEAL_PY                     path of workflow_failure_heal.py (default: beside this script)
 #   REPORT_WORKFLOW_NAME                 caller workflow display name (github.workflow)
@@ -70,6 +87,24 @@ log()
 	echo "WORKFLOW_HEAL_PHASE_REPORT $*"
 }
 
+# Start time for the additive elapsed_s=<n> field on the issue_fetch_failed and
+# dispatched lines (issue #12395).
+HEAL_PHASE_REPORT_START_EPOCH="$(date +%s 2>/dev/null || echo 0)"
+[[ "${HEAL_PHASE_REPORT_START_EPOCH}" =~ ^[0-9]+$ ]] || HEAL_PHASE_REPORT_START_EPOCH=0
+
+heal_phase_report_elapsed_s()
+{
+	local _hpr_now _hpr_elapsed
+	_hpr_now="$(date +%s 2>/dev/null || echo "")"
+	if ! [[ "${_hpr_now}" =~ ^[0-9]+$ ]] || [ "${HEAL_PHASE_REPORT_START_EPOCH}" = "0" ]; then
+		echo 0
+		return 0
+	fi
+	_hpr_elapsed=$(( _hpr_now - HEAL_PHASE_REPORT_START_EPOCH ))
+	[ "${_hpr_elapsed}" -ge 0 ] || _hpr_elapsed=0
+	echo "${_hpr_elapsed}"
+}
+
 ENABLED="${WORKFLOW_HEAL_ENABLED:-true}"
 UPSTREAM_REPO="${WORKFLOW_HEAL_UPSTREAM_REPO:-shubhodeep1/coding-workflows}"
 REPO="${GITHUB_REPOSITORY:-}"
@@ -83,6 +118,10 @@ STREAK_THRESHOLD="${WORKFLOW_HEAL_PHASE_FAILURE_STREAK:-1}"
 case "${STREAK_THRESHOLD}" in
 	''|*[!0-9]*|0) STREAK_THRESHOLD=1 ;;
 esac
+# Rate-limit wait cap for the three reads only (issue #12395). Zero means never
+# wait; the 6-digit bound keeps the value safe for gh_api_retry's [ -gt ] test.
+HEAL_PHASE_REPORT_RL_MAX_WAIT="${WORKFLOW_HEAL_REPORT_RL_MAX_WAIT_SECS:-240}"
+[[ "${HEAL_PHASE_REPORT_RL_MAX_WAIT}" =~ ^[0-9]{1,6}$ ]] || HEAL_PHASE_REPORT_RL_MAX_WAIT=240
 export PYTHONDONTWRITEBYTECODE=1
 VALIDATION_STAGE="${WORKFLOW_HEAL_VALIDATION_STAGE:-}"
 VALIDATION_REASON="${WORKFLOW_HEAL_VALIDATION_REASON:-}"
@@ -98,6 +137,7 @@ if [ -f "${script_dir}/gh_helpers.sh" ]; then
 	source "${script_dir}/gh_helpers.sh" 2>/dev/null || true
 fi
 type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
+type gh_api_retry >/dev/null 2>&1 || gh_api_retry() { while [ "${1:-}" = --idempotent ] || [ "${1:-}" = --optional ]; do shift; done; gh api "$@"; }
 
 # --- Gates -----------------------------------------------------------------
 
@@ -201,7 +241,7 @@ if [ "${PHASE}" = "validate" ]; then
 		echo "::warning::Workflow failure heal report for ${REPO}#${ISSUE_NUMBER} (validate) could not be dispatched to ${UPSTREAM_REPO}."
 		exit 0
 	fi
-	log "dispatched issue=${ISSUE_NUMBER} phase=validate stage=${VALIDATION_STAGE} reason=${VALIDATION_REASON} fp=${VALIDATION_FP} run=${RUN_ID} workflow=${WORKFLOW_NAME} wrapper_sha=${WRAPPER_SHA:-none} upstream=${UPSTREAM_REPO}"
+	log "dispatched issue=${ISSUE_NUMBER} phase=validate stage=${VALIDATION_STAGE} reason=${VALIDATION_REASON} fp=${VALIDATION_FP} run=${RUN_ID} workflow=${WORKFLOW_NAME} wrapper_sha=${WRAPPER_SHA:-none} upstream=${UPSTREAM_REPO} elapsed_s=$(heal_phase_report_elapsed_s)"
 	exit 0
 fi
 
@@ -209,9 +249,9 @@ fi
 
 ISSUE_JSON_FILE="${REPORT_DIR}/issue.json"
 ISSUE_FETCH_ERROR_FILE="${REPORT_DIR}/issue_fetch_error.txt"
-if ! gh_retry gh api --method GET "repos/${REPO}/issues/${ISSUE_NUMBER}" > "${ISSUE_JSON_FILE}" 2> "${ISSUE_FETCH_ERROR_FILE}" \
+if ! GH_RETRY_MAX_ATTEMPTS=2 GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="${HEAL_PHASE_REPORT_RL_MAX_WAIT}" gh_api_retry --idempotent --method GET "repos/${REPO}/issues/${ISSUE_NUMBER}" > "${ISSUE_JSON_FILE}" 2> "${ISSUE_FETCH_ERROR_FILE}" \
 	|| ! jq -e 'type == "object" and (.number | type == "number")' "${ISSUE_JSON_FILE}" >/dev/null 2>&1; then
-	log "skip reason=issue_fetch_failed issue=${ISSUE_NUMBER} detail=$(head -c 300 "${ISSUE_FETCH_ERROR_FILE}" 2>/dev/null | tr '\n' ' ')"
+	log "skip reason=issue_fetch_failed issue=${ISSUE_NUMBER} detail=$(head -c 300 "${ISSUE_FETCH_ERROR_FILE}" 2>/dev/null | tr '\n' ' ') elapsed_s=$(heal_phase_report_elapsed_s)"
 	exit 0
 fi
 ISSUE_STATE="$(jq -r '.state // ""' "${ISSUE_JSON_FILE}")"
@@ -223,12 +263,14 @@ fi
 COMMENTS_JSON_FILE="${REPORT_DIR}/comments.json"
 # The issue GET above does not identify the GH_PAT account that posted phase
 # comments; resolve it once so user-authored comment bodies cannot alter the streak.
-COMMENT_AUTHOR="$(gh_retry gh api --method GET user --jq .login 2>/dev/null || true)"
+# gh_api_retry runs a non-paginated read as `gh api -i` and splits headers from
+# the body, so the login is projected with jq rather than relying on --jq there.
+COMMENT_AUTHOR="$(GH_RETRY_MAX_ATTEMPTS=2 GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="${HEAL_PHASE_REPORT_RL_MAX_WAIT}" gh_api_retry --idempotent --method GET user 2>/dev/null | jq -r '.login // empty' 2>/dev/null || true)"
 if [ -z "${COMMENT_AUTHOR}" ]; then
 	log "warn comment_author_unavailable issue=${ISSUE_NUMBER}; reporting this run without a streak"
 	printf '[]' > "${COMMENTS_JSON_FILE}"
 	STREAK_THRESHOLD=1
-elif ! gh_retry gh api --method GET --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" -F per_page=100 \
+elif ! GH_RETRY_MAX_ATTEMPTS=2 GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="${HEAL_PHASE_REPORT_RL_MAX_WAIT}" gh_api_retry --idempotent --method GET --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" -F per_page=100 \
 	--jq '.[] | {body: (.body // ""), user: (.user // {})}' 2>/dev/null \
 	| jq -s '.' > "${COMMENTS_JSON_FILE}" 2>/dev/null \
 	|| ! jq -e 'type == "array"' "${COMMENTS_JSON_FILE}" >/dev/null 2>&1; then
@@ -292,5 +334,5 @@ if ! gh_retry gh api -X POST "repos/${UPSTREAM_REPO}/dispatches" --input "${DISP
 	echo "::warning::Workflow failure heal report for ${REPO}#${ISSUE_NUMBER} (${PHASE}) could not be dispatched to ${UPSTREAM_REPO}."
 	exit 0
 fi
-log "dispatched issue=${ISSUE_NUMBER} phase=${PHASE} streak=${STREAK} run=${RUN_ID} workflow=${WORKFLOW_NAME} wrapper_sha=${WRAPPER_SHA:-none} upstream=${UPSTREAM_REPO}"
+log "dispatched issue=${ISSUE_NUMBER} phase=${PHASE} streak=${STREAK} run=${RUN_ID} workflow=${WORKFLOW_NAME} wrapper_sha=${WRAPPER_SHA:-none} upstream=${UPSTREAM_REPO} elapsed_s=$(heal_phase_report_elapsed_s)"
 exit 0

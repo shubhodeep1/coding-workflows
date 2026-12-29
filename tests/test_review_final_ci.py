@@ -69,6 +69,10 @@ FAKE_GH = textwrap.dedent(
 		if entry.get("rc", 0) != 0:
 			sys.exit(entry["rc"])
 		if "raw" in entry:
+			# The runners' gh refuses a job log (ANSI codes) without the flag.
+			if (path or "").endswith("/logs") and "--allow-escape-sequences" not in rest:
+				sys.stderr.write("use `--allow-escape-sequences` to show the response\\n")
+				sys.exit(1)
 			sys.stdout.write(entry["raw"])
 			sys.exit(0)
 		body = json.dumps(entry.get("body", {}))
