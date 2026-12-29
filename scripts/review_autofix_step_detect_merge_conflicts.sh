@@ -92,28 +92,75 @@ for f in gh_helpers.sh pr_checks_lib.sh git_ref_health_check.sh tg_helpers.sh la
   fi
 done
 bash "${SUPPORT_SCRIPTS_DIR}/git_ref_health_check.sh" repair
-# Up to three tries: this fetch runs after the review and the editor, so one
-# dropped connection here failed the whole finished run and marked the PR
-# review-blocked (PR #12313, run 52199404477). Three failures still fail the
-# step with git's own exit code.
+# Guarded base fetch, up to three tries. This fetch runs after the review and
+# the editor, so one dropped connection here failed the whole finished run and
+# marked the PR review-blocked (PR #12313, run 52199404477). A stacked PR's
+# base branch can also be deleted while the review runs (its own PR merged and
+# the head was auto-deleted, #12499, fun-token-multi-chain#1200, run
+# 52516736439). Only a base that is provably missing on origin skips detection,
+# without further tries; three other failures still fail the step with git's
+# own exit code, so real conflicts are never hidden behind an unrelated error.
+_detect_base_fetch_stderr_file="$(mktemp)"
 _base_fetch_try=1
 while true; do
   _base_fetch_rc=0
   # Line of the fetch below, for the explicit-exit MERGE_DETECT_RESULT line.
   _base_fetch_line=$((LINENO + 1))
-  git fetch --no-tags --prune origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}" || _base_fetch_rc=$?
+  git fetch --no-tags --prune origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}" 2>"${_detect_base_fetch_stderr_file}" || _base_fetch_rc=$?
+  _detect_base_fetch_stderr="$(cat "${_detect_base_fetch_stderr_file}")"
+  if [ -n "${_detect_base_fetch_stderr}" ]; then
+    printf '%s\n' "${_detect_base_fetch_stderr}" >&2
+  fi
   if [ "${_base_fetch_rc}" -eq 0 ]; then
+    rm -f "${_detect_base_fetch_stderr_file}"
     break
   fi
-  if [ "${_base_fetch_try}" -ge 3 ]; then
-    echo "::error::git fetch of the base branch failed ${_base_fetch_try} times during the merge conflict check (last exit code ${_base_fetch_rc})."
-    # An explicit exit does not fire the ERR trap; print the same line here.
-    echo "MERGE_DETECT_RESULT outcome=error rc=${_base_fetch_rc} line=${_base_fetch_line}"
-    exit "${_base_fetch_rc}"
+  _detect_base_missing=false
+  # An empty BASE_BRANCH makes an invalid refspec; never treat it as missing.
+  if [ -n "${BASE_BRANCH:-}" ]; then
+    # Here-string, not `printf | grep -q`: under pipefail an early-exiting
+    # grep -q can turn a match into a SIGPIPE false negative.
+    if grep -qiF "couldn't find remote ref" <<<"${_detect_base_fetch_stderr}"; then
+      _detect_base_missing=true
+    elif [ "${_base_fetch_try}" -ge 3 ]; then
+      _detect_base_ls_remote_rc=0
+      git ls-remote --exit-code --heads origin "refs/heads/${BASE_BRANCH}" >/dev/null 2>&1 || _detect_base_ls_remote_rc=$?
+      # Exit 2 is "no matching ref"; anything else (128 for network or auth
+      # trouble) is not proof the branch is gone, so it fails closed below.
+      if [ "${_detect_base_ls_remote_rc}" -eq 2 ]; then
+        _detect_base_missing=true
+      fi
+    fi
   fi
-  echo "::warning::git fetch of the base branch failed (try ${_base_fetch_try}/3, exit code ${_base_fetch_rc}) during the merge conflict check; retrying."
-  sleep "$((_base_fetch_try * 10))"
-  _base_fetch_try=$((_base_fetch_try + 1))
+  if [ "${_detect_base_missing}" != "true" ] && [ "${_base_fetch_try}" -lt 3 ]; then
+    echo "::warning::git fetch of the base branch failed (try ${_base_fetch_try}/3, exit code ${_base_fetch_rc}) during the merge conflict check; retrying."
+    sleep "$((_base_fetch_try * 10))"
+    _base_fetch_try=$((_base_fetch_try + 1))
+    continue
+  fi
+  # Restore the staged dirs wiped by the git clean above on both exit paths,
+  # so later steps (success or failure path) still have scripts/ and prompts/.
+  for d in scripts prompts; do
+    if [ -d "${UNTRACKED_BACKUP}/${d}" ]; then
+      cp -a "${UNTRACKED_BACKUP}/${d}" .
+    fi
+  done
+  rm -rf "${UNTRACKED_BACKUP}"
+  rm -f "${_detect_base_fetch_stderr_file}"
+  _detect_base_branch_annot="$(printf '%s' "${BASE_BRANCH:-}" | sed 's/%/%25/g; s/\r/%0D/g')"
+  if [ "${_detect_base_missing}" = "true" ]; then
+    # MERGE_CONFLICT=false was already written at the top of this script.
+    echo "AUTOFIX_MERGE_CONFLICT_SKIPPED pr=${PR_NUMBER:-unknown} reason=base_branch_missing base_branch=${BASE_BRANCH}"
+    echo "::warning::Base branch origin/${_detect_base_branch_annot} no longer exists (it was deleted or the PR was retargeted); merge conflict detection was skipped. The next review run uses the PR's current base."
+    exit 0
+  fi
+  _detect_base_fetch_stderr_oneline="$(printf '%s' "${_detect_base_fetch_stderr}" | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//; s/%/%25/g; s/\r/%0D/g')"
+  _detect_base_fetch_stderr_oneline="${_detect_base_fetch_stderr_oneline:-<git fetch produced no stderr>}"
+  echo "::error::git fetch of the base branch failed ${_base_fetch_try} times during the merge conflict check (last exit code ${_base_fetch_rc})."
+  echo "::error::git fetch of origin/${_detect_base_branch_annot} failed (exit ${_base_fetch_rc}) during merge conflict detection. git stderr: ${_detect_base_fetch_stderr_oneline}"
+  # An explicit exit does not fire the ERR trap; print the same line here.
+  echo "MERGE_DETECT_RESULT outcome=error rc=${_base_fetch_rc} line=${_base_fetch_line}"
+  exit "${_base_fetch_rc}"
 done
 
 # Ensure the merge-base between HEAD and origin/<base> is reachable
