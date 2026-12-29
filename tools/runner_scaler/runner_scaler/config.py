@@ -55,6 +55,11 @@ class Config:
 	region: str = "nyc3"
 	image: str = "ubuntu-26-04-x64"
 	vpc_uuid: str = ""
+	# A second region for a droplet the first one refuses because the size is sold
+	# out there. Used only with both set: the VPC is that region's own dedicated
+	# one, and a snapshot image must have been copied there.
+	fallback_region: str = ""
+	fallback_vpc_uuid: str = ""
 	# The scaler's own https origin (App Platform's ${APP_URL}); droplets post
 	# boot reports to <public_url>/boot-report. Empty turns boot reports off.
 	public_url: str = ""
@@ -305,6 +310,8 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		region=_str(env, "RUNNER_SCALER_REGION", defaults.region, SLUG_RE, log),
 		image=_str(env, "RUNNER_SCALER_IMAGE", defaults.image, SLUG_RE, log),
 		vpc_uuid=_str(env, "RUNNER_SCALER_VPC_UUID", defaults.vpc_uuid, UUID_RE, log),
+		fallback_region=_str(env, "RUNNER_SCALER_FALLBACK_REGION", defaults.fallback_region, SLUG_RE, log),
+		fallback_vpc_uuid=_str(env, "RUNNER_SCALER_FALLBACK_VPC_UUID", defaults.fallback_vpc_uuid, UUID_RE, log),
 		public_url=_str({"RUNNER_SCALER_PUBLIC_URL": (env.get("RUNNER_SCALER_PUBLIC_URL", "").strip() or env.get("APP_URL", "").strip()).rstrip("/")}, "RUNNER_SCALER_PUBLIC_URL", defaults.public_url, PUBLIC_URL_RE, log),
 		ssh_keys=_ssh_keys(env, log),
 		max_droplets=_int(env, "RUNNER_SCALER_MAX_DROPLETS", defaults.max_droplets, 0, 500, log),

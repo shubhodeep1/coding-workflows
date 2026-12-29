@@ -6424,6 +6424,8 @@ agent" below).
 | `RUNNER_SCALER_LABEL` | `do-runner` | Runner label; must match the `runs-on` expression in the reusable workflows. |
 | `RUNNER_SCALER_DROPLET_SIZE` | `s-4vcpu-8gb` | Droplet size slug. |
 | `RUNNER_SCALER_REGION` | `nyc3` | Droplet region. |
+| `RUNNER_SCALER_FALLBACK_REGION` | (empty: no fallback) | Region a droplet is created in when `RUNNER_SCALER_REGION` refuses it with HTTP 422 "Size is not available in this region" (`outcome=region_fallback`). No other failure uses it. Needs `RUNNER_SCALER_FALLBACK_VPC_UUID`. A snapshot image must be copied there; the Runner Image Rebake workflow does so for each new image it bakes, but not for the image already deployed, so after first setting the fallback run that workflow with `force`. |
+| `RUNNER_SCALER_FALLBACK_VPC_UUID` | (empty) | The dedicated VPC in `RUNNER_SCALER_FALLBACK_REGION`. |
 | `RUNNER_SCALER_IMAGE` | `ubuntu-26-04-x64` | Droplet image: a public image slug, or the numeric id of a prebuilt snapshot (see "Prebuilt runner image" below). Keep it on the Ubuntu release `ubuntu-latest` uses. |
 | `RUNNER_SCALER_MAX_DROPLETS` | `60` | Cap on scaler droplets at once (60 × $0.07143/hr is at most $4.29/hr). `0` stops creating. |
 | `RUNNER_SCALER_SSH_KEYS` | empty | DigitalOcean account SSH keys (numeric ids or MD5 fingerprints, comma-separated) added to every droplet. Without one, DigitalOcean emails a root password for each droplet and marks it expired. The runner firewall allows no inbound traffic, so the key is never used to log in. Bad entries are skipped with `config_invalid`. |
@@ -6485,7 +6487,7 @@ snapshot than the app's image exists, later runs hold with a warning,
 `outcome=held reason=rollback`, instead of redeploying, until a run with
 `force`). It needs the secret
 `RUNNER_REBAKE_DO_TOKEN` (DigitalOcean: app read/update, droplet
-create/read/update/delete, image create/read/delete (create is needed to take the snapshot), snapshot read/delete, tag create/read,
+create/read/update/delete, image create/read/update/delete (create is needed to take the snapshot, update to copy it to `RUNNER_SCALER_FALLBACK_REGION`), snapshot read/delete, tag create/read,
 regions and sizes read) and skips with a warning without it; failures alert the
 Telegram admin chat. Run it by hand with `force` to bake now. The image also holds a
 clone of every repository in `RUNNER_SCALER_REPOS`, at the path the runner gives
