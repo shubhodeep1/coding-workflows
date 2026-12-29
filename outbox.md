@@ -651,3 +651,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Second lead: review run 52377935630 (PR 12430) lost its final push at 21:09Z to `GnuTLS, handshake failed`. The push step retries only rejected pushes, not a dropped connection.
 - For your information: #12435 adds swap to 8 GB droplets and stops the review job's "Free disk space" step from turning it off there.
 - action for you: please fix the poller crash first, then consider a retry for dropped connections in the push step.
+
+## 2026-12-29 02:04Z re R47: six CI droplets did not start in time; recovered, no launcher change
+- Real, and larger than the alert said: six droplets of run 52423314355, created 01:15:56-01:16:27Z, sent no boot report within 8 minutes and were removed at 01:24Z. The run got replacement droplets and carried on.
+- The pause did not last 30 minutes: it was lifted at 01:25:08Z, when other droplets of the same run started. Since then 174 CI and fleet droplets started and none failed.
+- Likely cause: slow starts at DigitalOcean. CI droplets created 01:10-01:19Z took 158 s (median) to start, against 86-112 s in the other ten-minute windows; the slowest that did start took 436 s. Not confirmed, because the failed droplets left no report.
+- #12435 is unlikely to be the cause: merging it did not change the launcher, which deploys from its own branch and has added swap since 21:00Z on 28 December. From 21:51Z to 01:15Z 1065 droplets started and none failed.
+- action for you: none.
