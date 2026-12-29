@@ -1305,11 +1305,11 @@ def test_wip_cap_check_triage_followup_of_open_pr_is_not_held() -> None:
 	result = _wip_helper(WIP_CHECK, pulls=pulls, env={"LABELS": TRIAGE_LABELS, "BODY": TRIAGE_BODY(11261)})
 	assert "rc=1 reason=followup_of_in_flight_pr in_flight=2 cap=2" in result.stdout, result.stdout
 	assert _wip_calls(result) == ["api repos/owner/repo/pulls?state=open&per_page=100"]
-	# The resolver fullmatches header lines 1-4 without stripping CR, so a CRLF
-	# triage body (refused there as marker_invalid) is held here too.
+	# The resolver turns CRLF into LF before its header fullmatch
+	# (scripts/resolve_integration_ref.sh), so a CRLF triage body passes too.
 	crlf = _wip_helper(WIP_CHECK, pulls=pulls,
 		env={"LABELS": TRIAGE_LABELS, "BODY": TRIAGE_BODY(11261).replace("\n", "\r\n")})
-	assert "rc=0 reason=cap_reached" in crlf.stdout, crlf.stdout
+	assert "rc=1 reason=followup_of_in_flight_pr" in crlf.stdout, crlf.stdout
 
 
 def test_wip_cap_inflight_followup_fails_closed() -> None:

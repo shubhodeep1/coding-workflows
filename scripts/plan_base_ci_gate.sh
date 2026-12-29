@@ -349,7 +349,8 @@ red_base_approval_hold_comment()
 # check-failure triage issue (label ai:check-triage, body lines 1-4 exactly
 # the fp=<64 hex>, gen=<digits>, root=<64 hex> and
 # `<!-- check-failure-triage:pr=N -->` header that
-# scripts/resolve_integration_ref.sh fullmatches (no padding, no CR), exactly
+# scripts/resolve_integration_ref.sh fullmatches after CRLF normalisation (no
+# padding), exactly
 # one `check-failure-triage:pr=` line, and no
 # `<!-- check-failure-triage:base=<ref> -->` line, #9674). N must be among the open
 # same-repository pull requests (PIPELINE_WIP_OPEN_PR_CACHE); anything else
@@ -732,9 +733,9 @@ _pipeline_wip_cap_security_followup()
 #      `<!-- check-failure-triage:gen=<digits> -->`,
 #      `<!-- check-failure-triage:root=<64 hex> -->` and
 #      `<!-- check-failure-triage:pr=N -->`, the header
-#      scripts/resolve_integration_ref.sh fullmatches (no padding and no CR on
-#      those lines, so a body the resolver refuses as marker_invalid fails
-#      closed here too), exactly one line containing
+#      scripts/resolve_integration_ref.sh fullmatches after turning CRLF into
+#      LF (no padding on those lines, so a body the resolver refuses as
+#      marker_invalid fails closed here too), exactly one line containing
 #      `check-failure-triage:pr=` (so a lone marker quoted further down fails
 #      closed), and no
 #      `<!-- check-failure-triage:base=<ref> -->` line: a base-keyed triage
@@ -763,10 +764,7 @@ _pipeline_wip_cap_inflight_followup()
 	[ -n "${PIPELINE_WIP_OPEN_PR_CACHE}" ] || return 1
 	while IFS= read -r wif_line || [ -n "${wif_line}" ]; do
 		wif_lineno=$((wif_lineno + 1))
-		# The resolver does not strip CR from header lines 1-4 (marker_invalid).
-		if [ "${wif_lineno}" -le 4 ] && [[ "${wif_line}" == *$'\r' ]]; then
-			wif_triage_hdr_ok="false"
-		fi
+		# The resolver turns CRLF into LF before its header fullmatch, so strip one CR.
 		wif_line="${wif_line%$'\r'}"
 		if [ "${wif_first}" = "true" ]; then
 			wif_first="false"
