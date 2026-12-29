@@ -167,7 +167,7 @@ git status --porcelain 2>/dev/null || true
 _pre_review_untracked="$(git ls-files --others --exclude-standard 2>/dev/null || true)"
 if [ -n "${_pre_review_untracked}" ]; then
   echo "untracked files:"
-  printf '%s\n' "${_pre_review_untracked}" | head -20
+  head -20 <<<"${_pre_review_untracked}"
 fi
 echo "========================================"
 
