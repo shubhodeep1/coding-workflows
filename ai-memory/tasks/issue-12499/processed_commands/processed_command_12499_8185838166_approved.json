@@ -5,13 +5,24 @@
   "entry_id": "processed_command_12499_8185838166_approved",
   "issue_number": 12499,
   "metadata": {
+    "branch": "ai/issue-12499",
+    "changed_files": [
+      "changelog.d/12499-detect-merge-conflicts-missing-base.md",
+      "scripts/review_autofix_step_detect_merge_conflicts.sh",
+      "tests/test_review_autofix_merge_precheck.py"
+    ],
+    "issue_number": 12499,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12499",
+    "pr_number": 12506,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12506",
+    "run_attempt": "1",
+    "run_id": "52522982573",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52522982573"
   },
   "run_attempt": 1,
   "run_id": "52522982573",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-29T12:48:46Z",
+  "status": "completed",
+  "timestamp": "2026-12-29T13:06:11Z",
   "workflow": "implement"
 }
