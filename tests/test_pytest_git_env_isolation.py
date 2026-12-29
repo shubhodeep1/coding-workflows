@@ -107,8 +107,8 @@ def test_staged_support_runtime_env_vars_are_stripped_in_session() -> None:
 
 
 def test_runner_step_env_vars_are_stripped_in_session() -> None:
-	"""PR #10572: the runner's step id must not reach tests that read it."""
-	assert RUNNER_STEP_ENV_VARS == ("GITHUB_ACTION",)
+	"""PR #10572, PR #12363: the runner's step id and run number must not reach tests that read them."""
+	assert RUNNER_STEP_ENV_VARS == ("GITHUB_ACTION", "GITHUB_RUN_NUMBER")
 	for variable_name in RUNNER_STEP_ENV_VARS:
 		assert variable_name in WORKFLOW_RUNTIME_ENV_VARS
 		assert variable_name not in os.environ, (
