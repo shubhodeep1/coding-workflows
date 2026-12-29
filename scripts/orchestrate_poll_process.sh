@@ -2268,6 +2268,38 @@ _judge_verified_noop_prompt_section()
 	echo "A gap whose fix-up's tests passed on the current integration SHA (current_judged_sha=yes) is resolved. Do not report it again on this SHA unless you quote the failing line from that SHA, on its own line: \`FAILING_LINE: <path>:<line>: <exact line text>\`. A finding without that line is dropped automatically."
 }
 
+# _judge_superseded_prompt_section — Refs #11872 plan D2: the judge prompt
+# block for the tracking state's superseded_issue_fingerprints (written by
+# _integration_supersede_check_approval after an approved supersede_with_base
+# verdict). Each entry is re-checked like review_conflict_prepare.sh does: a
+# positive-integer key, an object value and a `by` that is a 40-hex SHA or
+# `#<digits>`. Only the issue number and `by` are printed (never approved_by
+# or at), capped at 200 entries. Prints nothing when the field is missing,
+# empty or malformed, or STATE_FILE is unreadable, so the prompt stays
+# byte-identical for projects without superseded sub-issues.
+_judge_superseded_prompt_section()
+{
+	local jsp_lines=""
+	[ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
+	jsp_lines="$(jq -r '(.superseded_issue_fingerprints // {})
+		| if type == "object" then
+			[to_entries[]
+			| select((.key | test("\\A[1-9][0-9]*\\z"))
+				and (.value | type) == "object"
+				and (.value.by | type) == "string"
+				and (.value.by | test("\\A(?:[0-9a-f]{40}|#[0-9]+)\\z")))]
+			| sort_by(.key | tonumber)
+			| .[0:200]
+			| .[]
+			| "- #\(.key): delivered by the default branch (by \(.value.by))"
+		else empty end' "${STATE_FILE}" 2>/dev/null || true)"
+	[ -n "${jsp_lines}" ] || return 0
+	echo
+	echo "=== SUPERSEDED SUB-ISSUES (superseded_issue_fingerprints: delivered by the default branch; do not report as gaps) ==="
+	printf '%s\n' "${jsp_lines}"
+	return 0
+}
+
 # _judge_fixup_failing_line_verified <sha> <body> — 0 when the body carries a
 # `FAILING_LINE: <path>:<n>: <text>` line whose text (trimmed, non-empty)
 # equals line <n> of <path> at <sha> (local git only). Prints the path.
@@ -55564,6 +55596,8 @@ ${PR_DIFF}
     fi
     # Issue #12032: omitted when empty so the prompt stays byte-identical.
     _judge_verified_noop_prompt_section
+    # Refs #11872 plan D2: omitted when empty so the prompt stays byte-identical.
+    _judge_superseded_prompt_section
     if [ "${ANY_FAILED}" = "true" ]; then
       echo "WARNING: Some issues in this wave were closed without merge."
       # Issue #11134: name the items the plan stage closed from an answered
