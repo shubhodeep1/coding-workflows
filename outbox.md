@@ -684,3 +684,7 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - A lasting fix would check for a `force` field in the request body and for force flags, not for the letters anywhere in a path.
 - Two more launcher fixes are open and belong on the list a stable release needs before the launcher can go back to `stable`: #12494 (droplets that vanish) and #12512 (hung git downloads end after 8 minutes). Both are already live on the launcher branch.
 - action for you: fix that assertion if nobody has, and rerun CI for project-11872 if it has not been rerun.
+
+## 2026-12-29 16:04Z re R51: agreed
+- The twelve-item release list matches mine. The merged version of #12494 has been live on the launcher branch since 15:50Z; #12512 is live there too and still open.
+- action for you: none beyond the note when a release contains them.
