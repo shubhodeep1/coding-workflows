@@ -775,7 +775,7 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool, rootless:
 		f'RUNNER_USER="$(id -un)"; RUNNER_DIR="{runner_dir}"; TOOL_CACHE_DIR="{cache}"',
 		f'SELF_CHECK_COMMANDS=(); MIN_FREE_DISK_GB=0; JIT_CONFIG="{"A" * 120}"; RUN_LOG="{tmp_path}/run.log"; BOOT_LOG="{log}"',
 		f'CREATE_CACHE={1 if create_cache else 0}; BAKED={1 if baked else 0}',
-		"for stub in console boot_report job_resources_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id docker; do eval \"${stub}() { return 0; }\"; done",
+		"for stub in add_swap console boot_report job_resources_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id docker; do eval \"${stub}() { return 0; }\"; done",
 		"df() { printf 'Avail\\n50G\\n'; }",
 		# Never the host's git: configure_git_transport runs `git config --system`,
 		# which would write the host's /etc/gitconfig.
@@ -794,7 +794,9 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool, rootless:
 		r'runuser() { shift 3; [ "$1" = bash ] && [ "$2" = -c ] && set -- bash -c "${3/.\/run.sh/bash .\/run.sh}" "${@:4}"; "$@"; }',
 		'install() { [ "${CREATE_CACHE}" = 1 ] && command mkdir -p "${@: -1}"; return 0; }',
 	])
-	return f"{stubs}\n{funcs}\nmain\n", log, cache
+	# funcs carries the real add_swap (between create_runner_user and
+	# wait_for_docker), so stub it after them: never touch the host's swap.
+	return f"{stubs}\n{funcs}\nadd_swap() {{ return 0; }}\nmain\n", log, cache
 
 
 def _run_boot_main(tmp_path: Path, baked: bool, create_cache: bool, rootless: bool = True, path: str | None = None):
@@ -846,11 +848,30 @@ def test_every_boot_sets_git_to_http1_and_goes_on_when_that_fails(tmp_path, monk
 			assert lines[-1] == "RUN cache_writable=1", lines
 	# The harness above runs without errexit; the boot script runs under
 	# `set -euo pipefail`, so check the failed write is tolerated there too.
-	func = TEXT[TEXT.index("configure_git_transport()\n{"):TEXT.index("stalled_git_fetches()\n{")]
+	func = TEXT[TEXT.index("configure_git_transport()\n{"):TEXT.index("add_swap()\n{")]
 	strict = f'set -euo pipefail\nconsole() {{ echo "CONSOLE $*"; }}\ngit() {{ return 1; }}\n{func}\nconfigure_git_transport\necho AFTER\n'
 	result = subprocess.run(["bash", "-c", strict], capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
 	assert result.stdout.splitlines() == ["CONSOLE outcome=git_transport_default", "CONSOLE outcome=git_stall_timeout_default", "AFTER"], result.stdout
+
+
+def test_swap_is_added_only_on_8gb_droplets_without_swap(tmp_path: Path) -> None:
+	func = TEXT[TEXT.index("add_swap()\n{"):TEXT.index("stalled_git_fetches()\n{")]
+	stubs = 'console() { echo "CONSOLE $*"; }\nfallocate() { echo "FALLOCATE $*"; : > "$3"; }\nmkswap() { [ "${MKSWAP_FAILS}" = 0 ]; }\nswapon() { echo "SWAPON"; }\nsysctl() { return 1; }'
+	script = f'set -euo pipefail\n{stubs}\n{func}\nadd_swap "$1" "$2" || console "outcome=swap_missing"\necho AFTER\n'
+	added = ["SWAPON", "CONSOLE outcome=swap_added size_mb=8192", "AFTER"]
+	# MemTotal in MB, SwapTotal in MB, mkswap fails -> the lines after fallocate's.
+	for total, swap, fails, expected in ((7935, 0, 0, added), (3915, 0, 0, None), (15986, 0, 0, None), (7935, 4096, 0, None), (7935, 0, 1, ["CONSOLE outcome=swap_missing", "AFTER"])):
+		meminfo, swapfile = tmp_path / "meminfo", tmp_path / "swapfile"
+		swapfile.unlink(missing_ok=True)
+		meminfo.write_text(f"MemTotal: {total * 1024} kB\nSwapTotal: {swap * 1024} kB\n", encoding="utf-8")
+		result = subprocess.run(["bash", "-c", script, "t", str(meminfo), str(swapfile)], capture_output=True, text=True, check=False, env={**os.environ, "MKSWAP_FAILS": str(fails)})
+		assert result.returncode == 0, result.stderr
+		lines = result.stdout.splitlines()
+		assert lines == (["AFTER"] if expected is None else [f"FALLOCATE -l 8G {swapfile}", *expected]), (total, swap, fails, lines)
+		assert swapfile.exists() == (expected is added)
+	main = TEXT[TEXT.index("main()\n{"):]
+	assert main.index("bake\n") < main.index("add_swap ||") < main.index("run.sh --jitconfig")
 
 
 def _stall_proc(root: Path, pid: int, ppid: int, comm: str, args: list[str], cpu: int, start: int = 7) -> None:
@@ -1265,6 +1286,9 @@ def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
 	fmt = re.search(r'printf "(job=%s[^"]*)\\n"', report).group(1)
 	assert [field.split("=")[0] for field in fmt.split()] == list(JOB_RESOURCE_KEYS)
 	assert main.index("> /tmp/runner-oom-base") < main.index("exec ./run.sh")
+	# Pages swapped out before the job are not the job's either.
+	assert '-v swap_base="$(cat /tmp/runner-swap-base' in report and "if (swapped < 0) swapped = 0" in report
+	assert main.index("> /tmp/runner-swap-base") < main.index("exec ./run.sh")
 
 
 def test_size_labels_parse_and_reject_bad_entries() -> None:
