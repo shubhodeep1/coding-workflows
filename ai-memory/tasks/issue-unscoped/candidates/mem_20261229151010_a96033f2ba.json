@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:7272 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The contractual REVIEW_HEAD_CHECKOUT registry bullet still lists outcome=<ok|skipped_stale|skipped_no_push|failed>, has no pr_closed stage, and says \"no API calls\". The PR adds skipped_closed, pr_closed, a gh pr view call and a PR_CLOSED=true write to GITHUB_ENV.\n  WHY: Nothing fails at runtime. Log-analysis or heal rules that follow the contractual registry would not know the new tokens or the API call. Reviewers rated this NIT with confidence 4-5. The fix is a second fragment block with marker section=\"Stable log prefixes (contractual)\".\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Update the header comment documenting the REVIEW_HEAD_CHECKOUT line.\"\n  expected_change_site: scripts/review_autofix_step_checkout_pr_head_branch.sh, lines 15\u201328\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The header adds the new outcome and describes pr_closed, but lines 22\u201323 still claim that the retry count, exit codes and $GITHUB_ENV writes are unchanged. The new closed-PR path changes all three. Other reviewers found this requirement satisfied. Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.md:7272 | severity=NIT | confidence=4\n  PROBLEM: The REVIEW_HEAD_CHECKOUT registry bullet (registered as LOG_PREFIX.name=REVIEW_HEAD_CHECKOUT at line 8250) lacks the new outcome=skipped_closed and stage=pr_closed. It still says \"no API calls\". The fragment agents.d/wfopt-2026-12-29-review-checkout-pr-closed.md targets only \"Workflow architecture\".\n  WHY: Nothing fails at runtime. The contractual registry is stale, so log-analysis or heal rules written against it would be wrong. Fix: add a second fragment block with section=\"Stable log prefixes (contractual)\".\n- Hardening suggestion: scripts/review_autofix_step_checkout_pr_head_branch.sh line 130. Add GH_PROMPT_DISABLED=1 to the env prefix of the gh pr view call (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.md:7272 | severity=NIT | confidence=4\n  PROBLEM: The REVIEW_HEAD_CHECKOUT registry bullet does not list the skipped_closed outcome or the pr_closed stage. It does not reflect the new gh pr view call or the PR_CLOSED=true write.\n  WHY: Nothing fails at runtime. A reader or log-analysis rule that trusts the registry would misclassify the new tokens. The issue asked only for the \"Workflow architecture\" fragment, so this is a documentation nit.\n- Hardening suggestion: scripts/review_autofix_step_checkout_pr_head_branch.sh line 130. Add GH_PROMPT_DISABLED=1 to the env prefix of the gh pr view call (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.md:7272 | severity=NIT | confidence=5\n  PROBLEM: The registered outcome and stage enums omit skipped_closed and pr_closed. The entry also says there are no API calls and that $GITHUB_ENV writes are unchanged.\n  WHY: The new path emits those tokens, calls gh pr view and writes PR_CLOSED=true. The documented contract therefore does not describe what the script now produces.\n- TASK_GAP:\n  Requirement: \"Update the header comment documenting the REVIEW_HEAD_CHECKOUT line.\"\n  Expected change site: scripts/review_autofix_step_checkout_pr_head_branch.sh, lines 15\u201328\n  Evidence of absence: The header adds the new outcome and describes pr_closed, but lines 22\u201323 still claim that the retry count, exit codes and $GITHUB_ENV writes are unchanged. The new closed-PR path changes all three.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:7272 | severity=NIT | confidence=4\n  PROBLEM: The REVIEW_HEAD_CHECKOUT registry bullet is stale. Its outcome enum lacks skipped_closed and its stage list lacks pr_closed. It says \"Fail-open: no API calls\", although the not_found path now makes one gh pr view call and writes PR_CLOSED=true (scripts/review_autofix_step_checkout_pr_head_branch.sh:17,130,313-316). The PR's fragment targets only \"Workflow architecture\" and acknowledges the drift.\n  WHY: Nothing fails at runtime. Tooling built against the registry would misclassify the new tokens and assume no API calls. A second fragment block with marker section=\"Stable log prefixes (contractual)\" would fix it.\n- Hardening suggestion: scripts/review_autofix_step_checkout_pr_head_branch.sh line ~130. Prefix the gh pr view call with GH_PROMPT_DISABLED=1 alongside GH_TOKEN (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0b7683cb04fee9e502e2c20e8178b9a8a320eb72e2264c5cccbe8d37880c0eee",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12522,
+    "run_id": "52544119148",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52544119148",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229151010_a96033f2ba",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12522,
+    "run_id": "52544119148"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T15:10:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
