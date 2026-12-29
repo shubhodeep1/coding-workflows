@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12389-merge-controller-act.md:2 (also README.md line 512, `MERGE_CONTROLLER_MODE` row) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: LAST RUN DIFF changed `_mc_owns` in scripts/pr_checks_lib.sh (line 10262, `live_copy|live_copy:unverified) return 1 ;;`) so it also refuses ownership for `live_copy` and `live_copy:unverified` entries, but the agents.d fragment still names `facts_unreadable` as the only excluded reason and the README row names no exclusion at all.\n  WHY: Nothing fails at runtime; the documented stand-down contract no longer matches the code, so an operator reading `MERGE_CONTROLLER_STANDDOWN` logs would expect old actors to stand down for a PR in a `live_copy` hold, and they do not (all three reviewers rated it NIT).\n- scripts/pr_checks_lib.sh:10261-10262; scripts/review_final_ci_sweep.sh:711-712, 765 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: Returning 1 for a confirmed `live_copy` hold hands the PR back to every caller of `_mc_owns`, including the final-CI sweep, which does not refresh the live-copy verdict.\n  WHY: In mode `on`, the sweep's ownership check returns false for a `hold live_copy` PR with no final-CI run, so the PR falls through to `_pr_ensure_final_ci` and final CI is dispatched while the controller still holds the PR (rated MAJOR by openai_gpt-6-luna; anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each checked this claim and rejected it as pre-controller behaviour, deduped, or a no-op).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/12389-merge-controller-act.md:line 2, the sentence on when `_mc_owns` grants ownership (and the README.md row for MERGE_CONTROLLER_MODE) | severity=NIT | confidence=4\n  PROBLEM: The last run changed `_mc_owns` in scripts/pr_checks_lib.sh (line 10262, `live_copy|live_copy:unverified) return 1 ;;`) so it also refuses ownership for `live_copy` and `live_copy:unverified` entries. The fragment still names `facts_unreadable` as the only excluded reason, and the README does not mention the live-copy reasons.\n  WHY: Nothing breaks at runtime; this is a contract-documentation mismatch. An operator reading `MERGE_CONTROLLER_STANDDOWN` logs would expect old actors to step aside for a `live_copy`-held PR, and they do not. Hardening suggestion (risk score 1, about 1 line changed): change \"that is not `facts_unreadable`\" to \"whose reason is not `facts_unreadable`, `live_copy` or `live_copy:unverified` (those go back to the merge-lease path, which runs the live-copy check)\".\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/12389-merge-controller-act.md (also the `MERGE_CONTROLLER_MODE` row in README.md):the sentence describing `_mc_owns` | severity=NIT | confidence=4\n  PROBLEM: LAST RUN DIFF made `_mc_owns` in `scripts/pr_checks_lib.sh` return 1 for `live_copy` and `live_copy:unverified` entries. The contract text still names `facts_unreadable` as the only excluded reason, and the README row names no exclusion.\n  WHY: There is no runtime failure, but operators reading the docs or `MERGE_CONTROLLER_STANDDOWN` logs would expect old actors to stand down for live-copy holds, and by design they do not. The fix is to add a clause to the fragment and to the README row.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/pr_checks_lib.sh:10261-10262; scripts/review_final_ci_sweep.sh:711-712, 765 | severity=MAJOR | confidence=4\n  PROBLEM: Returning 1 for a confirmed `live_copy` hold hands the PR back to every caller of `_mc_owns`, including the final-CI sweep, which does not refresh the live-copy verdict.\n  WHY: In mode `on`, when the controller records `hold live_copy` for an approved PR with no final-CI run, the sweep's ownership check returns false and the candidate falls through to `_pr_ensure_final_ci`. The sweep then dispatches final CI while the controller still holds the PR, so an old actor does work the controller was meant to own.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/12389-merge-controller-act.md:line 2 (the `_mc_owns` ownership sentence); same gap in README.md line 512, the `MERGE_CONTROLLER_MODE` row | severity=NIT | confidence=4\n  PROBLEM: LAST RUN DIFF changed `_mc_owns` (scripts/pr_checks_lib.sh:10261-10263) to also refuse ownership for `live_copy` and `live_copy:unverified` record entries. Both contract documents still name `facts_unreadable` (fragment) or no exclusion at all (README) as the only refusal reason. The code's inline and header comments were updated; the operator-facing contract texts were not.\n  WHY: There is no code failure, but the documented stand-down contract no longer matches the code. An operator who correlates `MERGE_CONTROLLER_STANDDOWN` logs with the README/agents contract expects a stand-down for a `live_copy` hold and will not see one.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6d9ba52c3b0727a97a6e3df85b43c149c96b38f0c490763f00448e77be32705e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12241,
+    "run_id": "52491724286",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52491724286",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229100835_d58a1321b3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12241,
+    "run_id": "52491724286"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T10:08:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
