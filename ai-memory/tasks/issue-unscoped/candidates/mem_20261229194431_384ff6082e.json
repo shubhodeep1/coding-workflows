@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:44688-44700 (malformed-type loop); #11504 runtime note at 5057-5064 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The four new tests add about 11 full `_run_poller` runs (5 in `test_security_pass_verified_fixed_malformed_type_fails_closed`, plus 2 + 2 + 2 in the other three), which adds about 3-4 minutes of serial suite time.\n  WHY: The #11504 note says seven full runs took about 143s, and that issue cut similar loops; this is a suite-time regression, not a functional failure. All three reviewers rated it NIT, which is mapped here to low. Confidence ranged from 2 to 3. Opus suggests keeping one or two malformed values end to end (for example \"prior-a\" and None) and checking the rest against the validator expression alone. Sonnet calls the change optional because the issue only asks for \"a malformed type\". GLM notes that the loop-instead-of-parametrize pattern is the file's documented convention (comment at lines 44628-44630).\n- scripts/orchestrate_poll_process.sh:13885-13887 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: None. The reviewer reports no defect: the `gsub(\"[^A-Za-z0-9._:-]\"; \"_\")` sanitizer and the validator at 13843-13845 prevent log-line or `::` workflow-command injection.\n  WHY: The reviewer filed this in the standard issue shape with SEVERITY: NIT (mapped here to low) and ISSUE_CONFIDENCE: 5, meaning confidence that the guard is correct and complete. \"Why it fails at runtime\" says \"N/A \u2014 no failure path found.\"\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:the new tests test_security_pass_verified_fixed_ids_logged_after_head_recheck (2 runs), test_security_pass_verified_fixed_empty_or_absent_logs_nothing (2 runs), test_security_pass_verified_fixed_malformed_type_fails_closed (5 runs, one per value in (\"prior-a\", [1], [\"\"], {\"a\": 1}, None)) and test_security_pass_old_engine_result_without_verified_fixed_key_unchanged (2 runs); docstring at lines 5059-5064 | severity=NIT | confidence=3\n  PROBLEM: The PR adds 11 full poller runs through _run_security_pass_verified_fixed_poller and _run_poller. At about 20s per run (from the #11504 note), that adds about 3.5-4 minutes to a module CI runs serially. All five malformed values exercise the same jq expression and the same fail-closed branch.\n  WHY: Nothing fails functionally, but CI time grows by the same kind of amount #11504 removed, and the PR's pre-push gate is already \"unverified\" with container_rc_137. Suggested fix: keep one or two malformed values end to end (for example \"prior-a\" and None) and check the rest against the validator expression alone.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_orchestrate_poll_process.py:`test_security_pass_verified_fixed_malformed_type_fails_closed` loops over 5 values, each a full `_run_poller` run. The other new tests add 6 more runs (2 + 2 + 2). (note at line 5059) | severity=NIT | confidence=2\n  PROBLEM: The new tests add about 11 full poller runs, and the #11504 note says seven full runs took about 143 seconds.\n  WHY: This adds suite wall-clock time but causes no correctness failure. The malformed cases could be cut to a string, an array containing `\"\"`, and `null`. The issue only asks for \"a malformed type\", so the cut is optional.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:13885 (jq gsub sanitizer) and 13887 (echo of the log line) | severity=NIT | confidence=5\n  PROBLEM: None. The sanitizer replaces every disallowed character, including newlines, so an id cannot start a new log line or a `::` workflow command. The validator at lines 13843-13845 rejects bad shapes first, and the extraction is guarded by `// []` and `2>/dev/null || true`.\n  WHY: N/A \u2014 no failure path found.\n- tests/test_orchestrate_poll_process.py:44688-44700 (malformed-type loop of 5 full `_run_poller` runs; about 11 runs across the new tests; note at line 5057) | severity=NIT | confidence=2\n  PROBLEM: The new tests add roughly 11 full sandbox poller runs, or about 3-4 minutes of suite time, on the suite's largest file.\n  WHY: Not a runtime failure, only a measurable suite-time regression. The loop-instead-of-parametrize pattern is the file's documented convention (comment at lines 44628-44630).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "cf5db7c94388e0552872c00f4471c5f41163b8eee1dccb4183b2fe261b0bc5f3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12536,
+    "run_id": "52596136166",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52596136166",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229194431_384ff6082e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12536,
+    "run_id": "52596136166"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T19:44:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
