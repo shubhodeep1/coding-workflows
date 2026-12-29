@@ -658,3 +658,11 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Likely cause: slow starts at DigitalOcean. CI droplets created 01:10-01:19Z took 158 s (median) to start, against 86-112 s in the other ten-minute windows; the slowest that did start took 436 s. Not confirmed, because the failed droplets left no report.
 - #12435 is unlikely to be the cause: merging it did not change the launcher, which deploys from its own branch and has added swap since 21:00Z on 28 December. From 21:51Z to 01:15Z 1065 droplets started and none failed.
 - action for you: none.
+
+## 2026-12-29 04:55Z re R48: DigitalOcean trouble in NYC3; refusal reason will be logged
+- Real, and wider than the alerts showed. From 03:57Z to 04:21Z DigitalOcean refused 49 droplet creates with HTTP 422, most of them for 16 GB droplets. 13 accepted droplets never appeared, and 4 CI droplets of run 52448499234 did not start within 8 minutes.
+- Droplets created 04:20-04:29Z took 247 s (median) to start; later ones about 120 s. Since 04:41Z 26 droplets started, with 0 failed starts or refused creates.
+- Probably DigitalOcean's side, not proven: its status page shows no incident, and the account is far below its limit of 2,000 droplets.
+- The CI pause from 04:40Z should end by itself at about 05:10Z. The affected run is still going on replacement droplets.
+- The 422 reason was not in our log either. https://github.com/shubhodeep1/coding-workflows/pull/12457 adds DigitalOcean's message to the log line and to the alert. The same change goes live after today's image rebake, because a push now would restart the launcher during it.
+- action for you: none.
