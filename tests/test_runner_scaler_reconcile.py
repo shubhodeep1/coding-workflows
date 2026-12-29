@@ -21,6 +21,7 @@ from runner_scaler.reconcile import (
 	MIN_HEALTH_WINDOW_SECONDS,
 	PENDING_RERUN_MAX_SECONDS,
 	PENDING_RERUN_RETRY_SECONDS,
+	PENDING_RERUNS_PER_PASS,
 	STALE_CHECK_RETRY_SECONDS,
 	Scaler,
 	_droplet_public_ipv4,
@@ -181,7 +182,7 @@ def test_unregistered_droplet_is_destroyed_after_the_register_timeout() -> None:
 
 
 def test_own_droplet_that_never_registers_is_replaced_after_the_shorter_boot_timeout() -> None:
-	h = Harness(boot_spare_seconds=900)
+	h = Harness(boot_spare_seconds=900, full_scan_seconds=86400)
 	h.queue(1)
 	h.scaler.reconcile()
 	first = h.do.names()[0]
@@ -315,6 +316,9 @@ def test_droplet_create_failure_releases_the_jit_runner() -> None:
 	h.scaler.reconcile()
 	assert any(call[0] == "delete_runner" for call in h.github.calls)
 	assert "do_api_error" in h.alerter.keys()
+	# The provider's own message is the only record of why it refused.
+	assert [line["detail"] for line in h.outcomes("create_failed")] == ["limit"]
+	assert "(HTTP 422: limit)" in dict(h.alerter.alerts)["do_api_error"]
 
 
 def test_orphan_offline_runners_are_deleted_within_budget() -> None:
@@ -1258,10 +1262,123 @@ def test_ci_admission_reroutes_when_the_ci_cap_has_no_room() -> None:
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_cap", "queued_jobs": 2}]
 
 
+@pytest.fixture
+def _no_short_cap_hold(monkeypatch) -> None:
+	"""For tests of the cap decision itself: a capped run is rerouted at once."""
+	monkeypatch.setattr("runner_scaler.reconcile.CI_CAP_HOLD_MIN_SECONDS", -1)
+
+
+def _cap_hold_harness(**config: object) -> Harness:
+	"""CI_RUN holds the whole CI cap; run 901 of another PR asks for room."""
+	# No later full scan: the fake GitHub lists no runs, so it would empty the queue.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60, full_scan_seconds=86400, **config)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 40
+	h.github.pulls[43] = h.github.pulls[42]
+	h.github.pulls[44] = h.github.pulls[42]
+	for run_id, pr in ((901, 43), (902, 44)):
+		h.github.run_docs[run_id] = {**h.github.run_docs[CI_RUN], "id": run_id, "display_title": f"CI [pr:{pr}]"}
+	return h
+
+
+def _queue_full_run(h: Harness, run_id: int, job_id: int) -> None:
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", job_id, run_id, created=h.clock())) == "queued"
+
+
+def test_a_finished_run_gives_its_unused_cap_room_to_a_waiting_run() -> None:
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60, full_scan_seconds=86400)
+	h.github.run_docs[CI_RUN]["status"] = "in_progress"
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	h.scaler.ci_overflow_on = True
+	h.github.pulls[43] = h.github.pulls[42]
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	for number, name in enumerate(h.do.names(), start=1):
+		h.github.register(CI_REPO, name, busy=False)
+		h.scaler.handle_event("workflow_job", _ci_event("completed", number, runner_name=name))
+	_queue_full_run(h, 901, 101)
+	h.scaler.reconcile()
+	# Still running: its later wave keeps the room.
+	assert [line["run"] for line in h.outcomes("ci_cap_held")] == [901]
+	assert h.outcomes("ci_reserve_released") == []
+	h.github.run_docs[CI_RUN] = {**h.github.run_docs[CI_RUN], "status": "completed"}
+	reads = len(_calls(h, "get_run"))
+	h.clock.advance(30)
+	h.scaler.reconcile()
+	assert len(_calls(h, "get_run")) == reads  # at most one read a minute
+	h.clock.advance(31)
+	h.scaler.reconcile()
+	assert [line["run"] for line in h.outcomes("ci_reserve_released")] == [CI_RUN]
+	h.scaler.reconcile()
+	assert 901 in [line["run"] for line in h.outcomes("ci_admitted")]
+	assert h.outcomes("ci_rerouted") == []
+
+
+def test_a_capped_final_run_waits_for_droplets_while_the_overflow_is_on() -> None:
+	h = _cap_hold_harness()
+	h.scaler.ci_overflow_on = True
+	_queue_full_run(h, 901, 101)
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [] and _calls(h, "cancel_run") == []
+	assert [line["run"] for line in h.outcomes("ci_cap_held")] == [901]
+	assert not [name for name in h.do.names() if "-901-" in name]
+	# The first run ends: the waiting one gets its droplet.
+	for job_id in range(1, 41):
+		h.scaler.handle_event("workflow_job", _ci_event("completed", job_id))
+	h.do.droplets.clear()
+	h.clock.advance(1200)
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	assert h.outcomes("ci_admitted")[-1]["run"] == 901 and h.outcomes("ci_rerouted") == []
+	assert [name for name in h.do.names() if "-901-" in name]
+
+
+def test_a_capped_final_run_goes_to_hosted_runners_after_the_longest_wait() -> None:
+	h = _cap_hold_harness()
+	h.scaler.ci_overflow_on = True
+	_queue_full_run(h, 901, 101)
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.github.register(CI_REPO, name, busy=True)
+	# The release gate skips once a job has been queued for 30 minutes.
+	h.clock.advance(1100)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == []
+	h.clock.advance(200)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 1}]
+
+
+def test_only_the_first_capped_run_goes_to_idle_hosted_runners() -> None:
+	h = _cap_hold_harness()
+	_queue_full_run(h, 901, 101)
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.github.register(CI_REPO, name, busy=True)
+	# Room on the droplets often comes within minutes, so it waits 10 min first.
+	h.clock.advance(590)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == []
+	h.clock.advance(20)
+	h.scaler.reconcile()
+	assert [line["run"] for line in h.outcomes("ci_rerouted")] == [901]
+	# Past the short wait as well: the reroute of 901 alone keeps it waiting.
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", 102, 902, created=h.clock() - 700)) == "queued"
+	h.scaler.reconcile()
+	assert [line["run"] for line in h.outcomes("ci_rerouted")] == [901]
+	assert [line["run"] for line in h.outcomes("ci_cap_held")] == [901, 902]
+
+
 def test_ci_admission_reroutes_when_the_droplet_list_fails() -> None:
 	h = _ci_harness()
 	h.do.fail["list"] = ApiError(500, "boom")
 	_ci_queue(h, 1)
+	# One failed list is a blip: the run keeps its place until the third in a row.
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == []
 	h.scaler.reconcile()
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "do_api_error", "queued_jobs": 1}]
 
@@ -1305,11 +1422,59 @@ def test_ci_reroute_rerun_succeeds_once_the_run_completed() -> None:
 	h = _ci_harness(ci_max_droplets=0)
 	_ci_queue(h, 1)
 	h.scaler.reconcile()
-	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	# A cancelled run reads as failed until its re-run starts, so not 5 minutes.
+	h.clock.advance(30)
 	summary = h.scaler.reconcile()
 	assert summary["reruns"] == 1
 	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
 	assert {"reason": "ci_rerouted", "repo": CI_REPO, "run": CI_RUN} in h.outcomes("rerun")
+
+
+def test_ci_reroute_refused_rerun_is_retried_after_the_longer_interval() -> None:
+	from runner_scaler.reconcile import CI_REROUTE_FAILED_RETRY_SECONDS
+
+	h = _ci_harness(ci_max_droplets=0)
+	h.github.fail["rerun_failed_jobs"] = ApiError(403, "refused")
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.clock.advance(30)
+	h.scaler.reconcile()
+	assert len(_calls(h, "rerun_failed_jobs")) == 1
+	# A refused try costs up to 3 calls, so it is not repeated 30 s later.
+	h.clock.advance(30)
+	h.scaler.reconcile()
+	assert len(_calls(h, "rerun_failed_jobs")) == 1
+	del h.github.fail["rerun_failed_jobs"]
+	h.clock.advance(CI_REROUTE_FAILED_RETRY_SECONDS - 30)
+	assert h.scaler.reconcile()["reruns"] == 1
+
+
+def test_ci_reroute_rerun_is_sent_while_the_droplet_list_fails() -> None:
+	h = _ci_harness()
+	h.do.fail["list"] = ApiError(500, "boom")
+	_ci_queue(h, 1)
+	for _ in range(3):
+		h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted")
+	h.clock.advance(30)
+	summary = h.scaler.reconcile()
+	assert summary["reruns"] == 1
+	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
+
+
+def test_ci_reroutes_past_the_per_pass_limit_get_their_turn() -> None:
+	h = Harness(ci_repo=CI_REPO)
+	runs = list(range(1001, 1001 + PENDING_RERUNS_PER_PASS + 1))
+	for run_id in runs:
+		h.github.run_docs[run_id] = {"id": run_id, "run_attempt": 1, "status": "in_progress"}
+		h.scaler.pending_ci_reroutes[(CI_REPO, run_id)] = h.clock()
+		h.scaler.ci_reroute_last_try[(CI_REPO, run_id)] = h.clock()
+	h.clock.advance(30)
+	h.scaler.reconcile()
+	assert [call[2] for call in _calls(h, "get_run")] == runs[:PENDING_RERUNS_PER_PASS]
+	h.clock.advance(30)
+	h.scaler.reconcile()
+	assert _calls(h, "get_run")[PENDING_RERUNS_PER_PASS] == ("get_run", CI_REPO, runs[-1])
 
 
 def test_ci_run_summary_is_logged_once_after_the_last_droplet() -> None:
@@ -1446,6 +1611,7 @@ def test_ci_failed_cancel_is_retried_before_the_rerun() -> None:
 	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
 
 
+@pytest.mark.usefixtures("_no_short_cap_hold")
 def test_ci_admission_reserves_room_for_an_admitted_runs_later_waves() -> None:
 	"""Two runs need 2 x CI_RUN_RESERVED_JOBS: with a CI cap of 60 the second run is rerouted at admission."""
 	from runner_scaler_fakes import T0
@@ -1462,6 +1628,7 @@ def test_ci_admission_reserves_room_for_an_admitted_runs_later_waves() -> None:
 
 
 @pytest.mark.parametrize("newer, admitted", [(901, True), (899, False)])
+@pytest.mark.usefixtures("_no_short_cap_hold")
 def test_a_replaced_final_ci_run_holds_no_room_against_its_replacement(newer: int, admitted: bool) -> None:
 	"""A newer final CI run of the same PR cancels the old one, so only the old run's live droplets count.
 
@@ -1714,6 +1881,7 @@ def test_ci_parity_report_stored_before_the_first_post_restart_admission_creates
 	assert restarted.ci_boot_failures == 0 and h.breaker.state == CLOSED
 
 
+@pytest.mark.usefixtures("_no_short_cap_hold")
 def test_a_restart_keeps_the_place_of_a_run_that_already_has_droplets() -> None:
 	# 2026-12-27, run 52175419105: after a restart the run's own booting droplets
 	# were counted against its admission, and it was rerouted for ci_cap.
@@ -1782,6 +1950,7 @@ def test_a_restart_still_reroutes_a_run_with_droplets_for_the_boot_gate_while_ru
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_boot_failing", "queued_jobs": 30}]
 
 
+@pytest.mark.usefixtures("_no_short_cap_hold")
 def test_a_run_deferred_while_runners_are_unknown_keeps_its_room_from_a_later_run() -> None:
 	# The deferred run is neither admitted nor creating; its room must still be held.
 	h = _ci_harness(max_droplets=100, ci_max_droplets=100)
@@ -1805,6 +1974,7 @@ def test_a_run_deferred_while_runners_are_unknown_keeps_its_room_from_a_later_ru
 	assert restarted.ci_runs[CI_RUN].get("admitted")
 
 
+@pytest.mark.usefixtures("_no_short_cap_hold")
 def test_a_run_deferred_while_runners_are_unknown_holds_room_for_its_busy_droplets() -> None:
 	# Its busy droplets are unknown while runners are unread; holding only the
 	# room beyond its droplets let a later run in and cancelled it next pass.
@@ -1829,6 +1999,7 @@ def test_a_run_deferred_while_runners_are_unknown_holds_room_for_its_busy_drople
 	assert restarted.ci_runs[CI_RUN].get("admitted") and not restarted.ci_runs[CI_RUN].get("rerouted")
 
 
+@pytest.mark.usefixtures("_no_short_cap_hold")
 def test_an_overdue_run_behind_a_deferred_run_still_falls_back_while_runners_stay_unknown() -> None:
 	# A runner-list outage can outlast ci_queue_fallback_minutes; an overdue run
 	# without droplets must not wait behind the held room for ever.
@@ -2119,6 +2290,17 @@ def test_the_runner_is_deleted_before_its_idle_droplet_and_a_failed_droplet_dele
 	assert name not in h.do.names() and h.scaler.retired == {}
 
 
+def test_a_git_stall_report_is_logged_whole_and_keeps_the_exit_reason() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	report = {"result": "runner_exited", "reason": "git_stall", "exit_code": None, "diag": "pid=12 wchan=poll low_speed=1000/900 " + "x" * 2500}
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), report) == (202, "recorded")
+	assert "".join(part["text"] for part in h.outcomes("git_stall")) == report["diag"]
+	assert name not in h.scaler.boot_reports and h.do.names() == [name]
+
+
 def test_a_cancelled_jobs_unuploaded_log_tail_is_logged_whole() -> None:
 	h = Harness(public_url=PUBLIC_URL)
 	name = "do-runner-digital-pa-00000001"
@@ -2138,11 +2320,11 @@ def test_a_cancelled_jobs_unuploaded_log_tail_is_logged_whole() -> None:
 def test_job_resources_are_logged_as_fields_for_droplet_sizing() -> None:
 	h = Harness(public_url=PUBLIC_URL)
 	name = "do-runner-digital-pa-00000001"
-	diag = "job=poll secs=455 samples=91 mem_start_mb=610 mem_peak_mb=1430 cpu_avg_cores=0.31 cpu_p95_cores=1.20 nproc=4 disk_used_gb=14 steal_pct=12.5 cpu=DO-Premium-AMD evil=1"
+	diag = "job=poll secs=455 samples=91 mem_start_mb=610 mem_peak_mb=1430 cpu_avg_cores=0.31 cpu_p95_cores=1.20 nproc=4 disk_used_gb=14 steal_pct=12.5 swapped_out_mb=310 cpu=DO-Premium-AMD evil=1"
 	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "job_resources", "exit_code": 0, "diag": diag}) == (202, "recorded")
 	logged = h.outcomes("job_resources")[0]
 	assert logged["droplet"] == name and logged["job"] == "poll" and logged["mem_peak_mb"] == "1430" and logged["cpu_p95_cores"] == "1.20"
-	assert logged["steal_pct"] == "12.5" and logged["cpu"] == "DO-Premium-AMD"
+	assert logged["steal_pct"] == "12.5" and logged["swapped_out_mb"] == "310" and logged["cpu"] == "DO-Premium-AMD"
 	assert "evil" not in logged
 
 
@@ -2451,6 +2633,32 @@ def test_a_rerouted_internal_run_is_re_run_without_a_pr() -> None:
 	assert not any(call[0] == "pull" for call in h.github.calls)
 
 
+def test_a_rerouted_run_held_open_by_a_droplet_job_is_force_cancelled_once() -> None:
+	h = _ci_harness({**INTERNAL_RUN, "status": "in_progress", "conclusion": None}, ci_max_droplets=0)
+	label = [f"do-runner-ci-{CI_RUN}"]
+	h.github.jobs[CI_RUN] = [
+		{"id": 1, "status": "completed", "labels": label},
+		{"id": 2, "status": "queued", "labels": label},
+		{"id": 3, "status": "in_progress", "labels": ["ubuntu-26.04"]},
+	]
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted")
+	h.clock.advance(60)
+	h.scaler.reconcile()
+	# A hosted job of the run is still going: let it finish.
+	assert _calls(h, "force_cancel_run") == []
+	h.github.jobs[CI_RUN][2]["status"] = "completed"
+	for _ in range(3):
+		h.clock.advance(30)
+		h.scaler.reconcile()
+	assert _calls(h, "force_cancel_run") == [("force_cancel_run", CI_REPO, CI_RUN)]
+	assert _calls(h, "rerun_failed_jobs") == []
+	h.github.run_docs[CI_RUN].update(status="completed", conclusion="cancelled")
+	h.clock.advance(30)
+	assert h.scaler.reconcile()["reruns"] == 1
+
+
 INTEGRATION_BRANCH = "orchestrator/project-12068"
 INTEGRATION_RUN = {"event": "push", "display_title": "chore: sync main", "head_branch": INTEGRATION_BRANCH, "pull_requests": []}
 
@@ -2464,6 +2672,7 @@ def test_an_integration_branch_push_ci_run_is_admitted_without_a_pr() -> None:
 	assert not any(call[0] == "pull" for call in h.github.calls)
 
 
+@pytest.mark.usefixtures("_no_short_cap_hold")
 def test_an_integration_push_run_reserves_the_cap_room_of_a_full_run() -> None:
 	h = _ci_harness(INTEGRATION_RUN, ci_max_droplets=43)
 	assert reconcile_module.CI_RUN_KIND_RESERVE["integration"] == reconcile_module.CI_RUN_RESERVED_JOBS
@@ -2765,8 +2974,9 @@ def test_a_slow_ci_boot_gets_one_replacement_and_still_holds_the_queue_timeout()
 
 
 def test_a_slow_ci_boots_timeout_does_not_reroute_while_its_replacement_boots() -> None:
-	# Default timeouts: the slow droplet times out while the replacement is ~240 s old.
-	h = _ci_harness()
+	# A 480 s boot timeout: the slow droplet times out while the replacement is
+	# ~240 s old, so not slow itself; no full scan in between.
+	h = _ci_harness(boot_timeout_seconds=480, full_scan_seconds=86400)
 	_ci_queue(h, 1)
 	h.scaler.reconcile()
 	first = h.do.names()[0]
@@ -2786,7 +2996,7 @@ def test_a_slow_ci_boots_timeout_does_not_reroute_while_its_replacement_boots() 
 def test_a_spares_own_spare_does_not_hold_the_reroute_again() -> None:
 	# Every boot is slow: A is held once by its spare B, but B's failure reroutes
 	# even though a third droplet C was started beside B while it was slow.
-	h = _ci_harness()
+	h = _ci_harness(full_scan_seconds=86400)
 	_ci_queue(h, 1)
 	h.scaler.reconcile()
 	h.clock.advance(h.config.boot_spare_seconds + 1)
@@ -2804,19 +3014,19 @@ def test_a_spares_own_spare_does_not_hold_the_reroute_again() -> None:
 
 
 def test_a_boot_spare_at_or_above_the_boot_timeout_keeps_unlisted_droplets_as_supply() -> None:
-	h = Harness(boot_spare_seconds=480)
+	h = Harness(boot_spare_seconds=840)
 	h.queue(1)
 	h.scaler.reconcile()
 	first = h.do.names()[0]
-	assert not h.scaler._slow_boot(first, h.clock() + 600)
+	assert not h.scaler._slow_boot(first, h.clock() + 900)
 
 
 def test_an_unlisted_droplet_past_an_inert_spare_age_still_counts_as_supply() -> None:
-	h = Harness(boot_spare_seconds=480)
+	h = Harness(boot_spare_seconds=840, full_scan_seconds=86400)
 	h.queue(1)
 	h.scaler.reconcile()
 	h.do.droplets.pop(h.do.by_name(h.do.names()[0])["id"])  # the listing lags the create
-	h.clock.advance(500)  # past the inert spare age, before the register timeout and the full scan
+	h.clock.advance(850)  # past the inert spare age, before the register timeout and the full scan
 	h.scaler.reconcile()
 	assert len([call for call in h.do.calls if call[0] == "create"]) == 1
 
@@ -2825,9 +3035,9 @@ def test_a_boot_spare_at_or_above_the_boot_timeout_logs_config_invalid() -> None
 	from runner_scaler.config import from_env
 
 	lines: list[tuple[str, dict]] = []
-	config = from_env({"RUNNER_SCALER_BOOT_SPARE_SECONDS": "480"}, log=lambda outcome, **fields: lines.append((outcome, fields)))
-	assert config.boot_spare_seconds == 480
-	assert ("config_invalid", {"key": "RUNNER_SCALER_BOOT_SPARE_SECONDS", "reason": "not_below_boot_timeout", "using": 480}) in lines
+	config = from_env({"RUNNER_SCALER_BOOT_SPARE_SECONDS": "840"}, log=lambda outcome, **fields: lines.append((outcome, fields)))
+	assert config.boot_spare_seconds == 840
+	assert ("config_invalid", {"key": "RUNNER_SCALER_BOOT_SPARE_SECONDS", "reason": "not_below_boot_timeout", "using": 840}) in lines
 	lines.clear()
 	assert from_env({}, log=lambda outcome, **fields: lines.append((outcome, fields))).boot_spare_seconds == 240
 	assert not [fields for outcome, fields in lines if fields.get("key") == "RUNNER_SCALER_BOOT_SPARE_SECONDS"]
@@ -3121,6 +3331,21 @@ def test_a_replaced_final_ci_run_of_another_pr_holds_no_room_against_the_move(ne
 	assert moved or h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
 
 
+@pytest.mark.parametrize("cap_held, queued, moved", [(True, True, False), (True, False, True), (False, True, True)])
+def test_a_queued_run_waiting_for_cap_room_holds_its_room_against_the_move(cap_held: bool, queued: bool, moved: bool) -> None:
+	"""Run 76 of PR 43 waits under _ci_cap_hold; admission gives it the room first, so the move must not spend it."""
+	h = _stuck_harness(run_overrides={"run_attempt": 2}, ci_max_droplets=50)
+	h.scaler._ci_reroute(77, "ci_cap", 2, h.clock())
+	h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler.ci_runs[76] = {"kind": "final", "pr": 43, "first_seen": h.clock(), "last_activity": h.clock(), **({"cap_held": True} if cap_held else {})}
+	if queued:
+		h.scaler.ci_queued[76] = {5001: h.clock()}
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([77] if moved else [])
+	assert moved or h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
+
+
 def test_a_short_wait_or_a_run_on_droplets_is_not_moved() -> None:
 	h = _stuck_harness(wait=800)
 	h.github.variables["CW_DO_OVERFLOW"] = "true"
@@ -3254,3 +3479,260 @@ def test_move_switch_defaults_on() -> None:
 
 	assert from_env({}).ci_move_stuck_runs is True
 	assert from_env({"RUNNER_SCALER_CI_MOVE_STUCK_RUNS": "false"}).ci_move_stuck_runs is False
+
+
+FALLBACK_VPC = "22222222-2222-4222-8222-222222222222"
+SOLD_OUT = ApiError(422, "Size is not available in this region.")
+
+
+def _create_regions(h: Harness) -> list[tuple[str, str]]:
+	return [(call[2], call[6]) for call in h.do.calls if call[0] == "create"]
+
+
+def test_a_sold_out_size_is_created_in_the_fallback_region_and_its_own_vpc() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.do.fail["create:nyc3"] = SOLD_OUT
+	h.queue(1)
+	h.scaler.reconcile()
+	assert _create_regions(h) == [("nyc3", VPC), ("nyc1", FALLBACK_VPC)]
+	assert len(h.do.names()) == 1 and not h.outcomes("create_failed") and not h.alerter.alerts
+	assert h.outcomes("region_fallback")[0]["region"] == "nyc1" and h.outcomes("created")[0]["region"] == "nyc1"
+
+
+def test_the_main_region_is_used_while_it_has_the_size() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	assert _create_regions(h) == [("nyc3", VPC)] and h.outcomes("created")[0]["region"] is None
+
+
+@pytest.mark.parametrize("error, config", [
+	(ApiError(0, "timed out"), {"fallback_region": "nyc1", "fallback_vpc_uuid": FALLBACK_VPC}),
+	(ApiError(500, "size is not available"), {"fallback_region": "nyc1", "fallback_vpc_uuid": FALLBACK_VPC}),
+	(ApiError(422, "creating this/these droplet(s) will exceed your droplet limit"), {"fallback_region": "nyc1", "fallback_vpc_uuid": FALLBACK_VPC}),
+	(SOLD_OUT, {}),
+	(SOLD_OUT, {"fallback_region": "nyc1"}),
+	(SOLD_OUT, {"fallback_region": "nyc3", "fallback_vpc_uuid": FALLBACK_VPC}),
+])
+def test_no_other_failure_or_partial_setting_uses_the_fallback_region(error: ApiError, config: dict[str, str]) -> None:
+	h = Harness(**config)
+	h.do.fail["create:nyc3"] = error
+	h.queue(1)
+	h.scaler.reconcile()
+	assert {region for region, _vpc in _create_regions(h)} == {"nyc3"}
+	assert h.outcomes("create_failed") and not h.outcomes("region_fallback")
+
+
+def test_a_refusal_in_both_regions_is_a_failed_create() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.do.fail["create"] = SOLD_OUT
+	h.queue(1)
+	h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)][:2] == ["nyc3", "nyc1"]
+	assert not h.do.names() and h.outcomes("create_failed")[0]["reason"] == "droplet_create_failed"
+	assert not h.github.runners.get(REPO)
+
+
+def _vanish(h: Harness, name: str) -> None:
+	del h.do.droplets[h.do.by_name(name)["id"]]
+
+
+def test_a_vanished_droplet_is_replaced_in_the_fallback_region_after_a_minute() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	_vanish(h, first)
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	h.clock.advance(59)
+	h.scaler.reconcile()
+	assert not h.do.names() and not h.outcomes("droplet_vanished")
+	h.clock.advance(1)
+	h.scaler.reconcile()
+	assert _create_regions(h) == [("nyc3", VPC), ("nyc1", FALLBACK_VPC)]
+	assert [line["droplet"] for line in h.outcomes("droplet_vanished")] == [first]
+	assert h.outcomes("region_fallback")[0]["reason"] == "vanished"
+	# One replacement only.
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 1
+
+
+def test_a_vanished_droplet_without_a_fallback_is_replaced_in_the_main_region() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc3"] and not h.outcomes("region_fallback")
+
+
+def test_a_droplet_listed_late_counts_as_supply_again() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	late = h.do.by_name(name)
+	_vanish(h, name)
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	h.do.droplets[late["id"]] = late
+	h.clock.advance(60)
+	h.scaler.reconcile()
+	assert h.do.names() == [name] and not h.outcomes("droplet_vanished")
+
+
+def test_a_vanished_ci_droplet_is_replaced_in_the_fallback_region() -> None:
+	h = _ci_harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1"] and len(h.do.names()) == 1
+
+
+def test_a_replacement_refused_in_the_fallback_region_goes_to_the_main_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = SOLD_OUT
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1", "nyc3"] and len(h.do.names()) == 1
+
+
+def test_a_droplet_listed_after_it_vanished_counts_as_supply_again() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	late = h.do.by_name(name)
+	_vanish(h, name)
+	# The replacement's create fails, so only the vanished droplet is left.
+	h.do.fail["create"] = ApiError(500, "boom")
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [line["droplet"] for line in h.outcomes("droplet_vanished")] == [name]
+	del h.do.fail["create"]
+	h.do.droplets[late["id"]] = late
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert h.do.names() == [name]
+
+
+def test_a_transient_fallback_error_keeps_the_vanished_replacement_in_the_fallback_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = ApiError(503, "unavailable")
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	del h.do.fail["create:nyc1"]
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1", "nyc1"] and len(h.do.names()) == 1
+
+
+def test_an_ambiguous_create_that_never_shows_up_is_replaced_in_the_fallback_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.do.fail["create"] = ApiError(0, "TimeoutError")
+	h.queue(1)
+	h.scaler.reconcile()
+	del h.do.fail["create"]
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert h.outcomes("droplet_vanished")[0]["size"]
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1"] and len(h.do.names()) == 1
+
+
+def test_a_fallback_refusal_of_a_vanished_replacement_is_logged() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = SOLD_OUT
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	refused = h.outcomes("region_fallback_refused")
+	assert [(line["region"], line["status"], line["reason"]) for line in refused] == [("nyc1", 422, "vanished")]
+	assert "refused" not in h.outcomes("region_fallback")[0]
+
+
+def test_a_permanent_fallback_error_sends_the_vanished_replacement_to_the_main_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = ApiError(403, "forbidden")
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1", "nyc3"] and len(h.do.names()) == 1
+	assert [(line["status"], line["reason"]) for line in h.outcomes("region_fallback_refused")] == [(403, "vanished")]
+	assert not any(h.scaler.vanished_credits.values())
+
+
+def test_a_vanished_droplet_listed_again_drops_its_unused_credit() -> None:
+	h = Harness(max_droplets=1, fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	late = h.do.by_name(name)
+	_vanish(h, name)
+	# At the cap, the vanished droplet's slot blocks its replacement.
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [line["droplet"] for line in h.outcomes("droplet_vanished")] == [name]
+	assert any(h.scaler.vanished_credits.values())
+	h.do.droplets[late["id"]] = late
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert not any(h.scaler.vanished_credits.values())
+
+
+def test_an_ambiguous_fallback_create_records_the_fallback_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = ApiError(0, "TimeoutError")
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	del h.do.fail["create:nyc1"]
+	ambiguous = [call[1] for call in h.do.calls if call[0] == "create"][1]
+	assert h.scaler.created_in[ambiguous][1] == "nyc1"
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	vanished = {line["droplet"]: line.get("region") for line in h.outcomes("droplet_vanished")}
+	assert vanished.get(ambiguous) == "nyc1"
+
+
+def test_a_rate_limited_403_in_the_fallback_region_keeps_the_vanished_replacement_there() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = RateLimited(403, "rate limit")
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert not h.outcomes("region_fallback_refused")
+	del h.do.fail["create:nyc1"]
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1", "nyc1"] and len(h.do.names()) == 1

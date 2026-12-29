@@ -29,7 +29,8 @@ extra one. API calls per pass (CLAUDE.md §15): 1 DigitalOcean list, 1 runners
 list per allowlisted repository (up to 3 pages), and, on full-scan passes only,
 2 run lists plus at most RUNNER_SCALER_SCAN_MAX_RUNS jobs reads per status per
 repository; plus at most PENDING_RERUNS_PER_PASS re-run attempts, each pending
-job at most once per PENDING_RERUN_RETRY_SECONDS.
+job at most once per PENDING_RERUN_RETRY_SECONDS (a rerouted CI run at most once
+per CI_REROUTE_RETRY_SECONDS).
 
 Self-hosted final CI (issue #11421, owner decision Q152 A). With
 RUNNER_SCALER_CI_REPO set, the scaler also serves coding-workflows' per-run
@@ -120,7 +121,7 @@ BOOT_PROBE_PORT = 22
 # BOOT_PROBE_MAX_PER_PASS x RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS.
 BOOT_PROBE_MAX_PER_PASS = 5
 BOOT_PROBE_RESULTS = ("yes", "refused", "no", "unreachable", "error")
-JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb", "mem_total_mb", "oom_kills", "steal_pct", "cpu")
+JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb", "mem_total_mb", "oom_kills", "steal_pct", "swapped_out_mb", "cpu")
 # A ci.yml job id, as the job name runner-boot.sh reports starts (a matrix
 # job's " (N)" suffix becomes "__N_"); only such a name enters the 8 GB list.
 CI_JOB_ID_RE = re.compile(r"^([a-z0-9][a-z0-9-]{0,59})(?:__.*)?$")
@@ -138,6 +139,15 @@ SCAN_GRACE_SECONDS = 60
 DO_LIST_FAILURES_BEFORE_ALERT = 3
 # Overdue queued jobs re-read per repository per pass before a queued_without_supply page.
 STALE_CHECKS_PER_PASS = 5
+# DigitalOcean's refusal (HTTP 422) while a region has no capacity for a size.
+SIZE_SOLD_OUT = "size is not available"
+# While short of capacity DigitalOcean also accepts creates whose droplet then
+# never shows up, or disappears, in its list (34 of 435 in one hour on 2026-12-29).
+# One missing from the list this long gets a replacement, in the fallback region
+# if there is one. A normal create is listed within seconds.
+UNLISTED_SECONDS = 60
+# A replacement not needed within this time no longer goes to the fallback region.
+VANISHED_CREDIT_SECONDS = 600
 # A job re-read by _oldest_still_queued is not re-read again for this long, so
 # an overdue queue costs at most 12 get_job calls an hour per job.
 STALE_CHECK_RETRY_SECONDS = 300
@@ -256,9 +266,22 @@ CI_HOSTED_ONLY_JOBS = frozenset({"lint", "budget-watch", "final-ci-failed"})
 # booted anyway (a new runner registering gets the job assigned), at most once
 # per IDLE_STALL_SECONDS per pool.
 IDLE_STALL_SECONDS = 300
-# A rerouted run's failed-jobs re-run is retried (every PENDING_RERUN_RETRY_SECONDS)
+# A rerouted run's failed-jobs re-run is retried (every CI_REROUTE_RETRY_SECONDS)
 # for at most this long; the review sweep backstop finishes a later one.
 CI_REROUTE_MAX_SECONDS = 1800
+# The cancelled run is checked this often. Until its re-run starts it reads as
+# failed: at 300 s the pipeline took PR #12376's merge slot after 43 s.
+CI_REROUTE_RETRY_SECONDS = 30
+# A failed try on a completed run (PR or push-run read failed, re-run refused)
+# costs up to 3 calls (get_run, get_pull or latest_push_run_id, rerun_failed_jobs),
+# often against a rate limit, so it waits this long instead: at most
+# PENDING_RERUNS_PER_PASS entries a pass, each for CI_REROUTE_MAX_SECONDS.
+CI_REROUTE_FAILED_RETRY_SECONDS = 120
+# A cancelled run still starts its `if: always()` jobs. One that asks for a droplet
+# never gets it, as the run is rerouted, so the run would never complete: runs
+# 52295365626 and 52296072608 (2026-12-28) waited over 20 min. After this long such
+# a run is force-cancelled, which ends those jobs too.
+CI_REROUTE_FORCE_CANCEL_SECONDS = 60
 CI_RUN_CACHE_MAX = 200
 # A run with no queued job and no droplet for this long is forgotten.
 CI_RUN_FORGET_SECONDS = 3600
@@ -280,6 +303,24 @@ CI_RUN_RESERVED_JOBS = 44
 # Quick and review runs route one job each.
 CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2, CI_INTEGRATION_KIND: CI_RUN_RESERVED_JOBS}
 CI_RUN_RESERVE_GAP_SECONDS = 300
+# A run that ended early (a failed first wave) still has idle droplets for some
+# minutes and would keep its room. Before a full run is held or rerouted for the cap,
+# the runs with unused room are read, each at most this often.
+CI_RESERVE_CHECK_SECONDS = 60
+# A full CI run the CI cap has no room for waits CI_CAP_HOLD_MIN_SECONDS for
+# room instead of going to GitHub-hosted runners, and up to CI_CAP_HOLD_SECONDS
+# while those are busy: the
+# overflow is on, or another full run was sent there for the cap within
+# CI_CAP_HOLD_AFTER_REROUTE_SECONDS (one full run fills the account's hosted job
+# limit; on 2026-12-28 four sent there within 10 min waited over an hour).
+# Hold plus droplet boot must stay under RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES (30):
+# a release is skipped while any job has been queued that long.
+CI_CAP_HOLD_SECONDS = 1200
+CI_CAP_HOLD_AFTER_REROUTE_SECONDS = 2700
+# Even with GitHub-hosted runners idle it waits this long first: on 2026-12-28
+# a held run got its droplets after 2.5 min, while one sent to idle hosted runners
+# half a minute earlier still had 20 of its 44 jobs queued 21 min later.
+CI_CAP_HOLD_MIN_SECONDS = 600
 # CI droplet boot failures never feed the shared breaker (a CI-only image gap
 # such as a missing tool-cache Node must not stop the consumers' droplets).
 # Each one reroutes its run to GitHub-hosted runners; after this many in a row
@@ -706,6 +747,18 @@ class Scaler:
 		self.ci_boot_paused_until = 0.0
 		self.ci_boot_trial_run: int | None = None
 		self.created: dict[str, tuple[float, str]] = {}
+		# (size, region) of each droplet in self.created; "" is the main region.
+		self.created_in: dict[str, tuple[str, str]] = {}
+		# Droplets in self.created the list lacks: when that was first seen, and
+		# those missing for UNLISTED_SECONDS.
+		self.unlisted_since: dict[str, float] = {}
+		self.vanished: set[str] = set()
+		# Per size, (when, droplet) of each droplet that vanished from the main region
+		# without a replacement yet.
+		self.vanished_credits: dict[str, list[tuple[float, str]]] = {}
+		# Region of the create_droplet call last made ("" is the main region), so an
+		# ambiguous create records where it was sent.
+		self.last_create_region = ""
 		self.online_seen: set[str] = set()
 		self.counted: set[str] = set()
 		# Overdue job id -> when _oldest_still_queued last re-read it, so a stuck
@@ -862,7 +915,8 @@ class Scaler:
 		report = {"result": str(payload["result"]), "reason": reason, "exit_code": exit_code, "diag": diag}
 		# job_resources and job_log_unuploaded follow the runner_exited report and
 		# are logged whole below: they must not replace the exit reason in the store.
-		if reason not in ("job_resources", "job_log_unuploaded"):
+		# git_stall arrives while the job still runs.
+		if reason not in ("job_resources", "job_log_unuploaded", "git_stall"):
 			with self._lock:
 				if droplet not in self.boot_reports and len(self.boot_reports) >= MAX_BOOT_REPORTS:
 					self.boot_reports.pop(next(iter(self.boot_reports)))
@@ -874,6 +928,12 @@ class Scaler:
 			fields = {key: value for key, _, value in (item.partition("=") for item in diag.split()) if key in JOB_RESOURCE_KEYS}
 			self.log("job_resources", droplet=droplet, **fields)
 			self._ci_note_oom(droplet, fields)
+		if reason == "git_stall":
+			# A stalled git download the droplet ended (runner-boot.sh watch_git_stalls).
+			# Its first lines (wait state, socket) are the evidence: not the 1500-character tail.
+			stall = " ".join(str(payload.get("diag") or "").split())[-JOB_LOG_TAIL_CHARS:]
+			for index in range(0, len(stall), JOB_LOG_TAIL_PART_CHARS):
+				self.log("git_stall", droplet=droplet, part=index // JOB_LOG_TAIL_PART_CHARS + 1, text=stall[index:index + JOB_LOG_TAIL_PART_CHARS])
 		if reason == "job_log_unuploaded":
 			# The only copy of a cancelled job's last output and process snapshot
 			# (runner-boot.sh): log all of it, in parts the log's 200-character
@@ -924,6 +984,9 @@ class Scaler:
 				self.completions = completions + self.completions
 			if self.ci_repo:
 				self._ci_on_list_failure(now)
+				# A re-run needs only GitHub calls, so a DigitalOcean outage does not
+				# keep rerouted runs cancelled (and read as failed).
+				self._process_pending_ci_reroutes(now, summary)
 			self.last_pass_completed = now
 			return summary
 		self.do_list_failures = 0
@@ -984,6 +1047,9 @@ class Scaler:
 		warm_kept = {pool: 0 for pool in self.warm_pools}
 		trial_in_flight = False
 		listed_names = {str(droplet.get("name") or "") for droplet in droplets}
+		# Before the listed loop's _slow_boot, so a vanished droplet listed again
+		# counts as supply in this pass.
+		self._track_vanished(listed_names, now)
 		# A retired droplet that left the listing another way needs no retry.
 		for gone in [item for item in self.retired if item not in listed_names]:
 			self.retired.pop(gone, None)
@@ -1140,8 +1206,39 @@ class Scaler:
 				return self._pool(repo, label) if label in self.size_by_label else None
 		return repo
 
+	def _track_vanished(self, listed_names: set[str], now: float) -> None:
+		"""Find own droplets DigitalOcean accepted but no longer (or never) lists.
+
+		They stop counting as supply (_slow_boot) but keep their cap slot until
+		create_lost, so one that shows up after all is used and never duplicated
+		beyond its one replacement.
+		"""
+		missing = {name for name in self.created if name not in listed_names}
+		self.unlisted_since = {name: self.unlisted_since.get(name, now) for name in missing}
+		self.created_in = {name: where for name, where in self.created_in.items() if name in self.created}
+		# A vanished droplet listed again needs no replacement: drop its unused credit.
+		returned = {name for name in self.vanished if name in listed_names}
+		if returned:
+			self.vanished_credits = {size: [credit for credit in entries if credit[1] not in returned] for size, entries in self.vanished_credits.items()}
+		self.vanished &= missing
+		for name, since in self.unlisted_since.items():
+			if name in self.vanished or now - since < UNLISTED_SECONDS:
+				continue
+			self.vanished.add(name)
+			size, region = self.created_in.get(name, ("", ""))
+			self.log("droplet_vanished", droplet=name, repo=self._pool_repo(self.created[name][1]), size=size or None, region=region or None)
+			if size and not region and self._fallback_region():
+				self.vanished_credits.setdefault(size, []).append((now, name))
+
+	def _fallback_region(self) -> str:
+		"""The usable fallback region, or "" when there is none."""
+		fallback = self.config.fallback_region
+		return fallback if fallback != self.config.region and self.config.fallback_vpc_uuid else ""
+
 	def _slow_boot(self, name: str, now: float) -> bool:
-		"""A droplet this process created is past the slow end of a normal boot."""
+		"""A droplet this process created is past the slow end of a normal boot, or vanished."""
+		if name in self.vanished:
+			return True
 		# A spare age at or above the boot or register timeout is inert (config_invalid),
 		# also for a created droplet the listing does not show yet.
 		if self.config.boot_spare_seconds >= min(self.config.boot_timeout_seconds, self.config.register_timeout_seconds):
@@ -1618,6 +1715,52 @@ class Scaler:
 			oldest = min(oldest, first_seen)
 		return oldest
 
+	def _create_droplet_in_a_region(self, *, repo: str, name: str, size: str, tags: list[str], user_data: str) -> str:
+		"""Create the droplet and return the fallback region's slug, or "" for the main region.
+
+		The fallback region is used after a refusal because the size is sold out,
+		and once for each droplet of this size that vanished from the main region
+		(_track_vanished). Any other error, a transport failure included, is raised:
+		DigitalOcean may have accepted that create, and a second one would be a
+		duplicate.
+		"""
+		spec = {"name": name, "size": size, "image": self.config.image, "tags": tags, "user_data": user_data, "ssh_keys": self.config.ssh_keys}
+		fallback = self._fallback_region()
+		self.last_create_region = ""
+		credits = [credit for credit in self.vanished_credits.pop(size, []) if self.clock() - credit[0] < VANISHED_CREDIT_SECONDS]
+		if credits and fallback:
+			self.vanished_credits[size] = credits[1:]
+			# No refused=: the main region refused nothing here.
+			self.log("region_fallback", reason="vanished", repo=repo, droplet=name, size=size, region=fallback)
+			try:
+				self.last_create_region = fallback
+				self.do.create_droplet(region=fallback, vpc_uuid=self.config.fallback_vpc_uuid, **spec)
+				return fallback
+			except ApiError as exc:
+				# A transient error (429, a 403 RateLimited, 5xx) keeps the credit for
+				# the next try. A transport failure (status 0) uses it up: the fallback
+				# may have accepted that create. Any other status (422, other 4xx) is a
+				# definite refusal: the main region is tried at once, with no duplicate risk.
+				if isinstance(exc, RateLimited) or exc.status == 429 or exc.status >= 500:
+					self.vanished_credits.setdefault(size, []).insert(0, credits[0])
+					raise
+				if not exc.status:
+					raise
+				self.log("region_fallback_refused", reason="vanished", repo=repo, droplet=name, size=size, region=fallback, status=exc.status)
+				# Refused there: the main region gets its normal try, without the fallback.
+				fallback = ""
+		try:
+			self.last_create_region = ""
+			self.do.create_droplet(region=self.config.region, vpc_uuid=self.config.vpc_uuid, **spec)
+			return ""
+		except ApiError as exc:
+			if exc.status != 422 or SIZE_SOLD_OUT not in exc.message.lower() or not fallback:
+				raise
+			self.log("region_fallback", repo=repo, droplet=name, size=size, region=fallback, refused=self.config.region)
+		self.last_create_region = fallback
+		self.do.create_droplet(region=fallback, vpc_uuid=self.config.fallback_vpc_uuid, **spec)
+		return fallback
+
 	def _create(self, pool: str, now: float, warm: bool = False, *, ci_run: int | None = None, ci_size: str = "") -> bool:
 		repo = self._pool_repo(pool)
 		slug = repo_slug(repo)
@@ -1650,15 +1793,12 @@ class Scaler:
 				report_token=boot_report_token(self.config.webhook_secret, name) if report_url else "",
 				profile=profile,
 			)
-			self.do.create_droplet(
+			region = self._create_droplet_in_a_region(
+				repo=repo,
 				name=name,
-				region=self.config.region,
 				size=size,
-				image=self.config.image,
 				tags=[DROPLET_TAG, f"{REPO_TAG_PREFIX}{slug}"] + ([f"{LABEL_TAG_PREFIX}{label}"] if label in self.size_by_label else []),
 				user_data=user_data,
-				vpc_uuid=self.config.vpc_uuid,
-				ssh_keys=self.config.ssh_keys,
 			)
 		except (ApiError, ValueError) as exc:
 			status = exc.status if isinstance(exc, ApiError) else 0
@@ -1668,21 +1808,26 @@ class Scaler:
 				# shows it, it is dropped as create_lost after the register timeout and
 				# its offline runner is then deleted as an orphan.
 				self.created[name] = (now, pool)
+				# The region the create was sent to: if a main-region droplet never
+				# shows up its replacement may go to the fallback region.
+				self.created_in[name] = (size, self.last_create_region)
 				self.log("create_failed", reason="droplet_create_ambiguous", repo=repo, droplet=name, status=status)
 				self.alerter.alert("do_api_error", f"droplet create for {repo} got no response; counted as booting until it shows up or times out.")
 				return False
-			self.log("create_failed", reason="droplet_create_failed", repo=repo, droplet=name, status=status)
-			self.alerter.alert("do_api_error", f"droplet create failed for {repo} (HTTP {status}).")
+			detail = exc.message if isinstance(exc, ApiError) else type(exc).__name__
+			self.log("create_failed", reason="droplet_create_failed", repo=repo, droplet=name, status=status, detail=detail)
+			self.alerter.alert("do_api_error", f"droplet create failed for {repo} (HTTP {status}: {detail}).")
 			try:
 				self.github.delete_runner(repo, runner_id)
 			except ApiError:
 				pass
 			return False
 		self.created[name] = (now, pool)
+		self.created_in[name] = (size, region)
 		if warm:
-			self.log("created", repo=repo, droplet=name, size=size, warm=1, label=label if label in self.size_by_label else None)
+			self.log("created", repo=repo, droplet=name, size=size, warm=1, label=label if label in self.size_by_label else None, region=region or None)
 		else:
-			self.log("created", repo=repo, droplet=name, size=size, label=label if label in self.size_by_label else None)
+			self.log("created", repo=repo, droplet=name, size=size, label=label if label in self.size_by_label else None, region=region or None)
 		return True
 
 	# --- self-hosted final CI of coding-workflows (issue #11421) ---------------
@@ -1934,6 +2079,55 @@ class Scaler:
 		state["kind"] = kind
 		return "ok"
 
+	def _ci_release_finished_runs(self, run_id: int, queued: dict[int, dict[int, float]], now: float, ci_live: dict[int, int] | None = None) -> bool:
+		"""Give up the unused cap room of admitted full runs that completed; True when any did.
+
+		Only runs the admission `reserved` sum counts (not superseded, with a live
+		droplet or recent activity) are read, so True means `reserved` shrank.
+		API: one get_run per such run, at most once per CI_RESERVE_CHECK_SECONDS;
+		a failed read keeps the room, and a rate limit stops the reads.
+		"""
+		released = False
+		live = ci_live or {}
+		superseded = ci_superseded_runs(self.ci_runs)
+		for other, state in list(self.ci_runs.items()):
+			if other == run_id or not state.get("admitted") or state.get("rerouted") or state.get("finished") or queued.get(other):
+				continue
+			if other in superseded or not (live.get(other) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS):
+				continue
+			reserve = min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), self.config.ci_cap)
+			unused = reserve - max(live.get(other, 0), state.get("reserve_used", 0))
+			if reserve <= CI_RUN_KIND_RESERVE[CI_INTERNAL_KIND] or unused <= 0 or now - state.get("reserve_checked", float("-inf")) < CI_RESERVE_CHECK_SECONDS:
+				continue
+			state["reserve_checked"] = now
+			try:
+				run = self.github.get_run(self.ci_repo, other)
+			except RateLimited:
+				break
+			except ApiError:
+				continue
+			if run.get("id") == other and run.get("status") == "completed":
+				state["finished"] = True
+				released = True
+				self.log("ci_reserve_released", run=other, unused=unused)
+		return released
+
+	def _ci_cap_hold(self, run_id: int, need: int, oldest: float, now: float) -> bool:
+		"""Whether a run without cap room waits for droplets (no API calls)."""
+		full_kinds = ("final", CI_INTEGRATION_KIND)
+		state = self.ci_runs[run_id]
+		if state.get("kind") not in full_kinds or need > self.config.ci_cap or now - oldest > CI_CAP_HOLD_SECONDS:
+			return False
+		if now - oldest > CI_CAP_HOLD_MIN_SECONDS and not self.ci_overflow_on and not any(
+			now - at <= CI_CAP_HOLD_AFTER_REROUTE_SECONDS and (self.ci_runs.get(other) or {}).get("kind") in full_kinds
+			for other, at in self.ci_cap_reroutes.items()
+		):
+			return False
+		if not state.get("cap_held"):
+			state["cap_held"] = True
+			self.log("ci_cap_held", run=run_id, pr=state.get("pr"), needed=need)
+		return True
+
 	def _ci_reroute(self, run_id: int, reason: str, queued_jobs: int, now: float) -> None:
 		"""Cancel the run; its failed-jobs re-run (attempt 2) runs on GitHub-hosted runners."""
 		state = self._ci_state(run_id, now)
@@ -2041,10 +2235,13 @@ class Scaler:
 		"""Send each rerouted run's failed-jobs re-run once it completed; first re-check the run.
 
 		API calls per due entry: one get_run, plus one cancel_run while a
-		failed cancel is pending, or one get_pull and one rerun_failed_jobs
+		failed cancel is pending, or the calls of _ci_reroute_force_cancel, or one get_pull and one rerun_failed_jobs
 		once the run completed.
 		"""
-		due = [(key, first) for key, first in self.pending_ci_reroutes.items() if now - self.ci_reroute_last_try.get(key, float("-inf")) >= PENDING_RERUN_RETRY_SECONDS]
+		due = [(key, first) for key, first in self.pending_ci_reroutes.items() if now - self.ci_reroute_last_try.get(key, float("-inf")) >= CI_REROUTE_RETRY_SECONDS]
+		# Least recently tried first: the first PENDING_RERUNS_PER_PASS entries are
+		# due again every pass, and without this the rest would never get a turn.
+		due.sort(key=lambda item: self.ci_reroute_last_try.get(item[0], float("-inf")))
 		for (repo, run_id), first in due[:PENDING_RERUNS_PER_PASS]:
 			key = (repo, run_id)
 			self.ci_reroute_last_try[key] = now
@@ -2074,6 +2271,8 @@ class Scaler:
 						self.ci_cancel_pending.discard(key)
 					except ApiError as exc:
 						self.log("ci_reroute_cancel_failed", run=run_id, status=exc.status)
+				elif now - first >= CI_REROUTE_FORCE_CANCEL_SECONDS:
+					self._ci_reroute_force_cancel(repo, run_id)
 				self._ci_reroute_defer(key, first, now, None, "run_not_completed")
 				continue
 			self.ci_cancel_pending.discard(key)
@@ -2081,6 +2280,8 @@ class Scaler:
 			if stale is None:
 				# An integration push run reads its branch's newest push run, not a PR.
 				integration_read = (self.ci_runs.get(run_id) or {}).get("kind") == CI_INTEGRATION_KIND or ci_run_routed_integration_push(run)
+				# Set before _ci_reroute_defer, which drops the key once given up.
+				self.ci_reroute_last_try[key] = now + CI_REROUTE_FAILED_RETRY_SECONDS - CI_REROUTE_RETRY_SECONDS
 				self._ci_reroute_defer(key, first, now, None, "push_run_read_failed" if integration_read else "pr_read_failed")
 				continue
 			if stale:
@@ -2090,14 +2291,34 @@ class Scaler:
 			try:
 				self.github.rerun_failed_jobs(repo, run_id)
 			except ApiError as exc:
+				self.ci_reroute_last_try[key] = now + CI_REROUTE_FAILED_RETRY_SECONDS - CI_REROUTE_RETRY_SECONDS
 				self._ci_reroute_defer(key, first, now, exc.status, "rerun_refused")
 				continue
 			self._ci_reroute_drop(key)
 			summary["reruns"] += 1
 			self.log("rerun", reason="ci_rerouted", repo=repo, run=run_id)
 
+	def _ci_reroute_force_cancel(self, repo: str, run_id: int) -> None:
+		"""Force-cancel a cancelled run whose only open jobs wait for a droplet; once per run.
+
+		API: one list_run_jobs, plus one force_cancel_run when it applies.
+		"""
+		state = self.ci_runs.get(run_id)
+		if state is None or state.get("reroute_forced"):
+			return
+		try:
+			open_jobs = [job for job in self.github.list_run_jobs(repo, run_id) if job.get("status") != "completed"]
+			if not open_jobs or any(job.get("status") != "queued" or ci_label_run(job.get("labels")) != run_id for job in open_jobs):
+				return
+			self.github.force_cancel_run(repo, run_id)
+		except ApiError as exc:
+			self.log("ci_reroute_cancel_failed", run=run_id, status=exc.status)
+			return
+		state["reroute_forced"] = True
+		self.log("ci_reroute_force_cancelled", run=run_id, queued_jobs=len(open_jobs))
+
 	def _ci_on_list_failure(self, now: float) -> None:
-		"""Droplet list failed: reroute validated CI runs not yet admitted, and admitted runs that are overdue."""
+		"""Droplet list failed: reroute validated CI runs that are overdue, and those not yet admitted once the failure persists."""
 		with self._lock:
 			queued = {run_id: dict(jobs) for run_id, jobs in self.ci_queued.items() if jobs}
 		fallback = self.config.ci_queue_fallback_minutes * 60
@@ -2108,7 +2329,10 @@ class Scaler:
 			if self._ci_validate_run(run_id, now) != "ok":
 				continue
 			state = self.ci_runs[run_id]
-			if not state.get("admitted") or now - min(jobs.values()) > fallback:
+			overdue = now - min(jobs.values()) > fallback
+			# One failed list is usually a network blip that the next pass (~15 s)
+			# gets past, so a waiting run keeps its place until it persists.
+			if overdue or (not state.get("admitted") and self.do_list_failures >= DO_LIST_FAILURES_BEFORE_ALERT):
 				self._ci_reroute(run_id, "do_api_error", len(jobs), now)
 
 	def _full_scan_ci(self, now: float) -> None:
@@ -2397,10 +2621,13 @@ class Scaler:
 		# admission, the older run holds no room (its live droplets still count).
 		ci_move_candidates = [(int(run.get("id") or 0), {"kind": "final", "pr": pr_number}) for _wait, run, pr_number, _mode in todo]
 		superseded = ci_superseded_runs(self.ci_runs)
+		# A queued run _ci_cap_hold keeps waiting for room is not admitted yet, but
+		# admission (later in this pass, oldest run first) gives it the room
+		# first: count it as admission would, or a moved run finds no room.
 		reserved = sum(
 			max(0, min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap) - max(live.get(run_id, 0), state.get("reserve_used", 0)))
 			for run_id, state in self.ci_runs.items()
-			if state.get("admitted") and not state.get("rerouted") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
+			if (state.get("admitted") or (state.get("cap_held") and run_id in queued_runs)) and not state.get("rerouted") and not state.get("finished") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 			and run_id not in superseded and not any(ci_run_superseded_by(run_id, state, newer_id, newer_state) for newer_id, newer_state in ci_move_candidates)
 		)
 		# A full run's reserve, clamped to the cap as admission's reserve_of does.
@@ -2582,7 +2809,7 @@ class Scaler:
 				superseded = ci_superseded_runs(self.ci_runs)
 				reserved = sum(
 					max(0, reserve_of(other_state) - max(ci_live.get(other, 0), other_state.get("reserve_used", 0))) for other, other_state in self.ci_runs.items()
-					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted")
+					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted") and not other_state.get("finished")
 					and other not in superseded
 					and (queued.get(other) or ci_live.get(other) or now - other_state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 				)
@@ -2608,10 +2835,19 @@ class Scaler:
 					if not runners_known and deferred_room and not overdue and ci_remaining + own_live - max(reserved, outstanding) >= max(len(jobs) + own_busy, reserve_of(state)):
 						# Only the room held for a deferred run blocks it, and no create
 						# runs this pass: decide on a later pass instead of rerouting.
-						# An overdue run is not deferred: it falls back to hosted runners
-						# now, as it would have via queue_timeout, however long the outage.
+						# An overdue run is not deferred: it goes on to the ci_cap decision
+						# now, however long the outage, and so to hosted runners unless
+						# _ci_cap_hold keeps it waiting (at most CI_CAP_HOLD_SECONDS).
 						deferred_room += max(len(jobs), reserve_of(state) - own_live)
 						self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
+						continue
+					# Released room helps only while `reserved` is the larger room term.
+					if reserved > outstanding and self._ci_release_finished_runs(run_id, queued, now, ci_live):
+						# A finished run's room came free: decide with it on the next pass,
+						# and keep a later run of this pass from taking it.
+						deferred_room += max(len(jobs), reserve_of(state) - own_live)
+						continue
+					if self._ci_cap_hold(run_id, max(len(jobs) + own_busy, reserve_of(state)), oldest, now):
 						continue
 					reason = "ci_cap"
 				if reason:

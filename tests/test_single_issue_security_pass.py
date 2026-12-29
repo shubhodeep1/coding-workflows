@@ -1519,7 +1519,9 @@ def _steps(path: Path, job: str) -> dict:
 def test_review_wiring() -> None:
 	steps = _steps(REVIEW, "codex-agent")
 	names = list(steps)
-	assert names.index("Single-issue security pass") + 1 == names.index("Enable auto-merge on PR")
+	# Issue #12257: "Pre-merge .claude live-copy check" is the one step between them.
+	assert names.index("Single-issue security pass") + 2 == names.index("Enable auto-merge on PR")
+	assert names[names.index("Single-issue security pass") + 1] == "Pre-merge .claude live-copy check"
 	gate = steps["Single-issue security pass"]
 	assert gate["id"] == "single_issue_security_pass"
 	assert gate["env"]["SECURITY_PASS_PENDING_STALE_HOURS"] == "${{ vars.SECURITY_PASS_PENDING_STALE_HOURS || '6' }}"

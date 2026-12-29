@@ -79,6 +79,13 @@ if args[:3] == ["label", "create", "ai:operator-step"]:
 		sys.exit(1)
 	state["operator_label_exists"] = True
 	done()
+if args[:2] == ["api", "rate_limit"] and os.environ.get("FAKE_GH_RATE_LIMIT_RESET_IN") is not None:
+	# The core bucket read (issue #12271): "<reset epoch> <remaining>" (--jq ignored).
+	if os.environ.get("FAKE_GH_FAIL_RATE_LIMIT") == "1":
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	import time
+	done(f"{int(time.time()) + int(os.environ['FAKE_GH_RATE_LIMIT_RESET_IN'])} {os.environ.get('FAKE_GH_RATE_LIMIT_REMAINING', '0')}")
 method = args[args.index("-X") + 1] if "-X" in args else ("POST" if "-f" in args else "GET")
 if "user" in args:
 	done("pipeline-bot")
@@ -2122,6 +2129,66 @@ def test_unverified_mode_main_unprotected_asks_to_restore_protection(tmp_path: P
 	assert "restore its branch protection" in entry["body"]
 	assert "once the GitHub API is healthy" not in entry["body"]
 	assert len(sends) == 1 and "restore branch protection on main" in sends[0]
+
+
+# Issue #12271: when the first unverified upsert fails while the core
+# allowance is used up, the write waits for the reset (at most
+# GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS; unset means no wait) and runs once more.
+# A fake `sleep` records the wait instead of sleeping.
+def _unverified_rate_limited(tmp_path: Path, env_extra: dict):
+	tmp_path.mkdir(parents=True, exist_ok=True)
+	sleep_bin = tmp_path / "fake-sleep-bin"
+	sleep_bin.mkdir(exist_ok=True)
+	sleep_log = tmp_path / "sleep.log"
+	(sleep_bin / "sleep").write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "${FAKE_SLEEP_LOG}"\n', encoding="utf-8")
+	(sleep_bin / "sleep").chmod(0o755)
+	env = {
+		"FAKE_GH_FAIL_OPERATOR_ENTRY_POSTS": "1",
+		"FAKE_GH_RATE_LIMIT_RESET_IN": "293",
+		"FAKE_GH_RATE_LIMIT_REMAINING": "0",
+		"GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS": "600",
+		"GH_CORE_BUDGET_HEADER_READ_ENABLED": "false",
+		"FAKE_SLEEP_LOG": str(sleep_log),
+		"PATH": f"{sleep_bin}:{tmp_path / 'bin'}:{os.environ['PATH']}",
+	}
+	env.update(env_extra)
+	result, state, sends = _unverified(tmp_path, env)
+	sleeps = [line for line in (sleep_log.read_text(encoding="utf-8").splitlines() if sleep_log.exists() else []) if line]
+	return result, state, sends, sleeps
+
+
+def test_unverified_mode_waits_for_rate_limit_reset_and_records(tmp_path: Path) -> None:
+	result, state, sends, sleeps = _unverified_rate_limited(tmp_path, {})
+	assert result.returncode == 0, result.stderr
+	assert len(sleeps) == 1 and 296 <= int(sleeps[0]) <= 299, sleeps
+	assert result.stdout.count("ACTIVATION_VERIFY mode=unverified item=42 op=rate_limit_wait wait_secs=") == 1
+	assert f"op=rate_limit_wait wait_secs={sleeps[0]}" in result.stdout
+	assert len([comment for comment in state["comments"] if comment["body"].startswith("<!-- ai:operator-step:entry key=activation-unverified-pr-42 -->")]) == 1
+	assert "ACTIVATION_VERIFY mode=unverified item=42 outcome=recorded reason=main_read_failed" in result.stdout
+	assert "::warning::Could not update" not in result.stdout
+	assert len(sends) == 1 and "was recorded" in sends[0]
+
+
+def test_unverified_mode_does_not_wait_past_the_cap(tmp_path: Path) -> None:
+	cases = (
+		("far", {"FAKE_GH_RATE_LIMIT_RESET_IN": "900"}),
+		("uncapped", {"GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS": ""}),
+		("nonnumeric", {"GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS": "soon"}),
+		("calls_left", {"FAKE_GH_RATE_LIMIT_REMAINING": "12"}),
+		("past", {"FAKE_GH_RATE_LIMIT_RESET_IN": "-30"}),
+		("unreadable", {"FAKE_GH_FAIL_RATE_LIMIT": "1"}),
+	)
+	for name, env_extra in cases:
+		result, state, sends, sleeps = _unverified_rate_limited(tmp_path / name, env_extra)
+		assert result.returncode == 0, (name, result.stderr)
+		assert sleeps == [] and "op=rate_limit_wait" not in result.stdout, name
+		assert not any(comment["body"].startswith("<!-- ai:operator-step:entry key=activation-unverified-pr-42 -->") for comment in state["comments"]), name
+		assert "::warning::Could not update the ai:operator-step issue for activation-unverified-pr-42" in result.stdout, name
+		assert "ACTIVATION_VERIFY mode=unverified item=42 outcome=record_failed reason=main_read_failed" in result.stdout, name
+		assert len(sends) == 1 and sends[0].startswith("WARNING|Activation UNVERIFIED: o/r PR #42") and "could not be written" in sends[0], name
+		if name in ("uncapped", "nonnumeric"):
+			# No cap: /rate_limit is not even read.
+			assert not any(call[:2] == ["api", "rate_limit"] for call in state["calls"]), name
 
 
 def test_unverified_mode_is_dispatched_before_activation_main() -> None:

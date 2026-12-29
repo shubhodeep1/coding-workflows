@@ -60,7 +60,7 @@ forward_merge_lease_changed_files()
 	fml_mt_rc=0
 	fml_mt_out="$(git merge-tree --write-tree --no-messages "${fml_base_ref}" "${fml_stable_ref}" 2>/dev/null)" || fml_mt_rc=$?
 	if [ "${fml_mt_rc}" -eq 0 ]; then
-		fml_tree="$(printf '%s\n' "${fml_mt_out}" | head -n1)"
+		fml_tree="$(head -n1 <<<"${fml_mt_out}")"
 		if [[ "${fml_tree}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] \
 			&& fml_files="$(git diff --name-only "${fml_base_ref}" "${fml_tree}" 2>/dev/null)"; then
 			printf '%s\n' "${fml_files}" | sed '/^$/d'
@@ -128,7 +128,7 @@ forward_merge_lease_decide()
 					[[ "${fml_pr}" =~ ^[1-9][0-9]*$ ]] || continue
 					fml_holder_paths="$(_merge_lease_holder_paths "${fml_pr}")"
 					# A `*` line anywhere in the holder's list claims every path.
-					if printf '%s\n' "${fml_holder_paths}" | grep -Fxq '*' \
+					if grep -Fxq '*' <<<"${fml_holder_paths}" \
 						|| _merge_lease_paths_intersect "${fml_changed}" "${fml_holder_paths}"; then
 						FORWARD_MERGE_LEASE_OVERLAP=$((FORWARD_MERGE_LEASE_OVERLAP + 1))
 						FORWARD_MERGE_LEASE_OVERLAP_PRS+="${FORWARD_MERGE_LEASE_OVERLAP_PRS:+,}${fml_pr}"

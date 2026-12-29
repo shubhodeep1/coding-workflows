@@ -181,7 +181,7 @@ binary_matches_pin()
 
 	version_text="$(current_serena_version)" || return 1
 	version_pattern="${SERENA_VERSION//./\\.}"
-	if printf '%s\n' "${version_text}" | grep -Eq "(^|[^0-9.])${version_pattern}([^0-9.]|$)"; then
+	if grep -Eq "(^|[^0-9.])${version_pattern}([^0-9.]|$)" <<<"${version_text}"; then
 		return 0
 	fi
 	return 1

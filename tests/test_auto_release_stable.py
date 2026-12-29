@@ -1351,6 +1351,63 @@ def test_runner_wait_job_waiting_past_the_limit_skips() -> None:
 	assert out == "outcome=long oldest_queued_min=45 queued_in_window=1 calls=2", out
 
 
+def _leg(status: str, leg: int, created: float, started: float | None = None, completed: float | None = None, base: str = "tests-system-python") -> dict:
+	return {**_job(status, created), "name": f"{base} ({leg})", "conclusion": "success" if completed is not None else None,
+		"started_at": _minutes_ago(created if started is None else started),
+		"completed_at": None if completed is None else _minutes_ago(completed)}
+
+
+def _wait_output(jobs: list[dict]) -> str:
+	with tempfile.TemporaryDirectory() as tmp:
+		return _helper_output(Path(tmp), {"window_runs": [_queued(11, 90)], "window_jobs": {"11": jobs}})
+
+
+def test_runner_wait_matrix_leg_behind_its_own_max_parallel_is_not_a_runner_wait() -> None:
+	# 2026-12-28: the last legs of a 32-leg matrix that runs 8 at once were 70
+	# minutes old while a new leg started seconds after each one ended.
+	jobs = [_leg("completed", 1, 70, 60, 5), _leg("in_progress", 2, 70, 4), _leg("queued", 3, 70)]
+	out = _wait_output(jobs)
+	assert out.startswith("outcome=short oldest_queued_min=4 "), out
+	# A leg that just finished counts as movement too.
+	out = _wait_output([_leg("completed", 1, 70, 60, 5), _leg("queued", 3, 70)])
+	assert out.startswith("outcome=short oldest_queued_min=5 "), out
+
+
+def test_runner_wait_matrix_leg_without_recent_movement_still_counts() -> None:
+	# No leg moved for longer than the limit, or no leg ever started.
+	assert _wait_output([_leg("in_progress", 1, 70, 45), _leg("queued", 2, 70)]).startswith("outcome=long oldest_queued_min=45 ")
+	assert _wait_output([_leg("queued", 1, 70), _leg("queued", 2, 70)]).startswith("outcome=long oldest_queued_min=70 ")
+	# Skipped legs and unreadable times are no movement.
+	skipped = {**_leg("completed", 1, 70, 2, 2), "conclusion": "skipped"}
+	unreadable = {**_leg("in_progress", 2, 70), "started_at": "soon"}
+	assert _wait_output([skipped, unreadable, _leg("queued", 3, 70)]).startswith("outcome=long oldest_queued_min=70 ")
+
+
+def test_runner_wait_matrix_below_its_limit_counts_from_the_freed_slot() -> None:
+	# Three legs ran at once; one finished 45 minutes ago and no leg took its
+	# slot, so the queued leg waits for a runner. A later finish does not move
+	# the clock forward again.
+	jobs = [_leg("completed", 1, 60, 60, 45), _leg("completed", 2, 60, 60, 10), _leg("in_progress", 3, 60), _leg("queued", 4, 60)]
+	assert _wait_output(jobs).startswith("outcome=long oldest_queued_min=45 "), _wait_output(jobs)
+	# Back at the limit after a start, then below it again 10 minutes ago.
+	jobs = [_leg("completed", 1, 60, 60, 45), _leg("completed", 2, 60, 30, 10), _leg("in_progress", 3, 60), _leg("queued", 4, 60)]
+	assert _wait_output(jobs).startswith("outcome=short oldest_queued_min=10 "), _wait_output(jobs)
+
+
+def test_runner_wait_matrix_same_second_finish_and_start_does_not_raise_the_limit() -> None:
+	# A finish and a start in the same second replay finish first, so the peak
+	# stays 2; ordering the start first would read 3 and report the 40-minute drop.
+	first = _leg("completed", 1, 70, 60, 40)
+	jobs = [first, {**_leg("in_progress", 2, 70), "started_at": first["completed_at"]}, _leg("completed", 3, 70, 50, 6), _leg("in_progress", 4, 70, 5), _leg("queued", 5, 70)]
+	assert _wait_output(jobs).startswith("outcome=short oldest_queued_min=5 "), _wait_output(jobs)
+
+
+def test_runner_wait_movement_in_another_job_does_not_hide_a_waiting_job() -> None:
+	moving = _leg("in_progress", 1, 70, 1)
+	assert _wait_output([moving, _leg("queued", 1, 50, base="orchestrate-poll")]).startswith("outcome=long oldest_queued_min=50 ")
+	assert _wait_output([moving, {**_job("queued", 40), "name": "static-checks"}]).startswith("outcome=long oldest_queued_min=40 ")
+
+
 def test_runner_wait_jobs_read_failure_dispatches_with_a_warning() -> None:
 	state = _state(tag_commit="3" * 40, runs=[_recent_stable_gate()], window_runs=[_queued(11, 70)], window_jobs_error=True)
 	with tempfile.TemporaryDirectory() as tmp:

@@ -72,7 +72,7 @@ if [ "${review_twin_changes_lost_suppressed}" != "true" ] && [ -s "${EDITOR_SUMM
     if [ "${change_status}" = "edited" ]; then
       has_real_changes="true"
     elif [ -n "${changes_section}" ] && \
-      printf '%s\n' "${changes_section}" | grep -viE '^[[:space:]]*$|^[[:space:]]*-[[:space:]]*none([[:space:][:punct:]]|$)|^[[:space:]]{2,}-|^[[:space:]]*-[[:space:]]*(Validation executed|Validation limitation|Ran [^:]*(validation|check|test)|Assumptions?( applied| made)|Missing[- ]context)' | grep -viE "^[[:space:]]*-[[:space:]]*(${no_change_phrase_regex})([[:space:][:punct:]]*)$" | grep -qiE "${edit_claim_regex}"; then
+      grep -qiE "${edit_claim_regex}" <<<"$(printf '%s\n' "${changes_section}" | grep -viE '^[[:space:]]*$|^[[:space:]]*-[[:space:]]*none([[:space:][:punct:]]|$)|^[[:space:]]{2,}-|^[[:space:]]*-[[:space:]]*(Validation executed|Validation limitation|Ran [^:]*(validation|check|test)|Assumptions?( applied| made)|Missing[- ]context)' | grep -viE "^[[:space:]]*-[[:space:]]*(${no_change_phrase_regex})([[:space:][:punct:]]*)$" || true)"; then
       echo "::warning::Editor reported Change status: not-edited but Changes made contains edit-like claims; trusting Change status."
     fi
   elif [ -n "${changes_section}" ]; then
@@ -97,7 +97,7 @@ if [ "${review_twin_changes_lost_suppressed}" != "true" ] && [ -s "${EDITOR_SUMM
     substantive="$(printf '%s\n' "${changes_section}" | grep -viE '^[[:space:]]*$|^[[:space:]]*-[[:space:]]*none([[:space:][:punct:]]|$)|^[[:space:]]{2,}-|^[[:space:]]*-[[:space:]]*(Validation executed|Validation limitation|Ran [^:]*(validation|check|test)|Assumptions?( applied| made)|Missing[- ]context)' || true)"
     # Stricter bullet-start edit regex for multi-line contradiction checks.
     bullet_edit_regex='^[[:space:]]*-[[:space:]]*(modif(y|ied|ies|ying)|updat(e|ed|es|ing)|change(d|s|ing)?|add(ed|s|ing)?|remov(e|ed|es|ing)|delet(e|ed|es|ing)|renam(e|ed|es|ing)|creat(e|ed|es|ing)|fix(ed|es|ing)?|patch(ed|es|ing)?|implement(ed|s|ing)?|refactor(ed|s|ing)?|tweak(ed|s|ing)?|adjust(ed|s|ing)?|improv(e|ed|es|ing)|resolv(e|ed|es|ing))([[:space:][:punct:]]|$)'
-    if printf '%s\n' "${first_line}" | grep -qiE "^[[:space:]]*-[[:space:]]*(${no_change_phrase_regex})([[:space:][:punct:]].*)?$"; then
+    if grep -qiE "^[[:space:]]*-[[:space:]]*(${no_change_phrase_regex})([[:space:][:punct:]].*)?$" <<<"${first_line}"; then
       # Explicit "no files modified / no changes made / no
       # modifications" first-bullet is a deliberate declaration
       # from the editor. Trust it and short-circuit to "no real
@@ -108,31 +108,31 @@ if [ "${review_twin_changes_lost_suppressed}" != "true" ] && [ -s "${EDITOR_SUMM
       # Same-line contradictions ("no files modified but updated
       # X") and multi-line explicit edit bullets are still caught.
       first_line_suffix="$(printf '%s\n' "${first_line}" | sed -E "s/^[[:space:]]*-[[:space:]]*(${no_change_phrase_regex})[[:space:][:punct:]]*//I")"
-      if printf '%s\n' "${first_line_suffix}" | grep -qiE "${edit_claim_regex}"; then
+      if grep -qiE "${edit_claim_regex}" <<<"${first_line_suffix}"; then
         has_real_changes="true"
       elif [ -n "${substantive}" ]; then
-        if printf '%s\n' "${substantive}" | grep -qiE "(${no_change_phrase_regex}).*(but|however|yet|although|still|nevertheless).*(${edit_claim_regex})"; then
+        if grep -qiE "(${no_change_phrase_regex}).*(but|however|yet|although|still|nevertheless).*(${edit_claim_regex})" <<<"${substantive}"; then
           has_real_changes="true"
         else
           # Multi-line contradiction detection: check remaining
           # bullets for explicit edit verbs at bullet start.
           remainder="$(printf '%s\n' "${substantive}" | grep -viE "${no_change_declaration_regex}" || true)"
-          if printf '%s\n' "${remainder}" | grep -qiE "${bullet_edit_regex}"; then
+          if grep -qiE "${bullet_edit_regex}" <<<"${remainder}"; then
             has_real_changes="true"
           fi
         fi
       fi
-    elif printf '%s\n' "${first_line}" | grep -qiE '^[[:space:]]*-[[:space:]]*none([[:space:][:punct:]]|$)'; then
+    elif grep -qiE '^[[:space:]]*-[[:space:]]*none([[:space:][:punct:]]|$)' <<<"${first_line}"; then
       # Preserve contradictory summaries such as "- none" followed
       # by "- created ...".
       if [ -n "${substantive}" ]; then
-        if printf '%s\n' "${substantive}" | grep -qiE "((${strong_edit_claim_regex}).*(${no_change_phrase_regex})|(${no_change_phrase_regex}).*(${strong_edit_claim_regex}))"; then
+        if grep -qiE "((${strong_edit_claim_regex}).*(${no_change_phrase_regex})|(${no_change_phrase_regex}).*(${strong_edit_claim_regex}))" <<<"${substantive}"; then
           has_real_changes="true"
-        elif printf '%s\n' "${substantive}" | grep -qiE "(${no_change_phrase_regex}).*(but|however|yet|although|still|nevertheless).*(${edit_claim_regex})"; then
+        elif grep -qiE "(${no_change_phrase_regex}).*(but|however|yet|although|still|nevertheless).*(${edit_claim_regex})" <<<"${substantive}"; then
           has_real_changes="true"
         else
           remainder="$(printf '%s\n' "${substantive}" | grep -viE "${no_change_declaration_regex}" || true)"
-          if printf '%s\n' "${remainder}" | grep -qiE "${edit_claim_regex}"; then
+          if grep -qiE "${edit_claim_regex}" <<<"${remainder}"; then
             has_real_changes="true"
           fi
         fi
@@ -146,23 +146,23 @@ if [ "${review_twin_changes_lost_suppressed}" != "true" ] && [ -s "${EDITOR_SUMM
       # lines for contradiction detection.
       substantive="$(printf '%s\n' "${changes_section}" | grep -viE '^[[:space:]]*$|^[[:space:]]*-[[:space:]]*none([[:space:][:punct:]]|$)|^[[:space:]]{2,}-|^[[:space:]]*-[[:space:]]*(Validation executed|Validation limitation|Ran [^:]*(validation|check|test)|Assumptions?( applied| made)|Missing[- ]context)' || true)"
       if [ -n "${substantive}" ]; then
-        if printf '%s\n' "${substantive}" | grep -qiE "((${strong_edit_claim_regex}).*(${no_change_phrase_regex})|(${no_change_phrase_regex}).*(${strong_edit_claim_regex}))"; then
+        if grep -qiE "((${strong_edit_claim_regex}).*(${no_change_phrase_regex})|(${no_change_phrase_regex}).*(${strong_edit_claim_regex}))" <<<"${substantive}"; then
           has_real_changes="true"
-        elif printf '%s\n' "${substantive}" | grep -qiE "${no_change_phrase_regex}"; then
+        elif grep -qiE "${no_change_phrase_regex}" <<<"${substantive}"; then
           # Preserve contradictory mixed lines ("no changes, but
           # updated ...") so they still count as real change claims.
-          if printf '%s\n' "${substantive}" | grep -qiE "(${no_change_phrase_regex}).*(but|however|yet|although|still|nevertheless).*(${edit_claim_regex})"; then
+          if grep -qiE "(${no_change_phrase_regex}).*(but|however|yet|although|still|nevertheless).*(${edit_claim_regex})" <<<"${substantive}"; then
             has_real_changes="true"
           else
             # Remove standalone no-modification declarations, but
             # still detect mixed sections that claim concrete edits.
             remainder="$(printf '%s\n' "${substantive}" | grep -viE "${no_change_declaration_regex}" || true)"
-            if printf '%s\n' "${remainder}" | grep -qiE "${edit_claim_regex}"; then
+            if grep -qiE "${edit_claim_regex}" <<<"${remainder}"; then
               has_real_changes="true"
             fi
           fi
         else
-          if printf '%s\n' "${substantive}" | grep -qiE "${edit_claim_regex}"; then
+          if grep -qiE "${edit_claim_regex}" <<<"${substantive}"; then
             has_real_changes="true"
           fi
         fi
@@ -173,7 +173,7 @@ if [ "${review_twin_changes_lost_suppressed}" != "true" ] && [ -s "${EDITOR_SUMM
       # exactly which bullets were considered.
       if [ -n "${substantive}" ]; then
         echo "Substantive bullets retained by detector regex:"
-        printf '%s\n' "${substantive}" | head -20
+        head -20 <<<"${substantive}"
       fi
     fi
   fi
@@ -210,7 +210,7 @@ if [ "${review_twin_changes_lost_suppressed}" != "true" ] && [ -s "${EDITOR_SUMM
       echo "::error::Editor claimed changes but no commit was produced. Push is disabled (CAN_PUSH=${CAN_PUSH:-false}), so this does not necessarily indicate a tool persistence failure."
     fi
     echo "Editor-claimed changes:"
-    printf '%s\n' "${changes_section}" | head -20
+    head -20 <<<"${changes_section}"
     EDITOR_CHANGES_LOST="true"
   fi
 fi

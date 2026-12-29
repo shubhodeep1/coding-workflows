@@ -1546,7 +1546,9 @@ def test_waiting_line_is_parsed_before_blocked_in_both_parse_steps() -> None:
 PARK_STUBS = {
 	"gh_helpers.sh": 'gh_retry() { echo "gh_retry $*" >> "${STUB_LOG}"; }\n',
 	"label_helpers.sh": 'ensure_label_exists() { echo "ensure_label_exists $*" >> "${STUB_LOG}"; }\n',
-	"tg_helpers.sh": 'tg_send_tracked() { echo "tg $3 $2" | head -1 >> "${STUB_LOG}"; }\n',
+	# No `| head -1` here: head can exit before the other lines of the message are
+	# written, and the step's `pipefail` then turns that into exit 141.
+	"tg_helpers.sh": 'tg_send_tracked() { local first_line; IFS= read -r first_line <<< "$2"; echo "tg $3 ${first_line}" >> "${STUB_LOG}"; }\n',
 	"dependency_wait_resume.py": (
 		"import json, os, sys\n"
 		"if sys.argv[1] == 'requeue-resolved':\n"

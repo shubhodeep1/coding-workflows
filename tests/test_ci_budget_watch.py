@@ -2178,7 +2178,11 @@ def test_same_leg_over_the_line_twice_opens_one_issue_with_the_table_row(tmp_pat
 	body = payload["body"]
 	assert payload["title"] == "CI budget: CI job tests-system-python took 23m00s of its 30-minute timeout"
 	assert body.startswith(SYSTEM_PYTHON_MARKER + "\n<!-- ai:ci-budget:job:v1 job=tests-system-python (25) -->\nOpened automatically by the `budget-watch` job")
-	assert "Measured row: leg 25: pinned 480s, shard 900s, job 1380s, table value 456s." in body
+	# The fixture tree copies the committed leg-load table, so read leg 25's
+	# table value from it: a table-only refresh (#12432) must not break this test.
+	committed_table = json.loads((REPO_ROOT / "tests" / "ci_system_python_leg_load.json").read_text(encoding="utf-8"))
+	leg25_table_value = committed_table["pinned_seconds"][25]
+	assert f"Measured row: leg 25: pinned 480s, shard 900s, job 1380s, table value {leg25_table_value}s." in body
 	assert "`tests/ci_system_python_leg_load.json`" in body
 	assert "Do not move steps between legs, do not edit `.github/workflows/ci.yml`" in body
 	assert "The same leg took 23m30s in the previous full CI run on main (run 5)." in body

@@ -43,6 +43,11 @@ Checks, in order:
 		ai:review-blocked or ai:ready-to-merge (open PR; plan.yml skips
 		planning) escalates
 		open_pr:<trigger> instead
+	4b. with --conflict-cleared (issue #12286; the poller passes it only when
+		the issue's single open linked PR is mergeable on its current head),
+		`resolver` rounds are left out of max_rounds, failed_rounds and
+		no_progress; max_hours, max_approaches, postmerge_recurred and the
+		governor history rules do not change
 	5. newest round is a failed `postmerge` round with no newer `plan` entry
 		(P5 hand-off)                                     -> replan / escalate
 		postmerge_recurred
@@ -72,7 +77,7 @@ Switches (each defaulted here, unattended instructions section 8):
 CLI (always exits 0; makes no API call):
 	decide (--journal-json F | --comments-file F --trusted-login L) --labels JSON
 		[--now TS] [--caps-json JSON] [--paused-intervals-file F]
-		[--window-start TS] --out F
+		[--window-start TS] [--conflict-cleared] --out F
 	record-pause --state-file F --active true|false [--now TS]
 
 `--paused-intervals-file` holds a JSON list (or an object with an `intervals`
@@ -87,9 +92,17 @@ whatever PERSIST_BUDGET_ENABLED says, so the pause history exists when the
 governor is switched on.
 
 The decision JSON `{action, reason, basis, approaches, rounds, failed_streak,
-rounds_exempt_inherited, summary}` is written to --out; nothing is written on
+rounds_exempt_inherited, rounds_exempt_conflict_cleared,
+resolver_rounds_counted, summary}` is written to --out; nothing is written on
 error. `rounds_exempt_inherited` counts the rounds left out of max_rounds
-(0 when the switch is off or before the rounds check). `summary` is built
+(0 when the switch is off or before the rounds check).
+`rounds_exempt_conflict_cleared` counts the resolver rounds left out by
+--conflict-cleared (0 without the flag), and `resolver_rounds_counted` the
+resolver rounds on the current approach that the rounds checks saw before
+that flag (0 on every return before the rounds check); the poller re-decides
+with --conflict-cleared only when it is above 0 (issue #12286). When rounds
+were left out by the flag the summary adds `Rounds left out of the round
+limits (resolver rounds; the pull request's conflict is resolved): <n>. `. `summary` is built
 only from host-computed fields (counts, stage/outcome tokens, 12-hex failure
 keys, caps) and never from journal `note` text, because the poller posts it in
 a `/answer` comment that plan.yml reads as answers.
@@ -417,7 +430,7 @@ def _tok(value: Any) -> str:
 	return TOKEN_RE.sub("_", str(value))[:40]
 
 
-def summary(entries: list[dict], decision: dict, limits: dict, start: int = 0, exempt: int = 0) -> str:
+def summary(entries: list[dict], decision: dict, limits: dict, start: int = 0, exempt: int = 0, exempt_cc: int = 0) -> str:
 	"""One paragraph of host-computed fields only (never `note` text)."""
 	approach = current_approach(entries)
 	items = rounds(_ordered(entries)[start:], approach)
@@ -431,6 +444,8 @@ def summary(entries: list[dict], decision: dict, limits: dict, start: int = 0, e
 	exempt_text = ""
 	if isinstance(exempt, int) and exempt > 0:
 		exempt_text = f"Rounds left out of the round limit (only inherited base failures): {exempt}. "
+	if isinstance(exempt_cc, int) and exempt_cc > 0:
+		exempt_text += f"Rounds left out of the round limits (resolver rounds; the pull request's conflict is resolved): {exempt_cc}. "
 	return (
 		f"Decision: {_tok(decision.get('action'))} ({_tok(decision.get('reason'))}). "
 		f"Approaches tried: {approaches(entries)} of {limits['max_approaches']}. "
@@ -441,7 +456,16 @@ def summary(entries: list[dict], decision: dict, limits: dict, start: int = 0, e
 	)
 
 
-def _result(entries: list[dict], action: str, reason: str, limits: dict, start: int = 0, exempt: int = 0) -> dict:
+def _result(
+	entries: list[dict],
+	action: str,
+	reason: str,
+	limits: dict,
+	start: int = 0,
+	exempt: int = 0,
+	exempt_cc: int = 0,
+	resolver_counted: int = 0,
+) -> dict:
 	approach = current_approach(entries)
 	items = rounds(_ordered(entries)[start:], approach)
 	decision = {
@@ -452,8 +476,10 @@ def _result(entries: list[dict], action: str, reason: str, limits: dict, start: 
 		"rounds": len(items),
 		"failed_streak": trailing_failed(items),
 		"rounds_exempt_inherited": exempt,
+		"rounds_exempt_conflict_cleared": exempt_cc,
+		"resolver_rounds_counted": resolver_counted,
 	}
-	decision["summary"] = summary(entries, decision, limits, start, exempt)
+	decision["summary"] = summary(entries, decision, limits, start, exempt, exempt_cc)
 	return decision
 
 
@@ -464,6 +490,7 @@ def decide(
 	limits: dict | None = None,
 	paused: Any = None,
 	window_start: datetime | None = None,
+	conflict_cleared: bool = False,
 ) -> dict:
 	limits = limits or caps()
 	ordered = _ordered(entries)
@@ -512,12 +539,21 @@ def decide(
 	# already counted (escalations are journalled with `--approach inherit`).
 	history = ordered[start:]
 	items = rounds(history, current_approach(ordered))
+	# Issue #12286: resolver rounds are about a merge conflict. When the
+	# poller has seen the open PR mergeable on its current head it passes
+	# conflict_cleared, and those rounds stay out of max_rounds, failed_rounds
+	# and no_progress. resolver_counted lets the poller see whether a re-check
+	# could change anything.
+	resolver_counted = sum(1 for e in items if e.get("stage") == "resolver")
+	gov_items = [e for e in items if e.get("stage") != "resolver"] if conflict_cleared else items
+	exempt_cc = len(items) - len(gov_items)
 	# Rounds that failed only on inherited base failures (gate pr_caused == 0,
 	# inherited > 0) are not the PR's churn, so they stay out of max_rounds
 	# while PERSIST_INHERITED_ROUNDS_EXEMPT is on. failed_rounds and
-	# no_progress still see every round.
-	counted = [e for e in items if not inherited_only(e)] if inherited_exempt_enabled() else items
-	exempt = len(items) - len(counted)
+	# no_progress still see every round in gov_items (every round, except
+	# resolver rounds when conflict_cleared is set).
+	counted = [e for e in gov_items if not inherited_only(e)] if inherited_exempt_enabled() else gov_items
+	exempt = len(gov_items) - len(counted)
 	# Review rounds stay out of max_rounds (issue #11298, Q13: A): review
 	# stops itself with ai:review-blocked, so P6 does not cap review churn a
 	# second time. max_rounds counts every implement, resolver and postmerge
@@ -527,10 +563,10 @@ def decide(
 	trigger = ""
 	if len(counted) >= limits["max_rounds"] and MERGING_LABEL not in _labels(labels):
 		trigger = "max_rounds"
-	elif trailing_failed(items) >= limits["replan_after"]:
+	elif trailing_failed(gov_items) >= limits["replan_after"]:
 		trigger = "failed_rounds"
-	elif len(items) >= NO_PROGRESS_ROUNDS and all(failed(e) for e in items[-NO_PROGRESS_ROUNDS:]) and not any(
-		progressed(items[i - 1], items[i]) for i in range(len(items) - NO_PROGRESS_ROUNDS + 1, len(items))
+	elif len(gov_items) >= NO_PROGRESS_ROUNDS and all(failed(e) for e in gov_items[-NO_PROGRESS_ROUNDS:]) and not any(
+		progressed(gov_items[i - 1], gov_items[i]) for i in range(len(gov_items) - NO_PROGRESS_ROUNDS + 1, len(gov_items))
 	):
 		trigger = "no_progress"
 	if not trigger:
@@ -543,11 +579,11 @@ def decide(
 		if can_replan and open_pr_label(labels):
 			# plan.yml skips planning while the issue's PR is open, so a
 			# re-plan here could never run; hand it to a person instead.
-			return _result(ordered, "escalate", f"open_pr:{trigger}", limits, start, exempt)
+			return _result(ordered, "escalate", f"open_pr:{trigger}", limits, start, exempt, exempt_cc, resolver_counted)
 		if can_replan:
-			return _result(ordered, "replan", trigger, limits, start, exempt)
-		return _result(ordered, "escalate", f"max_approaches:{trigger}", limits, start, exempt)
-	return _result(ordered, "continue", "within_budget", limits, start, exempt)
+			return _result(ordered, "replan", trigger, limits, start, exempt, exempt_cc, resolver_counted)
+		return _result(ordered, "escalate", f"max_approaches:{trigger}", limits, start, exempt, exempt_cc, resolver_counted)
+	return _result(ordered, "continue", "within_budget", limits, start, exempt, exempt_cc, resolver_counted)
 
 
 def read_pause_marker(path: Any) -> dict:
@@ -681,7 +717,7 @@ def cmd_decide(args: argparse.Namespace) -> None:
 		log("error", "journal_unreadable")
 		return
 	paused = load_paused_intervals(args.paused_intervals_file) if args.paused_intervals_file else None
-	decision = decide(entries, now, labels, caps(overrides), paused, window_start)
+	decision = decide(entries, now, labels, caps(overrides), paused, window_start, conflict_cleared=bool(args.conflict_cleared))
 	try:
 		Path(args.out).write_text(json.dumps(decision, sort_keys=True), encoding="utf-8")
 	except OSError:
@@ -700,6 +736,7 @@ def build_parser() -> argparse.ArgumentParser:
 	dec.add_argument("--caps-json", default="")
 	dec.add_argument("--paused-intervals-file", default="")
 	dec.add_argument("--window-start", default="")
+	dec.add_argument("--conflict-cleared", action="store_true")
 	dec.add_argument("--out", required=True)
 	rec = sub.add_parser("record-pause")
 	rec.add_argument("--state-file", required=True)

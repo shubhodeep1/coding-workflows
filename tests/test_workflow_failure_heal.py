@@ -17394,7 +17394,8 @@ def test_pipeline_stall_fingerprint_ignores_item_and_repository() -> None:
 @pytest.mark.parametrize("key,value", [
 	("issue_number", None),
 	("item_kind", "project"),
-	("stall_kind", 8),
+	("stall_kind", 10),
+	("stall_kind", 0),
 	("stall_kind", "3"),
 	("stall_reason", "Has Spaces"),
 	("stall_phase", ""),
@@ -17419,8 +17420,20 @@ def test_build_stall_payload_cli(tmp_path) -> None:
 	payload = json.loads(result.stdout)
 	assert payload["source_kind"] == "pipeline_stall" and payload["route_history"][0]["route"] == "unblock_route"
 	bad = subprocess.run([sys.executable, str(LIB_PATH), "build-stall-payload", "--repo", "o/r", "--item", "5", "--item-kind", "issue",
-		"--stall-kind", "9", "--reason", "x", "--phase", "y", "--fp", "0123456789ab"], capture_output=True, text=True, check=False)
+		"--stall-kind", "10", "--reason", "x", "--phase", "y", "--fp", "0123456789ab"], capture_output=True, text=True, check=False)
 	assert bad.returncode != 0
+
+
+def test_pipeline_stall_accepts_kinds_8_and_9() -> None:
+	# Issue #11780: a kind-7 report for a kind-8 (no phase label after a plan)
+	# or kind-9 (approval not used) stall is accepted, with its route history.
+	for kind, reason, phase, route in ((8, "no_phase_after_plan", "no_labels", "restore_awaiting_approval"),
+			(9, "approval_not_used", "ai:awaiting-approval", "retry_approval")):
+		normalized = heal.validate_payload(_stall_payload(item_kind="issue", stall_kind=kind, reason=reason, phase=phase,
+			route_history=[{"route": route, "ts": "2026-12-06T10:00:00Z"}]))
+		assert normalized["stall_kind"] == kind
+		assert normalized["route_history"] == [{"route": route, "ts": "2026-12-06T10:00:00Z"}]
+		assert heal.compose_issue_title(normalized, workflow_name=None).startswith(f"Workflow heal: Pipeline stall: watchdog kind {kind} {reason}")
 
 
 def test_pipeline_stall_context_names_the_item_kind_and_stall_tokens() -> None:
@@ -17814,6 +17827,310 @@ def test_heal_scope_step_scripts_wiring_contract() -> None:
 	assert "gh api" not in helper and "gh_api" not in helper
 	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
 	assert workflow.count("HEAL_SCOPE_STEP_SCRIPTS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_SCRIPTS_ENABLED || 'true' }}") == 2
+
+
+# --- Script closure (P2, #12242) ---------------------------------------------
+# The failing step's own scripts lead to the top-level scripts they source, run
+# or import, to depth 3 (#12109 needed scripts/ai_engine.sh, which
+# implement_step_run_codex_implementation.sh sources through a directory variable).
+
+_SSC_STEP_SCRIPT = "scripts/implement_step_run_codex_implementation.sh"
+
+
+def _ssc_run(**overrides) -> dict:
+	run = {**_sss_run(), "event": "push", "head_branch": "main"}
+	run.update(overrides)
+	return run
+
+
+def _ssc_scan(tmp_path: Path, tree: dict[str, str], *, run: dict | None = None, default_branch: str = "main", name: str = "a") -> dict:
+	pair = _sss_pair(tmp_path, run=run if run is not None else _ssc_run(), name=name)
+	return heal.heal_scope_source_step_scripts([pair], repo=SELF_REPO, exists=lambda path: path in tree, read_file=tree.get,
+		closure_enabled=True, default_branch=default_branch)
+
+
+def test_script_closure_follows_sourced_helper_through_dir_variable(tmp_path: Path) -> None:
+	step_script = ('SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\nsource "${SCRIPT_DIR}/ai_engine.sh"\n'
+		'. "$(dirname "${BASH_SOURCE[0]}")/gh_helpers.sh"\nbash scripts/lib/x.sh\n')
+	tree = _sss_tree(f"bash {_SSC_STEP_SCRIPT}\n", {_SSC_STEP_SCRIPT: step_script, "scripts/ai_engine.sh": "#!/bin/bash\n",
+		"scripts/gh_helpers.sh": "#!/bin/bash\n", "scripts/lib/x.sh": "#!/bin/bash\n", "scripts/x.sh": "#!/bin/bash\n"})
+	result = _ssc_scan(tmp_path, tree)
+	assert result["paths"] == [_SSC_STEP_SCRIPT]
+	assert result["closure"] == ["scripts/ai_engine.sh", "scripts/gh_helpers.sh"]
+	assert result["closure_skipped"] == "none" and result["closure_reads"] >= 1
+	# The nested scripts/lib/x.sh never falls back to the top-level scripts/x.sh.
+	assert "scripts/x.sh" not in result["closure"] and "scripts/lib/x.sh" not in result["closure"]
+	marker = heal.render_heal_scope_marker(crash_file="", workflow_paths=[_SSS_WRAPPER], changed_files=[], runs=[f"{SELF_REPO}:{_SSS_RUN_ID}"],
+		exists=lambda path: path in tree, step_scripts=result["paths"], closure_paths=result["closure"], closure_reserve=10)
+	assert _sss_marker_paths(marker) == [_SSS_WRAPPER, _SSC_STEP_SCRIPT, "scripts/ai_engine.sh", "scripts/gh_helpers.sh", "tests/**", "changelog.d/*.md"]
+	verified = heal.verify_heal_scope(body=marker, author_login="bot", last_edited_at=None, labels=[heal.HEAL_LABEL], pipeline_login="bot")
+	assert verified["status"] == "verified" and "scripts/ai_engine.sh" in verified["paths"]
+	# With the closure off the result is today's, with no closure keys.
+	assert heal.heal_scope_source_step_scripts([_sss_pair(tmp_path, run=_ssc_run(), name="off")], repo=SELF_REPO,
+		exists=lambda path: path in tree, read_file=tree.get) == {"outcome": "added", "paths": [_SSC_STEP_SCRIPT], "count": 1}
+
+
+def test_script_closure_excludes_depth_four(tmp_path: Path) -> None:
+	tree = _sss_tree("bash scripts/a.sh\n", {"scripts/a.sh": ". scripts/b.sh\n", "scripts/b.sh": "python3 scripts/c.py\n",
+		"scripts/c.py": "import subprocess\nsubprocess.run(['bash', 'scripts/d.sh'])\n", "scripts/d.sh": "#!/bin/bash\n"})
+	result = _ssc_scan(tmp_path, tree)
+	assert result["paths"] == ["scripts/a.sh"]
+	assert result["closure"] == ["scripts/b.sh", "scripts/c.py"]
+	assert "scripts/d.sh" not in result["closure"]
+	# The depth-3 file is kept but never read.
+	assert result["closure_reads"] == 2
+
+
+def test_script_closure_skips_symlink_missing_and_nested(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	root = tmp_path / "repo"
+	step_script = "source \"${D}/ai_engine.sh\"\n. scripts/link.sh\nbash scripts/missing.sh\nbash scripts/lib/nested.sh\nbash scripts/blocked.sh\n"
+	tree = _sss_tree(f"bash {_SSC_STEP_SCRIPT}\n", {_SSC_STEP_SCRIPT: step_script, "scripts/ai_engine.sh": "#!/bin/bash\n",
+		"scripts/lib/nested.sh": "#!/bin/bash\n", "scripts/nested.sh": "#!/bin/bash\n", "scripts/blocked.sh": "#!/bin/bash\n"})
+	for rel, content in tree.items():
+		target = root / rel
+		target.parent.mkdir(parents=True, exist_ok=True)
+		target.write_text(content)
+	os.symlink("ai_engine.sh", root / "scripts" / "link.sh")
+	subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+	subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+	subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], check=True)
+	sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+	run_file, jobs_file = _sss_pair(tmp_path, run=_ssc_run())
+	cmd = [sys.executable, str(LIB_PATH), "heal-scope", "step-scripts", "--checkout", str(root), "--run-json", run_file, "--jobs-json", jobs_file,
+		"--ref", sha, "--self-repo", SELF_REPO, "--source-repo", SELF_REPO]
+	env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+	on = json.loads(subprocess.run([*cmd, "--closure-enabled", "true", "--default-branch", "main"], capture_output=True, text=True, check=True, env=env).stdout)
+	assert on["paths"] == [_SSC_STEP_SCRIPT]
+	assert on["closure"] == ["scripts/ai_engine.sh", "scripts/blocked.sh"]
+	# Without --closure-enabled (or with any value but "true") the output is today's.
+	off = json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, env=env).stdout)
+	assert off == {"outcome": "added", "paths": [_SSC_STEP_SCRIPT], "count": 1}
+	assert json.loads(subprocess.run([*cmd, "--closure-enabled", "yes"], capture_output=True, text=True, check=True, env=env).stdout) == off
+	# A path _safe_heal_path refuses is skipped too.
+	original_safe = heal._safe_heal_path
+	monkeypatch.setattr(heal, "_safe_heal_path", lambda path: path != "scripts/blocked.sh" and original_safe(path))
+	tree["scripts/link.sh"] = "#!/bin/bash\n"
+	exists_regular = lambda path: path in tree and path != "scripts/link.sh"  # noqa: E731 - the symlink is not a regular file
+	result = heal.heal_scope_source_step_scripts([_sss_pair(tmp_path, run=_ssc_run(), name="u")], repo=SELF_REPO, exists=exists_regular,
+		read_file=tree.get, closure_enabled=True, default_branch="main")
+	assert result["closure"] == ["scripts/ai_engine.sh"]
+
+
+def test_script_closure_follows_python_imports() -> None:
+	text = ("import json\nimport x\nfrom x import y\nfrom scripts import z\nfrom scripts.w import v\n"
+		"mod = importlib.import_module('dyn')\nother = __import__('dyn2')\n")
+	refs = heal.heal_scope_extract_script_refs(text, is_python=True)
+	assert "scripts/dyn.py" not in refs and "scripts/dyn2.py" not in refs
+	assert refs == ["scripts/json.py", "scripts/x.py", "scripts/z.py", "scripts/w.py"]
+	# A shell file gets no import forms.
+	assert heal.heal_scope_extract_script_refs("import x\n", is_python=False) == []
+	tree = {"scripts/a.py": text, "scripts/x.py": "", "scripts/z.py": "", "scripts/w.py": ""}
+	result = heal.heal_scope_script_closure(["scripts/a.py"], exists=tree.__contains__, read_file=tree.get)
+	# The stdlib json module is not a file in scripts/, so it adds nothing.
+	assert result == {"paths": ["scripts/x.py", "scripts/z.py", "scripts/w.py"], "reads": 4, "truncated": False}
+
+
+def test_script_closure_read_cap() -> None:
+	tree = {f"scripts/s{index}.sh": f". scripts/t{index}.sh\n" for index in range(3)}
+	tree.update({f"scripts/t{index}.sh": "#!/bin/bash\n" for index in range(3)})
+	seeds = [f"scripts/s{index}.sh" for index in range(3)]
+	result = heal.heal_scope_script_closure(seeds, exists=tree.__contains__, read_file=tree.get, max_reads=2)
+	assert result == {"paths": ["scripts/t0.sh", "scripts/t1.sh"], "reads": 2, "truncated": True}
+	# A failed read skips that file only.
+	broken = dict(tree)
+	result = heal.heal_scope_script_closure(seeds, exists=broken.__contains__, read_file=lambda path: None if path == "scripts/s0.sh" else broken.get(path))
+	assert result["paths"] == ["scripts/t1.sh", "scripts/t2.sh"] and not result["truncated"]
+
+
+def test_script_closure_reports_unreadable_script(tmp_path: Path) -> None:
+	# A seed that cannot be read (failed or over the byte cap) is reported as read_failed, not "none".
+	tree = _sss_tree(f"bash {_SSC_STEP_SCRIPT}\n", {_SSC_STEP_SCRIPT: ". scripts/ai_engine.sh\n", "scripts/ai_engine.sh": "#!/bin/bash\n"})
+	pair = _sss_pair(tmp_path, run=_ssc_run(), name="unreadable")
+	result = heal.heal_scope_source_step_scripts([pair], repo=SELF_REPO, exists=lambda path: path in tree, read_file=tree.get,
+		closure_enabled=True, default_branch="main", closure_read_file=lambda path: None)
+	assert result["closure"] == [] and result["closure_reads"] == 1 and result["closure_skipped"] == "read_failed"
+	# The closure reader's cap is its own, larger than the workflow-YAML cap.
+	assert heal.HEAL_SCOPE_CLOSURE_MAX_READ_BYTES > heal.HEAL_SCOPE_LINKED_YAML_MAX_BYTES
+
+
+def test_script_closure_skips_pr_and_untrusted_branch_runs(tmp_path: Path) -> None:
+	tree = _sss_tree(f"bash {_SSC_STEP_SCRIPT}\n", {_SSC_STEP_SCRIPT: ". scripts/ai_engine.sh\n", "scripts/ai_engine.sh": "#!/bin/bash\n"})
+	assert _ssc_scan(tmp_path, tree)["closure"] == ["scripts/ai_engine.sh"]
+	missing_event = _ssc_run()
+	missing_event.pop("event")
+	cases = [
+		(_ssc_run(event="pull_request"), "main", "pr_scope", [_SSC_STEP_SCRIPT]),
+		(_ssc_run(event="pull_request_target"), "main", "pr_scope", [_SSC_STEP_SCRIPT]),
+		(_ssc_run(head_repository={"full_name": "someone/fork"}), "main", "pr_scope", []),
+		(_ssc_run(head_branch="feature/x"), "main", "branch_untrusted", [_SSC_STEP_SCRIPT]),
+		(_ssc_run(head_branch="main"), "", "branch_untrusted", [_SSC_STEP_SCRIPT]),
+		(missing_event, "main", "run_info_unavailable", [_SSC_STEP_SCRIPT]),
+		(_ssc_run(head_branch=None), "main", "run_info_unavailable", [_SSC_STEP_SCRIPT]),
+	]
+	for index, (run, default_branch, reason, paths) in enumerate(cases):
+		result = _ssc_scan(tmp_path, tree, run=run, default_branch=default_branch, name=f"c{index}")
+		assert result["closure_skipped"] == reason, (index, result)
+		assert result["closure"] == [] and result["closure_reads"] == 0
+		assert result["paths"] == paths
+	# stable and promote-candidate are trusted even without a default branch.
+	for branch in ("stable", "promote-candidate"):
+		assert _ssc_scan(tmp_path, tree, run=_ssc_run(head_branch=branch), default_branch="", name=branch)["closure"] == ["scripts/ai_engine.sh"]
+
+
+def test_render_heal_scope_marker_closure_reserve_and_cap(capsys: pytest.CaptureFixture[str]) -> None:
+	runs = [f"{SELF_REPO}:1"]
+	steps = [f"scripts/step{index}.sh" for index in range(2)]
+	closure = [f"scripts/closure{index:02d}.sh" for index in range(15)]
+	subjects = [f"scripts/subject{index}.sh" for index in range(3)]
+	workflow = [".github/workflows/w.yml"]
+
+	def _paths(**kwargs) -> list[str]:
+		marker = heal.render_heal_scope_marker(crash_file=None, workflow_paths=kwargs.pop("workflow_paths", workflow), changed_files=kwargs.pop("changed_files", []),
+			runs=runs, exists=kwargs.pop("exists", lambda path: True), test_subjects=kwargs.pop("test_subjects", subjects), step_scripts=steps, **kwargs)
+		return _sss_marker_paths(marker)[:-2]
+
+	# Reserve 5 covers the 2 step scripts plus 3 head closure paths; the rest fill free slots after everything else, up to 20.
+	paths = _paths(closure_paths=closure, closure_reserve=5)
+	assert paths == workflow + steps + closure[:3] + subjects + closure[3:14]
+	assert len(paths) == 20
+	assert "heal_scope_truncated" not in capsys.readouterr().err
+	# Reserve 0 puts every closure path in the tail.
+	assert _paths(closure_paths=closure, closure_reserve=0) == workflow + steps + subjects + closure[:14]
+	# A reserve below the step scripts kept never shrinks them.
+	assert _paths(closure_paths=closure, closure_reserve=1)[:3] == workflow + steps
+	# The head never takes the subject reserve's slots: ten workflow paths leave no head room.
+	workflows = [f".github/workflows/w{index}.yml" for index in range(10)]
+	eight = [f"scripts/subject{index}.sh" for index in range(8)]
+	assert _paths(workflow_paths=workflows, test_subjects=eight, closure_paths=closure, closure_reserve=20) == workflows + steps + eight
+	# The head stays within 20 - HEAL_SCOPE_SUBJECT_RESERVE even with reserve 20.
+	paths = _paths(closure_paths=closure, closure_reserve=20, test_subjects=eight)
+	assert paths[:12] == workflow + steps + closure[:9]
+	assert paths[12:20] == eight
+	# Changed files still fill before the tail; a full list leaves no tail slot.
+	changed = [f"scripts/changed{index}.sh" for index in range(4)]
+	assert _paths(closure_paths=closure, closure_reserve=5, changed_files=changed) == workflow + steps + closure[:3] + subjects + changed + closure[3:10]
+	capsys.readouterr()
+	# A missing or unsafe closure path is skipped, never counted as dropped.
+	paths = _paths(closure_paths=["scripts/gone.sh", "scripts/bad path.sh", closure[0]], closure_reserve=5, exists=lambda path: path != "scripts/gone.sh")
+	assert paths == workflow + steps + [closure[0]] + subjects
+	assert "heal_scope_truncated" not in capsys.readouterr().err
+
+
+def test_render_heal_scope_marker_empty_closure_is_byte_identical() -> None:
+	changed = [f"scripts/changed{index}.sh" for index in range(25)]
+	fixtures = [
+		{"crash_file": "scripts/crash.sh", "workflow_paths": [".github/workflows/ci.yml"], "changed_files": changed, "step_scripts": ["scripts/step.sh"]},
+		{"crash_file": None, "workflow_paths": [f".github/workflows/w{index}.yml" for index in range(14)], "changed_files": changed,
+			"test_subjects": [f"scripts/subject{index}.sh" for index in range(10)]},
+		{"crash_file": "", "workflow_paths": [".github/workflows/ci.yml"], "changed_files": [], "suspect_files": ["scripts/suspect.sh"],
+			"test_subjects": ["scripts/review_autofix_step_*.sh", "tests/test_x.py"]},
+	]
+	for fixture in fixtures:
+		base = heal.render_heal_scope_marker(runs=[f"{SELF_REPO}:1"], exists=lambda path: True, **fixture)
+		assert base
+		for reserve in (0, 7, 10, 20):
+			assert heal.render_heal_scope_marker(runs=[f"{SELF_REPO}:1"], exists=lambda path: True, closure_paths=(), closure_reserve=reserve, **fixture) == base
+
+
+def _ssc_freeze_fixture(tmp_path: Path, run: dict) -> tuple[Path, Path, str]:
+	root = tmp_path / "repo"
+	if not root.exists():
+		tree = _sss_tree(extra={"scripts/review_conflict_resolve.sh": 'source "${SCRIPT_DIR}/ai_engine.sh"\n', "scripts/ai_engine.sh": "#!/bin/bash\n"})
+		_sss_git_repo(root, tree)
+	sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+	log_dir = tmp_path / "logs"
+	log_dir.mkdir(exist_ok=True)
+	(log_dir / f"run-{_SSS_RUN_ID}-info.json.verified").write_text(json.dumps({"run_id": _SSS_RUN_ID, "path": _SSS_WRAPPER, "referenced_paths": [_SSS_WRAPPER]}))
+	(log_dir / f"run-{_SSS_RUN_ID}-info.json").write_text(json.dumps(run))
+	(log_dir / f"run-{_SSS_RUN_ID}-jobs.json").write_text(json.dumps(_sss_jobs()))
+	return root, log_dir, sha
+
+
+def _ssc_render(root: Path, sha: str, frozen: dict, tmp_path: Path, name: str) -> str:
+	# The render-input shape _open_issue builds for a self-repo scope.
+	data = {"crash_file": frozen["crash_file"], "runs": frozen["runs"], "workflow_paths": frozen["self_workflows"], "changed_files": frozen["changed_files"],
+		"failing_tests": frozen.get("failing_tests") or {"names": [], "files": []}}
+	for key in ("step_scripts", "closure_paths", "closure_reserve"):
+		if key in frozen:
+			data[key] = frozen[key]
+	input_file = tmp_path / f"scope_inputs_{name}.json"
+	input_file.write_text(json.dumps(data))
+	cmd = [sys.executable, str(LIB_PATH), "heal-scope", "render", "--input-json", str(input_file), "--checkout", str(root), "--ref", sha]
+	return subprocess.run(cmd, capture_output=True, text=True, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).stdout
+
+
+def test_intake_scope_freeze_records_script_closure(tmp_path: Path) -> None:
+	root, log_dir, sha = _ssc_freeze_fixture(tmp_path, _ssc_run())
+	base_env = {"WRAPPER_SHA": sha, "WORKFLOW_HEAL_DEFAULT_BRANCH": "main"}
+	on = _sss_run_freeze(root, log_dir, tmp_path / "rt-on", base_env)
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=added count=2" in on.stdout.splitlines()
+	assert "WORKFLOW_HEAL scope_closure outcome=added count=1 " in on.stderr
+	frozen_on = json.loads((tmp_path / "rt-on" / "scope_inputs_frozen.json").read_text(encoding="utf-8"))
+	assert frozen_on["step_scripts"] == ["scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"]
+	assert frozen_on["closure_paths"] == ["scripts/ai_engine.sh"] and frozen_on["closure_reserve"] == 10
+	marker_on = _ssc_render(root, sha, frozen_on, tmp_path, "on")
+	assert "scripts/ai_engine.sh" in _sss_marker_paths(marker_on)
+	# Switch off: no closure keys, and the snapshot is byte-identical to a run whose closure is empty.
+	off = _sss_run_freeze(root, log_dir, tmp_path / "rt-off", {**base_env, "WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED": "false"})
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=added count=2" in off.stdout.splitlines()
+	assert "WORKFLOW_HEAL scope_closure outcome=disabled count=0 reads=0 reason=disabled" in off.stderr
+	off_text = (tmp_path / "rt-off" / "scope_inputs_frozen.json").read_text(encoding="utf-8")
+	frozen_off = json.loads(off_text)
+	assert "closure_paths" not in frozen_off and "closure_reserve" not in frozen_off
+	assert frozen_off == {key: value for key, value in frozen_on.items() if key not in ("closure_paths", "closure_reserve")}
+	# The marker with the switch off is today's one-hop marker.
+	marker_off = _ssc_render(root, sha, frozen_off, tmp_path, "off")
+	assert "scripts/ai_engine.sh" not in marker_off
+	assert _sss_marker_paths(marker_off)[:-2] == [_SSS_WRAPPER, "scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"]
+	# A feature-branch run seeds no closure: byte-identical to the switch-off snapshot.
+	_ssc_freeze_fixture(tmp_path, _ssc_run(head_branch="feature/x"))
+	untrusted = _sss_run_freeze(root, log_dir, tmp_path / "rt-untrusted", base_env)
+	assert "WORKFLOW_HEAL scope_closure outcome=skipped count=0 reads=0 reason=branch_untrusted" in untrusted.stderr
+	assert (tmp_path / "rt-untrusted" / "scope_inputs_frozen.json").read_text(encoding="utf-8") == off_text
+	_ssc_freeze_fixture(tmp_path, _ssc_run())
+	# An invalid switch value is off with a warning.
+	invalid = _sss_run_freeze(root, log_dir, tmp_path / "rt-invalid", {**base_env, "WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED": "maybe"})
+	assert "::warning::WORKFLOW_HEAL scope_closure outcome=disabled reason=invalid_switch" in invalid.stderr
+	assert (tmp_path / "rt-invalid" / "scope_inputs_frozen.json").read_text(encoding="utf-8") == off_text
+	# A non-number reserve falls back to 10 with a warning; 99 is clamped to 20; 0 is kept.
+	bad = _sss_run_freeze(root, log_dir, tmp_path / "rt-bad", {**base_env, "WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE": "abc"})
+	assert "reason=invalid_reserve" in bad.stderr
+	assert json.loads((tmp_path / "rt-bad" / "scope_inputs_frozen.json").read_text(encoding="utf-8"))["closure_reserve"] == 10
+	_sss_run_freeze(root, log_dir, tmp_path / "rt-big", {**base_env, "WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE": "99"})
+	assert json.loads((tmp_path / "rt-big" / "scope_inputs_frozen.json").read_text(encoding="utf-8"))["closure_reserve"] == 20
+	_sss_run_freeze(root, log_dir, tmp_path / "rt-zero", {**base_env, "WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE": "0"})
+	frozen_zero = json.loads((tmp_path / "rt-zero" / "scope_inputs_frozen.json").read_text(encoding="utf-8"))
+	assert frozen_zero["closure_reserve"] == 0
+	# Reserve 0: the closure path still fills a free slot after everything else.
+	assert _sss_marker_paths(_ssc_render(root, sha, frozen_zero, tmp_path, "zero"))[:-2][-1] == "scripts/ai_engine.sh"
+	# A consumer report gets no closure and logs no scope_closure line.
+	consumer = _sss_run_freeze(root, log_dir, tmp_path / "rt-consumer", {**base_env, "SOURCE_REPO": CONSUMER_REPO, "HEAL_SCOPE_STEP_HELPERS_ENABLED": "false"})
+	assert "scope_closure" not in consumer.stderr
+	assert "closure_paths" not in json.loads((tmp_path / "rt-consumer" / "scope_inputs_frozen.json").read_text(encoding="utf-8"))
+
+
+def test_heal_scope_script_closure_wiring_contract() -> None:
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'local script_closure_switch="${WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED:-true}"' in text
+	assert 'local script_closure_reserve="${WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE:-10}"' in text
+	assert '--argjson closure_paths "${CLOSURE_SCOPE_JSON:-[]}"' in text
+	assert '--argjson closure_reserve "${CLOSURE_SCOPE_RESERVE:-10}"' in text
+	assert ('+ (if $key == "self_workflows" and ((.closure_paths // []) | length) > 0 then '
+		'{closure_paths: .closure_paths, closure_reserve: (.closure_reserve // 0)} else {} end)') in text
+	assert "--closure-enabled true --default-branch" in text
+	helper_call = text.index("_heal_scope_source_step_scripts || {")
+	helper = text[text.index("_heal_scope_source_step_scripts()"):helper_call]
+	# Still one Python call and no GitHub API call (CLAUDE.md §14).
+	assert helper.count("heal-scope step-scripts") == 1
+	assert "gh api" not in helper and "gh_api" not in helper and "gh_retry" not in helper
+	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
+	assert workflow.count("WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED: ${{ vars.WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED || 'true' }}") == 2
+	assert workflow.count("WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE: ${{ vars.WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE || '10' }}") == 2
+	assert workflow.count("HEAL_SCOPE_STEP_SCRIPTS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_SCRIPTS_ENABLED || 'true' }}") == 2
+	# The Python defaults keep the closure off for a caller that does not pass the flag.
+	assert heal.HEAL_SCOPE_CLOSURE_MAX_DEPTH == 3 and heal.HEAL_SCOPE_CLOSURE_MAX_READS == 200
+	assert heal.HEAL_SCOPE_CLOSURE_MAX_PATHS == 20 and heal.HEAL_SCOPE_CLOSURE_RESERVE_DEFAULT == 10
+	assert heal.HEAL_SCOPE_STEP_SCRIPTS_MAX == 4
 
 
 # --- Consumer step helpers (AUD-001, Refs #12103) ----------------------------

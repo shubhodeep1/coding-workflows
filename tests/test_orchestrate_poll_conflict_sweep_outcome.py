@@ -15,12 +15,16 @@ collects them; keep the test names unique across both files.
 
 from __future__ import annotations
 
+import datetime as dt
+import importlib.util
 import json
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -89,6 +93,7 @@ def _run_sweep(
 	loaded: dict[int, str] | None = None,
 	login: str | None = "bot",
 	declare_maps: bool = True,
+	resolver_blocked_state: dict[int, str] | None = None,
 ) -> dict:
 	"""Run the real sweep loop slice; return stdout lines and call logs."""
 	_require_jq_for_sweep_outcome()
@@ -136,12 +141,15 @@ def _run_sweep(
 		if declare_maps:
 			lines.append("declare -A _STANDALONE_CONFLICT_ATTEMPTS_STATE=()")
 			lines.append("declare -A _STANDALONE_CONFLICT_STATE_LOADED=()")
+			lines.append("declare -A _STANDALONE_RESOLVER_BLOCKED_STATE=()")
 		for number, oid in (clean or {}).items():
 			lines.append(f'_STANDALONE_CLEAN_PRS["{number}"]={shlex.quote(oid)}')
 		for number, raw in (attempts_state or {}).items():
 			lines.append(f'_STANDALONE_CONFLICT_ATTEMPTS_STATE["{number}"]={shlex.quote(raw)}')
 		for number, value in (loaded or {}).items():
 			lines.append(f'_STANDALONE_CONFLICT_STATE_LOADED["{number}"]={shlex.quote(value)}')
+		for number, raw in (resolver_blocked_state or {}).items():
+			lines.append(f'_STANDALONE_RESOLVER_BLOCKED_STATE["{number}"]={shlex.quote(raw)}')
 		harness = tmp_path / "harness.sh"
 		harness.write_text("\n".join(lines) + "\n" + helpers + loop + 'echo "FIXED=${CONFLICT_SWEEP_FIXED}"\n', encoding="utf-8")
 		result = subprocess.run(["bash", str(harness)], capture_output=True, text=True, check=False)
@@ -381,7 +389,234 @@ def test_sweep_outcome_static_contract():
 		assert re.fullmatch(r"ok|inflight|failed|not_attempted", value), value
 	for value in re.findall(r'_conflict_sweep_resolution="([^"]*)"', section):
 		assert re.fullmatch(r"pending|unresolved_same_head|branch_updated", value), value
+	# Issue #12283: the resolver-blocked skip line carries only the PR number
+	# and fixed tokens.
+	skip_lines = [line.strip() for line in section.splitlines() if "reason=resolver_blocked" in line and "echo" in line]
+	assert skip_lines == ['echo "STANDALONE_CONFLICT_STUCK pr=${S_PR} outcome=skip reason=resolver_blocked"'], skip_lines
 	# Outcome telemetry never resolves the login itself (that may call the API).
 	loop = script[script.index(LOOP_START):script.index(LOOP_END)]
 	code = [line for line in loop.splitlines() if not line.lstrip().startswith("#")]
 	assert not any("unblock_trusted_login" in line for line in code)
+
+
+# ---------------------------------------------------------------------------
+# Issue #12283: the sweep skips Stage 2 for a head the resolver answered
+# BLOCKED on (ai:resolver-blocked:v1 marker), and only then.
+# ---------------------------------------------------------------------------
+
+REVIEW_FAILED_LABEL = "ai:review-autofix-failed"
+RB_SKIP_LINE_PREFIX = "STANDALONE_CONFLICT_STUCK pr="
+
+
+def _rb_row(login: str, head: str, age_seconds: int) -> str:
+	return f"{login}|{head}|{int(time.time()) - age_seconds}"
+
+
+def _rb_skip_lines(result: dict) -> list[str]:
+	return [line for line in result["out"] if line.startswith(RB_SKIP_LINE_PREFIX) and line.endswith("reason=resolver_blocked")]
+
+
+def test_sweep_outcome_resolver_blocked_current_head_skips_dispatch():
+	prs = [_pr(30, "ai/issue-30", HEAD_A)]
+	result = _run_sweep(
+		prs,
+		{30: _dirty("ai/issue-30", HEAD_A, [REVIEW_FAILED_LABEL])},
+		dispatch_rc={30: 0},
+		loaded={30: "1"},
+		resolver_blocked_state={30: _rb_row("bot", HEAD_A, 3600)},
+	)
+	assert "DISPATCH pr=30" not in result["out"]
+	assert not any(line.startswith("COUNT pr=30 ") for line in result["out"])
+	assert _rb_skip_lines(result) == ["STANDALONE_CONFLICT_STUCK pr=30 outcome=skip reason=resolver_blocked"]
+	outcome = result["outcomes"]["30"]
+	assert (outcome["update_branch"], outcome["dispatch"], outcome["resolution"]) == ("failed", "not_attempted", "pending")
+	assert outcome["prior"] == "0"
+	# Stage 1 still ran first.
+	assert any("pulls/30/update-branch" in call for call in result["gh"])
+	summary = result["summary"]
+	assert (summary["dispatched"], summary["dispatch_inflight"], summary["dispatch_failed"]) == ("0", "0", "0")
+	assert "FIXED=0" in result["out"]
+
+
+def test_sweep_outcome_resolver_blocked_newest_trusted_marker_decides():
+	# A newer marker from another author does not shadow the trusted one, and
+	# only the newest trusted marker counts (an older one for this head does not).
+	prs = [_pr(31, "ai/issue-31", HEAD_A), _pr(32, "ai/issue-32", HEAD_B)]
+	pr_json = {31: _dirty("ai/issue-31", HEAD_A, [REVIEW_FAILED_LABEL]), 32: _dirty("ai/issue-32", HEAD_B, [REVIEW_FAILED_LABEL])}
+	result = _run_sweep(
+		prs,
+		pr_json,
+		dispatch_rc={31: 0, 32: 0},
+		loaded={31: "1", 32: "1"},
+		resolver_blocked_state={
+			31: _rb_row("intruder", HEAD_C, 60) + "\n" + _rb_row("bot", HEAD_A, 7200),
+			32: _rb_row("bot", HEAD_C, 60) + "\n" + _rb_row("bot", HEAD_B, 7200),
+		},
+	)
+	assert "DISPATCH pr=31" not in result["out"]
+	assert "DISPATCH pr=32" in result["out"]
+	assert _rb_skip_lines(result) == ["STANDALONE_CONFLICT_STUCK pr=31 outcome=skip reason=resolver_blocked"]
+
+
+def test_sweep_outcome_resolver_blocked_expired_or_other_head_dispatches():
+	labelled = {33: _dirty("ai/issue-33", HEAD_A, [REVIEW_FAILED_LABEL])}
+	prs = [_pr(33, "ai/issue-33", HEAD_A)]
+	fresh = {33: _rb_row("bot", HEAD_A, 3600)}
+	cases = [
+		("older head", dict(pr_json=labelled, loaded={33: "1"}, resolver_blocked_state={33: _rb_row("bot", HEAD_B, 3600)})),
+		("other author", dict(pr_json=labelled, loaded={33: "1"}, resolver_blocked_state={33: _rb_row("intruder", HEAD_A, 3600)})),
+		("malformed row", dict(pr_json=labelled, loaded={33: "1"}, resolver_blocked_state={33: f"bot|{HEAD_A}|not-a-time"})),
+		("partial window", dict(pr_json=labelled, loaded={33: "partial"}, resolver_blocked_state=fresh)),
+		("state not loaded", dict(pr_json=labelled, resolver_blocked_state=fresh)),
+		("empty login", dict(pr_json=labelled, loaded={33: "1"}, login="", resolver_blocked_state=fresh)),
+		("unset login", dict(pr_json=labelled, loaded={33: "1"}, login=None, resolver_blocked_state=fresh)),
+		("label missing", dict(pr_json={33: _dirty("ai/issue-33", HEAD_A)}, loaded={33: "1"}, resolver_blocked_state=fresh)),
+		("older than 24h", dict(pr_json=labelled, loaded={33: "1"}, resolver_blocked_state={33: _rb_row("bot", HEAD_A, 86400 + 60)})),
+		("no marker", dict(pr_json=labelled, loaded={33: "1"})),
+		("maps undeclared", dict(pr_json=labelled, declare_maps=False)),
+	]
+	for name, kwargs in cases:
+		pr_json = kwargs.pop("pr_json")
+		result = _run_sweep(prs, pr_json, dispatch_rc={33: 0}, **kwargs)
+		assert "DISPATCH pr=33" in result["out"], name
+		assert f"COUNT pr=33 head={HEAD_A} rc=0" in result["out"], name
+		assert _rb_skip_lines(result) == [], name
+		assert result["outcomes"]["33"]["dispatch"] == "ok", name
+		assert "FIXED=1" in result["out"], name
+
+
+def test_sweep_outcome_resolver_blocked_update_branch_wins():
+	prs = [_pr(34, "ai/issue-34", HEAD_A)]
+	result = _run_sweep(
+		prs,
+		{34: _dirty("ai/issue-34", HEAD_A, [REVIEW_FAILED_LABEL])},
+		update_ok=(34,),
+		dispatch_rc={34: 0},
+		loaded={34: "1"},
+		resolver_blocked_state={34: _rb_row("bot", HEAD_A, 3600)},
+	)
+	outcome = result["outcomes"]["34"]
+	assert (outcome["update_branch"], outcome["dispatch"], outcome["resolution"]) == ("ok", "not_attempted", "branch_updated")
+	assert _rb_skip_lines(result) == []
+	assert "DISPATCH pr=34" not in result["out"]
+	assert "FIXED=1" in result["out"]
+
+
+def _rb_jq_filter() -> str:
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	start = script.index("STANDALONE_RESOLVER_BLOCKED_JQ='") + len("STANDALONE_RESOLVER_BLOCKED_JQ='")
+	return script[start:script.index("'", start)]
+
+
+def _rb_run_jq(nodes: list[dict], num: int) -> list[str]:
+	response = {"data": {"repository": {f"p{num}": {"comments": {"pageInfo": {"hasPreviousPage": False}, "nodes": nodes}}}}}
+	result = subprocess.run(
+		["jq", "-r", "--arg", "key", f"p{num}", "--argjson", "num", str(num), _rb_jq_filter()],
+		input=json.dumps(response),
+		capture_output=True,
+		text=True,
+		check=False,
+	)
+	assert result.returncode == 0, result.stderr
+	return result.stdout.splitlines()
+
+
+def _rb_marker(pr: str, head: str, reason: str = "semantic_conflict") -> str:
+	return f"<!-- ai:resolver-blocked:v1 pr={pr} head={head} reason={reason} -->"
+
+
+def test_sweep_outcome_resolver_blocked_marker_jq_contract():
+	_require_jq_for_sweep_outcome()
+	t1, t2 = "2026-12-27T15:16:00Z", "2026-12-27T15:45:00Z"
+	e1 = int(dt.datetime(2026, 12, 27, 15, 16, tzinfo=dt.timezone.utc).timestamp())
+	e2 = int(dt.datetime(2026, 12, 27, 15, 45, tzinfo=dt.timezone.utc).timestamp())
+
+	def node(body: str, login: str = "bot", created: str | None = t1) -> dict:
+		item = {"body": body, "databaseId": 1, "author": {"login": login}}
+		if created is not None:
+			item["createdAt"] = created
+		return item
+
+	valid = "**AI conflict resolver stopped**\n\nText.\n\n" + _rb_marker("40", HEAD_A) + "\n"
+	# A valid line-of-its-own marker (also last in the body, and before CRLF).
+	assert _rb_run_jq([node(valid)], 40) == [f"bot|{HEAD_A}|{e1}"]
+	assert _rb_run_jq([node("x\n" + _rb_marker("40", HEAD_A))], 40) == [f"bot|{HEAD_A}|{e1}"]
+	assert _rb_run_jq([node(_rb_marker("40", HEAD_A) + "\r\nmore")], 40) == [f"bot|{HEAD_A}|{e1}"]
+	# Every author is kept (trust is applied in the loop); invalid logins are dropped.
+	assert _rb_run_jq([node(valid, login="intruder")], 40) == [f"intruder|{HEAD_A}|{e1}"]
+	assert _rb_run_jq([node(valid, login="bad login|x")], 40) == []
+	# Rejected marker forms.
+	for body in (
+		_rb_marker("40", "unknown"),
+		_rb_marker("none", HEAD_A),
+		_rb_marker("41", HEAD_A),
+		_rb_marker("40", HEAD_A, reason="other"),
+		_rb_marker("40", HEAD_A.upper()),
+		"see " + _rb_marker("40", HEAD_A),
+		"  " + _rb_marker("40", HEAD_A),
+		"`" + _rb_marker("40", HEAD_A) + "`",
+		"no marker here",
+	):
+		assert _rb_run_jq([node(body)], 40) == [], body
+	# createdAt missing or unparseable: no row.
+	assert _rb_run_jq([node(valid, created=None)], 40) == []
+	assert _rb_run_jq([node(valid, created="yesterday")], 40) == []
+	# The last valid marker line in one body wins.
+	both = _rb_marker("40", HEAD_B) + "\ntext\n" + _rb_marker("40", HEAD_A)
+	assert _rb_run_jq([node(both)], 40) == [f"bot|{HEAD_A}|{e1}"]
+	# Newest first (GraphQL returns comments oldest first).
+	rows = _rb_run_jq([node(_rb_marker("40", HEAD_B)), node("plain"), node(_rb_marker("40", HEAD_A), created=t2)], 40)
+	assert rows == [f"bot|{HEAD_A}|{e2}", f"bot|{HEAD_B}|{e1}"]
+	# Missing or malformed comment data never fails the filter.
+	assert _rb_run_jq([], 40) == []
+	assert _rb_run_jq([{"body": None, "author": None, "createdAt": t1}], 40) == []
+
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	section = _sweep_section()
+	# createdAt comes from the existing batch request (no new call).
+	assert "nodes { body databaseId createdAt author { login } }" in section
+	assert section.count('-f query="${_standalone_query}"') == 1
+	assert '"${STANDALONE_RESOLVER_BLOCKED_JQ}"' in section
+	# The login is resolved once before the loop, only when a marker-bearing PR
+	# was read in full and is not batch-clean.
+	guard = 'if [ "${_standalone_rb_need_login}" = "true" ]; then\n\tunblock_trusted_login >/dev/null 2>&1 || true\nfi'
+	assert 'for _standalone_rb_key in "${!_STANDALONE_RESOLVER_BLOCKED_STATE[@]}"; do' in section
+	assert '[ -z "${_STANDALONE_CLEAN_PRS["${_standalone_rb_key}"]:-}" ]' in section
+	assert guard in section
+	assert script.index(guard) < script.index(LOOP_START)
+	# The skip checks the label and the 24-hour window.
+	loop = script[script.index(LOOP_START):script.index(LOOP_END)]
+	assert '"ai:review-autofix-failed"' in loop and "-lt 86400" in loop
+
+
+def _rb_load_unblock_scan():
+	path = REPO_ROOT / "scripts" / "unblock_scan.py"
+	scripts_dir = str(REPO_ROOT / "scripts")
+	if scripts_dir not in sys.path:
+		sys.path.insert(0, scripts_dir)
+	spec = importlib.util.spec_from_file_location("unblock_scan_sweep_outcome_12283", path)
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_sweep_outcome_resolver_blocked_pr_is_unblock_judge_candidate():
+	scan = _rb_load_unblock_scan()
+	now = dt.datetime(2026, 12, 27, 18, 0, tzinfo=dt.timezone.utc)
+	labeled_at = (now - dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	search = [{"number": 12173, "labels": [REVIEW_FAILED_LABEL], "pull_request": True, "updated_at": labeled_at}]
+	details = {"12173": {"labeled": [{"label": REVIEW_FAILED_LABEL, "created_at": labeled_at}], "comments": []}}
+	result = scan.select(
+		search,
+		details,
+		[],
+		[],
+		"bot",
+		now,
+		dt.timedelta(minutes=30),
+		dt.timedelta(hours=6),
+		dt.timedelta(minutes=60),
+		5,
+		None,
+	)
+	assert result["dispatch"] == [{"item": 12173, "kind": "pr"}]

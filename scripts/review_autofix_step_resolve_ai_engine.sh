@@ -22,7 +22,7 @@ done
 # scripts/review_run_reviewers.sh run_pool_reviewer); the slot is
 # skipped when the role resolves to codex.
 panel_engine="codex"
-if printf '%s\n' "${REVIEWER_MODELS:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -Eq '^anthropic/claude-'; then
+if grep -Eq '^anthropic/claude-' <<<"$(printf '%s\n' "${REVIEWER_MODELS:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"; then
   if [ -f "${SUPPORT_SCRIPTS_DIR}/ai_engine.sh" ]; then
     # shellcheck disable=SC1091
     panel_engine="$(source "${SUPPORT_SCRIPTS_DIR}/ai_engine.sh" && ai_engine_for_role PANEL_REVIEWER || echo codex)"

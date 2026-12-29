@@ -631,6 +631,7 @@ jobs:
           ISSUE_PR_AUDIT_CLEAN_SAMPLE: ${{ vars.ISSUE_PR_AUDIT_CLEAN_SAMPLE || '10' }}
           ISSUE_PR_AUDIT_COMMITS_FLAG: ${{ vars.ISSUE_PR_AUDIT_COMMITS_FLAG || '8' }}
           ISSUE_PR_AUDIT_STALL_HOURS: ${{ vars.ISSUE_PR_AUDIT_STALL_HOURS || '24' }}
+          ISSUE_PR_AUDIT_QUEUED_MAX_HOURS: ${{ vars.ISSUE_PR_AUDIT_QUEUED_MAX_HOURS || '168' }}
           ISSUE_PR_AUDIT_BLOCKED_LABELS: ${{ vars.ISSUE_PR_AUDIT_BLOCKED_LABELS || '' }}
           ISSUE_PR_AUDIT_TRACKER_LABELS: ${{ vars.ISSUE_PR_AUDIT_TRACKER_LABELS || '' }}
           ISSUE_PR_AUDIT_MAX_BLOCKED_LOGS: ${{ vars.ISSUE_PR_AUDIT_MAX_BLOCKED_LOGS || '10' }}
@@ -2338,7 +2339,7 @@ jobs:
             shopt -s nullglob
             for old_report in analysis/workflow-optimization-*.md; do
               [ "${old_report}" = "${REPORT_FILE}" ] && continue
-              if printf '%s\n' "${purge_in_flight_docs}" | grep -qxF -- "${old_report}"; then
+              if grep -qxF -- "${old_report}" <<<"${purge_in_flight_docs}"; then
                 echo "WORKFLOW_LOG_ANALYSIS_PURGE_SKIPPED doc=${old_report} reason=in_flight_project"
                 continue
               fi

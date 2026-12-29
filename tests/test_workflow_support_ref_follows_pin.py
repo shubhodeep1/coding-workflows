@@ -481,7 +481,7 @@ def _stub_gh_api_retry(tmp_path: Path) -> Path:
 	helper.write_text(
 		"gh_api_retry() {\n"
 		"  local stub_try\n"
-		"  for stub_try in 1 2 3; do gh api \"$@\" && return 0; done\n"
+		"  for stub_try in $(seq 1 \"${GH_RETRY_MAX_ATTEMPTS:-5}\"); do gh api \"$@\" && return 0; done\n"
 		"  return 1\n"
 		"}\n",
 		encoding="utf-8",
@@ -493,7 +493,9 @@ def _run_activation_support(tmp_path: Path, workflow_ref: str, caller: str = SUP
 	script = _step("issue_pr_status.yml", "Resolve trusted activation support commit")["run"]
 	assert "${{" not in script
 	job = json.dumps({"workflow_repository": SUPPORT_REPO, "workflow_ref": workflow_ref})
+	step_env = _step("issue_pr_status.yml", "Resolve trusted activation support commit")["env"]
 	env = {"CALLER_REPOSITORY": caller, "WORKFLOW_JOB_JSON": job, "PR_NUMBER": "42", "GH_API_RETRY_HELPERS": str(_stub_gh_api_retry(tmp_path))}
+	env["GH_RETRY_MAX_ATTEMPTS"] = step_env["GH_RETRY_MAX_ATTEMPTS"]
 	env.update(env_extra)
 	return _run_script(script, tmp_path, env)
 
@@ -504,6 +506,11 @@ def test_activation_support_main_read_retried_then_resolves(tmp_path: Path) -> N
 	assert outputs == {"support_sha": MAIN_TIP}
 	assert len([call for call in calls if "branches/main" in call]) == 2
 	assert "unverified" not in result.stdout
+	# Issue #12271: three transient failures use up the first call's two
+	# attempts; the step re-runs the read once and it resolves.
+	result, _values, outputs, calls = _run_activation_support(tmp_path, _ref("issue_pr_status.yml", "refs/heads/main"), MOCK_MAIN_FAIL_TIMES="3")
+	assert result.returncode == 0 and outputs == {"support_sha": MAIN_TIP}, result.stderr
+	assert len([call for call in calls if "branches/main" in call]) == 4
 
 
 def test_activation_support_main_read_failure_sets_unverified_reason(tmp_path: Path) -> None:
@@ -511,7 +518,9 @@ def test_activation_support_main_read_failure_sets_unverified_reason(tmp_path: P
 	result, _values, outputs, calls = _run_activation_support(tmp_path, main_ref, MOCK_MAIN_FAIL_TIMES="99")
 	assert result.returncode == 1
 	assert outputs == {"unverified_reason": "main_read_failed"}
-	assert len([call for call in calls if "branches/main" in call]) == 3
+	# Two attempts per gh_api_retry call, and a transient give-up (rc 1) is
+	# re-run once (issue #12271): four main reads in all.
+	assert len([call for call in calls if "branches/main" in call]) == 4
 	assert "::error::Activation support main branch is not confirmed protected." in result.stdout
 	assert "ACTIVATION_VERIFY mode=pr item=42 outcome=unverified reason=main_read_failed" in result.stdout
 	result, _values, outputs, _calls = _run_activation_support(tmp_path, main_ref, MOCK_MAIN_JSON=json.dumps({"protected": False, "commit": {"sha": MAIN_TIP}}))
@@ -552,7 +561,8 @@ def test_activation_verify_job_records_unverified_on_resolve_failure() -> None:
 	record_step = steps[record]
 	assert record_step["if"] == "failure() && steps.resolve_support.outputs.unverified_reason != ''"
 	assert record_step["continue-on-error"] is True
-	assert record_step["timeout-minutes"] == 5
+	assert record_step["timeout-minutes"] == 15
+	assert record_step["env"]["GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS"] == "600"
 	assert record_step["env"]["ACTIVATION_UNVERIFIED_REASON"] == "${{ steps.resolve_support.outputs.unverified_reason }}"
 	assert record_step["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
 	record_run = record_step["run"]
@@ -576,7 +586,153 @@ def test_activation_unverified_record_step_skips_without_bootstrap(tmp_path: Pat
 	assert record_run.count("unv_inline_alert \"") == 3
 	assert "api.telegram.org" in record_run and "X-Alert-Level: WARNING" in record_run
 	resolve_env = _step("issue_pr_status.yml", "Resolve trusted activation support commit")["env"]
-	assert resolve_env["GH_RETRY_MAX_ATTEMPTS"] == "3" and resolve_env["GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS"] == "120"
+	assert resolve_env["GH_RETRY_MAX_ATTEMPTS"] == "2" and resolve_env["GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS"] == "900"
+
+
+# Issue #12271: the resolve step's reads share one 900 s rate-limit budget,
+# and a rate-limited (75) GH_PAT read of main is repeated once with the job
+# token in this repository only. The stub gh_api_retry "waits" by moving a
+# fake clock (read by a fake `date`), so nothing really sleeps. Per call it
+# logs "<pat|job> <cap> <endpoint>"; STUB_WAIT_<who>_<kind> is the reset
+# distance (75 when it exceeds the cap), STUB_RC_/STUB_OUT_ the answer.
+def _stub_budget_gh_api_retry(tmp_path: Path) -> Path:
+	helper = tmp_path / "stub_budget_helpers.sh"
+	helper.write_text(
+		"gh_api_retry() {\n"
+		"  local stub_endpoint=\"$1\" stub_who=pat stub_kind=other stub_wait stub_rc stub_out\n"
+		"  [ \"${GH_TOKEN:-}\" != job-token ] || stub_who=job\n"
+		"  case \"${stub_endpoint}\" in *branches/promote-candidate) stub_kind=pc ;; *branches/main) stub_kind=main ;; esac\n"
+		"  printf '%s %s %s\\n' \"${stub_who}\" \"${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-unset}\" \"${stub_endpoint}\" >> \"${STUB_RETRY_LOG}\"\n"
+		"  stub_wait=\"STUB_WAIT_${stub_who}_${stub_kind}\"; stub_wait=\"${!stub_wait:-0}\"\n"
+		"  stub_rc=\"STUB_RC_${stub_who}_${stub_kind}\"; stub_rc=\"${!stub_rc:-0}\"\n"
+		"  stub_out=\"STUB_OUT_${stub_who}_${stub_kind}\"; stub_out=\"${!stub_out:-}\"\n"
+		"  if [ \"${stub_wait}\" -gt 0 ]; then\n"
+		"    [ \"${stub_wait}\" -le \"${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-0}\" ] || return 75\n"
+		"    echo $(( $(cat \"${STUB_CLOCK}\") + stub_wait )) > \"${STUB_CLOCK}\"\n"
+		"  fi\n"
+		"  [ \"${stub_rc}\" = 0 ] || return \"${stub_rc}\"\n"
+		"  printf '%s\\n' \"${stub_out}\"\n"
+		"}\n",
+		encoding="utf-8",
+	)
+	return helper
+
+
+CLOCK_START = 1_800_000_000
+
+
+def _run_activation_budget(tmp_path: Path, workflow_ref: str, caller: str = SUPPORT_REPO, **env_extra: str):
+	tmp_path.mkdir(parents=True, exist_ok=True)
+	script = _step("issue_pr_status.yml", "Resolve trusted activation support commit")["run"]
+	date_bin = tmp_path / "fake-date-bin"
+	date_bin.mkdir(exist_ok=True)
+	(date_bin / "date").write_text('#!/bin/sh\ncat "${STUB_CLOCK}"\n', encoding="utf-8")
+	(date_bin / "date").chmod(0o755)
+	clock = tmp_path / "clock"
+	clock.write_text(f"{CLOCK_START}\n", encoding="utf-8")
+	retry_log = tmp_path / "retry.log"
+	retry_log.write_text("", encoding="utf-8")
+	env = {
+		"PATH": f"{date_bin}:{_fake_gh(tmp_path)}:{os.environ['PATH']}",
+		"CALLER_REPOSITORY": caller,
+		"WORKFLOW_JOB_JSON": json.dumps({"workflow_repository": SUPPORT_REPO, "workflow_ref": workflow_ref}),
+		"PR_NUMBER": "42",
+		"GH_API_RETRY_HELPERS": str(_stub_budget_gh_api_retry(tmp_path)),
+		"GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS": _step("issue_pr_status.yml", "Resolve trusted activation support commit")["env"]["GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS"],
+		"AI_COMMENT_JOB_TOKEN": "job-token",
+		"STUB_CLOCK": str(clock),
+		"STUB_RETRY_LOG": str(retry_log),
+		"STUB_OUT_pat_main": MAIN_PROTECTED,
+		"STUB_OUT_job_main": MAIN_PROTECTED,
+	}
+	env.update(env_extra)
+	result, _values, outputs, gh_calls = _run_script(script, tmp_path, env)
+	reads = [line.split(" ", 2) for line in retry_log.read_text(encoding="utf-8").splitlines() if line]
+	elapsed = int(clock.read_text(encoding="utf-8").strip()) - CLOCK_START
+	return result, outputs, reads, elapsed, gh_calls
+
+
+def test_activation_support_main_read_waits_within_shared_budget(tmp_path: Path) -> None:
+	main_ref = _ref("issue_pr_status.yml", "refs/heads/main")
+	pc_ref = _ref("issue_pr_status.yml", "refs/heads/promote-candidate")
+	main_endpoint = "repos/shubhodeep1/coding-workflows/branches/main"
+	# The incident: the reset was 293 s away; the read waits and resolves.
+	result, outputs, reads, elapsed, gh_calls = _run_activation_budget(tmp_path / "a", main_ref, STUB_WAIT_pat_main="293")
+	assert result.returncode == 0, result.stderr
+	assert outputs == {"support_sha": MAIN_TIP}
+	assert reads == [["pat", "900", main_endpoint]] and elapsed == 293 and gh_calls == []
+	assert "source=main_job_token" not in result.stdout
+	# The wait is taken off the verifier's model timeout: 1500 - 293 * 3 / 4.
+	assert "ACTIVATION_VERIFY_TIMEOUT_SECS=1281" in (tmp_path / "a" / "github_env").read_text(encoding="utf-8")
+	assert "SUPPORT_REF op=verify_budget spent_secs=293 timeout_secs=1281" in result.stdout
+	# The budget is shared: after the promote-candidate read used 600 s the
+	# main read gets the 300 s left, which still covers a 293 s reset.
+	result, outputs, reads, elapsed, _gh = _run_activation_budget(
+		tmp_path / "b", pc_ref, STUB_WAIT_pat_pc="600", STUB_OUT_pat_pc=PC_UNPROTECTED, STUB_WAIT_pat_main="293"
+	)
+	assert result.returncode == 0 and outputs == {"support_sha": MAIN_TIP}, result.stderr
+	assert [(who, int(cap)) for who, cap, _endpoint in reads] == [("pat", 900), ("pat", 300)]
+	assert elapsed == 893 and "SUPPORT_REF source=promote_candidate_unprotected" in result.stdout
+	assert "ACTIVATION_VERIFY_TIMEOUT_SECS=831" in (tmp_path / "b" / "github_env").read_text(encoding="utf-8")
+	# Two long waits cannot pass 900 s: the second read gives up (75) and,
+	# without a job token, the step fails closed as before.
+	result, outputs, reads, elapsed, _gh = _run_activation_budget(
+		tmp_path / "c", pc_ref, STUB_WAIT_pat_pc="600", STUB_OUT_pat_pc=PC_UNPROTECTED, STUB_WAIT_pat_main="400", AI_COMMENT_JOB_TOKEN=""
+	)
+	assert result.returncode == 1 and outputs == {"unverified_reason": "main_read_failed"}
+	assert [int(cap) for _who, cap, _endpoint in reads] == [900, 300] and elapsed == 600
+	assert "ACTIVATION_VERIFY_TIMEOUT_SECS" not in (tmp_path / "c" / "github_env").read_text(encoding="utf-8")
+	assert "::error::Activation support main branch is not confirmed protected." in result.stdout
+	# The job-token read gets only what is left as well.
+	result, outputs, reads, elapsed, _gh = _run_activation_budget(
+		tmp_path / "d", main_ref, STUB_WAIT_pat_main="899", STUB_RC_pat_main="75"
+	)
+	assert result.returncode == 0 and outputs == {"support_sha": MAIN_TIP}, result.stderr
+	assert [(who, int(cap)) for who, cap, _endpoint in reads] == [("pat", 900), ("job", 1)] and elapsed == 899
+	assert sum(int(cap) for _who, cap, _endpoint in reads) <= 901
+
+
+def test_activation_support_job_token_read_only_after_rate_limit(tmp_path: Path) -> None:
+	main_ref = _ref("issue_pr_status.yml", "refs/heads/main")
+	# Rate limited (75): the job token reads main once and the step resolves.
+	result, outputs, reads, _elapsed, _gh = _run_activation_budget(tmp_path / "a", main_ref, STUB_RC_pat_main="75")
+	assert result.returncode == 0 and outputs == {"support_sha": MAIN_TIP}, result.stderr
+	assert [who for who, _cap, _endpoint in reads] == ["pat", "job"]
+	assert result.stdout.count("SUPPORT_REF source=main_job_token") == 1
+	assert "job-token" not in result.stdout + result.stderr
+	# No wait: the verifier's model timeout is left alone.
+	assert "ACTIVATION_VERIFY_TIMEOUT_SECS" not in (tmp_path / "a" / "github_env").read_text(encoding="utf-8")
+	# The job token can read this repository: the caller grants contents: read.
+	caller = yaml.safe_load((ROOT / ".github" / "workflows" / "internal-issue-pr-status.yml").read_text(encoding="utf-8"))
+	assert caller["jobs"]["sync-status"]["permissions"].get("contents") == "read"
+	# A transient or permanent failure is not an allowance problem; a
+	# transient give-up (1) is re-run once with GH_PAT, a permanent one (2) not.
+	for rc, expected_reads in (("1", ["pat", "pat"]), ("2", ["pat"])):
+		result, outputs, reads, _elapsed, _gh = _run_activation_budget(tmp_path / f"rc{rc}", main_ref, STUB_RC_pat_main=rc)
+		assert result.returncode == 1 and outputs == {"unverified_reason": "main_read_failed"}
+		assert [who for who, _cap, _endpoint in reads] == expected_reads and "main_job_token" not in result.stdout
+	# No job token in the environment: no second read.
+	result, outputs, reads, _elapsed, _gh = _run_activation_budget(tmp_path / "e", main_ref, STUB_RC_pat_main="75", AI_COMMENT_JOB_TOKEN="")
+	assert result.returncode == 1 and outputs == {"unverified_reason": "main_read_failed"} and len(reads) == 1
+	# The job-token answer passes the same protection check.
+	result, outputs, reads, _elapsed, _gh = _run_activation_budget(
+		tmp_path / "u", main_ref, STUB_RC_pat_main="75", STUB_OUT_job_main=json.dumps({"protected": False, "commit": {"sha": MAIN_TIP}})
+	)
+	assert result.returncode == 1 and outputs == {"unverified_reason": "main_unprotected"}
+	assert "::error::Activation support main branch is not confirmed protected." in result.stdout
+	# A failed job-token read keeps main_read_failed.
+	for rc, expected_reads in (("75", ["pat", "job"]), ("1", ["pat", "job", "job"])):
+		result, outputs, reads, _elapsed, _gh = _run_activation_budget(tmp_path / f"j{rc}", main_ref, STUB_RC_pat_main="75", STUB_RC_job_main=rc)
+		assert result.returncode == 1 and outputs == {"unverified_reason": "main_read_failed"}
+		assert [who for who, _cap, _endpoint in reads] == expected_reads
+		# The source line is logged only after a job-token read that answered.
+		assert "source=main_job_token" not in result.stdout
+	# Consumers never use the job token, even when rate limited.
+	result, outputs, reads, _elapsed, _gh = _run_activation_budget(
+		tmp_path / "c", _ref("issue_pr_status.yml", "refs/tags/stable"), caller="shubhodeep1/binance-blessings", STUB_RC_pat_other="75"
+	)
+	assert result.returncode == 1 and outputs == {"unverified_reason": "stable_tag_unavailable"}
+	assert [who for who, _cap, _endpoint in reads] == ["pat"] and "main_job_token" not in result.stdout
 
 
 def _script_prefix(script: str, stop_marker: str, tail: str) -> str:

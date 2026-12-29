@@ -1456,12 +1456,30 @@ _resolver_sandbox_attempt()
 # staging and the index-completeness guard. Tests run only in the gate's
 # credential-free container; the gate module, wrapper and repair prompt come
 # from the trusted step script's support lookup. On failures the merge caused
-# (base = the pre-merge PR head, so PR-side failures count as inherited) and in
-# repair mode it runs one extra resolver sandbox attempt with the repair
+# (base = S, the merged tree with the conflicted paths at their pre-merge PR
+# head version, so PR-side failures count as inherited; a scoped pass that
+# still lists inherited failures is re-checked against the pre-merge PR head)
+# and in repair mode it runs one extra resolver sandbox attempt with the repair
 # prompt. That repair must pass check_resolver_diff.sh (the affected tests and
 # companions are extra allowed paths) and, on integration-sync heads, the
 # fingerprint verifier; otherwise it is reverted to the index. The commit
 # follows whatever the gate reports (Q3): this function always returns 0.
+# Issue #12311: the gate selects tests from the diff between its base and the
+# worktree it is given. With the pre-merge PR head as base and the PR checkout
+# as worktree, that diff held everything main brought in (625 tests on PR
+# #12246, which never fit the 15-minute budget, so every combined resolution
+# was rejected as prepush_unverified). The gate now runs on a scratch worktree
+# holding the resolution, with base S, so only the conflicted paths the
+# resolver decided (plus kept repair edits) drive the selection. Any scope
+# failure falls back to the unscoped call (--worktree "${PWD}" --base the
+# pre-merge PR head), so a failure means more testing, never less. The scoped
+# calls run without the job's exported GIT_DIR / GIT_WORK_TREE (review_autofix.yml
+# "Activate workspace shell context"), which would otherwise override git -C
+# and point the gate back at the PR checkout. Because the scoped baseline is S
+# and not the pre-merge PR head the guard is defined against, a scoped `pass`
+# with inherited failures, and a scoped `skipped` (no test selected), are
+# re-run unscoped (_resolver_prepush_gate_scope_recheck), so the scoped run can
+# only accept what the unscoped gate would.
 # Log prefix: PREPUSH_TEST_GATE phase=resolver.
 _resolver_prepush_test_gate()
 {
@@ -1474,14 +1492,19 @@ _resolver_prepush_test_gate()
   local gate_dir="${RUNTIME_DIR}/prepush_gate_resolver" gate_mode gate_root="" gate_image="" gate_base
   local gate_status="" gate_pr=0 gate_inh=0 gate_repair="not needed" gate_rc=0 gate_path
   local gate_allow gate_prompt gate_touched gate_pre_untracked gate_check_args=() gate_index_tree=""
+  # Issue #12311: the worktree and base the gate runs on (scoped or fallback).
+  local gate_run_worktree="${PWD}" gate_run_base="" gate_scoped=false
+  # Prefix for the scoped gate calls: drop the job's GIT_* repository overrides.
+  local gate_env_prefix=()
   # Read by _resolver_sandbox_attempt (dynamic scope): bound the repair
   # attempt's prepare-ephemeral to the 630 s its budget checks reserve.
   local resolver_gate_prepare_bounded=true
   # Final gate status for the combined-resolution commit (issue #10387):
   # pass|fail|unverified|skipped. Every early return leaves `skipped`, except
   # the transient step-budget and gate-directory failures, which report
-  # `unverified` (the gate never ran; a later run may). The return code and
-  # the log lines are unchanged.
+  # `unverified` (the gate never ran; a later run may). The return code is
+  # unchanged; both unverified exits log a PREPUSH_TEST_GATE skipped line
+  # (reason=step_budget or reason=gate_dir).
   _resolver_prepush_gate_status=skipped
   if [ ! -f "${gate_step}" ] || [ -L "${gate_step}" ]; then
     echo "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=module_absent" >&2
@@ -1527,6 +1550,7 @@ _resolver_prepush_test_gate()
     return 0
   fi
   if ! mkdir -p "${gate_dir}" 2>/dev/null; then
+    echo "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=gate_dir" >&2
     _resolver_prepush_gate_status=unverified
     return 0
   fi
@@ -1586,10 +1610,20 @@ _resolver_prepush_test_gate()
   if [ -n "${gate_root}" ] && [ -d "${gate_root}/source/node_modules" ] && [ ! -L "${gate_root}/source/node_modules" ]; then
     gate_venv_args+=(--node-modules "${gate_root}/source/node_modules")
   fi
-  bash "${gate_step}" gate --phase resolver --worktree "${PWD}" --base "${gate_base}" --image "${gate_image}" \
+  # Issue #12311: scope the selection to the conflicted set; fall back to
+  # today's argv on any scope failure.
+  if _resolver_prepush_gate_scope_prepare "${gate_dir}"; then
+    gate_run_worktree="${_resolver_prepush_gate_scope_wt}" gate_run_base="${_resolver_prepush_gate_scope_base}" gate_scoped=true
+    gate_env_prefix=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE)
+  else
+    echo "PREPUSH_TEST_GATE phase=resolver outcome=warning reason=${_resolver_prepush_gate_scope_reason:-scope_failed}" >&2
+    gate_run_worktree="${PWD}" gate_run_base="${gate_base}"
+  fi
+  ${gate_env_prefix[@]+"${gate_env_prefix[@]}"} bash "${gate_step}" gate --phase resolver --worktree "${gate_run_worktree}" --base "${gate_run_base}" --image "${gate_image}" \
     --image-reason resolver_image_unavailable ${gate_venv_args[@]+"${gate_venv_args[@]}"} ${gate_accept_args[@]+"${gate_accept_args[@]}"} \
     --out "${gate_dir}/run1" > "${gate_dir}/run1.status" || true
   read -r gate_status gate_pr gate_inh < "${gate_dir}/run1.status" || true
+  _resolver_prepush_gate_scope_recheck 1
   # Switch off: one pass (run1, at most one repair, run2). Switch on: the same
   # order as review_prepush_test_gate_persist_loop; repair while
   # pr_caused + extra_unmet is above zero, strictly drops after the first turn,
@@ -1727,10 +1761,19 @@ _resolver_prepush_test_gate()
       if [ "${gate_repair}" = ran ]; then
         gate_prev_eff="${gate_eff}"
         gate_cur=$((gate_cur + 1))
-        bash "${gate_step}" gate --phase resolver --worktree "${PWD}" --base "${gate_base}" --image "${gate_image}" \
+        # The kept repair is staged in the PR checkout: mirror the index into
+        # the scratch worktree so the repaired files join the selection.
+        if [ "${gate_scoped}" = true ] && ! _resolver_prepush_gate_scope_sync; then
+          echo "PREPUSH_TEST_GATE phase=resolver outcome=warning reason=scope_sync_failed" >&2
+          _resolver_prepush_gate_scope_cleanup
+          gate_scoped=false gate_env_prefix=()
+          gate_run_worktree="${PWD}" gate_run_base="${gate_base}"
+        fi
+        ${gate_env_prefix[@]+"${gate_env_prefix[@]}"} bash "${gate_step}" gate --phase resolver --worktree "${gate_run_worktree}" --base "${gate_run_base}" --image "${gate_image}" \
           --image-reason resolver_image_unavailable ${gate_venv_args[@]+"${gate_venv_args[@]}"} ${gate_accept_args[@]+"${gate_accept_args[@]}"} \
           --out "${gate_dir}/run${gate_cur}" > "${gate_dir}/run${gate_cur}.status" || true
         read -r gate_status gate_pr gate_inh < "${gate_dir}/run${gate_cur}.status" || true
+        _resolver_prepush_gate_scope_recheck "${gate_cur}"
       fi
     else
       gate_repair="skipped (no index tree, allow-list or repair prompt)"
@@ -1747,6 +1790,7 @@ _resolver_prepush_test_gate()
     fi
     echo "PERSIST repair_loop outcome=${gate_status:-unverified} turns=${gate_turn} stop=${gate_stop} acceptance=${gate_acc_state}" >&2
   fi
+  [ "${gate_scoped}" != true ] || _resolver_prepush_gate_scope_cleanup
   if [ -n "${gate_root}" ]; then
     REVIEW_SANDBOX_ROOT="${gate_root}" bash "${gate_sandbox_sh}" cleanup >/dev/null 2>&1 || true
   fi
@@ -1830,6 +1874,224 @@ try:
 except Exception:
 	pass
 ' "${detail_result}" >&2 2>/dev/null || true
+  return 0
+}
+
+# Issue #12311: scratch worktree + base commit S for the resolver gate, so the
+# gate's own diff (merge-base S S = S against the worktree) holds only the
+# conflicted paths. S is the merged index tree T with every
+# CONFLICTED_PATHS_FILE path set back to its pre-merge PR head (HEAD) entry,
+# committed with parent HEAD and no ref. The worktree lives in the private
+# gate directory (never in the PR checkout) and receives content only through
+# git checkout code (worktree add, read-tree -u), with hooks, fsmonitor and
+# the git-lfs driver switched off. On success it sets
+# _resolver_prepush_gate_scope_wt / _resolver_prepush_gate_scope_base and
+# returns 0; on any failure it sets _resolver_prepush_gate_scope_reason to a
+# scope_<token> and returns 1 (the caller then runs the unscoped gate). It
+# never exits, and every git call is bounded to 120 s.
+_resolver_prepush_gate_scope_prepare()
+{
+  local scope_dir="${1:-}" scope_conf="${CONFLICTED_PATHS_FILE:-}" scope_rt="" scope_dir_real="" scope_top=""
+  local scope_tree="" scope_s_tree="" scope_s="" scope_path="" scope_lc="" scope_entry="" scope_meta="" scope_rest=""
+  local scope_mode="" scope_type="" scope_sha="" scope_n=0 scope_before="" scope_after="" scope_index="" scope_wt=""
+  local scope_git=(timeout --kill-after=10s 120 env GIT_LITERAL_PATHSPECS=1 git -c core.hooksPath=/dev/null
+    -c core.fsmonitor=false -c filter.lfs.clean= -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false)
+  _resolver_prepush_gate_scope_wt="" _resolver_prepush_gate_scope_base="" _resolver_prepush_gate_scope_reason=""
+  if [ -z "${scope_conf}" ] || [ ! -f "${scope_conf}" ] || [ -L "${scope_conf}" ] || ! grep -q '[^[:space:]]' "${scope_conf}" 2>/dev/null; then
+    _resolver_prepush_gate_scope_reason=scope_no_conflicted
+    return 1
+  fi
+  # The scratch worktree must stay outside the PR checkout.
+  scope_top="$(pwd -P 2>/dev/null)" || scope_top=""
+  case "${RUNTIME_DIR:-}" in /*) scope_rt="$(realpath -m -- "${RUNTIME_DIR}" 2>/dev/null)" || scope_rt="" ;; esac
+  case "${scope_dir}" in /*) scope_dir_real="$(realpath -e -- "${scope_dir}" 2>/dev/null)" || scope_dir_real="" ;; esac
+  if [ -z "${scope_top}" ] || [ -z "${scope_rt}" ] || [ -z "${scope_dir_real}" ] || [ ! -d "${scope_dir_real}" ]; then
+    _resolver_prepush_gate_scope_reason=scope_runtime_dir
+    return 1
+  fi
+  case "${scope_rt}/" in "${scope_top}/"*) _resolver_prepush_gate_scope_reason=scope_runtime_dir; return 1 ;; esac
+  case "${scope_dir_real}/" in "${scope_top}/"*) _resolver_prepush_gate_scope_reason=scope_runtime_dir; return 1 ;; esac
+  # T: the complete resolution (the index-completeness guard already passed).
+  scope_tree="$("${scope_git[@]}" write-tree 2>/dev/null)" || scope_tree=""
+  if ! [[ "${scope_tree}" =~ ^[0-9a-f]{40}$ ]]; then
+    _resolver_prepush_gate_scope_reason=scope_tree_failed
+    return 1
+  fi
+  scope_index="${scope_dir_real}/scope.index"
+  rm -f -- "${scope_index}"
+  if ! GIT_INDEX_FILE="${scope_index}" "${scope_git[@]}" read-tree "${scope_tree}" >/dev/null 2>&1; then
+    rm -f -- "${scope_index}"
+    _resolver_prepush_gate_scope_reason=scope_tree_failed
+    return 1
+  fi
+  while IFS= read -r scope_path || [ -n "${scope_path}" ]; do
+    [ -n "${scope_path}" ] || continue
+    scope_lc="${scope_path,,}"
+    case "/${scope_lc}/" in //*|*/../*|*/./*|*/.git/*)
+      rm -f -- "${scope_index}"
+      _resolver_prepush_gate_scope_reason=scope_path_invalid
+      return 1
+      ;;
+    esac
+    scope_entry="$("${scope_git[@]}" ls-tree -z --full-tree HEAD -- "${scope_path}" 2>/dev/null | tr '\0' '\n')" || scope_entry=$'\n?'
+    scope_n=$((scope_n + 1))
+    if [ -z "${scope_entry}" ]; then
+      # Absent at the pre-merge head: S leaves it out. It must then be in the
+      # resolution T, or at MERGE_HEAD (still in place until the commit): a
+      # modify/delete conflict whose PR-side deletion the resolver kept is in
+      # neither HEAD nor T. An entry in none of the three (a list line cut at
+      # a space or C-quoted) would silently drop the real conflicted file
+      # from the scope.
+      if ! "${scope_git[@]}" cat-file -e "${scope_tree}:${scope_path}" 2>/dev/null \
+        && ! "${scope_git[@]}" cat-file -e "MERGE_HEAD:${scope_path}" 2>/dev/null; then
+        rm -f -- "${scope_index}"
+        _resolver_prepush_gate_scope_reason=scope_path_invalid
+        return 1
+      fi
+      GIT_INDEX_FILE="${scope_index}" "${scope_git[@]}" update-index --force-remove -- "${scope_path}" >/dev/null 2>&1 && continue
+    else
+      scope_meta="${scope_entry%%$'\t'*}" scope_rest="${scope_entry#*$'\t'}"
+      scope_mode="" scope_type="" scope_sha=""
+      read -r scope_mode scope_type scope_sha <<< "${scope_meta}" || true
+      # Exactly one entry for exactly this path, and never a directory.
+      if [ "${scope_rest}" = "${scope_path}" ] && [[ "${scope_mode}" =~ ^[0-7]{6}$ ]] && [[ "${scope_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+        case "${scope_type}" in
+          blob|commit)
+            GIT_INDEX_FILE="${scope_index}" "${scope_git[@]}" update-index --add --cacheinfo "${scope_mode}" "${scope_sha}" "${scope_path}" >/dev/null 2>&1 && continue
+            ;;
+        esac
+      fi
+    fi
+    rm -f -- "${scope_index}"
+    _resolver_prepush_gate_scope_reason=scope_tree_failed
+    return 1
+  done < "${scope_conf}"
+  scope_s_tree="$(GIT_INDEX_FILE="${scope_index}" "${scope_git[@]}" write-tree 2>/dev/null)" || scope_s_tree=""
+  rm -f -- "${scope_index}"
+  if ! [[ "${scope_s_tree}" =~ ^[0-9a-f]{40}$ ]]; then
+    _resolver_prepush_gate_scope_reason=scope_tree_failed
+    return 1
+  fi
+  if [ "${scope_s_tree}" = "${scope_tree}" ]; then
+    # Every conflicted path matches its pre-merge head version: nothing to
+    # scope to, so keep the full selection.
+    _resolver_prepush_gate_scope_reason=scope_empty
+    return 1
+  fi
+  scope_s="$(GIT_AUTHOR_NAME=prepush-gate-scope GIT_AUTHOR_EMAIL=prepush-gate-scope@invalid \
+    GIT_COMMITTER_NAME=prepush-gate-scope GIT_COMMITTER_EMAIL=prepush-gate-scope@invalid \
+    "${scope_git[@]}" commit-tree --no-gpg-sign -p HEAD -m 'prepush gate scope base' "${scope_s_tree}" 2>/dev/null)" || scope_s=""
+  if ! [[ "${scope_s}" =~ ^[0-9a-f]{40}$ ]]; then
+    _resolver_prepush_gate_scope_reason=scope_commit_failed
+    return 1
+  fi
+  scope_wt="${scope_dir_real}/scope-wt"
+  # Clear a leftover from an earlier, interrupted run first.
+  _resolver_prepush_gate_scope_cleanup "${scope_wt}"
+  if ! env -u GIT_INDEX_FILE "${scope_git[@]}" worktree add --detach --quiet "${scope_wt}" "${scope_s}" >/dev/null 2>&1; then
+    _resolver_prepush_gate_scope_cleanup "${scope_wt}"
+    _resolver_prepush_gate_scope_reason=scope_worktree_failed
+    return 1
+  fi
+  _resolver_prepush_gate_scope_wt="${scope_wt}"
+  if ! _resolver_prepush_gate_scope_sync; then
+    _resolver_prepush_gate_scope_cleanup
+    _resolver_prepush_gate_scope_reason=scope_sync_failed
+    return 1
+  fi
+  _resolver_prepush_gate_scope_base="${scope_s}"
+  scope_before="$("${scope_git[@]}" diff-tree -r --no-renames --name-only HEAD "${scope_tree}" 2>/dev/null | wc -l | tr -d '[:space:]')" || scope_before=unknown
+  scope_after="$("${scope_git[@]}" diff-tree -r --no-renames --name-only "${scope_s}" "${scope_tree}" 2>/dev/null | wc -l | tr -d '[:space:]')" || scope_after=unknown
+  echo "PREPUSH_TEST_GATE phase=resolver outcome=scoped conflicted=${scope_n} changed_before=${scope_before:-unknown} changed_after=${scope_after:-unknown}" >&2
+  return 0
+}
+
+# Issue #12311: mirror the PR checkout's index (the tree the [ai-merge-resolve]
+# commit records, including staged repair edits and index reverts) into the
+# scratch worktree with a two-tree read-tree -m -u, which rewrites only the
+# changed paths, handles deletions and refuses to write through symlinks.
+# Returns 1 on any error or when the scratch index does not end up equal to
+# the checkout's index tree. Never exits.
+_resolver_prepush_gate_scope_sync()
+{
+  local sync_wt="${_resolver_prepush_gate_scope_wt:-}" sync_now="" sync_prev="" sync_after=""
+  local sync_git=(timeout --kill-after=10s 120 env GIT_LITERAL_PATHSPECS=1 git -c core.hooksPath=/dev/null
+    -c core.fsmonitor=false -c filter.lfs.clean= -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false)
+  # The checkout's index is read with the job's environment; every scratch
+  # worktree call drops GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE, which would
+  # otherwise override -C and read the checkout's index again.
+  local sync_unset=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE)
+  [ -n "${sync_wt}" ] && [ -d "${sync_wt}" ] && [ ! -L "${sync_wt}" ] || return 1
+  sync_now="$("${sync_git[@]}" write-tree 2>/dev/null)" || return 1
+  sync_prev="$("${sync_unset[@]}" "${sync_git[@]}" -C "${sync_wt}" write-tree 2>/dev/null)" || return 1
+  [[ "${sync_now}" =~ ^[0-9a-f]{40}$ ]] && [[ "${sync_prev}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  if [ "${sync_prev}" != "${sync_now}" ]; then
+    "${sync_unset[@]}" "${sync_git[@]}" -C "${sync_wt}" read-tree -m -u "${sync_prev}" "${sync_now}" >/dev/null 2>&1 || return 1
+  fi
+  sync_after="$("${sync_unset[@]}" "${sync_git[@]}" -C "${sync_wt}" write-tree 2>/dev/null)" || return 1
+  [ "${sync_after}" = "${sync_now}" ] || return 1
+  return 0
+}
+
+# Issue #12311: the scoped run's baseline is S (the merged tree with the
+# conflicted paths at their pre-merge PR head version), not the pre-merge PR
+# head the combined-resolution guard is defined against, and its selection can
+# be empty. Two scoped results therefore prove less than the unscoped run:
+#   - `pass` with inherited failures: a test failing on both the resolution and
+#     S may still pass on the pre-merge PR head (a merge-caused failure);
+#   - `skipped` with a result.json: the conflicted paths selected no test at
+#     all. A skip without one (module_absent, mode_off) happens before any
+#     selection, so an unscoped run would skip the same way: it stays as is.
+# For either, drop the scope and re-run the unscoped gate (worktree PWD, base
+# the pre-merge PR head) into the same run directory ($1). Without the step
+# budget for that run the status becomes `unverified`, which the guard never
+# accepts. Reads and sets the caller's gate_* locals (dynamic scope); never
+# exits, always returns 0.
+_resolver_prepush_gate_scope_recheck()
+{
+  local recheck_run="${1:-1}" recheck_reason="" recheck_inh="${gate_inh:-0}" recheck_status="${gate_status:-}"
+  local recheck_result="${gate_dir}/run${1:-1}/result.json"
+  [ "${gate_scoped:-false}" = true ] || return 0
+  [[ "${recheck_inh}" =~ ^[0-9]{1,6}$ ]] || recheck_inh=0
+  if [ "${gate_status:-}" = skipped ]; then
+    [ -f "${recheck_result}" ] && [ ! -L "${recheck_result}" ] || return 0
+    recheck_reason=scope_selected_none
+  elif [ "${gate_status:-}" = pass ] && [ "$((10#${recheck_inh}))" -gt 0 ]; then
+    recheck_reason=scope_inherited
+  else
+    return 0
+  fi
+  _resolver_prepush_gate_scope_cleanup
+  gate_scoped=false gate_env_prefix=() gate_run_worktree="${PWD}" gate_run_base="${gate_base}"
+  if [ $(( gate_budget_end - SECONDS )) -lt "${gate_wall}" ]; then
+    echo "PREPUSH_TEST_GATE phase=resolver outcome=warning reason=${recheck_reason} fallback=unverified status=${recheck_status} inherited=${recheck_inh}" >&2
+    # The scoped result.json would contradict the verdict in the detail log.
+    rm -f -- "${recheck_result}"
+    gate_status=unverified gate_pr=0 gate_inh=0
+    return 0
+  fi
+  echo "PREPUSH_TEST_GATE phase=resolver outcome=warning reason=${recheck_reason} fallback=full_selection status=${recheck_status} inherited=${recheck_inh}" >&2
+  bash "${gate_step}" gate --phase resolver --worktree "${gate_run_worktree}" --base "${gate_run_base}" --image "${gate_image}" \
+    --image-reason resolver_image_unavailable ${gate_venv_args[@]+"${gate_venv_args[@]}"} ${gate_accept_args[@]+"${gate_accept_args[@]}"} \
+    --out "${gate_dir}/run${recheck_run}" > "${gate_dir}/run${recheck_run}.status" || true
+  gate_status="" gate_pr=0 gate_inh=0
+  read -r gate_status gate_pr gate_inh < "${gate_dir}/run${recheck_run}.status" || true
+  return 0
+}
+
+# Issue #12311: remove the scratch worktree (argument, else the current one)
+# and its registration; always returns 0 and clears the scope globals.
+_resolver_prepush_gate_scope_cleanup()
+{
+  local clean_wt="${1:-${_resolver_prepush_gate_scope_wt:-}}"
+  local clean_git=(timeout --kill-after=10s 120 git -c core.hooksPath=/dev/null -c core.fsmonitor=false)
+  if [ -n "${clean_wt}" ]; then
+    if [ -e "${clean_wt}" ] || [ -L "${clean_wt}" ]; then
+      "${clean_git[@]}" worktree remove --force "${clean_wt}" >/dev/null 2>&1 || rm -rf -- "${clean_wt}" 2>/dev/null || true
+    fi
+    "${clean_git[@]}" worktree prune >/dev/null 2>&1 || true
+  fi
+  _resolver_prepush_gate_scope_wt="" _resolver_prepush_gate_scope_base=""
   return 0
 }
 
@@ -2787,6 +3049,27 @@ if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ]; then
   _resolver_attempt_state capture || { RESOLVER_TERMINAL_EXIT_CLASS="scope"; exit 1; }
 fi
 
+# _fp_evolution_ref_args (#12448): set RESOLVER_FP_EVOLUTION_ARGS to
+# `--evolution-ref HEAD` so the working-tree fingerprint checks accept a line a
+# non-resolver commit corrected on the integration branch after capture. Only
+# while a merge is in progress (MERGE_HEAD exists, so HEAD is the integration
+# branch head before the merge) and only when the staged verifier knows the
+# option: an older verifier exits 2 on an unknown option, which the soft
+# verification treats as fail-open and would silently disable the intent
+# guard. Otherwise the array stays empty and the checks stay strict.
+RESOLVER_FP_EVOLUTION_ARGS=()
+_fp_evolution_ref_args()
+{
+  RESOLVER_FP_EVOLUTION_ARGS=()
+  if ! git rev-parse -q --verify 'MERGE_HEAD^{commit}' >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! grep -q -- '--evolution-ref' "${SUPPORT_SCRIPTS_DIR}/verify_integration_fingerprints.py" 2>/dev/null; then
+    return 0
+  fi
+  RESOLVER_FP_EVOLUTION_ARGS=(--evolution-ref HEAD)
+}
+
 _capture_fingerprints_baseline()
 {
   rm -f "${RESOLVER_FP_BASELINE_STATE_FILE}" 2>/dev/null || true
@@ -2804,8 +3087,10 @@ _capture_fingerprints_baseline()
     return 0
   fi
   local _baseline_capture_exit=0
+  _fp_evolution_ref_args
   INTEGRATION_BRANCH_NAME="${INTEGRATION_BRANCH_NAME:-${TARGET_BRANCH:-}}" \
     python3 "${SUPPORT_SCRIPTS_DIR}/verify_integration_fingerprints.py" \
+      "${RESOLVER_FP_EVOLUTION_ARGS[@]}" \
       --baseline-fingerprints-state "${RESOLVER_FP_BASELINE_STATE_FILE}" \
       "${INTEGRATION_FINGERPRINTS_FILE}" || _baseline_capture_exit=$?
   if [ "${_baseline_capture_exit}" -ne 0 ] || [ ! -s "${RESOLVER_FP_BASELINE_STATE_FILE}" ]; then
@@ -4781,6 +5066,8 @@ _verify_fingerprints_soft() {
       --verification-tier "${RESOLVER_FP_VERIFICATION_TIER}"
     )
   fi
+  _fp_evolution_ref_args
+  _verifier_args+=("${RESOLVER_FP_EVOLUTION_ARGS[@]}")
   INTEGRATION_BRANCH_NAME="${INTEGRATION_BRANCH_NAME:-${TARGET_BRANCH:-}}" \
     python3 "${SUPPORT_SCRIPTS_DIR}/verify_integration_fingerprints.py" \
       "${_verifier_args[@]}" \
@@ -6648,6 +6935,10 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
           --verification-tier "${RESOLVER_FP_VERIFICATION_TIER}"
         )
       fi
+      # Same evolution ref as _verify_fingerprints_soft (#12448), so this
+      # operator-visible verdict matches the soft one.
+      _fp_evolution_ref_args
+      _final_verifier_args+=("${RESOLVER_FP_EVOLUTION_ARGS[@]}")
       INTEGRATION_BRANCH_NAME="${INTEGRATION_BRANCH_NAME:-${TARGET_BRANCH:-}}" \
         python3 "${SUPPORT_SCRIPTS_DIR}/verify_integration_fingerprints.py" \
           "${_final_verifier_args[@]}" \
@@ -6999,12 +7290,12 @@ if [ -n "$(git status --porcelain)" ] || git rev-parse -q --verify MERGE_HEAD >/
   # hard `exit 1` here silently threw away reviewer+editor work on
   # what is usually a recoverable condition.
   PROTECTED_LEAKED=false
-  if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" != "true" ] && printf '%s\n' "${STAGED_FILES}" | grep -Eq '^\.github/(prompts|scripts)/'; then
+  if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" != "true" ] && grep -Eq '^\.github/(prompts|scripts)/' <<<"${STAGED_FILES}"; then
     echo "::warning::.github/prompts or .github/scripts was staged in consumer repo; unstaging protected paths and continuing."
     git reset -q HEAD -- '.github/prompts' '.github/scripts' 2>/dev/null || true
     PROTECTED_LEAKED=true
   fi
-  if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" != "true" ] && printf '%s\n' "${STAGED_FILES}" | grep -Eq '^(prompts/|\.github/scripts/|\.github/prompts/|ai-memory/|\.codex-workflow-src/|\.codex-workflow-src-main/)'; then
+  if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" != "true" ] && grep -Eq '^(prompts/|\.github/scripts/|\.github/prompts/|ai-memory/|\.codex-workflow-src/|\.codex-workflow-src-main/)' <<<"${STAGED_FILES}"; then
     echo "::warning::workflow runtime/helper artifacts were staged in consumer repo; unstaging protected paths and continuing."
     git reset -q HEAD -- 'prompts' '.github/scripts' '.github/prompts' 'ai-memory' '.codex-workflow-src' '.codex-workflow-src-main' 2>/dev/null || true
     PROTECTED_LEAKED=true

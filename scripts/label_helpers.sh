@@ -227,7 +227,7 @@ ensure_label_exists() {
 	_label_err="$(cat "${_label_err_file}" 2>/dev/null || true)"
 	[ "${_label_err_file}" = "/dev/null" ] || rm -f "${_label_err_file}"
 
-	if printf '%s' "${_label_err}" | grep -Eiq 'already[ _-]*exists|already_exists'; then
+	if grep -Eiq 'already[ _-]*exists|already_exists' <<<"${_label_err}"; then
 		_AI_LABEL_ENSURED_CACHE["${_label_cache_key}"]=1
 		echo "::debug::ensure_label_exists: label already exists, skipping '${label_name}'." >&2
 		return 0
@@ -324,7 +324,7 @@ set_issue_phase_label_resilient() {
 			continue
 		fi
 		# A 404 means the label is already gone (removed concurrently).
-		if printf '%s' "${_del_err}" | grep -qiE 'HTTP 404|Not Found'; then
+		if grep -qiE 'HTTP 404|Not Found' <<<"${_del_err}"; then
 			continue
 		fi
 		local _del_first=""

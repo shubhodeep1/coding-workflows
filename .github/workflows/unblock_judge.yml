@@ -199,6 +199,10 @@ jobs:
           # failure did not come back closes it; `false` restores today's holds. The
           # thresholds match the poller's heal stale close.
           UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED: ${{ vars.UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED || 'true' }}
+          # #11754: offer the base_delivered verdict after a merge-conflict hand-over, and the
+          # depth of the base and head fetches it compares.
+          UNBLOCK_BASE_DELIVERED_ENABLED: ${{ vars.UNBLOCK_BASE_DELIVERED_ENABLED || 'true' }}
+          UNBLOCK_BASE_DELIVERED_FETCH_DEPTH: ${{ vars.UNBLOCK_BASE_DELIVERED_FETCH_DEPTH || '300' }}
           # #10881: a met pr_on_branch hold marked delivers=true closes a standalone
           # issue whose pull request merged into the default branch, instead of
           # resuming it; `false` restores the resume and today's judge context.

@@ -18,10 +18,15 @@ Context provided in the prompt includes:
   newest first, including queued and completed runs, each with `head_sha`)
 - `review_waiting_for_runner` (when present): `true` means a review run of the linked PR's current head is
   queued and waiting for a runner
+- `review_running_for_head` (when present): `true` means a review run of the linked PR's current head is in
+  progress and has not passed the review-run time budget
 - `linked_pr.labels` (when present): the linked PR's label names
 - `final_ci` (when present): the newest final CI run of the linked PR's current head, with `state`
   (`none`, `pending`, `success`, `failure` or `cancelled`), `run_id`, `head_sha`, `created_at` and `wedged`
   (`true` when a run still not finished is past the wedged-queued cutoff)
+- `done_check_on_base` (when present): the done-check state read from the linked PR body's `## Acceptance`
+  table, with `red_on_base` (red-on-base test targets), `passes_on_base` (targets marked
+  `unmet (passes on base)`) and `all_pass_on_base` (`true` when every red-on-base target already passes on base)
 - Current wave and prior recovery metadata from state
 
 Decision goals (ordered):
@@ -56,11 +61,17 @@ Action guidance:
 - Choose `escalate_human` when automation is likely unsafe/insufficient.
 - When `review_waiting_for_runner` is `true`, do not choose `escalate_human` or `close_and_reissue`:
   the review has not started yet, and the pipeline holds both actions until it does.
+- When `review_running_for_head` is `true`, do not choose `escalate_human` or `close_and_reissue`:
+  the running review may still repair the PR, and the pipeline holds both actions until it finishes.
 - When `final_ci.state` is `failure` or `cancelled`, do not describe the PR as green or mergeable and do not
   choose `attempt_merge`; name `final_ci.run_id` in the justification.
 - When `final_ci.state` is `pending` and `final_ci.wedged` is `false`, do not choose `escalate_human` or
   `close_and_reissue`: the final CI run has not finished, and the pipeline holds both actions until it does.
 - The `ai:final-ci-merge-pending` label on the linked PR means its head is approved and only waits for final CI.
+- When `done_check_on_base.all_pass_on_base` is `true`, the planned work is probably already on the base: do not
+  choose `close_and_reissue`. Prefer `retrigger_plan` when the phase is `ai:planning` or `ai:awaiting-approval`;
+  otherwise prefer `escalate_human` unless an earlier rule forbids it. Never reissue the same plan text verbatim, and name `done_check_on_base` in
+  the justification.
 
 Rules:
 - Use only the listed actions.

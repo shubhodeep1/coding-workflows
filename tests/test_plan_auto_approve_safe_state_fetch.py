@@ -100,14 +100,17 @@ def _run_auto_approve(issue, *, plan_text: str = ORDINARY_PLAN, fetch_fails: boo
 	graphql: dict | None = None, graphql_fails: bool = False, heal_fix_flag: str | None = None,
 	graphql_calls_out: list | None = None, split_stub_rc: int | None = None,
 	split_env_out: dict | None = None, extra_env: dict | None = None,
-	heal_cf_flag: str = "false", inventory: bool = False) -> tuple[bool, str, str]:
+	heal_cf_flag: str = "false", inventory: bool = False, label_calls_out: list | None = None,
+	label_response: list | None = None, label_fails: bool = False) -> tuple[bool, str, str]:
 	"""Run the shipped step against a fake gh; returns (posted, stdout, output file).
 
 	Every other API write (the hold comment) is appended to ``posts_out``;
 	issue-body PATCH calls (the Q108 pipeline plan grant) to ``patches_out``.
 	With ``split_stub_rc``, a stub scripts/plan_split_dispatch.sh exits with
 	that code and its environment lands in ``split_env_out``. With
-	``inventory``, the checkout holds docs/INVENTORY.md (#10064).
+	``inventory``, the checkout holds docs/INVENTORY.md (#10064). Issue-label
+	POST / DELETE calls (#11780) land in ``label_calls_out``; the POST answers
+	``label_response`` (default: the label was added) or fails.
 	"""
 	with tempfile.TemporaryDirectory() as workdir:
 		tmp_path = Path(workdir)
@@ -134,6 +137,11 @@ def _run_auto_approve(issue, *, plan_text: str = ORDINARY_PLAN, fetch_fails: boo
 			'  elif [ "$2" = "-X" ] && [ "$3" = "PATCH" ]; then\n'
 			'    [ "${PATCH_FAIL}" = "false" ] || return 1\n'
 			'    printf "%s\\n<<END>>\\n" "$*" >> "${PATCH_LOG}"\n'
+			'  elif [ "$2" = "-X" ] && { [ "$3" = "POST" ] || [ "$3" = "DELETE" ]; }; then\n'
+			'    printf "%s\\n" "$*" >> "${LABEL_LOG}"\n'
+			'    [ "$3" = "DELETE" ] && return 0\n'
+			'    [ "${LABEL_FAIL}" = "false" ] || return 1\n'
+			'    printf "%s" "${LABEL_RESPONSE}"\n'
 			'  elif [ "$2" = "--paginate" ]; then\n'
 			'    printf "%s" "${COMMENTS_RESPONSE}"\n'
 			'  else\n'
@@ -158,6 +166,7 @@ def _run_auto_approve(issue, *, plan_text: str = ORDINARY_PLAN, fetch_fails: boo
 		post_log = tmp_path / "posts"
 		patch_log = tmp_path / "patches"
 		graphql_log = tmp_path / "graphql"
+		label_log = tmp_path / "labels"
 		env = os.environ.copy()
 		for name in ("BASH_ENV", "ENV", "WORKSPACE_PATH", "AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED",
 			"ALLOW_WORKFLOW_EDITS", "PLAN_FILE", "GITHUB_STEP_SUMMARY", "HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED",
@@ -174,6 +183,9 @@ def _run_auto_approve(issue, *, plan_text: str = ORDINARY_PLAN, fetch_fails: boo
 			"PATCH_LOG": str(patch_log),
 			"PATCH_FAIL": str(patch_fails).lower(),
 			"GRAPHQL_LOG": str(graphql_log),
+			"LABEL_LOG": str(label_log),
+			"LABEL_FAIL": str(label_fails).lower(),
+			"LABEL_RESPONSE": json.dumps([{"name": "ai:awaiting-approval"}] if label_response is None else label_response),
 			"GRAPHQL_FAIL": str(graphql_fails).lower(),
 			"GRAPHQL_RESPONSE": json.dumps(graphql or {}),
 			"COMMENTS_RESPONSE": json.dumps(comments or []),
@@ -211,6 +223,8 @@ def _run_auto_approve(issue, *, plan_text: str = ORDINARY_PLAN, fetch_fails: boo
 			posts_out.extend(others)
 		if patches_out is not None:
 			patches_out.extend(patches)
+		if label_calls_out is not None and label_log.exists():
+			label_calls_out.extend(label_log.read_text(encoding="utf-8").splitlines())
 		if graphql_calls_out is not None and graphql_log.exists():
 			graphql_calls_out.extend(graphql_log.read_text(encoding="utf-8").splitlines())
 		if split_env_out is not None and split_env_file.exists():
@@ -240,6 +254,53 @@ def test_auto_approve_checks_live_author_before_posting() -> None:
 		assert posted == approved
 		if not approved:
 			assert f"reason={expected_reason} outcome=defer" in stdout
+
+
+# --- #11780: an automatic /approved needs a confirmed ai:awaiting-approval ---
+
+def test_auto_approve_requires_confirmed_awaiting_label() -> None:
+	labelled = {"state": "open", "user": {"type": "User", "login": "maintainer"}, "author_association": "OWNER",
+		"labels": [{"name": "ai:awaiting-approval"}]}
+	unlabelled = {"state": "open", "user": {"type": "User", "login": "maintainer"}, "author_association": "OWNER",
+		"labels": [{"name": "ai:planning"}]}
+	# The label is already on the issue: no label write, approval posted.
+	calls: list[str] = []
+	posted, stdout, output = _run_auto_approve(labelled, label_calls_out=calls)
+	assert posted and "auto_approved=true" in output, stdout
+	assert calls == []
+	# Missing: one repair (add confirmed from the response, then drop ai:planning), then approve.
+	calls = []
+	posted, stdout, output = _run_auto_approve(unlabelled, label_calls_out=calls)
+	assert posted, stdout
+	assert len(calls) == 2
+	assert calls[0].startswith("api -X POST repos/owner/repo/issues/123/labels -f labels[]=ai:awaiting-approval")
+	assert calls[1].startswith("api -X DELETE repos/owner/repo/issues/123/labels/ai%3Aplanning")
+	assert "gate=awaiting_label reason=repaired outcome=continue issue=123" in stdout
+	# The repair fails or the response does not show the label: never an /approved.
+	for kwargs in ({"label_fails": True}, {"label_response": [{"name": "ai:planning"}]}, {"label_response": {"message": "x"}}):
+		calls = []
+		posted, stdout, output = _run_auto_approve(unlabelled, label_calls_out=calls, **kwargs)
+		assert not posted, (kwargs, stdout)
+		assert "auto_approved=true" not in output
+		assert "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=awaiting_label_missing outcome=defer issue=123" in stdout
+		assert not any("DELETE" in call for call in calls)
+
+
+def test_post_plan_adds_awaiting_label_before_removing_planning() -> None:
+	block = _step_block(_workflow_text(), "Post implementation plan")
+	add = block.index("-f 'labels[]=ai:awaiting-approval'")
+	confirm = block.index('any(.[]?; (.name // "") == "ai:awaiting-approval")', add)
+	remove = block.index("labels/ai%3Aplanning", confirm)
+	assert add < confirm < remove
+	assert "--add-label 'ai:awaiting-approval' --remove-label 'ai:planning'" not in block
+	# A label add is idempotent: gh_retry may repeat both label POSTs.
+	assert 'plan_awaiting_resp="$(GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST' in block
+	assert "gate=awaiting_label reason=added outcome=continue" in block
+	assert "gate=awaiting_label reason=add_unconfirmed outcome=defer" in block
+	# The auto-approve gate reads the label before any /approved post.
+	approve = _step_block(_workflow_text(), "Auto-approve clear plan")
+	assert approve.index("reason=awaiting_label_missing") < approve.index("/approved [auto-approved-by-plan]")
+	assert 'awaiting_repair_resp="$(GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST' in approve
 
 
 _PIPELINE_ISSUE = {"state": "open", "number": 123, "user": {"type": "User", "login": "pipeline-bot"},

@@ -15,6 +15,7 @@ detect step and conflict-prepare scripts against it.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -112,7 +113,7 @@ def _github_env(path: Path) -> dict[str, str]:
 	return values
 
 
-def _run_detect(checkout: Path, tmp: Path, *, head_ref: str = "pr") -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+def _run_detect(checkout: Path, tmp: Path, *, head_ref: str = "pr", path_prefix: str = "") -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
 	github_env = tmp / "detect.env"
 	github_env.write_text("", encoding="utf-8")
 	env = _env()
@@ -126,6 +127,8 @@ def _run_detect(checkout: Path, tmp: Path, *, head_ref: str = "pr") -> tuple[sub
 			"GITHUB_WORKSPACE": str(checkout),
 		}
 	)
+	if path_prefix:
+		env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
 	proc = subprocess.run(["bash", "-c", f'source "{DETECT}"'], cwd=checkout, env=env, text=True, capture_output=True, timeout=120, check=False)
 	return proc, _github_env(github_env)
 
@@ -254,3 +257,52 @@ def test_ordinary_clean_merge_is_unchanged() -> None:
 		assert "No merge conflicts detected" in proc.stdout
 		assert values["MERGE_CONFLICT"] == "false"
 		assert values["MERGE_CRISS_CROSS_CLEAN"] == "false"
+
+
+def _failing_fetch_bin(tmp: Path, failures: int) -> Path:
+	"""A PATH directory whose git fails the first `failures` fetches like a dropped connection, and whose sleep only records its argument."""
+	real_git = shutil.which("git")
+	assert real_git
+	fake_bin = tmp / "bin"
+	fake_bin.mkdir()
+	(fake_bin / "git").write_text(
+		"#!/usr/bin/env bash\n"
+		'if [ "${1:-}" = "fetch" ]; then\n'
+		f'\techo fetch >> "{tmp}/fetches"\n'
+		f'\tif [ "$(wc -l < "{tmp}/fetches")" -le {failures} ]; then\n'
+		'\t\techo "fatal: unable to access: GnuTLS, handshake failed" >&2\n'
+		"\t\texit 128\n"
+		"\tfi\n"
+		"fi\n"
+		f'exec "{real_git}" "$@"\n',
+		encoding="utf-8",
+	)
+	(fake_bin / "sleep").write_text(f'#!/usr/bin/env bash\necho "$1" >> "{tmp}/sleeps"\n', encoding="utf-8")
+	for name in ("git", "sleep"):
+		(fake_bin / name).chmod(0o755)
+	return fake_bin
+
+
+def test_base_fetch_is_retried_after_a_dropped_connection() -> None:
+	"""One dropped connection must not fail a run whose review already finished (PR #12313)."""
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		checkout = _build(tmp, criss_cross=False)
+		proc, env = _run_detect(checkout, tmp, path_prefix=str(_failing_fetch_bin(tmp, 2)))
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert env["MERGE_CONFLICT"] == "false"
+		assert (tmp / "sleeps").read_text(encoding="utf-8").split() == ["10", "20"]
+		assert proc.stdout.count("::warning::git fetch of the base branch failed") == 2
+
+
+def test_base_fetch_that_keeps_failing_still_fails_the_step() -> None:
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		checkout = _build(tmp, criss_cross=False)
+		proc, _ = _run_detect(checkout, tmp, path_prefix=str(_failing_fetch_bin(tmp, 99)))
+		assert proc.returncode == 128, proc.stdout + proc.stderr
+		assert "::error::git fetch of the base branch failed 3 times" in proc.stdout
+		assert (tmp / "fetches").read_text(encoding="utf-8").split() == ["fetch"] * 3
+		# The explicit-exit MERGE_DETECT_RESULT line names the failing fetch's line (#12378).
+		fetch_line = next(n for n, text in enumerate(DETECT.read_text(encoding="utf-8").splitlines(), 1) if text.lstrip().startswith('git fetch --no-tags --prune origin "+refs/heads/${BASE_BRANCH}'))
+		assert f"MERGE_DETECT_RESULT outcome=error rc=128 line={fetch_line}\n" in proc.stdout, proc.stdout

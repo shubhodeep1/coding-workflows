@@ -2431,7 +2431,7 @@ jobs:
             else
               # Fallback: check for placeholder patterns that mean "no questions"
               FIRST_LINE="$(head -n 1 "${QUESTIONS_FILE}" | tr -d '\r')"
-              if [ -z "${FIRST_LINE}" ] || printf '%s\n' "${FIRST_LINE}" | grep -qiE '^[[:space:]]*(-[[:space:]]*)?(none|n/?a|no questions|no clarification)[[:space:]]*'; then
+              if [ -z "${FIRST_LINE}" ] || grep -qiE '^[[:space:]]*(-[[:space:]]*)?(none|n/?a|no questions|no clarification)[[:space:]]*' <<<"${FIRST_LINE}"; then
                 echo "::warning::NEEDS_CLARIFICATION with no actual questions; treating as clear"
                 echo "needs_clarification=false" >> "$GITHUB_OUTPUT"
               elif [ -s "${QUESTIONS_FILE}" ]; then

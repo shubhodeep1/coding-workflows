@@ -710,6 +710,297 @@ def test_base_deletion_history_error_fails_closed():
 	assert "FINGERPRINT_BASE_DELETION_SUPERSEDED_V1" not in err
 
 
+
+# --------------------------------------------------------------------------
+# Working-tree evolution ref (issue #12448, incident PR #12374): the conflict
+# resolver checks the merged working tree, so it passes the integration
+# branch head before the merge as --evolution-ref. A line a non-resolver
+# commit corrected after capture is then accepted; everything else stays
+# strict.
+# --------------------------------------------------------------------------
+
+_D4_READD = "2026-06-04T00:00:00Z"
+_D5_LATEST = "2026-06-05T00:00:00Z"
+_EVOLUTION_UNRESOLVED_MARKER = "FINGERPRINT_EVOLUTION_REF_UNRESOLVED_V1"
+
+
+def _write_fingerprints(repo: Path, state: dict) -> Path:
+	fp_path = repo / "fingerprints.json"
+	fp_path.write_text(json.dumps(state), encoding="utf-8")
+	return fp_path
+
+
+def test_working_tree_evolution_ref_accepts_non_resolver_correction():
+	mod = _verifier_module()
+	with _sandbox_repo() as repo:
+		_clear_caches(mod)
+		superseding_sha = _seed_false_positive_repo(repo)
+		head = _run_git(repo, "rev-parse", "HEAD").strip()
+		fp_path = _write_fingerprints(repo, _fingerprint_state(_CAPTURED_AT))
+		rc, out, err = _run_verifier(mod, ["--evolution-ref", "HEAD", str(fp_path)], repo)
+	assert rc == 0, f"working-tree check must accept the corrected line; rc={rc}, stdout=\n{out}\nstderr=\n{err}"
+	assert "FINGERPRINT_POST_CAPTURE_EVOLUTION_FALSE_POSITIVE_V1" in err, err
+	assert f"superseding_commit={superseding_sha[:12]}" in err, err
+	assert f"mode=working_tree evolution_ref={head[:12]}" in err, err
+	assert "Integration fingerprint verification FAILED" not in out
+
+
+def test_working_tree_evolution_ref_list_mode_prints_nothing():
+	mod = _verifier_module()
+	with _sandbox_repo() as repo:
+		_clear_caches(mod)
+		_seed_false_positive_repo(repo)
+		fp_path = _write_fingerprints(repo, _fingerprint_state(_CAPTURED_AT))
+		rc, out, err = _run_verifier(mod, ["--evolution-ref", "HEAD", "--list-violated-files", str(fp_path)], repo)
+		_clear_caches(mod)
+		rc_strict, out_strict, _err_strict = _run_verifier(mod, ["--list-violated-files", str(fp_path)], repo)
+	assert rc == 0
+	assert out == "", f"list mode stdout must stay empty (paths only); got {out!r}"
+	assert "FINGERPRINT_POST_CAPTURE_EVOLUTION_FALSE_POSITIVE_V1" in err, err
+	assert rc_strict == 0 and out_strict.strip() == _TARGET_PATH, (
+		f"without the evolution ref the file stays in the working set; got {out_strict!r}"
+	)
+
+
+def test_working_tree_evolution_ref_baseline_compare_roundtrip():
+	mod = _verifier_module()
+	with _sandbox_repo() as repo:
+		_clear_caches(mod)
+		_seed_false_positive_repo(repo)
+		fp_path = _write_fingerprints(repo, _fingerprint_state(_CAPTURED_AT))
+		baseline_path = repo / "baseline.json"
+		rc, out, err = _run_verifier(
+			mod, ["--evolution-ref", "HEAD", "--baseline-fingerprints-state", str(baseline_path), str(fp_path)], repo,
+		)
+		assert rc == 0, f"baseline capture must succeed; stdout=\n{out}\nstderr=\n{err}"
+		baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+		entries = baseline["fingerprints"]["3044"]["must_contain"]
+		assert len(entries) == 1 and entries[0]["satisfied"] is True, baseline
+		_clear_caches(mod)
+		rc, out, err = _run_verifier(
+			mod, ["--evolution-ref", "HEAD", "--compare-against-baseline", str(baseline_path), str(fp_path)], repo,
+		)
+	assert rc == 0, f"compare must pass; rc={rc}, stdout=\n{out}\nstderr=\n{err}"
+	assert "PRE_EXISTING_FINGERPRINT_DRIFT_V1" not in out, out
+	assert "Integration fingerprint verification FAILED" not in out
+
+
+def test_working_tree_without_evolution_ref_still_violates():
+	mod = _verifier_module()
+	with _sandbox_repo() as repo:
+		_clear_caches(mod)
+		_seed_false_positive_repo(repo)
+		fp_path = _write_fingerprints(repo, _fingerprint_state(_CAPTURED_AT))
+		rc, out, err = _run_verifier(mod, [str(fp_path)], repo)
+	assert rc == 1, f"without --evolution-ref the working-tree check stays strict; rc={rc}, stdout=\n{out}"
+	assert "must_contain pattern missing" in out
+	assert "FINGERPRINT_POST_CAPTURE_EVOLUTION_FALSE_POSITIVE_V1" not in err
+
+
+def test_working_tree_line_present_at_evolution_ref_still_violates():
+	mod = _verifier_module()
+	with _sandbox_repo() as repo:
+		_clear_caches(mod)
+		# HEAD has the line, and the newest first-parent pickaxe hit is a
+		# non-resolver commit after capture (removed, then re-added), so only
+		# the "same miss at the evolution ref" check can keep the violation.
+		_seed_false_positive_repo(repo)
+		_write(repo, _file_with(_ORIGINAL_LINE))
+		_run_git(repo, "commit", "--quiet", "-m", "Restore the codex exec line (#3090)", date=_D4_READD)
+		# The resolver loses the line in the working tree only.
+		(repo / _TARGET_PATH).write_text(_file_with(_MODIFIED_LINE), encoding="utf-8")
+		fp_path = _write_fingerprints(repo, _fingerprint_state(_CAPTURED_AT))
+		rc, out, err = _run_verifier(mod, ["--evolution-ref", "HEAD", str(fp_path)], repo)
+		_clear_caches(mod)
+		rc_list, out_list, _err_list = _run_verifier(
+			mod, ["--evolution-ref", "HEAD", "--list-violated-files", str(fp_path)], repo,
+		)
+	assert rc == 1, f"a line present at HEAD and lost in the working tree must fail; rc={rc}, stdout=\n{out}"
+	assert "must_contain pattern missing" in out
+	assert "FINGERPRINT_POST_CAPTURE_EVOLUTION_FALSE_POSITIVE_V1" not in err
+	assert out_list.strip() == _TARGET_PATH and rc_list == 0
+
+
+def test_working_tree_resolver_commit_removal_still_violates():
+	mod = _verifier_module()
+	with _sandbox_repo() as repo:
+		_clear_caches(mod)
+		_seed_resolver_regression_repo(repo)
+		fp_path = _write_fingerprints(repo, _fingerprint_state(_CAPTURED_AT))
+		rc, out, err = _run_verifier(mod, ["--evolution-ref", "HEAD", str(fp_path)], repo)
+	assert rc == 1, f"a line an [ai-merge-resolve] commit removed must fail; rc={rc}, stdout=\n{out}"
+	assert "must_contain pattern missing" in out
+	assert "FINGERPRINT_POST_CAPTURE_EVOLUTION_FALSE_POSITIVE_V1" not in err
+
+
+def test_working_tree_unresolvable_evolution_ref_still_violates():
+	mod = _verifier_module()
+	for argv_prefix in (["--evolution-ref", "refs/heads/nope"], ["--evolution-ref=-x"], ["--evolution-ref", "   "]):
+		with _sandbox_repo() as repo:
+			_clear_caches(mod)
+			_seed_false_positive_repo(repo)
+			fp_path = _write_fingerprints(repo, _fingerprint_state(_CAPTURED_AT))
+			rc, out, err = _run_verifier(mod, [*argv_prefix, str(fp_path)], repo)
+		assert rc == 1, f"{argv_prefix!r} must stay strict; rc={rc}, stdout=\n{out}"
+		assert _EVOLUTION_UNRESOLVED_MARKER in err, err
+		assert "FINGERPRINT_POST_CAPTURE_EVOLUTION_FALSE_POSITIVE_V1" not in err
+
+
+def test_working_tree_evolution_ref_missing_value_is_ignored():
+	mod = _verifier_module()
+	assert mod._resolve_evolution_ref(None) is None
+	assert mod._resolve_evolution_ref("") is None
+	assert mod._resolve_evolution_ref("--output=/tmp/x") is None
+
+
+def test_working_tree_evolution_ref_followed_by_option_keeps_that_option():
+	mod = _verifier_module()
+	with _sandbox_repo() as repo:
+		_clear_caches(mod)
+		_seed_false_positive_repo(repo)
+		fp_path = _write_fingerprints(repo, _fingerprint_state(_CAPTURED_AT))
+		rc, out, err = _run_verifier(mod, ["--evolution-ref", "--list-violated-files", str(fp_path)], repo)
+	assert rc == 0 and out.strip() == _TARGET_PATH, f"list mode must survive; rc={rc}, stdout={out!r}"
+	assert "--evolution-ref requires an argument" in err, err
+
+
+def _must_not_contain_state() -> dict:
+	return {
+		"3044": {
+			"issue": 3044,
+			"pr": 3046,
+			"captured_at": _CAPTURED_AT,
+			"must_contain": [],
+			"must_not_contain": [{"file": _TARGET_PATH, "regex": _MUST_CONTAIN_REGEX}],
+			"must_not_exist": [],
+		}
+	}
+
+
+def _seed_must_not_contain_repo(repo: Path) -> str:
+	"""The sub-issue deleted the original line (D1); an ordinary commit
+	re-added it after capture (D3). Returns the re-adding commit SHA."""
+	_write(repo, _file_with(_MODIFIED_LINE))
+	_run_git(repo, "commit", "--quiet", "-m", "Sub-issue drops the old codex exec line", date=_D1_IMPL)
+	_write(repo, _file_with(_ORIGINAL_LINE))
+	_run_git(repo, "commit", "--quiet", "-m", "Merge main into integration", date=_D3_LATER)
+	return _run_git(repo, "rev-parse", "HEAD").strip()
+
+
+def test_working_tree_evolution_ref_accepts_non_resolver_reintroduction():
+	mod = _verifier_module()
+	with _sandbox_repo() as repo:
+		_clear_caches(mod)
+		readd_sha = _seed_must_not_contain_repo(repo)
+		fp_path = _write_fingerprints(repo, _must_not_contain_state())
+		rc, out, err = _run_verifier(mod, ["--evolution-ref", "HEAD", str(fp_path)], repo)
+		_clear_caches(mod)
+		rc_strict, out_strict, _err = _run_verifier(mod, [str(fp_path)], repo)
+	assert rc == 0, f"reappearance already at HEAD from a non-resolver commit must pass; rc={rc}, stdout=\n{out}\nstderr=\n{err}"
+	assert "FINGERPRINT_POST_CAPTURE_REINTRODUCTION_FALSE_POSITIVE_V1" in err, err
+	assert f"superseding_commit={readd_sha[:12]}" in err and "mode=working_tree" in err, err
+	assert rc_strict == 1 and "must_not_contain pattern reappeared" in out_strict
+
+
+def test_working_tree_reintroduction_absent_at_evolution_ref_still_violates():
+	mod = _verifier_module()
+	with _sandbox_repo() as repo:
+		_clear_caches(mod)
+		_seed_must_not_contain_repo(repo)
+		# An ordinary commit after capture deletes the line again, so the
+		# newest pickaxe hit is a non-resolver commit; HEAD lacks the line.
+		_write(repo, _file_with(_MODIFIED_LINE))
+		_run_git(repo, "commit", "--quiet", "-m", "Drop the old codex exec line again (#3095)", date=_D5_LATEST)
+		# The resolver re-adds it in the working tree only.
+		(repo / _TARGET_PATH).write_text(_file_with(_ORIGINAL_LINE), encoding="utf-8")
+		fp_path = _write_fingerprints(repo, _must_not_contain_state())
+		rc, out, err = _run_verifier(mod, ["--evolution-ref", "HEAD", str(fp_path)], repo)
+	assert rc == 1, f"a line re-added only in the working tree must fail; rc={rc}, stdout=\n{out}"
+	assert "must_not_contain pattern reappeared" in out
+	assert "FINGERPRINT_POST_CAPTURE_REINTRODUCTION_FALSE_POSITIVE_V1" not in err
+
+
+def test_evolution_ref_ignored_in_ref_mode():
+	mod = _verifier_module()
+	with _sandbox_repo() as repo:
+		_clear_caches(mod)
+		_seed_false_positive_repo(repo)
+		head = _run_git(repo, "rev-parse", "HEAD").strip()
+		fp_path = _write_fingerprints(repo, _fingerprint_state(_CAPTURED_AT))
+		rc, out, err = _run_verifier(mod, ["--ref", head, "--evolution-ref", "HEAD", str(fp_path)], repo)
+	assert rc == 0, f"ref mode keeps its own defense; rc={rc}, stdout=\n{out}"
+	assert "--evolution-ref ignored in ref mode" in err, err
+	assert "FINGERPRINT_POST_CAPTURE_EVOLUTION_FALSE_POSITIVE_V1" in err
+	assert "mode=working_tree" not in err
+
+
+_PREPARE_SCRIPT = REPO_ROOT / "scripts" / "review_conflict_prepare.sh"
+_RESOLVE_SCRIPT = REPO_ROOT / "scripts" / "review_conflict_resolve.sh"
+
+
+def _shell_function(text: str, name: str) -> str:
+	for opener in (f"\n{name}()\n{{\n", f"\n{name}() {{\n"):
+		start = text.find(opener)
+		if start != -1:
+			return text[start + 1:text.index("\n}\n", start) + 3]
+	raise AssertionError(f"shell function {name} not found")
+
+
+def test_resolver_scripts_pass_evolution_ref_behind_capability_check():
+	prepare = _PREPARE_SCRIPT.read_text(encoding="utf-8")
+	start = prepare.index("# Fingerprint-violation expansion of the resolver working set.")
+	expansion = prepare[start:prepare.index("--list-violated-files", start)]
+	helper = _shell_function(prepare, "_fp_prepare_evolution_ref_args")
+	assert helper in expansion, "the prepare helper must live in the expansion block"
+	assert "git rev-parse -q --verify 'MERGE_HEAD^{commit}'" in helper
+	assert "grep -q -- '--evolution-ref'" in helper
+	assert "_fp_prepare_evolution_args=(--evolution-ref HEAD)" in helper
+	call_block = expansion[expansion.index(helper) + len(helper):]
+	assert "_fp_prepare_evolution_ref_args" in call_block
+	assert '"${_fp_prepare_evolution_args[@]}"' in call_block
+
+	resolve = _RESOLVE_SCRIPT.read_text(encoding="utf-8")
+	resolve_helper = _shell_function(resolve, "_fp_evolution_ref_args")
+	assert "git rev-parse -q --verify 'MERGE_HEAD^{commit}'" in resolve_helper
+	assert "grep -q -- '--evolution-ref'" in resolve_helper
+	assert "RESOLVER_FP_EVOLUTION_ARGS=(--evolution-ref HEAD)" in resolve_helper
+	for name in ("_capture_fingerprints_baseline", "_verify_fingerprints_soft"):
+		body = _shell_function(resolve, name)
+		assert "_fp_evolution_ref_args" in body, name
+		assert '"${RESOLVER_FP_EVOLUTION_ARGS[@]}"' in body, name
+	final_start = resolve.index("_final_verifier_args=()")
+	final_block = resolve[final_start:resolve.index("_final_fp_exit=$?", final_start)]
+	assert "_fp_evolution_ref_args" in final_block
+	assert '_final_verifier_args+=("${RESOLVER_FP_EVOLUTION_ARGS[@]}")' in final_block
+
+
+def _run_resolve_helper(repo: Path, support_dir: Path) -> str:
+	helper = _shell_function(_RESOLVE_SCRIPT.read_text(encoding="utf-8"), "_fp_evolution_ref_args")
+	script = f"set -euo pipefail\n{helper}\n_fp_evolution_ref_args\nprintf '%s|' \"${{RESOLVER_FP_EVOLUTION_ARGS[@]}}\"\n"
+	env = os.environ.copy()
+	env["SUPPORT_SCRIPTS_DIR"] = str(support_dir)
+	result = subprocess.run(["bash", "-c", script], cwd=str(repo), capture_output=True, check=True, env=env)
+	return result.stdout.decode("utf-8", errors="replace")
+
+
+def test_resolver_evolution_ref_helper_requires_merge_head_and_capability():
+	with _sandbox_repo() as repo:
+		support = repo / "support"
+		support.mkdir()
+		verifier = support / "verify_integration_fingerprints.py"
+		verifier.write_text((REPO_ROOT / "scripts" / "verify_integration_fingerprints.py").read_text(encoding="utf-8"), encoding="utf-8")
+		_seed_impl_commit(repo)
+		_run_git(repo, "checkout", "--quiet", "-b", "side")
+		_write_path(repo, "other.txt", "side\n")
+		_run_git(repo, "commit", "--quiet", "-m", "side change", date=_D3_LATER)
+		_run_git(repo, "checkout", "--quiet", "main")
+		assert _run_resolve_helper(repo, support) == "|", "no MERGE_HEAD: no evolution ref"
+		_run_git_nocheck(repo, "merge", "--no-commit", "--no-ff", "side", date=_D4_RESOLVE)
+		assert _run_resolve_helper(repo, support) == "--evolution-ref|HEAD|"
+		verifier.write_text("# older verifier without the option\n", encoding="utf-8")
+		assert _run_resolve_helper(repo, support) == "|", "older verifier: no evolution ref"
+
+
 def main() -> int:
 	failures: list[str] = []
 	for name, value in sorted(globals().items()):

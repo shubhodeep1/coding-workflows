@@ -177,3 +177,13 @@ def test_handover_runs_only_on_the_merge_conflict_skip_path() -> None:
 	assert src.count("rb_judge_merge_conflict_handover || true") == 1
 	body = _function("rb_judge_merge_conflict_handover")
 	assert "gh pr close" not in body and "state=closed" not in body and "gh pr merge" not in body
+
+
+def test_judge_step_forwards_merge_conflict_handover_switch() -> None:
+	# #12253: the #11754 hand-over switch must reach the review-blocked judge from a repository variable.
+	import yaml
+
+	workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8"))
+	steps = {step["name"]: step for step in workflow["jobs"]["codex-agent"]["steps"] if "name" in step}
+	env = steps["Review-blocked judge decision"]["env"]
+	assert env["RB_JUDGE_MERGE_CONFLICT_HANDOVER_ENABLED"] == "${{ vars.RB_JUDGE_MERGE_CONFLICT_HANDOVER_ENABLED || 'true' }}"

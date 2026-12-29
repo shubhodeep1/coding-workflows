@@ -240,3 +240,13 @@ def test_handed_over_gate_runs_after_test_repair_and_before_the_model() -> None:
 	gate = src.index("# Issue #11754: same-head stop after a merge-conflict hand-over.")
 	assert src.index("  _resolver_test_repair_main\n  exit 0\nfi\n") < gate
 	assert gate < src.index("  _resolver_terminal_attempt_begin || true\n", gate)
+
+
+def test_resolver_step_forwards_handed_over_head_skip_switch() -> None:
+	# #12253: the #11754 same-head stop switch must reach the resolver from a repository variable.
+	import yaml
+
+	workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8"))
+	steps = {step["name"]: step for step in workflow["jobs"]["codex-agent"]["steps"] if "name" in step}
+	env = steps["Run Codex resolver, validate, stage, commit"]["env"]
+	assert env["RESOLVER_HANDED_OVER_HEAD_SKIP_ENABLED"] == "${{ vars.RESOLVER_HANDED_OVER_HEAD_SKIP_ENABLED || 'true' }}"

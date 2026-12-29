@@ -1596,6 +1596,156 @@ done"""
 
 
 
+# --- A new test that reads a file the other side changed (issue #12385) ---
+# 2026-12-28: #12317 added a test reading scripts/stage_workflow_support.sh
+# and #12293 changed that script. The paths were disjoint, so #12293 merged
+# on a final CI that never ran the new test and `main` went red.
+
+TR_SCRIPT = "scripts/stage_workflow_support.sh"
+TR_PATCH = '@@ -0,0 +1,2 @@\n+def test_x():\n+    p = REPO / "scripts" / "stage_workflow_support.sh"'
+
+
+def _patched_compare(ahead_by: int, files: list[dict], commits: list[str] | None = None) -> str:
+	payload: dict = {"ahead_by": ahead_by, "behind_by": 3, "files": files}
+	if commits is not None:
+		payload["commits"] = [{"sha": sha} for sha in commits]
+	return json.dumps(payload)
+
+
+def _patched_pr_files(files: list[dict]) -> str:
+	return json.dumps([files])
+
+
+def _tf(filename: str, patch: str | None = None, status: str = "modified") -> dict:
+	entry: dict = {"filename": filename, "status": status}
+	if patch is not None:
+		entry["patch"] = patch
+	return entry
+
+
+class TestReadsChangedFileFreshness(unittest.TestCase):
+	def test_base_test_naming_a_pr_script_is_overlap(self) -> None:
+		rc, out, calls = _gate(compare_json=_patched_compare(1, [_tf("tests/test_new.py", TR_PATCH, "added")]),
+			pr_files_json=_patched_pr_files([_tf(TR_SCRIPT, "@@ -1 +1 @@\n-a\n+b")]))
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=overlap reason=test_reads_changed_file", out)
+		self.assertIn(f"overlap={TR_SCRIPT}", out)
+		self.assertIn(f"MERGE_BASE_FRESHNESS_TEST_READS pr=7 head_sha={HEAD} outcome=matched matched={TR_SCRIPT} test_files=1 no_patch=0", out)
+		self.assertEqual(len([c for c in calls if "/update-branch" in c]), 1)
+
+	def test_pr_test_naming_a_base_script_is_overlap(self) -> None:
+		rc, out, calls = _gate(compare_json=_patched_compare(1, [_tf(TR_SCRIPT, "@@ -1 +1 @@\n-a\n+b")]),
+			pr_files_json=_patched_pr_files([_tf("tests/test_new.py", TR_PATCH, "added")]))
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=overlap reason=test_reads_changed_file", out)
+		self.assertIn(f"overlap={TR_SCRIPT}", out)
+		self.assertEqual(len([c for c in calls if "/update-branch" in c]), 1)
+
+	def test_removed_or_context_line_only_is_clean(self) -> None:
+		patch = '@@ -1,2 +1,2 @@\n p = "stage_workflow_support.sh"\n-q = "stage_workflow_support.sh"\n+q = 1'
+		rc, out, calls = _gate(compare_json=_patched_compare(1, [_tf("tests/test_old.py", patch)]),
+			pr_files_json=_patched_pr_files([_tf(TR_SCRIPT, "@@\n+b")]))
+		self.assertEqual(rc, 0, out)
+		self.assertIn("reason=no_shared_paths", out)
+		self.assertIn("MERGE_BASE_FRESHNESS_TEST_READS pr=7", out)
+		self.assertIn("outcome=none matched=-", out)
+		self.assertFalse(any("/update-branch" in c for c in calls))
+
+	def test_longer_name_containing_the_basename_does_not_match(self) -> None:
+		patch = '@@ -0,0 +1,3 @@\n+a = "old_stage_workflow_support.sh"\n+b = "stage_workflow_support.sh.bak"\n+c = "stage_workflow_support.shx"'
+		rc, out, _ = _gate(compare_json=_patched_compare(1, [_tf("tests/test_new.py", patch, "added")]),
+			pr_files_json=_patched_pr_files([_tf(TR_SCRIPT, "@@\n+b")]))
+		self.assertEqual(rc, 0, out)
+		self.assertIn("reason=no_shared_paths", out)
+
+	def test_only_ci_yml_named_is_clean(self) -> None:
+		patch = '@@ -0,0 +1 @@\n+CI = ROOT / ".github" / "workflows" / "ci.yml"'
+		rc, out, _ = _gate(compare_json=_patched_compare(1, [_tf("tests/test_new.py", patch, "added")]),
+			pr_files_json=_patched_pr_files([_tf(".github/workflows/ci.yml", "@@\n+b")]))
+		self.assertEqual(rc, 0, out)
+		self.assertIn("reason=no_shared_paths", out)
+		self.assertIn("outcome=none matched=-", out)
+
+	def test_soft_path_named_is_clean(self) -> None:
+		patch = '@@ -0,0 +1 @@\n+README = ROOT / "README.md"'
+		rc, out, _ = _gate(compare_json=_patched_compare(1, [_tf("tests/test_new.py", patch, "added")]),
+			pr_files_json=_patched_pr_files([_tf("README.md", "@@\n+b")]))
+		self.assertEqual(rc, 0, out)
+		self.assertIn("reason=no_shared_paths", out)
+		self.assertIn("outcome=none matched=-", out)
+
+	def test_missing_patch_keeps_outcome_and_logs_count(self) -> None:
+		rc, out, _ = _gate(compare_json=_patched_compare(1, [_tf("tests/test_huge.py")]),
+			pr_files_json=_patched_pr_files([_tf(TR_SCRIPT, "@@\n+b")]))
+		self.assertEqual(rc, 0, out)
+		self.assertIn("reason=no_shared_paths", out)
+		self.assertIn("outcome=none matched=- test_files=1 no_patch=1", out)
+
+	def test_disabled_switch_skips_the_scan(self) -> None:
+		rc, out, calls = _gate(compare_json=_patched_compare(1, [_tf("tests/test_new.py", TR_PATCH, "added")]),
+			pr_files_json=_patched_pr_files([_tf(TR_SCRIPT, "@@\n+b")]), env={"MERGE_BASE_FRESHNESS_ENABLED": "false"})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=disabled", out)
+		self.assertEqual(calls, [])
+		self.assertNotIn("MERGE_BASE_FRESHNESS_TEST_READS", out)
+
+	def test_soft_merge_clean_still_checks_test_reads(self) -> None:
+		repo, head, tip = _soft_repo(conflict=False)
+		compare = _patched_compare(1, [_tf("README.md", "@@\n+x"),
+			_tf("tests/test_new.py", '@@ -0,0 +1 @@\n+S = ROOT / "scripts" / "mine.sh"', "added")], [tip])
+		rc, out, calls = _soft_gate(repo, head, compare, ["README.md", "scripts/mine.sh"])
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=overlap reason=test_reads_changed_file", out)
+		self.assertIn("overlap=scripts/mine.sh soft_overlap=README.md", out)
+		self.assertEqual(len([c for c in calls if "/update-branch" in c]), 1)
+
+	def test_no_additional_gh_calls(self) -> None:
+		cases = (
+			(_patched_compare(1, [_tf("tests/test_new.py", TR_PATCH, "added")]), 1),
+			(_patched_compare(1, [_tf("tests/test_new.py", '@@\n+x = 1', "added")]), 0),
+		)
+		for compare, want_rc in cases:
+			with self.subTest(want_rc=want_rc):
+				rc, out, calls = _gate(compare_json=compare, pr_files_json=_patched_pr_files([_tf(TR_SCRIPT, "@@\n+b")]))
+				self.assertEqual(rc, want_rc, out)
+				before = calls
+				for i, call in enumerate(calls):
+					if "/update-branch" in call:
+						before = calls[:i]
+						break
+				self.assertEqual(len([c for c in before if "/compare/" in c]), 1, calls)
+				self.assertEqual(len([c for c in before if "/files" in c]), 1, calls)
+				if want_rc == 0:
+					# Same reads as a fixture with no patch text at all.
+					_, _, baseline = _gate(compare_json=_compare(1, ["tests/test_new.py"]), pr_files_json=_pr_files([TR_SCRIPT]))
+					self.assertEqual(calls, baseline)
+
+	def test_direct_call_stdout_is_one_word(self) -> None:
+		body = f'out="$(_pr_base_freshness 7 {HEAD} main)"; printf "OUT<%s>\\n" "${{out}}"'
+		res = _run(body, compare_json=_patched_compare(1, [_tf("tests/test_new.py", TR_PATCH, "added")]),
+			pr_files_json=_patched_pr_files([_tf(TR_SCRIPT, "@@\n+b")]))
+		self.assertIn("OUT<overlap>", res.stdout, res.stdout + res.stderr)
+		self.assertNotIn("MERGE_BASE_FRESHNESS_TEST_READS", res.stdout)
+		self.assertIn("MERGE_BASE_FRESHNESS_TEST_READS pr=7", res.stderr)
+
+	def test_test_read_overlap_dispatches_the_full_suite(self) -> None:
+		# ci_sync_quick.sh recomputes the overlap as a path intersection, which
+		# is empty for a test-read match, so a quick or delta run would never
+		# run the test. The same green approved head and overlap without this
+		# reason takes the delta arm (tests/test_ci_sync_quick_delta.py).
+		import importlib.util
+		spec = importlib.util.spec_from_file_location("ci_sync_quick_base_helpers_12385", Path(__file__).with_name("test_ci_sync_quick.py"))
+		sq = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(sq)  # type: ignore[union-attr]
+		with tempfile.TemporaryDirectory() as tmp:
+			result, gh_calls, _ = sq._dispatch(Path(tmp), overlap=TR_SCRIPT, green=True,
+				env={"MERGE_BASE_SYNC_DELTA_CI_ENABLED": "true", "PR_BASE_FRESHNESS_LAST_REASON": "test_reads_changed_file"})
+		runs = sq._dispatches(gh_calls)
+		self.assertEqual(len(runs), 1, result.stdout + result.stderr)
+		self.assertFalse(any("sync_quick" in arg for arg in runs[0]), runs)
+		self.assertIn("reason=test_reads_changed_file sync_quick=false", result.stdout)
+
+
 # --- Release-gate merge hold (issue #10344, Refs #10303) ---
 # 2026-11-29: PR #10311 merged into `stable` 93 minutes into release gate run
 # 46234788999, whose release job then refused to publish (RELEASE_STALE_TIP).

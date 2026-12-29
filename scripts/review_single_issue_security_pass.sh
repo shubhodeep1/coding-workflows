@@ -1606,7 +1606,7 @@ single_pass_gate()
 	head_repo="$(jq -r '.head.repo.full_name // ""' "${pr_json}")"
 	labels="$(jq -r '[.labels[]?.name] | join(",")' "${pr_json}")"
 	if [ "${state}" != "open" ] || [ "${base}" != "${default_branch}" ] || [ "${head_repo}" != "${REPOSITORY}" ] \
-		|| ! [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]] || printf '%s\n' "${head_ref}" | grep -Eq -- "${pattern}" \
+		|| ! [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]] || grep -Eq -- "${pattern}" <<<"${head_ref}" \
 		|| printf ',%s,' "${labels}" | grep -q ',e2e-smoke-test,'; then
 		single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=skip reason=not_standalone"
 		single_pass_state skip
@@ -2569,7 +2569,7 @@ single_pass_followup_merge_guard()
 		single_pass_followup_guard_emit allow default_base
 		return 0
 	fi
-	if printf '%s\n' "${guard_base}" | grep -Eq -- "${guard_pattern}" 2>/dev/null; then
+	if grep -Eq -- "${guard_pattern}" <<<"${guard_base}" 2>/dev/null; then
 		single_pass_followup_guard_emit allow integration_base
 		return 0
 	fi

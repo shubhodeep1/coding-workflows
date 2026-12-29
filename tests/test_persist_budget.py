@@ -239,7 +239,11 @@ CASES = [
 def test_decide_table(case_id, entries, labels, caps, action, reason) -> None:
 	decision = pb.decide(entries, NOW, labels, dict(caps))
 	assert (decision["action"], decision["reason"]) == (action, reason), case_id
-	assert set(decision) == {"action", "reason", "basis", "approaches", "rounds", "failed_streak", "rounds_exempt_inherited", "summary"}
+	assert set(decision) == {
+		"action", "reason", "basis", "approaches", "rounds", "failed_streak", "rounds_exempt_inherited",
+		"rounds_exempt_conflict_cleared", "resolver_rounds_counted", "summary",
+	}
+	assert decision["rounds_exempt_conflict_cleared"] == 0
 
 
 def test_basis_ignores_governor_entries() -> None:
@@ -660,3 +664,88 @@ def test_record_pause_unwritable_logs(tmp_path: Path) -> None:
 	proc = _record(tmp_path, blocker / "state.json", "true", _ts_hours_ago(1))
 	assert proc.returncode == 0
 	assert "PERSIST governor outcome=error reason=pause_state_unwritable" in proc.stderr
+
+
+# --- issue #12286: resolver rounds left out once the PR's conflict is gone ---
+
+CC_SUMMARY = "Rounds left out of the round limits (resolver rounds; the pull request's conflict is resolved): "
+
+
+def _issue_11985_journal() -> list[dict]:
+	"""Plan, implement ok, review rounds, then 5 failed resolver rounds."""
+	return [
+		_plan(minutes_ago=900),
+		_entry("implement", "ok", minutes_ago=800),
+		_entry("review", "ok", minutes_ago=700),
+		_entry("review", "ok", minutes_ago=650),
+		*_fails(5, start=300, stage="resolver"),
+	]
+
+
+def test_conflict_cleared_exempts_resolver_rounds() -> None:
+	entries = _issue_11985_journal()
+	decision = pb.decide(entries, NOW, ["ai:done"], dict(CAPS))
+	assert (decision["action"], decision["reason"]) == ("escalate", "open_pr:max_rounds")
+	assert decision["resolver_rounds_counted"] == 5 and decision["rounds_exempt_conflict_cleared"] == 0
+	assert CC_SUMMARY not in decision["summary"]
+	decision = pb.decide(entries, NOW, ["ai:done"], dict(CAPS), conflict_cleared=True)
+	assert (decision["action"], decision["reason"]) == ("continue", "within_budget")
+	assert decision["rounds_exempt_conflict_cleared"] == 5 and decision["resolver_rounds_counted"] == 5
+	assert CC_SUMMARY + "5." in decision["summary"]
+	# Existing keys keep their meaning: every round on the approach.
+	assert decision["rounds"] == 8 and decision["failed_streak"] == 5
+
+
+def test_conflict_cleared_keeps_implement_churn_and_max_hours() -> None:
+	# 5 implement rounds plus resolver rounds still reach max_rounds.
+	entries = [_plan(), *[_entry("implement", "ok", minutes_ago=400 - i) for i in range(5)], *_fails(3, start=300, stage="resolver")]
+	decision = pb.decide(entries, NOW, ["ai:done"], dict(CAPS), conflict_cleared=True)
+	assert (decision["action"], decision["reason"]) == ("escalate", "open_pr:max_rounds")
+	assert decision["rounds_exempt_conflict_cleared"] == 3
+	# Failed implement rounds still trigger failed_rounds.
+	entries = [_plan(), *_fails(3, start=400, keys=KEYS[:3]), *_fails(2, start=200, stage="resolver")]
+	decision = pb.decide(entries, NOW, [], dict(CAPS, max_rounds=50), conflict_cleared=True)
+	assert (decision["action"], decision["reason"]) == ("replan", "failed_rounds")
+	# max_hours is checked before the rounds and is unchanged.
+	entries = [_entry("plan", "ok", 1, 49 * 60), *_fails(5, start=300, stage="resolver")]
+	decision = pb.decide(entries, NOW, ["ai:done"], dict(CAPS), conflict_cleared=True)
+	assert (decision["action"], decision["reason"]) == ("escalate", "max_hours")
+	assert decision["resolver_rounds_counted"] == 0 and decision["rounds_exempt_conflict_cleared"] == 0
+
+
+def test_conflict_cleared_and_inherited_never_count_a_round_twice() -> None:
+	entries = [
+		_plan(),
+		_entry("resolver", "fail", minutes_ago=300, failure_key=KEYS[0], gate={"status": "fail", "pr_caused": 0, "inherited": 2}),
+		_entry("implement", "fail", minutes_ago=290, failure_key=KEYS[1], gate={"status": "fail", "pr_caused": 0, "inherited": 2}),
+		_entry("implement", "ok", minutes_ago=280),
+	]
+	decision = pb.decide(entries, NOW, [], dict(CAPS), conflict_cleared=True)
+	assert decision["rounds_exempt_conflict_cleared"] == 1
+	assert decision["rounds_exempt_inherited"] == 1
+	assert decision["action"] == "continue"
+
+
+def test_conflict_cleared_without_resolver_rounds_changes_nothing() -> None:
+	entries = [_plan(), *_fails(2)]
+	plain = pb.decide(entries, NOW, [], dict(CAPS))
+	cleared = pb.decide(entries, NOW, [], dict(CAPS), conflict_cleared=True)
+	assert plain == cleared and plain["resolver_rounds_counted"] == 0
+
+
+def test_cli_conflict_cleared_flag() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		tmp_path = Path(tmp)
+		journal = tmp_path / "journal.json"
+		journal.write_text(json.dumps({"entries": _issue_11985_journal()}), encoding="utf-8")
+		base = ["--journal-json", str(journal), "--labels", '["ai:done"]', "--now", NOW.strftime("%Y-%m-%dT%H:%M:%SZ")]
+		proc, out = _run_cli(tmp_path, base)
+		assert proc.returncode == 0, proc.stderr
+		decision = json.loads(out.read_text(encoding="utf-8"))
+		assert decision["reason"] == "open_pr:max_rounds"
+		assert decision["rounds_exempt_conflict_cleared"] == 0 and decision["resolver_rounds_counted"] == 5
+		proc, out = _run_cli(tmp_path, [*base, "--conflict-cleared"])
+		assert proc.returncode == 0, proc.stderr
+		decision = json.loads(out.read_text(encoding="utf-8"))
+		assert (decision["action"], decision["reason"]) == ("continue", "within_budget")
+		assert decision["rounds_exempt_conflict_cleared"] == 5

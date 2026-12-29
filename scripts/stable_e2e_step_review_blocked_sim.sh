@@ -188,8 +188,13 @@ dispatch_and_register_poller()
   local candidate_count=""
   local candidate_id=""
   local dispatch_started_epoch=""
+  local dispatch_output=""
+  local lookup_started_epoch=""
+  local lookup_failed_secs=0
+  local lookup_extended_secs=0
+  local lookup_extension_cap_secs=600
 
-  # GitHub's workflow_dispatch API returns 204/no run id. The old
+  # The run list is the fallback for a gh that prints no run link. The old
   # broad actions/runs lookup could select a peer poller, so this is
   # intentionally scoped to the unique smoke-test issue branch.
   candidate_query="repos/${TEST_REPO}/actions/workflows/${workflow_file}/runs?event=workflow_dispatch&branch=${POLLER_DISPATCH_REF}&per_page=10"
@@ -204,15 +209,37 @@ dispatch_and_register_poller()
   fi
 
   dispatch_started_epoch=$(date +%s)
-  if ! gh workflow run "${workflow_file}" --repo "${TEST_REPO}" --ref "${POLLER_DISPATCH_REF}" 2>/dev/null; then
+  if ! dispatch_output=$(gh workflow run "${workflow_file}" --repo "${TEST_REPO}" --ref "${POLLER_DISPATCH_REF}" 2>/dev/null); then
     echo "  Poller wrapper ${workflow_file} could not be dispatched."
     return 1
   fi
+  if [ -n "${dispatch_output}" ]; then
+    printf '%s\n' "${dispatch_output}"
+  fi
+  # Newer gh versions print the link of the run they created. Use it, so a
+  # rate-limited run list cannot fail the gate (run 52194351475).
+  while IFS= read -r candidate_id; do
+    if [[ "${candidate_id}" =~ ^https://[A-Za-z0-9.-]+/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/actions/runs/([1-9][0-9]{0,17})[[:space:]]*$ ]] \
+        && [ "${BASH_REMATCH[1],,}" = "${TEST_REPO,,}" ] && [ "${BASH_REMATCH[2]}" -gt "${baseline_id}" ]; then
+      REGISTERED_POLLER_RUN_ID="${BASH_REMATCH[2]}"
+      return 0
+    fi
+  done <<< "${dispatch_output}"
+  candidate_id=""
 
   registration_deadline=$(( $(date +%s) + 90 ))
   while [ "$(date +%s)" -lt "${registration_deadline}" ]; do
+    lookup_started_epoch=$(date +%s)
     if ! runs_json=$(gh_api_safe_quiet_print "${candidate_query}"); then
       echo "::warning::Could not list post-dispatch runs for ${workflow_file}; retrying within the registration window."
+      # A failed read can wait 210 s on a rate limit. That time says nothing
+      # about the run, so it does not use up the window (at most 10 minutes).
+      lookup_failed_secs=$(( $(date +%s) - lookup_started_epoch ))
+      if [ "$(( lookup_extended_secs + lookup_failed_secs ))" -gt "${lookup_extension_cap_secs}" ]; then
+        lookup_failed_secs=$(( lookup_extension_cap_secs - lookup_extended_secs ))
+      fi
+      lookup_extended_secs=$(( lookup_extended_secs + lookup_failed_secs ))
+      registration_deadline=$(( registration_deadline + lookup_failed_secs ))
       sleep 5
       continue
     fi
@@ -258,7 +285,7 @@ dispatch_and_register_poller()
     sleep 5
   done
 
-  echo "::error::${workflow_file} dispatch did not register a branch-scoped run within 90 seconds."
+  echo "::error::${workflow_file} dispatch did not register a branch-scoped run within 90 seconds (+${lookup_extended_secs}s for failed run-list reads)."
   return 2
 }
 

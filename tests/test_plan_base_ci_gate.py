@@ -310,7 +310,8 @@ def test_heal_pull_request_is_ignored() -> None:
 
 
 def test_heal_issue_is_exempt() -> None:
-	issue = dict(ISSUE, labels=[{"name": "ai:workflow-heal"}])
+	# Issue #11780: keep ai:awaiting-approval (the auto-approve step defers without it).
+	issue = dict(ISSUE, labels=[{"name": "ai:workflow-heal"}, {"name": "ai:awaiting-approval"}])
 	result = _run_step(runs=RED_RUNS, heal=[_heal_issue()], issue=issue,
 		extra_env={"HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED": "false"})
 	assert "RED_BASE_APPROVAL_HOLD outcome=skipped" in result["stdout"]
@@ -649,7 +650,7 @@ def _run_helper(snippet: str, *, env: dict | None = None, runs: dict | None = No
 		)
 		run_env = os.environ.copy()
 		for name in ("BASH_ENV", "ENV", "RED_BASE_APPROVAL_HOLD_ENABLED", "RED_BASE_HOLD_WORKFLOWS", "PIPELINE_WIP_CAP",
-			"PIPELINE_WIP_CAP_EXEMPT_LABELS"):
+			"PIPELINE_WIP_CAP_EXEMPT_LABELS", "WIP_HELD_PLAN_MAX_AGE_HOURS"):
 			run_env.pop(name, None)
 		run_env.update({
 			"CALL_LOG": str(call_log),
@@ -1121,7 +1122,7 @@ def _run_poller_wip_gate(snippet: str, *, pulls: list, details: dict, env: dict 
 			+ 'gate() { if _plan_wip_cap_gate "$1" "${DETAILS}" ai:awaiting-approval; then echo "rc[$1]=0"; '
 			+ 'pipeline_wip_cap_note_start "$1" 2>/dev/null || true; else echo "rc[$1]=1"; fi; }\n' + snippet + "\n")
 		run_env = os.environ.copy()
-		for name in ("BASH_ENV", "ENV", "PIPELINE_WIP_CAP", "PIPELINE_WIP_CAP_EXEMPT_LABELS"):
+		for name in ("BASH_ENV", "ENV", "PIPELINE_WIP_CAP", "PIPELINE_WIP_CAP_EXEMPT_LABELS", "WIP_HELD_PLAN_MAX_AGE_HOURS"):
 			run_env.pop(name, None)
 		run_env.update({"CALL_LOG": str(call_log), "POST_LOG": str(tmp / "posts"), "PULLS_RESPONSE": json.dumps(pulls),
 			"DETAILS": json.dumps(details), "GITHUB_REPOSITORY": "owner/repo", "PLAN_BASE_CI_GATE_STAGED": "true",
@@ -1234,6 +1235,138 @@ def test_poller_wip_gate_passes_security_followup_of_open_pr() -> None:
 	assert "STALL_SKIP issue=611" not in out
 	# Without the ai:security label the same body is held.
 	assert "rc[612]=1" in out and "STALL_SKIP issue=612" in out
+
+
+# --- #12469: follow-ups that only finish an open pull request ----------------
+
+
+def ROUTED_FOLLOWUP_BODY(pr: object, *, blocking: object = 1, followup_pr: object = None, head: str = "ai/issue-11135",
+	target_line: bool = True, extra_route: bool = False, followup: bool = True, prepended: bool = False) -> str:
+	"""A review-unreachable findings issue routed onto PR ``pr``'s head branch.
+
+	The default layout mirrors the create branch of scripts/review_apply_fixes.sh;
+	``prepended`` mirrors _routed_body in scripts/dependency_wait_resume.py.
+	"""
+	route = [f"- **Target branch:** `{head}`"] if target_line else []
+	route.append(f"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr={pr} route=pr_branch blocking={blocking} -->")
+	excerpt = ["### Finding", "", "Reviewer excerpt."]
+	if extra_route:
+		excerpt.append(f"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr={pr} route=pr_branch blocking={blocking} -->")
+	tail = [f"<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr={followup_pr if followup_pr is not None else pr} -->"] if followup else []
+	if prepended:
+		lines = [f"This follow-up holds {blocking} finding(s) that keep PR #{pr} blocked.", "", *route, "",
+			"Review findings the editor could not reach.", "", "Refs #1", f"PR: https://github.com/owner/repo/pull/{pr}",
+			"", *excerpt, "", *tail]
+	else:
+		lines = ["Review findings the editor could not reach.", "", f"These keep PR #{pr} blocked, so fix them on its branch.",
+			*route, "", "Refs #1", f"PR: https://github.com/owner/repo/pull/{pr}", "", *excerpt, "", *tail]
+	return "\n".join(lines)
+
+
+def TRIAGE_BODY(pr: object, *, first: str | None = None, extra_pr: object = None, base: str | None = None,
+	fenced: bool = False) -> str:
+	"""The check-failure triage header (scripts/check_failure_triage.sh)."""
+	lines = [first if first is not None else "<!-- check-failure-triage:fp=" + "b" * 64 + " -->",
+		"<!-- check-failure-triage:gen=1 -->", "<!-- check-failure-triage:root=" + "b" * 64 + " -->"]
+	if not fenced:
+		lines.append(f"<!-- check-failure-triage:pr={pr} -->")
+	if extra_pr is not None:
+		lines.append(f"<!-- check-failure-triage:pr={extra_pr} -->")
+	if base is not None:
+		lines.append(f"<!-- check-failure-triage:base={base} -->")
+	lines += ["", "A required check failed on the pull request.", "", "Details."]
+	if fenced:
+		lines += ["", "```", f"<!-- check-failure-triage:pr={pr} -->", "```"]
+	return "\n".join(lines)
+
+
+INTEGRATION_PR_ROW = {"number": 11261, "head": {"ref": "orchestrator/project-9", "repo": {"full_name": "owner/repo"}}}
+TRIAGE_LABELS = '["ai:check-triage","ai:awaiting-approval"]'
+
+
+def test_wip_cap_routed_review_followup_of_open_pr_is_not_held() -> None:
+	"""#12469: a blocking review follow-up routed onto an open PR's branch is never held by the cap."""
+	pulls = _pulls(1, 2, extra=[SECURITY_PR_ROW])
+	result = _wip_helper(WIP_CHECK, pulls=pulls, env={"LABELS": '["ai:clarification"]', "BODY": ROUTED_FOLLOWUP_BODY(11139)})
+	assert "rc=1 reason=followup_of_in_flight_pr in_flight=3 cap=2" in result.stdout, result.stdout
+	assert "PIPELINE_WIP_CAP outcome=pass issue=123 in_flight=3 cap=2 reason=followup_of_in_flight_pr" in result.stdout
+	# Only the pulls read: no GraphQL queue read.
+	assert _wip_calls(result) == ["api repos/owner/repo/pulls?state=open&per_page=100"]
+	for name, body in (("crlf", ROUTED_FOLLOWUP_BODY(11139).replace("\n", "\r\n")),
+		("prepended", ROUTED_FOLLOWUP_BODY(11139, prepended=True)),
+		("blocking_2", ROUTED_FOLLOWUP_BODY(11139, blocking=2))):
+		case = _wip_helper(WIP_CHECK, pulls=pulls, env={"LABELS": "[]", "BODY": body})
+		assert "rc=1 reason=followup_of_in_flight_pr" in case.stdout, (name, case.stdout)
+
+
+def test_wip_cap_check_triage_followup_of_open_pr_is_not_held() -> None:
+	"""#12469: a check-failure triage issue of an open integration PR is never held by the cap."""
+	pulls = _pulls(1, 2, extra=[INTEGRATION_PR_ROW])
+	result = _wip_helper(WIP_CHECK, pulls=pulls, env={"LABELS": TRIAGE_LABELS, "BODY": TRIAGE_BODY(11261)})
+	assert "rc=1 reason=followup_of_in_flight_pr in_flight=2 cap=2" in result.stdout, result.stdout
+	assert _wip_calls(result) == ["api repos/owner/repo/pulls?state=open&per_page=100"]
+	# The resolver turns CRLF into LF before its header fullmatch
+	# (scripts/resolve_integration_ref.sh), so a CRLF triage body passes too.
+	crlf = _wip_helper(WIP_CHECK, pulls=pulls,
+		env={"LABELS": TRIAGE_LABELS, "BODY": TRIAGE_BODY(11261).replace("\n", "\r\n")})
+	assert "rc=1 reason=followup_of_in_flight_pr" in crlf.stdout, crlf.stdout
+
+
+def test_wip_cap_inflight_followup_fails_closed() -> None:
+	pulls = _pulls(1, 2, extra=[SECURITY_PR_ROW, INTEGRATION_PR_ROW])
+	fork_row = {"number": 11139, "head": {"ref": "ai/issue-11135", "repo": {"full_name": "fork/repo"}}}
+	fork_pulls = _pulls(1, 2, extra=[fork_row])
+	cases = (
+		("blocking_zero", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139, blocking=0), ""),
+		("blocking_double_zero", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139, blocking="00"), ""),
+		("routed_pr_not_open", pulls, "[]", ROUTED_FOLLOWUP_BODY(11140), ""),
+		("routed_fork_pr", fork_pulls, "[]", ROUTED_FOLLOWUP_BODY(11139), ""),
+		("two_route_markers", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139, extra_route=True), ""),
+		("no_target_line", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139, target_line=False), ""),
+		("followup_other_pr", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139, followup_pr=11140), ""),
+		("followup_missing", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139, followup=False), ""),
+		("route_marker_mid_line", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139).replace(
+			"<!-- AI_REVIEW_UNREACHABLE_ROUTE", "quoted <!-- AI_REVIEW_UNREACHABLE_ROUTE"), ""),
+		("routed_cache_preset", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139), "PIPELINE_WIP_IN_FLIGHT_CACHE='[1,2,3]'; "),
+		("triage_no_label", pulls, '["ai:awaiting-approval"]', TRIAGE_BODY(11261), ""),
+		("triage_bad_first_line", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261, first="intro"), ""),
+		("triage_two_pr_markers", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261, extra_pr=11139), ""),
+		("triage_pr_not_open", pulls, TRIAGE_LABELS, TRIAGE_BODY(11262), ""),
+		("triage_base_keyed", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261, base="main"), ""),
+		("triage_bad_gen_line", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261).replace("gen=1 ", "gen=x "), ""),
+		("triage_bad_root_line", pulls, TRIAGE_LABELS,
+			TRIAGE_BODY(11261).replace("check-failure-triage:root=", "check-failure-triage:root=Z"), ""),
+		("triage_padded_pr_line", pulls, TRIAGE_LABELS,
+			TRIAGE_BODY(11261).replace("<!-- check-failure-triage:pr=", "  <!-- check-failure-triage:pr="), ""),
+		("triage_pr_marker_only_fenced", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261, fenced=True), ""),
+		("triage_issue_number_not_pr", pulls, TRIAGE_LABELS, TRIAGE_BODY(11135), ""),
+		("triage_cache_preset", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261), "PIPELINE_WIP_IN_FLIGHT_CACHE='[1,2,3]'; "),
+		("empty_body", pulls, TRIAGE_LABELS, "", ""),
+	)
+	for name, case_pulls, labels, body, prefix in cases:
+		result = _wip_helper(prefix + WIP_CHECK, pulls=case_pulls, env={"LABELS": labels, "BODY": body})
+		assert "rc=0 reason=cap_reached" in result.stdout, (name, result.stdout)
+		assert "followup_of_in_flight_pr" not in result.stdout, name
+	# A failed or truncated pulls read keeps the existing fail-open reason.
+	for extra_env, case_pulls in (({"PULLS_FAIL": "true"}, pulls), ({}, _pulls(*range(1, 100), extra=[SECURITY_PR_ROW]))):
+		result = _wip_helper(WIP_CHECK, pulls=case_pulls,
+			env={"LABELS": "[]", "BODY": ROUTED_FOLLOWUP_BODY(11139), **extra_env})
+		assert "rc=1 reason=in_flight_lookup_failed" in result.stdout, (extra_env, result.stdout)
+		assert "followup_of_in_flight_pr" not in result.stdout
+
+
+def test_poller_wip_gate_passes_inflight_followup_of_open_pr() -> None:
+	details = {"621": {"labels": ["ai:clarification", "ai:awaiting-approval"], "body": ROUTED_FOLLOWUP_BODY(11139)},
+		"622": {"labels": [{"name": "ai:check-triage"}, "ai:awaiting-approval"], "body": TRIAGE_BODY(11261)},
+		"623": {"labels": ["ai:awaiting-approval"], "body": TRIAGE_BODY(11261)}}
+	result = _run_poller_wip_gate("gate 621\ngate 622\ngate 623",
+		pulls=_pulls(1, 2, extra=[SECURITY_PR_ROW, INTEGRATION_PR_ROW]), details=details)
+	out = result["stdout"]
+	assert "rc[621]=0" in out and "rc[622]=0" in out, out
+	assert "reason=followup_of_in_flight_pr" in out
+	assert "STALL_SKIP issue=621" not in out and "STALL_SKIP issue=622" not in out
+	# Without the ai:check-triage label the same triage body is held.
+	assert "rc[623]=1" in out and "STALL_SKIP issue=623" in out
 
 
 def test_wip_cap_priority_label_is_exempt_by_default() -> None:
@@ -1921,3 +2054,236 @@ def test_owner_approval_required_label_takes_no_queue_place_and_is_never_release
 		_held_node(302, "2026-12-09T02:00:00Z", labels=("ai:awaiting-approval",))))
 	result = _queue_helper("pipeline_wip_cap_held_queue owner/repo\n", graphql=queue, pulls=_pulls(1))
 	assert result.stdout.split("CALLS_BEGIN")[0] == "302 2026-12-09T02:00:00Z\n", result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Issue #12365: a plan that waited behind the WIP cap for at least
+# WIP_HELD_PLAN_MAX_AGE_HOURS is re-planned once instead of approved.
+def _epoch(iso: str) -> str:
+	from datetime import datetime, timezone
+	return str(int(datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()))
+
+
+_STALE_NOW = _epoch("2026-12-14T00:00:00Z")
+_STALE_AGE = ('pipeline_wip_cap_held_plan_age "${COMMENTS}" ${NOW:-}; '
+	'echo "rc=$? age=${PIPELINE_WIP_STALE_PLAN_AGE_HOURS} max=${PIPELINE_WIP_STALE_PLAN_MAX_AGE}"')
+_STALE_MARKER_TEXT = "<!-- ai:wip-held-stale-replan:v1 issue=602 held_at=2026-12-09T02:00:00Z -->"
+
+
+def _iso_hours_ago(hours: float) -> str:
+	from datetime import datetime, timedelta, timezone
+	return (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _stale_age(comments: list | str, *, now: str | None = _STALE_NOW, env: dict | None = None):
+	run_env = {"COMMENTS": comments if isinstance(comments, str) else json.dumps(comments), "NOW": now or ""}
+	run_env.update(env or {})
+	return _wip_helper(_STALE_AGE + "\n" + _STALE_AGE, env=run_env)
+
+
+def test_wip_held_plan_age_helper_stale_fresh_and_switch() -> None:
+	marked = [_RELEASE_PLAN, _RELEASE_MARKER]
+	# Plan 2026-12-09T01:00Z, now 2026-12-14T00:00Z: 119 hours, default limit 48.
+	stale = _stale_age(marked)
+	assert "rc=0 age=119 max=48" in stale.stdout, (stale.stdout, stale.stderr)
+	assert _wip_calls(stale) == []
+	fresh = _stale_age(marked, now=_epoch("2026-12-13T09:00:00Z"))  # 104 hours
+	assert "rc=0 age=104 max=48" in fresh.stdout
+	limit = _stale_age(marked, now=_epoch("2026-12-13T09:00:00Z"), env={"WIP_HELD_PLAN_MAX_AGE_HOURS": "200"})
+	assert "rc=1 age=104 max=200" in limit.stdout, limit.stdout
+	# Without now_epoch the current time is used.
+	recent = [dict(_RELEASE_PLAN, created_at=_iso_hours_ago(3)), dict(_RELEASE_MARKER, created_at=_iso_hours_ago(2))]
+	current = _stale_age(recent, now=None)
+	assert "rc=1 age=3 max=48" in current.stdout or "rc=1 age=2 max=48" in current.stdout, current.stdout
+	old = _stale_age(marked, now=None)
+	assert "rc=0 age=" in old.stdout and " max=48" in old.stdout
+	# Not held by the cap (no marker, untrusted marker, marker followed by /approved): never stale.
+	untrusted = dict(_RELEASE_MARKER, author_association="NONE", user={"login": "mallory"})
+	for comments in ([_RELEASE_PLAN], [_RELEASE_PLAN, untrusted], [_RELEASE_PLAN, _RELEASE_MARKER, _RELEASE_APPROVED]):
+		result = _stale_age(comments)
+		assert "rc=1 age=unknown max=48" in result.stdout, (comments, result.stdout)
+	# 0 turns the check off.
+	off = _stale_age(marked, env={"WIP_HELD_PLAN_MAX_AGE_HOURS": "0"})
+	assert "rc=1 age=unknown max=0" in off.stdout
+	# Any other value uses 48 with one warning per process.
+	invalid = _stale_age(marked, env={"WIP_HELD_PLAN_MAX_AGE_HOURS": "two days"})
+	assert invalid.stdout.count("rc=0 age=119 max=48") == 2, invalid.stdout
+	assert invalid.stderr.count("::warning::WIP_HELD_PLAN_MAX_AGE_HOURS has an invalid value") == 1, invalid.stderr
+	# Parse errors and a plan in the future keep today's behaviour.
+	for comments in ("not json", json.dumps([dict(_RELEASE_PLAN, created_at="garbage"), _RELEASE_MARKER])):
+		assert "rc=1 age=unknown" in _stale_age(comments).stdout, comments
+	future = _stale_age(marked, now=_epoch("2026-12-08T00:00:00Z"))
+	assert "rc=1 age=unknown" in future.stdout
+	# The switch default lives in the helper (§8) and the workflow passes the variable.
+	helper = HELPER.read_text(encoding="utf-8")
+	assert "PIPELINE_WIP_STALE_PLAN_DEFAULT_MAX_AGE=48\n" in helper
+	assert 'wpa_raw="${WIP_HELD_PLAN_MAX_AGE_HOURS-}"' in helper
+	workflow = POLL_WF.read_text(encoding="utf-8")
+	wired = workflow.count("WIP_HELD_PLAN_MAX_AGE_HOURS: ${{ vars.WIP_HELD_PLAN_MAX_AGE_HOURS || '' }}")
+	assert wired >= 1 and wired == workflow.count("PIPELINE_WIP_CAP: ${{"), wired
+
+
+_STALE_SIGNATURES = ("_plan_auto_approval_gate()\n{", "_plan_wip_held_stale_replan()\n{")
+_STALE_STUBS = ('phase_cap_can_dispatch() { [ "${PHASE_CAPPED:-false}" != "true" ]; }\n'
+	'phase_cap_note_dispatch() { echo "noted=$1"; }\ntg_notify_issue() { :; }\n')
+_STALE_DETAILS = {"602": {"labels": ["ai:awaiting-approval"], "body": "x", "author_login": "maintainer"}}
+
+
+def _stale_gate(comments: list, *, pulls: list | None = None, env: dict | None = None) -> dict:
+	run_env = {"COMMENTS": json.dumps(comments)}
+	run_env.update(env or {})
+	return _run_poller_wip_gate(_STALE_STUBS + _POLLER_FULL_GATE, pulls=pulls if pulls is not None else _pulls(1),
+		details=_STALE_DETAILS, env=run_env, extra_signatures=_STALE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+
+
+def _stale_edits(result: dict) -> list[str]:
+	return [call for call in result["calls"] if call.startswith("issue edit 602")]
+
+
+def test_poller_wip_held_stale_plan_replans_instead_of_approving() -> None:
+	marked = [_RELEASE_PLAN, _RELEASE_MARKER]
+	stale = _stale_gate(marked)
+	out = stale["stdout"]
+	assert "gate=hold" in out and "gate=approve" not in out, stale
+	assert "PIPELINE_WIP_CAP_STALE_PLAN outcome=replan issue=602 age_hours=" in out and "max_age_hours=48" in out
+	assert "noted=ai:planning" in out
+	assert "STALL_SKIP issue=602 reason=wip_held_stale_plan phase=ai:awaiting-approval action=none" in out
+	assert _stale_edits(stale) == ["issue edit 602 --repo owner/repo --add-label ai:planning --remove-label ai:awaiting-approval"]
+	calls = "\n".join(stale["calls"])
+	assert "api repos/owner/repo/issues/602/comments -f body=/answer" in calls
+	assert _STALE_MARKER_TEXT in calls
+	assert "/approved" not in calls
+	# No grant write and no approval counted against the cap.
+	assert [call for call in stale["calls"] if "PATCH" in call] == []
+	# A fresh held plan is approved as today.
+	recent = [dict(_RELEASE_PLAN, created_at=_iso_hours_ago(5)), dict(_RELEASE_MARKER, created_at=_iso_hours_ago(4))]
+	fresh = _stale_gate(recent)
+	assert "gate=approve" in fresh["stdout"], fresh
+	assert "PIPELINE_WIP_CAP_STALE_PLAN outcome=fresh issue=602 age_hours=5 max_age_hours=48" in fresh["stdout"]
+	assert _stale_edits(fresh) == [] and [c for c in fresh["calls"] if "/comments" in c] == []
+	# One re-plan per issue: a trusted marker means approve; an untrusted one does not count.
+	done = {"id": 3, "created_at": "2026-12-09T01:30:00Z", "author_association": "OWNER", "user": {"login": "pipeline-bot"},
+		"body": "/answer\n\n" + _STALE_MARKER_TEXT}
+	again = _stale_gate([done, *marked])
+	assert "gate=approve" in again["stdout"] and _stale_edits(again) == [], again
+	assert "PIPELINE_WIP_CAP_STALE_PLAN outcome=already_replanned issue=602" in again["stdout"]
+	forged = _stale_gate([dict(done, author_association="NONE", user={"login": "mallory"}), *marked])
+	assert "gate=hold" in forged["stdout"] and len(_stale_edits(forged)) == 1, forged
+	# Off switch, never-held plans and a full planning cap.
+	off = _stale_gate(marked, env={"WIP_HELD_PLAN_MAX_AGE_HOURS": "0"})
+	assert "gate=approve" in off["stdout"] and "PIPELINE_WIP_CAP_STALE_PLAN outcome=disabled issue=602" in off["stdout"]
+	assert _stale_edits(off) == []
+	unheld = _stale_gate([_RELEASE_PLAN])
+	assert "gate=approve" in unheld["stdout"] and "PIPELINE_WIP_CAP_STALE_PLAN" not in unheld["stdout"]
+	capped = _stale_gate(marked, env={"PHASE_CAPPED": "true"})
+	assert "gate=hold" in capped["stdout"] and _stale_edits(capped) == [], capped
+	assert "PIPELINE_WIP_CAP_STALE_PLAN outcome=phase_capped issue=602" in capped["stdout"]
+	# While the cap still holds, the plan keeps its queue place and is not re-planned.
+	full = _stale_gate(marked, pulls=_pulls(1, 2))
+	assert "gate=hold" in full["stdout"] and _stale_edits(full) == [] and "PIPELINE_WIP_CAP_STALE_PLAN" not in full["stdout"]
+	# Without the helper function the gate approves as today.
+	missing = _run_poller_wip_gate(_STALE_STUBS + _POLLER_FULL_GATE, pulls=_pulls(1), details=_STALE_DETAILS,
+		env={"COMMENTS": json.dumps(marked)}, extra_signatures=("_plan_auto_approval_gate()\n{",), guard_output=_RELEASE_APPROVE)
+	assert "gate=approve" in missing["stdout"] and _stale_edits(missing) == []
+
+
+def _stale_replan_comment(issue: int, held_at: str, created: str, *, cid: int, assoc: str = "OWNER") -> dict:
+	body = f"/answer\n\n<!-- ai:wip-held-stale-replan:v1 issue={issue} held_at={held_at} -->"
+	return _gql_comment(body, created, cid=cid, assoc=assoc, login="pipeline-bot")
+
+
+def test_wip_queue_keeps_place_after_stale_replan() -> None:
+	def queue_for(replan: dict | None) -> str:
+		node = _held_node(301, "2026-12-09T05:00:00Z", plan_at="2026-12-09T04:00:00Z",
+			extra=(replan,) if replan else ())
+		queue = _gql(held=(node, _held_node(302, "2026-12-09T03:00:00Z")))
+		result = _queue_helper(_wip_check_issue(302) + "pipeline_wip_cap_held_queue owner/repo\n", graphql=queue,
+			pulls=_pulls(1))
+		return result.stdout.split("CALLS_BEGIN")[0]
+
+	kept = queue_for(_stale_replan_comment(301, "2026-12-09T01:00:00Z", "2026-12-09T02:00:00Z", cid=3019))
+	assert "301 2026-12-09T01:00:00Z\n302 2026-12-09T03:00:00Z\n" in kept, kept
+	assert "rc[302]=0 reason=queue_waiting queued=1" in kept
+	fraction = queue_for(_stale_replan_comment(301, "2026-12-09T01:00:00.250Z", "2026-12-09T02:00:00Z", cid=3019))
+	assert "301 2026-12-09T01:00:00Z\n302 2026-12-09T03:00:00Z\n" in fraction, fraction
+	# Untrusted, invalid, later than the hold, for another issue, or newer than the hold marker: no change.
+	for replan in (
+		_stale_replan_comment(301, "2026-12-09T01:00:00Z", "2026-12-09T02:00:00Z", cid=3019, assoc="NONE"),
+		_stale_replan_comment(301, "none", "2026-12-09T02:00:00Z", cid=3019),
+		_stale_replan_comment(301, "2026-13-45T99:00:00Z", "2026-12-09T02:00:00Z", cid=3019),
+		_stale_replan_comment(301, "2026-12-09T06:00:00Z", "2026-12-09T02:00:00Z", cid=3019),
+		_stale_replan_comment(999, "2026-12-09T01:00:00Z", "2026-12-09T02:00:00Z", cid=3019),
+		_stale_replan_comment(301, "2026-12-09T01:00:00Z", "2026-12-09T06:00:00Z", cid=3019),
+		None,
+	):
+		unchanged = queue_for(replan)
+		assert "302 2026-12-09T03:00:00Z\n301 2026-12-09T05:00:00Z\n" in unchanged, (replan, unchanged)
+		assert "rc[302]=1 reason=slot_free" in unchanged, (replan, unchanged)
+
+
+# --------------------------------------------------------------------------
+# Heal-scope plan hold guard (#12372)
+# --------------------------------------------------------------------------
+
+def _heal_scope_hold_body(issue: int, reason: str = "heal_scope_plan_out_of_scope") -> str:
+	return ("**Automatic approval held**\n\n"
+		f"<!-- ai:automation-path-plan-hold:v1 issue={issue} reason={reason} source=plan paths=WyJzcmMvYXBwLnB5Il0= -->")
+
+
+def test_wip_queue_skips_heal_issue_held_outside_heal_scope() -> None:
+	# 301: heal-scope hold newer than its plan -> no queue place.
+	# 302: the hold is older than the (re-)plan -> keeps its place.
+	held_301 = _held_node(301, "2026-12-09T01:00:00Z",
+		extra=(_gql_comment(_heal_scope_hold_body(301), "2026-12-09T00:30:00Z", cid=3019),))
+	held_302 = _held_node(302, "2026-12-09T02:00:00Z", plan_at="2026-12-09T00:40:00Z",
+		extra=(_gql_comment(_heal_scope_hold_body(302), "2026-12-09T00:10:00Z", cid=3029),))
+	queue = _gql(held=(held_301, held_302))
+	result = _queue_helper("pipeline_wip_cap_held_queue owner/repo\n", graphql=queue, pulls=_pulls(1))
+	assert result.stdout.split("CALLS_BEGIN")[0] == "302 2026-12-09T02:00:00Z\n", result.stdout
+	# The excluded issue takes no slot ahead of a fresh plan.
+	fresh = _queue_helper(_wip_check_issue(303), graphql=queue, pulls=_pulls(1), cap=3)
+	assert "rc[303]=1 reason=slot_free" in fresh.stdout, fresh.stdout
+	# Switch off: today's queue.
+	for off in ("false", " OFF ", "0", "no"):
+		legacy = _queue_helper("pipeline_wip_cap_held_queue owner/repo\n", graphql=queue, pulls=_pulls(1),
+			env={"STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED": off})
+		assert legacy.stdout.split("CALLS_BEGIN")[0] == "301 2026-12-09T01:00:00Z\n302 2026-12-09T02:00:00Z\n", (off, legacy.stdout)
+	# An untrusted hold marker or another issue's marker does not drop the node.
+	untrusted = _held_node(301, "2026-12-09T01:00:00Z",
+		extra=(_gql_comment(_heal_scope_hold_body(301), "2026-12-09T00:30:00Z", cid=3019, assoc="NONE", login="outsider"),))
+	other = _held_node(304, "2026-12-09T03:00:00Z",
+		extra=(_gql_comment(_heal_scope_hold_body(999), "2026-12-09T00:30:00Z", cid=3049),))
+	kept = _queue_helper("pipeline_wip_cap_held_queue owner/repo\n", graphql=_gql(held=(untrusted, other)), pulls=_pulls(1))
+	assert kept.stdout.split("CALLS_BEGIN")[0] == "301 2026-12-09T01:00:00Z\n304 2026-12-09T03:00:00Z\n", kept.stdout
+
+
+def _rest_comment(body: str, created: str, *, cid: int, assoc: str = "OWNER", login: str = "maintainer") -> dict:
+	return {"id": cid, "created_at": created, "body": body, "author_association": assoc, "user": {"login": login}}
+
+
+def test_pipeline_heal_scope_hold_active_direct() -> None:
+	plan = _rest_comment(ORDINARY_PLAN, "2026-12-09T00:00:00Z", cid=1)
+	hold = _rest_comment(_heal_scope_hold_body(123), "2026-12-09T00:00:01Z", cid=2)
+	check = ('if pipeline_heal_scope_hold_active 123 "${COMMENTS}"; then echo "rc=0 id=${PIPELINE_HEAL_SCOPE_HOLD_ID} '
+		'reason=${PIPELINE_HEAL_SCOPE_HOLD_REASON} source=${PIPELINE_HEAL_SCOPE_HOLD_SOURCE}"; else echo "rc=1"; fi')
+	cases = (
+		([plan, hold], {}, "rc=0 id=2 reason=heal_scope_plan_out_of_scope source=plan"),
+		([plan, _rest_comment(_heal_scope_hold_body(123), "2026-12-09T00:00:01Z", cid=2, assoc="NONE", login="x")], {}, "rc=1"),
+		([plan, _rest_comment(_heal_scope_hold_body(124), "2026-12-09T00:00:01Z", cid=2)], {}, "rc=1"),
+		([plan, _rest_comment(_heal_scope_hold_body(123, "path_not_granted"), "2026-12-09T00:00:01Z", cid=2)], {}, "rc=1"),
+		([plan, _rest_comment(_heal_scope_hold_body(123, "heal_scope_check_unavailable"), "2026-12-09T00:00:01Z", cid=2)], {}, "rc=1"),
+		([plan, _rest_comment(_heal_scope_hold_body(123, "heal_scope_unverified"), "2026-12-09T00:00:01Z", cid=2)], {}, "rc=1"),
+		([plan, _rest_comment(_heal_scope_hold_body(123, "heal_scope_plan_paths_missing"), "2026-12-09T00:00:01Z", cid=2)], {}, "rc=1"),
+		([hold, _rest_comment(ORDINARY_PLAN, "2026-12-09T00:00:05Z", cid=3)], {}, "rc=1"),
+		([hold], {}, "rc=0 id=2 reason=heal_scope_plan_out_of_scope source=plan"),
+		([plan, hold], {"STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED": "False"}, "rc=1"),
+		([plan, hold], {"STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED": "maybe"}, "rc=0 id=2"),
+	)
+	for comments, env, expected in cases:
+		result = _run_helper(check, env=dict(env, COMMENTS=json.dumps(comments)))
+		assert expected in result.stdout, (comments, env, result.stdout, result.stderr)
+	for bad in ("{not json", '{"a": 1}', ""):
+		result = _run_helper(check, env={"COMMENTS": bad})
+		assert "rc=1" in result.stdout, (bad, result.stdout)
+	invalid_issue = _run_helper(check.replace(" 123 ", " 0x1 "), env={"COMMENTS": json.dumps([plan, hold])})
+	assert "rc=1" in invalid_issue.stdout

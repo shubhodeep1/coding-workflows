@@ -134,13 +134,15 @@ def _partial_body() -> str:
 	return f"Automated implementation. Refs https://github.com/o/r/issues/{ISSUE}\n" + partial_delivery.pr_section(["Implement the member homepage (Phase 2)."], ISSUE)
 
 
-def _run(*, body: str, env_overrides: dict | None = None, managed: bool = False) -> dict:
+def _run(*, body: str, env_overrides: dict | None = None, managed: bool = False, script_overrides: dict | None = None) -> dict:
 	assert shutil.which("jq") is not None, "jq is required to run the issue_pr_status step"
 	with tempfile.TemporaryDirectory() as td:
 		tmp = Path(td)
 		(tmp / "scripts").mkdir()
 		for name in SUPPORT_SCRIPTS:
 			shutil.copyfile(REPO_ROOT / "scripts" / name, tmp / "scripts" / name)
+		for name, text in (script_overrides or {}).items():
+			(tmp / "scripts" / name).write_text(text, encoding="utf-8")
 		bin_dir = tmp / "bin"
 		bin_dir.mkdir()
 		(bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
@@ -226,6 +228,7 @@ def test_partial_activation_fix_delivery_keeps_the_issue_open() -> None:
 	# No state in the classification data: the previous flow, plus a trace (#12100).
 	assert f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=reopen_skipped reason=close_meta_unavailable" in run["stdout"]
 	assert not _reopened(run)
+	assert "reason=parse_" not in run["stdout"]
 
 
 def test_full_delivery_still_closes_the_issue() -> None:
@@ -457,6 +460,108 @@ def test_near_miss_marker_logs_marker_absent() -> None:
 	plain = _run(body=head + section)
 	assert "marker_absent" not in plain["stdout"]
 	assert _closed(plain)
+
+
+def _assert_kept_open_on_parse(run: dict, reason: str) -> None:
+	out = run["stdout"]
+	assert not _closed(run), (reason, out)
+	assert _lineage(run) == "", reason
+	assert _set_clarification(run), reason
+	assert not any("ai:merged" in " ".join(c["args"]) for c in run["calls"]), reason
+	assert _posted_bodies(run) == [], reason
+	assert not _reopened(run), reason
+	assert not any("DELETE" in c["args"] for c in run["calls"]), reason
+	assert f"::warning::PR #{PR} marks issue #{ISSUE} as partially delivered but its deferred-scope section could not be read ({reason})" in out, out
+	assert f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=kept_open reason=parse_{reason} label=" in out, out
+	assert "reason=not_partial" not in out
+
+
+def test_marker_with_malformed_section_keeps_issue_open() -> None:
+	# Issue #12364: the exact marker matched and the binding passed, but the
+	# deferred section cannot be parsed; the issue stays open in clarification.
+	head = f"Automated implementation. Refs https://github.com/o/r/issues/{ISSUE}\n\n<!-- ai:partial-delivery:v1 issue={ISSUE} -->\n"
+	cases = (
+		(head + "The member homepage is left for later.\n", "section_missing"),
+		(head + "### Deferred scope (not delivered by this PR)\n\n", "section_empty"),
+	)
+	for body, reason in cases:
+		_assert_kept_open_on_parse(_run(body=body), reason)
+
+
+def test_unparseable_helper_reason_logs_parse_unknown() -> None:
+	# A helper reason outside [a-z_]{1,40}, or no usable output, becomes
+	# parse_unknown; no helper text reaches the log (#12364).
+	stubs = (
+		'import json\nprint(json.dumps({"status": "full", "reason": "Bad Reason!"}))\n',
+		"import sys\nsys.exit(3)\n",
+		'print("not json")\n',
+	)
+	for stub in stubs:
+		run = _run(body=_partial_body(), script_overrides={"partial_delivery.py": stub})
+		_assert_kept_open_on_parse(run, "unknown")
+		assert "Bad Reason" not in run["stdout"]
+
+
+_MALFORMED_BODY = f"Automated implementation. Refs https://github.com/o/r/issues/{ISSUE}\n\n<!-- ai:partial-delivery:v1 issue={ISSUE} -->\nThe member homepage is left for later.\n"
+
+
+def test_malformed_section_on_pipeline_closed_issue_is_reopened() -> None:
+	# The #12100 reopen guard also covers a parse disagreement: an issue the
+	# pipeline closed 49 s after the merge is reopened and kept open (#12364 review).
+	run = _run(body=_MALFORMED_BODY, env_overrides={"FAKE_ISSUES_JSON": _closed_issues_json()})
+	out = run["stdout"]
+	assert _reopened(run), out
+	assert not _closed(run), out
+	assert _set_clarification(run), out
+	assert _lineage(run) == ""
+	assert _posted_bodies(run) == []
+	assert not any("ai:merged" in " ".join(c["args"]) for c in run["calls"])
+	reopened_line = f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=reopened reason=parse_section_missing"
+	kept_line = f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=kept_open reason=parse_section_missing label="
+	assert reopened_line in out and kept_line in out, out
+	assert out.index(reopened_line) < out.index(kept_line)
+	assert "outcome=kept_closed" not in out
+
+
+def test_malformed_section_on_closed_issue_logs_kept_closed() -> None:
+	# A closed issue that fails the reopen guard gets no phase label and no
+	# kept_open claim; the operator is told to reopen it, except for a
+	# workflow-heal issue, which stays closed by policy (#12364 review).
+	cases = (
+		({"FAKE_ISSUES_JSON": _closed_issues_json(actor="maintainer")}, "closed_by_other", True),
+		({"FAKE_ISSUES_JSON": _closed_issues_json(closed_at="2026-12-05T09:50:37Z")}, "closed_after_window", True),
+		({"FAKE_ISSUES_JSON": _closed_issues_json(labels=["ai:workflow-heal"])}, "workflow_heal", False),
+		({"FAKE_ISSUES_JSON": _closed_issues_json(), "FAKE_REOPEN_FAIL": "1"}, "reopen_failed", True),
+	)
+	for overrides, guard, hint in cases:
+		run = _run(body=_MALFORMED_BODY, env_overrides=overrides)
+		out = run["stdout"]
+		assert not _closed(run), (guard, out)
+		assert _reopened(run) == (guard == "reopen_failed"), (guard, out)
+		assert not _set_clarification(run), (guard, out)
+		assert _lineage(run) == "", guard
+		assert _posted_bodies(run) == [], guard
+		assert (f"Reopen issue #{ISSUE} and post /reclarify" in out) == hint, (guard, out)
+		assert f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=kept_closed reason=parse_section_missing guard={guard}" in out, (guard, out)
+		assert "outcome=kept_open" not in out, guard
+		assert "outcome=reopened" not in out, guard
+
+
+def test_no_marker_closes_as_before() -> None:
+	run = _run(body=f"Automated implementation. Closes https://github.com/o/r/issues/{ISSUE}\n")
+	assert _closed(run)
+	assert _lineage(run) == str(ISSUE)
+	assert "PARTIAL_DELIVERY" not in run["stdout"]
+	assert not _set_clarification(run)
+
+
+def test_foreign_head_with_marker_still_closes() -> None:
+	# The #7160 binding exits keep closing after #12364.
+	run = _run(body=_partial_body(), env_overrides={"PR_HEAD_REPO": "fork/r"})
+	assert _closed(run), run["stdout"]
+	assert f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=skip reason=foreign_head" in run["stdout"]
+	assert "reason=parse_" not in run["stdout"]
+	assert not _set_clarification(run)
 
 
 def test_reopen_decision_unit() -> None:

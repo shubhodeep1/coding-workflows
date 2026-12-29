@@ -458,7 +458,10 @@ gh_pat_budget "$PHASE" review_autofix gate "{snapshot}"
 		("end", 93, 1000, "used_in_job=7"),
 		("end", 89, 2000, "used_in_job=unknown"),
 	):
-		env = {**os.environ, "PHASE": phase, "FAKE_BUDGET": json.dumps({"resources": {"core": {"remaining": remaining, "reset": reset}}})}
+		# Issue #12355: clear GITHUB_REPOSITORY so the end phase keeps its
+		# /rate_limit-only path here (no header read of the real gh in CI).
+		env = {**os.environ, "PHASE": phase, "GITHUB_REPOSITORY": "",
+			"FAKE_BUDGET": json.dumps({"resources": {"core": {"remaining": remaining, "reset": reset}}})}
 		result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
 		assert result.returncode == 0, result.stderr
 		assert f"GH_PAT_BUDGET phase={phase} workflow=review_autofix job=gate remaining={remaining} reset={reset} {expected}" in result.stdout
@@ -490,7 +493,8 @@ gh_call_counter_summary
 		# The runner sets GITHUB_ACTION; clear it so the step reads `unknown` here as it does locally.
 		"RUNNER_TEMP": str(tmp_path / "runner"), "GH_CALL_COUNTER_LOG": str(tmp_path / "counter.log"),
 		# Clear GITHUB_PATH too, so the install never appends this tmp dir to the CI job's PATH (issue #11182).
-		"GH_TOKEN": "fake", "GITHUB_ACTION": "", "GITHUB_PATH": "", "FAKE_BUDGET": json.dumps({"resources": {"core": {"remaining": 80, "reset": 1000}}})},
+		# Issue #12355: clear GITHUB_REPOSITORY too, so CI counts no end-phase header read.
+		"GH_TOKEN": "fake", "GITHUB_ACTION": "", "GITHUB_PATH": "", "GITHUB_REPOSITORY": "", "FAKE_BUDGET": json.dumps({"resources": {"core": {"remaining": 80, "reset": 1000}}})},
 		capture_output=True, text=True)
 	assert result.returncode == 0, result.stderr
 	lines = result.stdout.splitlines()

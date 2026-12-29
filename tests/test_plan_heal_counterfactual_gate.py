@@ -457,6 +457,11 @@ def _jq_available() -> bool:
 
 def _run_step(issue: dict, plan_text: str, *, flag: str | None = None, comments: list | None = None, extra_env: dict | None = None,
 	heal_route: str = "false", copy_parser: bool = True, reproduce: str | None = None, trend: str | None = None) -> dict:
+	# Issue #11780: by the auto-approve step, "Post implementation plan" has
+	# confirmed ai:awaiting-approval on the issue (the step defers without it).
+	if isinstance(issue, dict) and not any(isinstance(label, dict) and label.get("name") == "ai:awaiting-approval"
+			for label in issue.get("labels") or []):
+		issue = dict(issue, labels=list(issue.get("labels") or []) + [{"name": "ai:awaiting-approval"}])
 	with tempfile.TemporaryDirectory() as tmp:
 		root = Path(tmp)
 		(root / "scripts").mkdir()

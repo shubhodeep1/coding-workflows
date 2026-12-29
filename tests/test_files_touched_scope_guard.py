@@ -2981,13 +2981,15 @@ exit 0
 def _run_guard_handler(reason: str, files: str, count: str, allowlist: str = "", *, body: str | None = None,
 		meta: dict | None = None, pipeline_login: str = "", with_helper: bool = False,
 		source_json: dict | None = None, close_rc: int = 0, view_state: str = "OPEN",
-		comments_out: dict | None = None) -> tuple[int, str, str, str]:
+		comments_out: dict | None = None, grant: dict | None = None) -> tuple[int, str, str, str]:
 	"""Run the guard handler against a gh stub.
 
 	``body``/``meta``/``pipeline_login``/``with_helper`` set up the issue
 	snapshot and the trusted staged-support copy the remediation-no-cause-in-code
 	branch reads; ``source_json`` answers the source-issue read; ``comments_out``
-	receives every posted comment keyed by issue number.
+	receives every posted comment keyed by issue number. ``grant`` writes the
+	automation-path grant file the identity_unavailable requeue reads (#12370);
+	without it ``AUTOMATION_PATH_GRANT_FILE`` points at a missing file.
 	"""
 	with tempfile.TemporaryDirectory() as td:
 		tdp = Path(td)
@@ -3018,6 +3020,9 @@ def _run_guard_handler(reason: str, files: str, count: str, allowlist: str = "",
 			env["IMPLEMENT_STAGED_SUPPORT_RUN_DIR"] = str(tdp / "staged_support")
 		if source_json is not None:
 			env["GH_STUB_SOURCE_JSON"] = json.dumps(source_json)
+		env["AUTOMATION_PATH_GRANT_FILE"] = str(tdp / "automation_path_grant.json")
+		if grant is not None:
+			(tdp / "automation_path_grant.json").write_text(json.dumps(grant), encoding="utf-8")
 		proc = subprocess.run(["bash", str(tdp / "implement_handle_guard_block.sh")], cwd=tdp, env=env,
 			capture_output=True, text=True, check=False)
 		comment = (tdp / "comment.md").read_text(encoding="utf-8") if (tdp / "comment.md").exists() else ""
@@ -3179,6 +3184,66 @@ def test_guard_handler_out_of_scope_comment_keeps_allowlist_block() -> None:
 	assert comment.splitlines()[0] == "🚨 **files_touched scope guard rejected this implementation run.**"
 	assert "Declared `files_touched` allowlist:\n\n```\nfrontend/\n```\n" in comment
 	assert "guard=scope reason=out-of-scope" in comment.splitlines()[-1]
+
+
+def _identity_grant(reason: str = "identity_unavailable", *, trusted: bool = False, paths: list | None = None,
+		issue: int = 77) -> dict:
+	return {"schema_version": guard.AUTOMATION_GRANT_SCHEMA, "issue_number": issue, "trusted": trusted, "open": False,
+		"reason": reason, "author_login": "maintainer", "author_association": "OWNER", "paths": paths or []}
+
+
+def test_guard_handler_identity_unavailable_requeues_approval() -> None:
+	"""#12370: a transient login-read failure re-queues for approval, never latches."""
+	import unblock_ledger
+
+	code, out, comment, log = _run_guard_handler("automation-path", "scripts/x.sh", "1", "reason=identity_unavailable\n",
+		grant=_identity_grant())
+	assert code == 1, out
+	assert ("IMPLEMENT_GUARD_BLOCK outcome=requeue_approval reason=identity_unavailable issue=77 "
+		"label=ok comment=ok") in out, out
+	assert "issue edit 77 --repo octo/consumer --add-label ai:awaiting-approval --remove-label ai:implementing" in log
+	assert log.count("issue comment") == 1
+	assert "ai:scope-blocked" not in log
+	assert "identity_unavailable" in comment and "/approved" in comment
+	assert "scripts/x.sh" in comment
+	assert "ai:guard-rejection:v1" not in comment
+	for header in unblock_ledger.GUARD_REJECTION_HEADERS:
+		assert header not in comment
+	assert "api.telegram.org" not in out
+
+
+def test_guard_handler_automation_path_other_reasons_still_latch() -> None:
+	cases = [
+		("untrusted_author", "reason=untrusted_author\n", _identity_grant("untrusted_author"), None),
+		("path_not_granted", "reason=path_not_granted\n.github/workflows/a.yml",
+			_identity_grant("granted", trusted=True, paths=[".github/workflows/a.yml"]), None),
+		# The guard refused on ALLOW_WORKFLOW_EDITS before reading the grant.
+		("workflow_edits_disabled", "reason=workflow_edits_disabled\n", _identity_grant(), None),
+		("grant_missing", "reason=identity_unavailable\n", None, "grant_missing"),
+		("grant_other_issue", "reason=identity_unavailable\n", _identity_grant(issue=78), "grant_mismatch"),
+		("grant_trusted", "reason=identity_unavailable\n", _identity_grant(trusted=True), "grant_mismatch"),
+	]
+	for label, allowlist, grant, fallback in cases:
+		code, out, comment, log = _run_guard_handler("automation-path", "scripts/x.sh", "1", allowlist, grant=grant)
+		assert code == 1, (label, out)
+		assert "--add-label ai:scope-blocked" in log, (label, log)
+		assert "ai:awaiting-approval" not in log, (label, log)
+		assert comment.splitlines()[0] == "🚨 **Automation-path grant guard rejected this implementation run.**", label
+		assert "guard=automation-path reason=automation-path" in comment.splitlines()[-1], (label, comment)
+		assert "outcome=requeue_approval" not in out, label
+		if fallback:
+			assert f"IMPLEMENT_GUARD_BLOCK outcome=fallback_park reason={fallback} issue=77" in out, (label, out)
+		else:
+			assert "IMPLEMENT_GUARD_BLOCK" not in out, (label, out)
+
+
+def test_automation_grant_identity_read_uses_gh_retry() -> None:
+	workflow = _implement_text()
+	metadata = workflow.split("- name: Fetch issue metadata", 1)[1].split("- name: Detect smoke test", 1)[0]
+	read = 'pipeline_login="$(gh_retry gh api user --jq .login'
+	assert read in metadata
+	assert 'pipeline_login="$(gh api user' not in metadata
+	assert metadata.index("type gh_retry &>/dev/null || gh_retry()") < metadata.index(read)
 
 
 def test_unblock_ledger_never_offers_override_for_remediation_no_code() -> None:
@@ -3595,7 +3660,61 @@ def test_decision_scope_grant_markers_use_only_chosen_option_paths() -> None:
 		run = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "files_touched_scope_guard.py"),
 			"--decision-scope-grant-markers", "--decisions-file", str(decisions_file), "--issue-meta-file",
 			str(meta_file), "--issue-number", "1"], capture_output=True, text=True, check=False)
-		assert run.returncode == 0 and json.loads(run.stdout) == {"markers": [], "grants": [], "error": True}
+		assert run.returncode == 0 and json.loads(run.stdout) == {"markers": [], "grants": [], "protected": [],
+			"error": True}
+
+
+def test_decision_scope_grant_markers_report_protected_paths() -> None:
+	"""#12463: chosen options' protected files outside files_touched are reported, never granted."""
+	render = {"new_entries": [{"ad": "AD-1", "qid": "Q1"}, {"ad": "AD-2", "qid": "Q2"}]}
+
+	def one(text: str, meta: dict | None = None) -> dict:
+		decisions = {"decisions": [{"qid": "Q1", "question": "Where?", "pick": "A", "why": "",
+			"picked": [{"letter": "A", "text": text}], "alternatives": []}]}
+		return guard.build_decision_scope_grant_markers(decisions, render, meta or _DSG_META, "5937")
+
+	# A scripts/ path outside files_touched: reported, and no marker.
+	result = one("Move the fix to `scripts/x.py`")
+	assert result["protected"] == ["scripts/x.py"] and result["markers"] == [] and result["grants"] == []
+	# A docs/ path still gets a marker and is not protected.
+	result = one("Document it in `docs/guide.md`")
+	assert result["protected"] == [] and result["markers"] == [_dsg_marker(["docs/guide.md"], decision="AD-1")]
+	# db/contracts/ and every automation prefix are protected.
+	assert one("Edit `db/contracts/foo.yml`")["protected"] == ["db/contracts/foo.yml"]
+	assert one("Edit `.github/workflows/a.yml`, `.claude/x.md`, `prompts/p.txt` and `workflow-templates/w.yml`")[
+		"protected"] == [".github/workflows/a.yml", ".claude/x.md", "prompts/p.txt", "workflow-templates/w.yml"]
+	# Mixed option: the non-protected path keeps its marker (unchanged behaviour).
+	result = one("Change `scripts/x.py` and `ft.games/profile.py`")
+	assert result["protected"] == ["scripts/x.py"] and result["grants"] == [{"decision": "AD-1",
+		"paths": ["ft.games/profile.py"]}]
+	# Negated wording contributes nothing.
+	assert one("Only the handler; `scripts/x.py` stays untouched")["protected"] == []
+	# Globs, directories and parent paths are not exact paths.
+	assert one("Change `scripts/*.py`, `scripts/` and `scripts/../x.py`")["protected"] == []
+	# A protected path listed in files_touched is in scope.
+	listed = dict(_DSG_META, body=_DSG_BODY + "  - scripts/x.py\n")
+	assert one("Move the fix to `scripts/x.py`", listed)["protected"] == []
+	# No files_touched list: nothing to hold, nothing reported.
+	assert one("Move the fix to `scripts/x.py`", dict(_DSG_META, body="no list"))["protected"] == []
+	# Merged across decisions, de-duplicated in order.
+	decisions = {"decisions": [
+		{"qid": "Q1", "question": "a", "pick": "A", "why": "", "alternatives": [],
+			"picked": [{"letter": "A", "text": "`scripts/x.py`"}]},
+		{"qid": "Q2", "question": "b", "pick": "B", "why": "", "alternatives": [],
+			"picked": [{"letter": "B", "text": "`scripts/x.py` and `prompts/y.txt`"}]},
+	]}
+	assert guard.build_decision_scope_grant_markers(decisions, render, _DSG_META, "5937")["protected"] == [
+		"scripts/x.py", "prompts/y.txt"]
+	# The CLI output carries the protected key.
+	with tempfile.TemporaryDirectory() as tmp:
+		decisions_file = Path(tmp) / "d.json"
+		meta_file = Path(tmp) / "m.json"
+		decisions_file.write_text(json.dumps(decisions), encoding="utf-8")
+		meta_file.write_text(json.dumps(_DSG_META), encoding="utf-8")
+		run = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "files_touched_scope_guard.py"),
+			"--decision-scope-grant-markers", "--decisions-file", str(decisions_file), "--issue-meta-file",
+			str(meta_file), "--issue-number", "5937"], capture_output=True, text=True, check=False)
+		assert run.returncode == 0 and json.loads(run.stdout)["protected"] == ["scripts/x.py", "prompts/y.txt"], run
 
 
 

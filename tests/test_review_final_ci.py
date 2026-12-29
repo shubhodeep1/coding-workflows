@@ -69,6 +69,10 @@ FAKE_GH = textwrap.dedent(
 		if entry.get("rc", 0) != 0:
 			sys.exit(entry["rc"])
 		if "raw" in entry:
+			# The runners' gh refuses a job log (ANSI codes) without the flag.
+			if (path or "").endswith("/logs") and "--allow-escape-sequences" not in rest:
+				sys.stderr.write("use `--allow-escape-sequences` to show the response\\n")
+				sys.exit(1)
 			sys.stdout.write(entry["raw"])
 			sys.exit(0)
 		body = json.dumps(entry.get("body", {}))
@@ -2009,6 +2013,106 @@ def test_wiring_behind_unknown_entry_is_still_invalid(fake_gh) -> None:
 	assert calls == []
 
 
+# Issue #12279: the stall path's inherited-check entry. invoke_stall_judge's
+# _stall_inherited_check_sync calls the helper after every failed check of the
+# head was seen green on the base tip: "behind" is any base commit the head
+# lacks (no workflow-file test), the marker lead carries
+# ai:inherited-check-sync:v1 with the base tip, and never the
+# final-ci-base-sync tag.
+INHERITED_TAG = f"<!-- ai:inherited-check-sync:v1 pr=7 base={WIRING_BASE_TIP} -->"
+
+
+def _wiring_inherited(fake_gh, fixtures: dict, *, workflow: str = "ci.yml", env: dict | None = None):
+	script = LIB_PRELUDE + (
+		f'_pr_final_ci_wiring_behind_update 7 "{SHA}" main "{workflow}" stall_inherited_check; '
+		'echo "wiring outcome=${PR_FINAL_CI_WIRING_OUTCOME} reason=${PR_FINAL_CI_WIRING_REASON}"'
+	)
+	return fake_gh(script, fixtures, {**WIRING_ENV, "REVIEW_FINAL_CI_WORKFLOW": workflow, **(env or {})})
+
+
+def test_wiring_behind_stall_inherited_check_entry_updates_without_workflow_change(fake_gh) -> None:
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(base_files=[{"filename": "package-lock.json"}]))
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_inherited_check outcome=updated reason=ci_wiring_behind" in out, out
+	assert "wiring outcome=updated reason=ci_wiring_behind" in out
+	assert not any(RUNS_KEY in " ".join(call) for call in calls), calls
+	puts = _puts_of(calls)
+	assert len(puts) == 1 and f"expected_head_sha={SHA}" in puts[0]
+	posts = _posts_of(calls)
+	assert len(posts) == 1
+	body = posts[0][-1]
+	assert body.startswith("body=**Branch updated from `main` before merging** (update 1;")
+	assert f"The checks that failed on this head pass on `main`'s current tip `{WIRING_BASE_TIP}`" in body
+	assert INHERITED_TAG in body
+	assert "final-ci-base-sync" not in body
+	assert body.rstrip().endswith(f"<!-- ai:merge-base-sync:v1 pr=7 from={SHA} sync=1 base={WIRING_BASE_TIP} merge={WIRING_UPDATE_SHA} -->")
+	assert [d for d in _dispatches(calls) if f"head_sha={WIRING_UPDATE_SHA}" in d], calls
+	# The marker counts in the inherited-check cap, not in the sweep's cap,
+	# and only the token's own login counts.
+	posted = [{"user": {"login": "bot"}, "body": body[len("body="):]}, {"user": {"login": "mallory"}, "body": body[len("body="):]}]
+	fixtures = {"user": {"body": {"login": "bot"}}, f"repos/{REPO}/issues/7/comments": {"body": posted}}
+	script = LIB_PRELUDE + ('_pr_base_sync_count 7; echo "count=${PR_BASE_SYNC_COUNT} final_ci=${PR_BASE_SYNC_FINAL_CI_COUNT} '
+		'inherited=${PR_BASE_SYNC_INHERITED_CHECK_COUNT} tips=${PR_BASE_SYNC_INHERITED_CHECK_TIPS}"')
+	result, _ = fake_gh(script, fixtures, {})
+	assert f"count=1 final_ci=0 inherited=1 tips={WIRING_BASE_TIP}" in result.stdout, result.stdout + result.stderr
+	# No tagged marker: zero and no tips; a failed read leaves both empty.
+	fixtures = {"user": {"body": {"login": "bot"}}, f"repos/{REPO}/issues/7/comments": {"body": []}}
+	result, _ = fake_gh(script, fixtures, {})
+	assert "count=0 final_ci=0 inherited=0 tips=\n" in result.stdout, result.stdout + result.stderr
+	fixtures = {"user": {"body": {"login": "bot"}}, f"repos/{REPO}/issues/7/comments": {"rc": 1}}
+	result, _ = fake_gh(script, fixtures, {})
+	assert "inherited= tips=\n" in result.stdout, result.stdout + result.stderr
+
+
+def test_wiring_behind_stall_inherited_check_side_channel_spares_the_compare(fake_gh) -> None:
+	side = {"PR_BASE_FRESHNESS_HEAD_SHA": SHA, "PR_BASE_FRESHNESS_BASE_REF": "main",
+		"PR_BASE_FRESHNESS_BASE_SHA": WIRING_BASE_TIP, "PR_BASE_FRESHNESS_BEHIND_BY": "2"}
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(), env=side)
+	out = result.stdout + result.stderr
+	assert "entry=stall_inherited_check outcome=updated reason=ci_wiring_behind" in out, out
+	assert not any("compare/" in " ".join(c) for c in calls), calls
+	assert INHERITED_TAG in _posts_of(calls)[0][-1]
+	# Not behind (side channel or compare): current, nothing written.
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(), env={**side, "PR_BASE_FRESHNESS_BEHIND_BY": "0"})
+	assert "entry=stall_inherited_check outcome=current reason=not_behind" in result.stdout, result.stdout + result.stderr
+	assert _puts_of(calls) == [] and _posts_of(calls) == []
+	fixtures = {**_wiring_fixtures(), COMPARE_KEY: {"body": {"ahead_by": 0, "files": [], "commits": []}}}
+	result, calls = _wiring_inherited(fake_gh, fixtures)
+	assert "entry=stall_inherited_check outcome=current reason=not_behind" in result.stdout, result.stdout + result.stderr
+	assert _puts_of(calls) == []
+
+
+def test_wiring_behind_stall_inherited_check_empty_workflow_updates_without_final_ci(fake_gh) -> None:
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(), workflow="")
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_inherited_check outcome=updated reason=ci_wiring_behind" in out, out
+	assert len(_puts_of(calls)) == 1
+	assert _dispatches(calls) == [], calls
+	# Other entries still reject an empty workflow.
+	script = LIB_PRELUDE + f'_pr_final_ci_wiring_behind_update 7 "{SHA}" main "" stall_final_ci_failed'
+	result, calls = fake_gh(script, _wiring_fixtures(), {**WIRING_ENV})
+	assert "entry=stall_final_ci_failed outcome=unknown reason=invalid_input" in result.stdout, result.stdout + result.stderr
+	assert calls == []
+
+
+def test_wiring_behind_stall_inherited_check_refusal_posts_own_wording(fake_gh) -> None:
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(update_rc=1))
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_inherited_check outcome=held reason=update_branch_refused" in out, out
+	posts = _posts_of(calls)
+	assert len(posts) == 1, calls
+	first = posts[0][-1]
+	assert first.startswith("body=**Branch update refused after inherited check failures**"), first
+	assert "Final CI held" not in first
+	assert first.rstrip().endswith(f"<!-- ai:final-ci-wiring-behind:v1 pr=7 head={SHA} reason=update_branch_failed -->"), first
+	# Another caller moved the head: nothing is recorded.
+	fixtures = _wiring_fixtures(update_rc=1)
+	fixtures[f"repos/{REPO}/pulls/7"]["body"]["head"]["sha"] = WIRING_UPDATE_SHA
+	result, calls = _wiring_inherited(fake_gh, fixtures)
+	assert "entry=stall_inherited_check outcome=held reason=head_moved" in result.stdout + result.stderr
+	assert _posts_of(calls) == [] and _dispatches(calls) == []
+
+
 def _guard(fake_gh, fixtures: dict, blockers: str, env: dict | None = None):
 	pr_json = json.dumps({"number": 7, "head": {"sha": SHA}, "base": {"ref": "main"}, "mergeable_state": "blocked"})
 	script = LIB_PRELUDE + f"_pr_sync_merge_blocked_guard '{pr_json}' main '{blockers}'; echo \"guard_rc=$?\""
@@ -2170,7 +2274,6 @@ def test_stale_workflow_timeout_posts_no_failed_marker_and_defers_to_the_sweep(f
 	({**_stale_fixtures(), f"repos/{REPO}/contents/.github/workflows/ci.yml?ref=main": {"rc": 1}}, STALE_ENV),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"}),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "maybe"}),
-	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"}),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_MAX": "0"}),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}),
 	(_stale_fixtures(), {**STALE_ENV, "REPOSITORY": "other/repo"}),
@@ -2272,7 +2375,6 @@ def test_stale_workflow_definition_posts_no_failed_marker_and_defers_to_the_swee
 	(_definition_fixtures(base_blob="59f9ae3d6a" + "0" * 30), STALE_ENV),
 	({**_definition_fixtures(), f"repos/{REPO}/contents/.github/workflows/ci.yml?ref=main": {"rc": 1}}, STALE_ENV),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"}),
-	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"}),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_MAX": "0"}),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}),
 	(_definition_fixtures(), {**STALE_ENV, "REPOSITORY": "other/repo"}),
@@ -2296,6 +2398,74 @@ def test_stale_workflow_definition_marker_post_failure_falls_back_to_the_hand_ba
 	assert "::warning::Could not post the stale-workflow marker" in out, out
 	assert "stale_workflow_sync_deferred" not in result.stdout
 	assert "outcome=marker_failed" in result.stdout
+
+
+# Issue #12229: a later attempt (e.g. the runner scaler's reroute of a
+# droplet run to GitHub-hosted runners) still goes to the base sync on a
+# stale-workflow verdict, classified on that attempt's own jobs; the infra
+# verdicts stay attempt-1 only.
+
+def _at_attempt(fixtures: dict, attempt: str) -> dict:
+	moved = dict(fixtures)
+	moved[f"repos/{REPO}/actions/runs/555/attempts/{attempt}/jobs"] = moved.pop(f"repos/{REPO}/{JOBS_KEY}")
+	return moved
+
+
+def _job_reads(calls: list[list[str]], attempt: str) -> int:
+	return sum(1 for call in calls if any(arg.endswith(f"actions/runs/555/attempts/{attempt}/jobs") for arg in call))
+
+
+@pytest.mark.parametrize("fixtures, verdict", [
+	(_definition_fixtures(), "stale_workflow_definition"),
+	(_stale_fixtures(), "stale_workflow_timeout"),
+])
+def test_later_attempt_stale_verdict_defers_to_the_sweep(fake_gh, fixtures: dict, verdict: str) -> None:
+	result, calls = _infra_failed(fake_gh, _at_attempt(fixtures, "2"), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"})
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=stale_workflow_sync_deferred reason={verdict}" in result.stdout, out
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1
+	assert bodies[0].rstrip().endswith(f"<!-- ai:final-ci-stale-workflow:v1 pr=7 head={SHA} -->")
+	assert "ai:final-ci-failed:v1" not in bodies[0]
+	assert _dispatches(calls) == []
+	assert _job_reads(calls, "2") >= 1
+	assert _job_reads(calls, "1") == 0
+	assert "infra_rerun_deferred" not in result.stdout
+
+
+_SAME_REPO_PULL = {f"repos/{REPO}/pulls/7": {"body": {"state": "open",
+	"head": {"sha": SHA, "ref": "ai/issue-7", "repo": {"full_name": INFRA_REPO}}, "base": {"ref": "main"}}}}
+
+
+@pytest.mark.parametrize("make_fixtures", [
+	lambda: {**_infra_fixtures(), **_SAME_REPO_PULL},
+	lambda: {**_abandoned_fixtures(), **_SAME_REPO_PULL},
+	lambda: {**_infra_fixtures("Process completed with exit code 1."), **_SAME_REPO_PULL},
+	# _budget_fixtures is defined further down; resolved at test time.
+	lambda: _budget_fixtures(),
+], ids=["shutdown", "abandoned", "genuine", "budget_timeout"])
+def test_later_attempt_infra_or_genuine_verdict_keeps_the_hand_back(fake_gh, make_fixtures) -> None:
+	result, calls = _infra_failed(fake_gh, _at_attempt(make_fixtures(), "2"), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"})
+	out = result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout, out
+	assert "infra_rerun_deferred" not in result.stdout
+	assert "stale_workflow_sync_deferred" not in result.stdout
+	assert "outcome=deferred" not in result.stdout
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and f"<!-- ai:final-ci-failed:v1 pr=7 head={SHA} -->" in bodies[0]
+	# The stale deferral is allowed, so the attempt's own jobs are classified,
+	# but the budget class (and its issues read) stays off.
+	assert _job_reads(calls, "2") >= 1
+	assert _issue_reads(calls) == 0
+
+
+@pytest.mark.parametrize("attempt", ["x", "", "0", "12345"])
+def test_malformed_attempt_keeps_the_hand_back_without_reading_jobs(fake_gh, attempt: str) -> None:
+	result, calls = _infra_failed(fake_gh, _definition_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": attempt})
+	out = result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout, out
+	assert "stale_workflow_sync_deferred" not in result.stdout
+	assert not any("/jobs" in arg for call in calls for arg in call)
 
 
 def test_ci_workflow_passes_the_stale_workflow_switches() -> None:
@@ -4274,3 +4444,272 @@ def test_ci_overflow_minutes_forwarded_to_every_final_ci_step() -> None:
 	assert default is not None and default.group(1) == "0"
 	assert '[ -n "${CI_OVERFLOW_MINUTES:-}" ]' in helper
 	assert CI_OVERFLOW_MINUTES_EXPR.endswith("|| '' }}")
+
+
+# ---------------------------------------------------------------------------
+# Issue #12275 (Refs #12239): the sweep uses the shared final-CI rule, and the
+# merge-lease tick forces one final-CI dispatch per head for a finished run
+# that never posted ci/final.
+
+
+def _shared_decision(fake_gh, listing: dict, sha: str = SHA) -> str:
+	script = LIB_PRELUDE + (f'printf \'%s\' "$LISTING" | jq -r --arg path .github/workflows/ci.yml --arg sha {sha} '
+		'"${PR_FINAL_CI_JQ_DECISION_DEF}"\' _pr_final_ci_decision\'')
+	result, _ = fake_gh(script, {}, {"LISTING": json.dumps(listing)})
+	return result.stdout.strip().splitlines()[-1]
+
+
+SWEEP_RULE_SHAPES = {
+	"none": [],
+	"in_progress": [{"status": "in_progress", "conclusion": None}],
+	"success": [{"status": "completed", "conclusion": "success"}],
+	"full_failure": [{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:1]"}],
+	"delta_failure": [{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:1] [delta]"}],
+	"sync_quick_failure": [{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:1] [sync-quick]"}],
+	"cancelled_only": [{"status": "completed", "conclusion": "cancelled"}],
+	"success_and_delta_failure": [{"status": "completed", "conclusion": "success"},
+		{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:1] [delta]"}],
+}
+
+
+@pytest.mark.parametrize("shape", sorted(SWEEP_RULE_SHAPES))
+def test_sweep_covered_matches_the_shared_final_ci_rule(fake_gh, tmp_path: Path, shape: str) -> None:
+	listing = _runs(*SWEEP_RULE_SHAPES[shape])
+	decision = _shared_decision(fake_gh, listing)
+	assert decision.startswith(("exists ", "dispatch ")), decision
+	# A known non-success gate keeps the sweep from any further read.
+	snapshot = [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA, "head_gate_state": "failure"}]
+	fixtures = {f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": listing}}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures)
+	expected = 0 if decision.startswith("exists ") else 1
+	assert f"REVIEW_FINAL_CI_SWEEP outcome=done candidates={expected} " in result.stdout, (shape, decision, result.stdout + result.stderr)
+	assert _dispatches(calls) == []
+
+
+def test_sweep_still_covers_a_listing_run_without_a_path(fake_gh, tmp_path: Path) -> None:
+	# The listing is the workflow's own, so a run with no `path` is still that
+	# workflow's run (older API shapes, fixtures).
+	listing = {"workflow_runs": [{"head_sha": SHA, "status": "completed", "conclusion": "success"}]}
+	snapshot = [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA, "head_gate_state": "success"}]
+	fixtures = {f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": listing}}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures)
+	assert "REVIEW_FINAL_CI_SWEEP outcome=done candidates=0 " in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == []
+
+
+def test_sweep_lists_a_head_with_only_a_failed_delta_run(fake_gh, tmp_path: Path) -> None:
+	listing = _runs({"status": "completed", "conclusion": "failure", "display_title": "CI [pr:1] [delta]"})
+	snapshot = [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA, "head_gate_state": "success"}]
+	fixtures = {
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": listing},
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?head_sha={SHA}": {"body": listing},
+	}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures)
+	out = result.stdout + result.stderr
+	assert "REVIEW_FINAL_CI_SWEEP outcome=done candidates=1 checked=1 gate_not_success=0 ensured=1" in result.stdout, out
+	assert f"REVIEW_FINAL_CI pr=1 head={SHA} outcome=dispatched reason=delta_failed workflow=ci.yml" in result.stdout, out
+	assert _dispatches(calls) == [["workflow", "run", "ci.yml", "--repo", REPO, "--ref", "ai/issue-1", "-f", "pr_number=1", "-f", f"head_sha={SHA}"]]
+
+
+@pytest.mark.parametrize("force", [None, "", "bogus", "UNPOSTED"])
+@pytest.mark.parametrize("conclusion", ["success", "failure"])
+def test_ensure_final_ci_force_reason_empty_or_unknown_keeps_exists(fake_gh, force: str | None, conclusion: str) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": _runs({"status": "completed", "conclusion": conclusion})}},
+		env={"PR_FINAL_CI_FORCE_REASON": force})
+	assert "rc=0 outcome=exists" in result.stdout, result.stdout + result.stderr
+	assert f"outcome=exists reason={conclusion}" in result.stdout
+	assert _dispatches(calls) == []
+
+
+def test_ensure_final_ci_force_reason_never_dispatches_over_a_run_in_flight(fake_gh) -> None:
+	runs = _runs({"status": "completed", "conclusion": "success"}, {"status": "in_progress", "conclusion": None})
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": runs}}, env={"PR_FINAL_CI_FORCE_REASON": "unposted"})
+	assert "outcome=exists reason=in_flight" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == []
+
+
+@pytest.mark.parametrize("force,conclusion", [("unposted", "success"), ("unposted", "failure"), ("infra", "failure")])
+def test_ensure_final_ci_force_reason_dispatches_the_full_suite(fake_gh, force: str, conclusion: str) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": _runs({"status": "completed", "conclusion": conclusion})}},
+		env={"PR_FINAL_CI_FORCE_REASON": force, "PR_FINAL_CI_SYNC_QUICK": "true", "FINAL_CI_DELTA_ENABLED": "true"})
+	assert "rc=0 outcome=dispatched" in result.stdout, result.stdout + result.stderr
+	assert f"outcome=dispatched reason=force_{force} workflow=ci.yml" in result.stdout
+	assert _dispatches(calls) == [["workflow", "run", "ci.yml", "--repo", REPO, "--ref", "ai/issue-1", "-f", "pr_number=7", "-f", f"head_sha={SHA}"]]
+
+
+def _lease_harness():
+	"""The merge-lease harness (functions and constants only, never TestCase
+	classes, so pytest does not collect those tests twice)."""
+	import sys
+	tests_dir = str(Path(__file__).resolve().parent)
+	if tests_dir not in sys.path:
+		sys.path.insert(0, tests_dir)
+	import test_merge_lease as ml
+	import test_merge_lease_ready_grant as rg
+	return ml, rg
+
+
+def _iso_ago(minutes: int) -> str:
+	return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes * 60))
+
+
+def _lease_waiters(rg, ml, runs_for_5: list[dict]) -> dict:
+	st = rg._free([ml._pull(5), ml._pull(6)], [5, 6])
+	ml._gates_ok(st, 5, 6)
+	st["wf_runs"] = {ml._sha(5): runs_for_5}
+	return st
+
+
+def _ci_dispatches_for(rg, h, num: int) -> list[list[str]]:
+	return [d for d in rg._ci_dispatches(h) if f"pr_number={num}" in d]
+
+
+def test_lease_forces_one_final_ci_dispatch_for_an_unposted_finished_run() -> None:
+	ml, rg = _lease_harness()
+	sha5 = ml._sha(5)
+	marker = f"redispatch=5:{sha5}:unposted"
+	for env in ({}, rg.MULTI):
+		for conclusion in ("success", "failure"):
+			ctx = (env, conclusion)
+			old_run = dict(rg._wf_run(5, "completed", conclusion), updated_at=_iso_ago(31))
+			st = _lease_waiters(rg, ml, [old_run])
+			h, out = rg._tick(st, {**rg.FCI, **env, "FINAL_CI_DELTA_ENABLED": "true"})
+			forced = _ci_dispatches_for(rg, h, 5)
+			assert len(forced) == 1, (ctx, out)
+			assert "pr_delta=true" not in forced[0], (ctx, forced)
+			assert f"MERGE_LEASE pr=5 base=main mode=tick outcome=final_ci_force reason=dispatched head={sha5}\n" in out, (ctx, out)
+			assert f"REVIEW_FINAL_CI pr=5 head={sha5} outcome=dispatched reason=force_unposted" in out, (ctx, out)
+			assert ml.WAIT in h.state["labels"]["5"], (ctx, out)
+			assert "pr=5 base=main mode=tick outcome=handed_back" not in out, (ctx, out)
+			assert marker in h.record().splitlines(), (ctx, h.record())
+			# The forced run also ends without ci/final: the attempt is spent, so
+			# no second dispatch, and the waiter is handed back.
+			st2 = h.state
+			st2["dispatched"] = []
+			st2["wf_runs"] = {sha5: [old_run, dict(old_run, id=990, updated_at=_iso_ago(31))]}
+			h2, out2 = rg._tick(st2, {**rg.FCI, **env, "FINAL_CI_DELTA_ENABLED": "true"})
+			assert _ci_dispatches_for(rg, h2, 5) == [], (ctx, out2)
+			assert f"MERGE_LEASE pr=5 base=main mode=tick outcome=final_ci_force reason=spent head={sha5}\n" in out2, (ctx, out2)
+			assert "MERGE_LEASE pr=5 base=main mode=tick outcome=handed_back reason=final_ci_missing route=final_ci_sweep\n" in out2, (ctx, out2)
+			assert ml.WAIT not in h2.state["labels"]["5"], (ctx, out2)
+			assert marker in h2.record().splitlines(), (ctx, h2.record())
+
+
+def test_lease_waits_30_minutes_before_forcing_a_final_ci_dispatch() -> None:
+	ml, rg = _lease_harness()
+	for env in ({}, rg.MULTI):
+		for runs in ([dict(rg._wf_run(5, "completed", "success"), updated_at=_iso_ago(10))],
+				# No usable finish time: fail closed, as before.
+				[rg._wf_run(5, "completed", "success")]):
+			st = _lease_waiters(rg, ml, runs)
+			h, out = rg._tick(st, {**rg.FCI, **env})
+			assert _ci_dispatches_for(rg, h, 5) == [], (env, out)
+			assert "final_ci_force" not in out, (env, out)
+			assert ml.WAIT in h.state["labels"]["5"], (env, out)
+			assert "pr=5 base=main mode=tick outcome=handed_back" not in out, (env, out)
+			assert ":unposted" not in h.record(), (env, h.record())
+
+
+def test_lease_in_flight_run_blocks_the_forced_final_ci_dispatch() -> None:
+	ml, rg = _lease_harness()
+	for env in ({}, rg.MULTI):
+		runs = [dict(rg._wf_run(5, "completed", "success"), updated_at=_iso_ago(90)),
+			dict(rg._wf_run(5, "in_progress"), id=991, updated_at=_iso_ago(60))]
+		st = _lease_waiters(rg, ml, runs)
+		h, out = rg._tick(st, {**rg.FCI, **env})
+		assert _ci_dispatches_for(rg, h, 5) == [], (env, out)
+		assert "final_ci_force" not in out, (env, out)
+		assert ml.WAIT in h.state["labels"]["5"], (env, out)
+		assert "pr=5 base=main mode=tick outcome=handed_back" not in out, (env, out)
+
+
+def test_lease_release_gate_hold_gives_the_forced_attempt_back() -> None:
+	ml, rg = _lease_harness()
+	sha5 = ml._sha(5)
+	for env in ({}, rg.MULTI):
+		st = _lease_waiters(rg, ml, [dict(rg._wf_run(5, "completed", "success"), updated_at=_iso_ago(45))])
+		prelude = '_MT_LEASE_RUNS_SEEDED=1; _MT_LEASE_RUNS_STATE=ok; _MT_LEASE_RUNS_JSON="${GATE_CACHE}"'
+		h, out = rg._tick(st, {**rg.FCI, **env, "GATE_CACHE": rg._gate_cache()}, prelude=prelude)
+		assert f"MERGE_LEASE pr=5 base=main mode=tick outcome=final_ci_force reason=gate_held head={sha5}\n" in out, (env, out)
+		# The hold is seen before the marker is written: no forced call at all.
+		assert f"REVIEW_FINAL_CI pr=5 head={sha5} outcome=deferred" not in out, (env, out)
+		assert rg._ci_dispatches(h) == [], (env, out)
+		assert ml.WAIT in h.state["labels"]["5"], (env, out)
+		assert "pr=5 base=main mode=tick outcome=handed_back" not in out, (env, out)
+		assert ":unposted" not in h.record(), (env, h.record())
+
+
+def test_merge_lease_record_keeps_the_unposted_marker_across_writes() -> None:
+	ml, _ = _lease_harness()
+	forced = f"9:{'e' * 40}:unposted"
+	holder = f"7:{'d' * 40}"
+	record = ml._record(3, state="released", paths="").replace("paths:\n", f"redispatch={holder}\nredispatch={forced}\npaths:\n")
+	st = {"pulls": [ml._pull(4), ml._pull(7)], "files": {"4": ["a.py"], "7": ["b.py"]}}
+	ml._seed_lease(st, record)
+	now = int(time.time())
+	for write, keeps_holder in (
+			('_merge_lease_write main released "" "" ""', False),
+			(f'_merge_lease_write main held 4 {ml._sha(4)} a.py', False),
+			(f'_merge_lease_write main held 7 {ml._sha(7)} b.py', True),
+			(f'_merge_lease_write_holders main "4 {ml._sha(4)} {now + 600} {now} {now}"', False),
+			(f'_merge_lease_write_holders main "4 {ml._sha(4)} {now + 600} {now} {now}\n7 {ml._sha(7)} {now + 600} {now} {now}"', True)):
+		h = ml._Harness(json.loads(json.dumps(st)))
+		res = h.lib(f'_merge_lease_read main; {write}; echo "rc=$?"')
+		assert "rc=0" in res.stdout, (write, res.stdout + res.stderr)
+		lines = h.record().splitlines()
+		assert f"redispatch={forced}" in lines, (write, lines)
+		assert (f"redispatch={holder}" in lines) == keeps_holder, (write, lines)
+		assert lines.index(f"redispatch={forced}") < lines.index("paths:"), (write, lines)
+	# Separate caps: 25 holder markers and 27 forced markers keep the newest 20 of each.
+	h = ml._Harness(json.loads(json.dumps(st)))
+	entries = [f"{n}:{n:040x}" for n in range(1, 26)] + [f"{n}:{n:040x}:unposted" for n in range(1, 26)] + [f"{n}:{n:040x}:infra" for n in range(1, 3)]
+	res = h.lib('_merge_lease_redispatched_normalize "$ENTRIES"', {"ENTRIES": "\n".join(entries + ["5:bogus:unposted", f"5:{'e' * 40}:other"])})
+	out = res.stdout.splitlines()
+	assert out[:20] == entries[5:25], out
+	assert out[20:] == entries[32:52], out
+	# The marker helper adds and drops exactly its own line, through the CAS.
+	h = ml._Harness(json.loads(json.dumps(st)))
+	res = h.lib(f'_merge_lease_read main; _merge_lease_final_ci_force_mark 5 {ml._sha(5)} add; echo "add=$?"; '
+		f'printf "%s\\n" "$MERGE_LEASE_REDISPATCHED" | sed "s/^/mem=/"; '
+		f'_merge_lease_final_ci_force_mark 5 {ml._sha(5)} add; echo "again=$?"; '
+		f'_merge_lease_final_ci_force_mark 5 bogus add; echo "bad=$?"')
+	assert "add=0" in res.stdout and "again=0" in res.stdout and "bad=2" in res.stdout, res.stdout + res.stderr
+	assert f"mem=5:{ml._sha(5)}:unposted" in res.stdout, res.stdout
+	lines = h.record().splitlines()
+	assert lines.count(f"redispatch=5:{ml._sha(5)}:unposted") == 1, lines
+	assert f"redispatch={holder}" in lines and f"redispatch={forced}" in lines, lines
+	res = h.lib(f'_merge_lease_read main; _merge_lease_final_ci_force_mark 5 {ml._sha(5)} drop; echo "drop=$?"')
+	assert "drop=0" in res.stdout, res.stdout + res.stderr
+	assert f"redispatch=5:{ml._sha(5)}:unposted" not in h.record().splitlines()
+	assert f"redispatch={forced}" in h.record().splitlines()
+	# No record: nothing to dedupe against.
+	h = ml._Harness({"pulls": []})
+	res = h.lib(f'_merge_lease_read main; _merge_lease_final_ci_force_mark 5 {ml._sha(5)} add; echo "none=$?"')
+	assert "none=2" in res.stdout, res.stdout + res.stderr
+
+
+def test_ensure_final_ci_force_reason_skips_the_docs_only_run(fake_gh) -> None:
+	# A forced dispatch is the full suite even for a docs-only PR.
+	fixtures = {RUNS_KEY: {"body": _runs({"status": "completed", "conclusion": "success"})},
+		f"repos/{REPO}/pulls/7/files": {"body": [{"filename": "docs/plans/x-plan.md"}]}}
+	result, calls = _ensure(fake_gh, fixtures, env={"PR_FINAL_CI_FORCE_REASON": "unposted"})
+	assert "outcome=dispatched reason=force_unposted workflow=ci.yml" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == [["workflow", "run", "ci.yml", "--repo", REPO, "--ref", "ai/issue-1", "-f", "pr_number=7", "-f", f"head_sha={SHA}"]]
+
+
+def test_force_mark_refused_cas_restores_the_record_globals() -> None:
+	# A refused marker write re-reads the record; the tick's globals are put
+	# back so a later write still fails on the parent the tick decided on.
+	ml, _ = _lease_harness()
+	record = ml._record(3, state="released", paths="").replace("paths:\n", "skip=4\npaths:\n")
+	st = {"pulls": [ml._pull(4)], "files": {"4": ["a.py"]}}
+	ml._seed_lease(st, record)
+	for rc in (3, 1):
+		h = ml._Harness(json.loads(json.dumps(st)))
+		res = h.lib('_merge_lease_read main; before="$MERGE_LEASE_SHA|$MERGE_LEASE_SKIPS|$MERGE_LEASE_RECORD_MESSAGE"; '
+			f'_merge_lease_cas_commit() {{ MERGE_LEASE_SHA={"f" * 40}; MERGE_LEASE_SKIPS=""; MERGE_LEASE_RECORD_MESSAGE=""; return {rc}; }}; '
+			f'_merge_lease_final_ci_force_mark 5 {ml._sha(5)} add; echo "mark=$?"; '
+			'after="$MERGE_LEASE_SHA|$MERGE_LEASE_SKIPS|$MERGE_LEASE_RECORD_MESSAGE"; '
+			'[ "$before" = "$after" ] && echo restored=yes; case "$MERGE_LEASE_REDISPATCHED" in *:unposted*) echo marked=yes ;; esac')
+		assert f"mark={rc}" in res.stdout and "restored=yes" in res.stdout, (rc, res.stdout + res.stderr)
+		assert "marked=yes" not in res.stdout, (rc, res.stdout)

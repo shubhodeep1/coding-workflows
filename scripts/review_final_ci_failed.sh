@@ -74,16 +74,20 @@
 # and one log GET per failed job and per matching base job (at most 20).
 
 # Infra failures (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1): before
-# the marker POST, attempt 1 of the run (FINAL_CI_FAILED_RUN_ID,
-# FINAL_CI_FAILED_RUN_ATTEMPT) is classified with
+# the marker POST, the run's attempt (FINAL_CI_FAILED_RUN_ID,
+# FINAL_CI_FAILED_RUN_ATTEMPT, passed as `--attempt`) is classified on its
+# own jobs with
 # `scripts/ci_cancelled_rerun.py classify-run`, ignoring this job's own
 # in-progress `final-ci-failed` job. A runner shutdown, action-resolution,
 # checkout-fetch or abandoned-job verdict posts no marker and dispatches
 # nothing (outcome=infra_rerun_deferred reason=<verdict>): the review sweep's
 # "Re-run cancelled CI failed jobs once" step re-runs the failed jobs on its
 # next tick, and a second failure (attempt 2) is handed back as usual. Any
-# other verdict, a classifier error or timeout (120 s), attempt >= 2, or a
-# switch off keeps the hand-back. Switches: FINAL_CI_FAILED_INFRA_RERUN_ENABLED
+# other verdict, a classifier error or timeout (120 s), attempt >= 2 (for
+# these infra verdicts), or a switch off keeps the hand-back. Issue #12229: on attempt >= 2 the classifier
+# runs only when the stale-workflow deferral below is allowed, and only its
+# two verdicts are accepted there (infra and budget verdicts stay attempt-1
+# only; a malformed attempt keeps the hand-back). Switches: FINAL_CI_FAILED_INFRA_RERUN_ENABLED
 # (unset, empty or `true` = on; `false` = off; anything else = off with a
 # warning) and CI_CANCELLED_AUTO_RERUN_ENABLED (parsed like the sweep: unset
 # or `true` = on, anything else = the sweep never re-runs, so nothing is
@@ -114,7 +118,9 @@
 # CI run; when it cannot sync, the sweep runs this script again with the
 # stale and infra switches off, which hands the head back as below. Deferred
 # only in shubhodeep1/coding-workflows, for a same-repository head outside
-# orchestrator/project-*, on attempt 1, with FINAL_CI_SWEEP_BASE_SYNC_ENABLED
+# orchestrator/project-*, on any attempt (issue #12229: attempt 1 only
+# before; the base sync is the cure whatever the attempt, and the newest
+# attempt's jobs are read), with FINAL_CI_SWEEP_BASE_SYNC_ENABLED
 # (default true; true/1/yes/on) on and FINAL_CI_SWEEP_BASE_SYNC_MAX (default
 # 3) not 0: only there does the sweep's pass visit the head. Switch:
 # FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED (unset, empty or `true` = on; `false` =
@@ -251,8 +257,9 @@ review_final_ci_failed_stale_workflow_enabled()
 
 # `review_final_ci_failed_infra_verdict [<base ref> <head ref> <head repo>]`
 # Print the classify-run verdict when the run may be deferred to the sweep's
-# re-run (infra verdicts) or base sync (`stale_workflow_timeout`, issue
-# #10093), or nothing when it must be handed back (fail toward the hand-back).
+# re-run (infra verdicts, attempt 1 only) or base sync (`stale_workflow_timeout`,
+# issue #10093; `stale_workflow_definition`, issue #11974; any attempt, issue
+# #12229), or nothing when it must be handed back (fail toward the hand-back).
 review_final_ci_failed_infra_verdict()
 {
 	local final_ci_stale_base="${1:-}" final_ci_stale_head_ref="${2:-}" final_ci_stale_head_repo="${3:-}"
@@ -307,12 +314,24 @@ review_final_ci_failed_infra_verdict()
 		final_ci_budget_ok=true
 		final_ci_budget_env="${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}"
 	fi
-	# Both deferrals exist only in the sweep's source repository, and only
-	# for attempt 1 of the run.
+	# Both deferrals exist only in the sweep's source repository. An empty or
+	# malformed attempt keeps the hand-back.
 	if [ "${REPOSITORY}" != "shubhodeep1/coding-workflows" ] \
-		|| [ "${FINAL_CI_FAILED_RUN_ATTEMPT:-}" != "1" ] \
 		|| ! [[ "${FINAL_CI_FAILED_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] \
-		|| { [ "${final_ci_infra_ok}" != "true" ] && [ "${final_ci_stale_ok}" != "true" ]; }; then
+		|| ! [[ "${FINAL_CI_FAILED_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]{0,3}$ ]]; then
+		return 0
+	fi
+	# Issue #12229: the infra verdicts (budget_timeout included) defer only on
+	# attempt 1, because the sweep's one re-run is spent after it. The
+	# stale-workflow verdicts ask for a base sync, not a re-run, so the attempt
+	# does not matter: a later attempt (e.g. the runner scaler's reroute to
+	# GitHub-hosted runners) is classified on its own jobs for them only.
+	if [ "${FINAL_CI_FAILED_RUN_ATTEMPT}" != "1" ]; then
+		final_ci_infra_ok=false
+		final_ci_budget_ok=false
+		final_ci_budget_env=false
+	fi
+	if [ "${final_ci_infra_ok}" != "true" ] && [ "${final_ci_stale_ok}" != "true" ]; then
 		return 0
 	fi
 	if [ "${final_ci_stale_ok}" = "true" ] || [ "${final_ci_budget_ok}" = "true" ]; then
@@ -321,8 +340,8 @@ review_final_ci_failed_infra_verdict()
 	# The classifier's budget class runs only when this deferral could use it
 	# (no issues read, no budget line on a hand-back).
 	final_ci_classify_output="$(CI_BUDGET_TIMEOUT_RERUN_ENABLED="${final_ci_budget_env}" PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-run \
-		--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --ignore-job final-ci-failed \
-		${final_ci_stale_args[@]+"${final_ci_stale_args[@]}"} 2>/dev/null)"
+		--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --attempt "${FINAL_CI_FAILED_RUN_ATTEMPT}" \
+		--ignore-job final-ci-failed ${final_ci_stale_args[@]+"${final_ci_stale_args[@]}"} 2>/dev/null)"
 	final_ci_infra_verdict="$(printf '%s\n' "${final_ci_classify_output}" | tail -n 1)"
 	# Forward only the fixed-shape budget line (no workflow commands).
 	while IFS= read -r final_ci_budget_line; do
@@ -584,6 +603,41 @@ review_final_ci_failed_full_run_dispatch()
 	gh workflow run "${fcfd_wf}" --repo "${REPOSITORY}" --ref "${fcfd_ref}" -f pr_number="${PR_NUMBER}" -f head_sha="${PR_HEAD_SHA}" >/dev/null 2>&1
 }
 
+# `review_final_ci_failed_mc_owned <actor> <base ref> <head repo>` (merge
+# queue controller Phase 3, issue #12389; Refs #12239): 0, with one
+# `MERGE_CONTROLLER_STANDDOWN actor=<actor> pr=<n>` line, when
+# MERGE_CONTROLLER_MODE is `on` and _mc_owns (scripts/pr_checks_lib.sh,
+# loaded from this script's directory only in that mode) says the controller
+# owns PR_NUMBER at PR_HEAD_SHA. The caller then skips only its dispatch; the
+# failure marker and analysis comment still post. 1 otherwise (off and shadow
+# load nothing and make no call).
+review_final_ci_failed_mc_owned()
+{
+	local fcf_mc_mode="${MERGE_CONTROLLER_MODE:-}"
+	if [ -z "${fcf_mc_mode}" ]; then
+		if [ "$(printf '%s' "${REPOSITORY:-}" | tr '[:upper:]' '[:lower:]')" = "shubhodeep1/coding-workflows" ]; then
+			fcf_mc_mode="shadow"
+		else
+			fcf_mc_mode="off"
+		fi
+	fi
+	[ "$(printf '%s' "${fcf_mc_mode}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" = "on" ] || return 1
+	if ! declare -F _mc_owns >/dev/null 2>&1; then
+		if ! declare -F gh_retry >/dev/null 2>&1 && [ -f "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/gh_helpers.sh" ]; then
+			# shellcheck source=/dev/null
+			source "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/gh_helpers.sh" >/dev/null 2>&1 || true
+		fi
+		# shellcheck source=/dev/null
+		[ -f "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/pr_checks_lib.sh" ] \
+			&& source "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/pr_checks_lib.sh" >/dev/null 2>&1
+		declare -F _mc_owns >/dev/null 2>&1 || return 1
+	fi
+	PR_CHECKS_REPOSITORY="${PR_CHECKS_REPOSITORY:-${REPOSITORY:-}}" \
+		_mc_owns "${2:-}" "${3:--}" - - "${PR_NUMBER:-}" "${PR_HEAD_SHA:-}" || return 1
+	echo "MERGE_CONTROLLER_STANDDOWN actor=${1:-final_ci_failed} pr=${PR_NUMBER}"
+	return 0
+}
+
 # `review_final_ci_failed_dispatch_full_run <head ref> <head repo>`: the
 # full-suite dispatch a failed sync-quick or delta run gets. Issue #10916: a
 # delta-own hand-back that cannot record its marker falls back to it too, so
@@ -592,6 +646,11 @@ review_final_ci_failed_dispatch_full_run()
 {
 	local final_ci_failed_head_ref="$1" final_ci_failed_head_repo="$2" final_ci_failed_wf
 	final_ci_failed_wf="${FINAL_CI_FAILED_CI_WORKFLOW:-ci.yml}"
+	# Issue #12389: an owned PR's full suite is the controller's to dispatch.
+	if review_final_ci_failed_mc_owned final_ci_failed_full_suite "${final_ci_failed_base_ref:-}" "${final_ci_failed_head_repo:--}"; then
+		review_final_ci_failed_log merge_controller_owned "dispatch=full_suite"
+		return 0
+	fi
 	if [[ "${final_ci_failed_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
 		&& [ "${final_ci_failed_head_repo}" = "${REPOSITORY}" ] \
 		&& [[ "${final_ci_failed_head_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${final_ci_failed_head_ref}" != *..* ]] && [[ "${final_ci_failed_head_ref}" != -* ]] \
@@ -843,6 +902,12 @@ ${final_ci_failed_marker_line}"
 		|| ! type freshness_ci_failed_dispatch_review_workflow >/dev/null 2>&1; then
 		echo "::warning::scripts/review_freshness_ci_failed.sh is unavailable; the next push or stall recovery re-runs review for PR #${PR_NUMBER}."
 		review_final_ci_failed_log dispatch_failed "reason=helper_missing"
+		return 0
+	fi
+	# Issue #12389: the marker is posted; an owned PR's review dispatch is the
+	# merge queue controller's.
+	if review_final_ci_failed_mc_owned final_ci_failed_review "${final_ci_failed_base_ref:-}" "${final_ci_failed_head_repo:--}"; then
+		review_final_ci_failed_log merge_controller_owned "dispatch=review"
 		return 0
 	fi
 	if candidate="$(REVIEW_AUTOFIX_CALLER_WORKFLOW_REF="" freshness_ci_failed_dispatch_review_workflow)"; then

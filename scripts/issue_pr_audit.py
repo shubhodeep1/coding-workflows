@@ -120,10 +120,26 @@ TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 # so the pattern is duplicated; a test keeps the two copies identical.
 PARTIAL_DELIVERY_PR_MARKER_RE = re.compile(r"^<!--[ \t]*ai:partial-delivery:v1[ \t]+issue=(\d+)[ \t]*-->$")
 HARD_BLOCK_LABELS = ("ai:needs-human", "ai:scope-blocked", "ai:destructive-blocked")
+# WIP-cap queue latch (#12465). The marker is copied byte for byte from
+# PIPELINE_WIP_CAP_HOLD_MARKER in scripts/plan_base_ci_gate.sh, and the two
+# patterns from is_plan / is_approved in PIPELINE_WIP_TRUSTED_JQ_DEFS there
+# (jq's \z is Python's \Z). This script imports only the standard library and
+# is staged alone, so they are duplicated; a test keeps the copies in sync.
+AUDIT_WIP_CAP_HOLD_MARKER = "<!-- ai:pipeline-wip-cap-hold:v1 -->"
+AUDIT_PLAN_COMMENT_RE = re.compile(r"(^|\n)\s*implementation\s+plan\b", re.IGNORECASE)
+AUDIT_APPROVED_COMMENT_RE = re.compile(r"\A\s*/approved(\s|\Z)")
+# A latch starting with this prefix means "waiting in a queue with a path to
+# completion": counted under Coverage, never listed as blocked.
+QUEUED_LATCH_PREFIX = "queued:"
+WIP_CAP_QUEUED_LATCH = "queued:wip_cap"
+# A WIP-cap queue entry older than ISSUE_PR_AUDIT_QUEUED_MAX_HOURS: blocked.
+WIP_CAP_STALLED_LATCH = "stalled_queue:wip_cap"
 NEVER_BLOCKED_LABEL = "ai:waiting-on-dependency"
 # Pipeline-owned parking labels (#10454): an open item that carries one of these
 # is a tracker, never a blocked item. ISSUE_PR_AUDIT_TRACKER_LABELS replaces the
-# list; "none" turns the exclusion off.
+# list; "none" turns the exclusion off. ai:plan-autopilot (#12369) is the status
+# issue the plan autopilot keeps open on purpose; ai:plan-decision issues stay
+# blockable because they wait on a person.
 TRACKER_PARKING_LABELS = (
 	"ai:operator-step",
 	"ai:retro",
@@ -133,6 +149,7 @@ TRACKER_PARKING_LABELS = (
 	"ai:provider-outage",
 	"ai:heal-intake-queue",
 	"ai:scheduled-validation-failed",
+	"ai:plan-autopilot",
 )
 DEFAULT_BLOCKED_LABELS = (
 	"ai:needs-human,ai:blocked,ai:scope-blocked,ai:destructive-blocked,ai:review-blocked,"
@@ -143,6 +160,8 @@ FIX_TITLE_RE = re.compile(r"\b(fix|fixes|fixed|revert|hotfix)\b", re.IGNORECASE)
 FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
 # AUD-004 (#12106): sink labels kept by design when a later run passes and the sink closes completed.
 CLOSE_ON_SUCCESS_LABELS = ("ai:scheduled-validation-failed",)
+# AUD-004 (#12464): a PR merged with this label at close merged with unmet acceptance checks.
+ACCEPTANCE_UNMET_LABEL = "ai:acceptance-unmet"
 # Marker prefix of a review-loop follow-up issue (scripts/review_apply_fixes.sh).
 UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
 # AUD-002 (#11924): whole-line body markers of issue-creating automations that
@@ -355,6 +374,9 @@ def load_settings(env: dict[str, str] | None = None) -> dict[str, Any]:
 		"clean_sample": _env_int(env, "ISSUE_PR_AUDIT_CLEAN_SAMPLE", 10, 0, 500),
 		"commits_flag": _env_int(env, "ISSUE_PR_AUDIT_COMMITS_FLAG", 8, 1, 10000),
 		"stall_hours": _env_int(env, "ISSUE_PR_AUDIT_STALL_HOURS", 24, 1, 24 * 90),
+		# #12465: a WIP-cap queue entry younger than this is queued, not
+		# blocked; 0 turns the queue latch off (today's results).
+		"queued_max_hours": _env_int(env, "ISSUE_PR_AUDIT_QUEUED_MAX_HOURS", 168, 0, 24 * 90),
 		"blocked_labels": tuple(label for label in (part.strip() for part in labels.split(",")) if label),
 		"max_blocked_logs": _env_int(env, "ISSUE_PR_AUDIT_MAX_BLOCKED_LOGS", 10, 0, 100),
 		"tg_when_empty": _env_bool(env, "ISSUE_PR_AUDIT_TG_WHEN_EMPTY", False),
@@ -541,7 +563,8 @@ class GhTransport:
 			raise ApiError("gh_api_failed status=invalid_json") from exc
 
 	def raw(self, endpoint: str) -> str:
-		return self._run([endpoint], "rest")
+		# A job log carries ANSI codes; the runners' gh refuses it without the flag.
+		return self._run([endpoint, "--allow-escape-sequences"], "rest")
 
 	def graphql(self, query: str) -> dict[str, Any]:
 		text = self._run(["graphql", "-f", f"query={query}"], "graphql")
@@ -1260,6 +1283,13 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	if ((isinstance(commits, int) and commits > settings["commits_flag"]) or (isinstance(reviews, int) and reviews > 6)) \
 		and not trusted_integration_pr:
 		signals.append("many_review_rounds")
+	# AUD-003 (#12462; PR #12401): a merged PR whose check rollup is red. The rollup is read at audit time from the
+	# PR's last commit (`commits(last: 1)` in the GraphQL detail), not at merge time, so a stale superseded `[delta]`
+	# failure left on that commit while `ci/final` passed is a false positive the deep review clears. Trusted
+	# orchestrator integration PRs are exempt, reusing the AUD-004 (#12102) rule above. SUCCESS, PENDING, EXPECTED
+	# and an empty (unknown) rollup are never flagged. No new API call: the field is already in the detail.
+	if item["is_pr"] and merged_at is not None and detail.get("rollup") in ("FAILURE", "ERROR") and not trusted_integration_pr:
+		signals.append("merged_checks_failing")
 	closers = [event.get("closer") for event in events if event.get("type") == "ClosedEvent"]
 	closed_by_pr = any(closer == "PullRequest" for closer in closers)
 	# AUD-004: sweep-closed ai:merged children and validated tracking issues are delivered, not noop (#10722).
@@ -1305,6 +1335,15 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 			close_labels = [label for label in close_labels if label not in CLOSE_ON_SUCCESS_LABELS]
 		if any(FAILED_LABEL_RE.match(label) for label in close_labels):
 			signals.append("failure_label_at_close")
+		# AUD-004 (#12464): `ai:acceptance-unmet` does not match FAILED_LABEL_RE, so a
+		# merge with unmet acceptance checks was only caught when an unrelated
+		# signal fired (PR #11875 was sampled clean). close_labels is the set
+		# labels_at_close rebuilt from events after closed_at (for a merged PR, the
+		# merge time); the CLOSE_ON_SUCCESS_LABELS filter above only applies to
+		# issues, so a PR's set is unchanged. Closed-unmerged PRs and issues are not
+		# flagged by this signal.
+		if item["is_pr"] and merged_at is not None and ACCEPTANCE_UNMET_LABEL in close_labels:
+			signals.append("merged_acceptance_unmet")
 	if sum(1 for event in events if event.get("type") in ("LabeledEvent", "UnlabeledEvent")) > 20:
 		signals.append("label_churn")
 	return signals
@@ -1327,8 +1366,68 @@ def is_tracker_item(item: dict[str, Any], settings: dict[str, Any]) -> bool:
 	return bool(set(item.get("labels") or []).intersection(tracker_labels))
 
 
+def wip_cap_hold_since(detail: dict[str, Any] | None, pipeline_login: str) -> dt.datetime | None:
+	"""When the item's current WIP-cap queue hold was posted, or ``None`` (#12465).
+
+	Mirrors ``pipeline_wip_cap_hold_marked`` (scripts/plan_base_ci_gate.sh)
+	over the comments ``fetch_details`` already read (the last 5): the newest
+	trusted comment carrying the hold marker that is newer than the newest
+	trusted plan comment and the newest trusted ``/approved``. ``None`` (no
+	comments, no current hold, an untrusted author, a timestamp that does not
+	parse) means "keep today's result" (fail open).
+	"""
+	if not isinstance(detail, dict):
+		return None
+	comments = detail.get("comments")
+	if not isinstance(comments, list) or not comments:
+		return None
+	trusted: list[tuple[tuple[dt.datetime, int], dict[str, Any]]] = []
+	for index, comment in enumerate(comments):
+		if not isinstance(comment, dict):
+			continue
+		if not is_trusted_author(str(comment.get("author") or ""), str(comment.get("association") or ""), pipeline_login):
+			continue
+		posted = parse_time(comment.get("at"))
+		if posted is None:
+			body_text = str(comment.get("body") or "")
+			if AUDIT_WIP_CAP_HOLD_MARKER in body_text or AUDIT_WIP_CAP_HOLD_MARKER in str(comment.get("marker_tail") or "") or AUDIT_PLAN_COMMENT_RE.search(body_text) or AUDIT_APPROVED_COMMENT_RE.search(body_text):
+				# Unknown order: the hold cannot be placed against plan/approval.
+				return None
+			# An unrelated comment does not affect the ordering: skip it.
+			continue
+		trusted.append(((posted, index), comment))
+	trusted.sort(key=lambda pair: pair[0])
+	plan_key = None
+	approved_key = None
+	for order_key, comment in trusted:
+		body = str(comment.get("body") or "")
+		if AUDIT_PLAN_COMMENT_RE.search(body):
+			plan_key = order_key
+		if AUDIT_APPROVED_COMMENT_RE.search(body):
+			approved_key = order_key
+	hold_key = None
+	for order_key, comment in trusted:
+		if AUDIT_WIP_CAP_HOLD_MARKER not in str(comment.get("body") or "") and AUDIT_WIP_CAP_HOLD_MARKER not in str(comment.get("marker_tail") or ""):
+			continue
+		if plan_key is not None and not order_key > plan_key:
+			continue
+		if approved_key is not None and not order_key > approved_key:
+			continue
+		hold_key = order_key
+	return hold_key[0] if hold_key is not None else None
+
+
+def is_queued_latch(latch: str) -> bool:
+	"""The latch names a queue with a path to completion, not a blocked item (#12465)."""
+	return bool(latch) and latch.startswith(QUEUED_LATCH_PREFIX)
+
+
 def blocked_latch(item: dict[str, Any], detail: dict[str, Any] | None, now: dt.datetime, settings: dict[str, Any]) -> str:
-	"""Why an open item is blocked with no path to completion; ``""`` when it is not."""
+	"""Why an open item is blocked with no path to completion; ``""`` when it is not.
+
+	A latch starting with ``QUEUED_LATCH_PREFIX`` (#12465) is not blocked: the
+	issue waits in the WIP-cap approval queue; callers count it, never list it.
+	"""
 	if item.get("state") != "open":
 		return ""
 	labels = set(item.get("labels") or [])
@@ -1352,9 +1451,17 @@ def blocked_latch(item: dict[str, Any], detail: dict[str, Any] | None, now: dt.d
 	if item["is_pr"] and detail.get("rollup") in ("FAILURE", "ERROR"):
 		return "stalled_pr:checks_failing"
 	pipeline = sorted(label for label in labels if label.startswith("ai:"))
-	if pipeline:
-		return "stalled_pipeline:" + ",".join(pipeline)
-	return ""
+	if not pipeline:
+		return ""
+	queued_max_hours = settings.get("queued_max_hours", 168)
+	if not item["is_pr"] and isinstance(queued_max_hours, int) and queued_max_hours > 0:
+		# #12465: a plan held behind the WIP cap has a path to completion.
+		hold_at = wip_cap_hold_since(detail, settings.get("pipeline_login") or "")
+		if hold_at is not None:
+			if (now - hold_at) < dt.timedelta(hours=queued_max_hours):
+				return WIP_CAP_QUEUED_LATCH
+			return WIP_CAP_STALLED_LATCH
+	return "stalled_pipeline:" + ",".join(pipeline)
 
 
 def blocked_fingerprint(item: dict[str, Any], latch: str) -> str:
@@ -1473,9 +1580,9 @@ def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], se
 			if log_budget <= 0:
 				break
 			key = item_key(item["repo"], item["number"])
-			latch = blocked_latch(item, details.get(key), now, settings)
+			latch = blocked_latch(item, details.get(key), now, {**settings, "pipeline_login": pipeline_login})
 			state_key = item_key(record["display"], item["number"])
-			if not latch or (isinstance(known.get(state_key), dict) and known[state_key].get("fingerprint") == blocked_fingerprint(item, latch)):
+			if not latch or is_queued_latch(latch) or (isinstance(known.get(state_key), dict) and known[state_key].get("fingerprint") == blocked_fingerprint(item, latch)):
 				continue
 			run = _run_id_from_comments(item, details.get(key) or {}, pipeline_login)
 			if run is None:
@@ -1725,12 +1832,15 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 	# entries of any other repository (read failure, capped snapshot, or not
 	# audited at all, e.g. a discovery fallback) are carried over unchanged.
 	full_snapshot_displays: set[str] = set()
+	# State keys of items queued behind the WIP cap (#12465): never carried
+	# over as blocked, also in a repository whose open snapshot was cut.
+	queued_state_keys: set[str] = set()
 	for record in raw.get("repos") or []:
 		display = record.get("display") or record["name"]
 		redacted = bool(record.get("redacted"))
 		cursor = parse_time(record.get("cursor")) or now
 		window = record.get("window") or []
-		cov = {"repo": display, "items": 0, "flagged": 0, "blocked": 0, "status": record.get("status", "ok"), "clamped": bool(record.get("clamped")), "cursor": record.get("cursor"), "truncated": bool(record.get("window_truncated")), "open_truncated": bool(record.get("open_truncated"))}
+		cov = {"repo": display, "items": 0, "flagged": 0, "blocked": 0, "queued": 0, "status": record.get("status", "ok"), "clamped": bool(record.get("clamped")), "cursor": record.get("cursor"), "truncated": bool(record.get("window_truncated")), "open_truncated": bool(record.get("open_truncated"))}
 		if record.get("status") != "ok":
 			failed_displays.add(display)
 			log(f"ISSUE_PR_AUDIT_REPO repo={display} items=0 flagged=0 blocked=0 outcome=read_failed")
@@ -1797,12 +1907,16 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		for item in record.get("open") or []:
 			key = item_key(item["repo"], item["number"])
 			detail = details.get(key)
-			latch = blocked_latch(item, detail, now, settings)
+			latch = blocked_latch(item, detail, now, signal_settings)
 			if not latch:
 				if item.get("state") == "open" and NEVER_BLOCKED_LABEL not in (item.get("labels") or []) and is_tracker_item(item, settings):
 					trackers += 1
 				continue
 			state_key = item_key(display, item["number"])
+			if is_queued_latch(latch):
+				cov["queued"] += 1
+				queued_state_keys.add(state_key)
+				continue
 			fingerprint = blocked_fingerprint(item, latch)
 			old = old_blocked.get(state_key) if isinstance(old_blocked.get(state_key), dict) else None
 			since = parse_time(old.get("since")) if old else None
@@ -1815,7 +1929,7 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 			blocked.append(entry)
 			cov["blocked"] += 1
 			next_state["blocked"][state_key] = {"since": fmt_time(since), "fingerprint": fingerprint, "diagnosed_run": run_id if is_new else int(old.get("diagnosed_run") or 0) if old else run_id}
-		log(f"ISSUE_PR_AUDIT_REPO repo={display} items={cov['items']} flagged={cov['flagged']} blocked={cov['blocked']} outcome=ok trackers={trackers}")
+		log(f"ISSUE_PR_AUDIT_REPO repo={display} items={cov['items']} flagged={cov['flagged']} blocked={cov['blocked']} outcome=ok trackers={trackers} queued={cov['queued']}")
 		coverage.append(cov)
 	# A repository that could not be read, or was not read in full, keeps its
 	# blocked entries (and their since) instead of losing them. Only
@@ -1836,7 +1950,7 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 	coverage_by_display = {cov["repo"]: cov for cov in coverage}
 	for key, value in old_blocked.items():
 		repo_part, _, number_text = key.rpartition("#")
-		if not isinstance(value, dict) or key in next_state["blocked"] or repo_part in full_snapshot_displays:
+		if not isinstance(value, dict) or key in next_state["blocked"] or key in queued_state_keys or repo_part in full_snapshot_displays:
 			continue
 		if repo_part not in partial_displays and not (discovery_fallback and repo_part not in audited_displays):
 			continue
@@ -2007,6 +2121,7 @@ def render_model_input(digest: dict[str, Any]) -> str:
 		lines.append(
 			f"- {cov['repo']}: items={cov['items']} flagged={cov['flagged']} deep_reviewed={cov.get('deep', 0)} blocked={cov['blocked']}"
 			+ (f" carried_blocked={cov['carried_blocked']}" if cov.get("carried_blocked") else "")
+			+ (f" queued_wip_cap={cov['queued']}" if cov.get("queued") else "")
 			+ f" status={cov['status']}"
 			f" cursor={cov['cursor']} clamped={'true' if cov['clamped'] else 'false'}" + (" listing_truncated=true" if cov.get("truncated") else "")
 			+ (" open_snapshot_truncated=true" if cov.get("open_truncated") else "")
@@ -2292,6 +2407,7 @@ def finalize_report(model_text: str, digest: dict[str, Any], metrics: dict[str, 
 			f"known blocked {sum(1 for entry in digest.get('blocked') or [] if not entry.get('new') and entry.get('omitted'))}"
 		),
 		f"- Open earlier audit report PRs (window re-read): {len(digest.get('earlier_open_reports') or [])}",
+		f"- Queued behind the work-in-progress cap (not blocked): {sum(int(cov.get('queued') or 0) for cov in digest.get('coverage') or [] if isinstance(cov, dict))}",
 		f"- Actions: actions={len(valid_actions)} actions_dropped={dropped}",
 	]
 	for key in sorted(metrics):

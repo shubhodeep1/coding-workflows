@@ -128,7 +128,7 @@ binary_matches_pin()
 	version_text="$(current_semble_version)" || return 1
 	version_text="${version_text%%$'\n'*}"
 	version_pattern="${SEMBLE_VERSION//./\\.}"
-	if printf '%s\n' "${version_text}" | grep -Eq "(^|[^0-9.])${version_pattern}([^0-9.]|$)"; then
+	if grep -Eq "(^|[^0-9.])${version_pattern}([^0-9.]|$)" <<<"${version_text}"; then
 		return 0
 	fi
 	return 1

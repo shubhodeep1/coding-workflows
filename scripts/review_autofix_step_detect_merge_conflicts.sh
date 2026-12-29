@@ -5,6 +5,9 @@
 # starts runs). The step sources this file in its own shell, so the step's
 # if:, env: and continue-on-error: stay in the workflow; edit those there.
 set -euo pipefail
+# Print-only ERR trap (#12378): names the line of the unguarded command that
+# aborts this step. It never exits or returns, so the exit status is unchanged.
+trap '_mdr_rc=$?; echo "MERGE_DETECT_RESULT outcome=error rc=${_mdr_rc} line=${LINENO}"' ERR
 
 echo "Checking for merge conflicts"
 echo "MERGE_CONFLICT=false" >> "$GITHUB_ENV"
@@ -89,20 +92,29 @@ for f in gh_helpers.sh pr_checks_lib.sh git_ref_health_check.sh tg_helpers.sh la
   fi
 done
 bash "${SUPPORT_SCRIPTS_DIR}/git_ref_health_check.sh" repair
-# Guarded base fetch (#12499). A stacked PR's base branch can be deleted
-# while the review runs (its own PR merged and the head was auto-deleted);
-# the bare fetch then died with exit 128 under `set -e` and turned a clean
-# review into a workflow failure plus ai:review-blocked
-# (fun-token-multi-chain#1200, run 52516736439). Only a base that is
-# provably missing on origin skips detection; any other fetch failure still
-# fails the step with git's own exit code so real conflicts are never
-# hidden behind an unrelated git error.
-_detect_base_fetch_rc=0
-_detect_base_fetch_stderr="$(git fetch --no-tags --prune origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}" 2>&1 >/dev/null)" || _detect_base_fetch_rc=$?
-if [ -n "${_detect_base_fetch_stderr}" ]; then
-  printf '%s\n' "${_detect_base_fetch_stderr}" >&2
-fi
-if [ "${_detect_base_fetch_rc}" -ne 0 ]; then
+# Guarded base fetch, up to three tries. This fetch runs after the review and
+# the editor, so one dropped connection here failed the whole finished run and
+# marked the PR review-blocked (PR #12313, run 52199404477). A stacked PR's
+# base branch can also be deleted while the review runs (its own PR merged and
+# the head was auto-deleted, #12499, fun-token-multi-chain#1200, run
+# 52516736439). Only a base that is provably missing on origin skips detection,
+# without further tries; three other failures still fail the step with git's
+# own exit code, so real conflicts are never hidden behind an unrelated error.
+_detect_base_fetch_stderr_file="$(mktemp)"
+_base_fetch_try=1
+while true; do
+  _base_fetch_rc=0
+  # Line of the fetch below, for the explicit-exit MERGE_DETECT_RESULT line.
+  _base_fetch_line=$((LINENO + 1))
+  git fetch --no-tags --prune origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}" 2>"${_detect_base_fetch_stderr_file}" || _base_fetch_rc=$?
+  _detect_base_fetch_stderr="$(cat "${_detect_base_fetch_stderr_file}")"
+  if [ -n "${_detect_base_fetch_stderr}" ]; then
+    printf '%s\n' "${_detect_base_fetch_stderr}" >&2
+  fi
+  if [ "${_base_fetch_rc}" -eq 0 ]; then
+    rm -f "${_detect_base_fetch_stderr_file}"
+    break
+  fi
   _detect_base_missing=false
   # An empty BASE_BRANCH makes an invalid refspec; never treat it as missing.
   if [ -n "${BASE_BRANCH:-}" ]; then
@@ -110,7 +122,7 @@ if [ "${_detect_base_fetch_rc}" -ne 0 ]; then
     # grep -q can turn a match into a SIGPIPE false negative.
     if grep -qiF "couldn't find remote ref" <<<"${_detect_base_fetch_stderr}"; then
       _detect_base_missing=true
-    else
+    elif [ "${_base_fetch_try}" -ge 3 ]; then
       _detect_base_ls_remote_rc=0
       git ls-remote --exit-code --heads origin "refs/heads/${BASE_BRANCH}" >/dev/null 2>&1 || _detect_base_ls_remote_rc=$?
       # Exit 2 is "no matching ref"; anything else (128 for network or auth
@@ -120,6 +132,12 @@ if [ "${_detect_base_fetch_rc}" -ne 0 ]; then
       fi
     fi
   fi
+  if [ "${_detect_base_missing}" != "true" ] && [ "${_base_fetch_try}" -lt 3 ]; then
+    echo "::warning::git fetch of the base branch failed (try ${_base_fetch_try}/3, exit code ${_base_fetch_rc}) during the merge conflict check; retrying."
+    sleep "$((_base_fetch_try * 10))"
+    _base_fetch_try=$((_base_fetch_try + 1))
+    continue
+  fi
   # Restore the staged dirs wiped by the git clean above on both exit paths,
   # so later steps (success or failure path) still have scripts/ and prompts/.
   for d in scripts prompts; do
@@ -128,6 +146,7 @@ if [ "${_detect_base_fetch_rc}" -ne 0 ]; then
     fi
   done
   rm -rf "${UNTRACKED_BACKUP}"
+  rm -f "${_detect_base_fetch_stderr_file}"
   _detect_base_branch_annot="$(printf '%s' "${BASE_BRANCH:-}" | sed 's/%/%25/g; s/\r/%0D/g')"
   if [ "${_detect_base_missing}" = "true" ]; then
     # MERGE_CONFLICT=false was already written at the top of this script.
@@ -137,9 +156,12 @@ if [ "${_detect_base_fetch_rc}" -ne 0 ]; then
   fi
   _detect_base_fetch_stderr_oneline="$(printf '%s' "${_detect_base_fetch_stderr}" | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//; s/%/%25/g; s/\r/%0D/g')"
   _detect_base_fetch_stderr_oneline="${_detect_base_fetch_stderr_oneline:-<git fetch produced no stderr>}"
-  echo "::error::git fetch of origin/${_detect_base_branch_annot} failed (exit ${_detect_base_fetch_rc}) during merge conflict detection. git stderr: ${_detect_base_fetch_stderr_oneline}"
-  exit "${_detect_base_fetch_rc}"
-fi
+  echo "::error::git fetch of the base branch failed ${_base_fetch_try} times during the merge conflict check (last exit code ${_base_fetch_rc})."
+  echo "::error::git fetch of origin/${_detect_base_branch_annot} failed (exit ${_base_fetch_rc}) during merge conflict detection. git stderr: ${_detect_base_fetch_stderr_oneline}"
+  # An explicit exit does not fire the ERR trap; print the same line here.
+  echo "MERGE_DETECT_RESULT outcome=error rc=${_base_fetch_rc} line=${_base_fetch_line}"
+  exit "${_base_fetch_rc}"
+done
 
 # Ensure the merge-base between HEAD and origin/<base> is reachable
 # in the local clone before invoking `git merge --no-commit` below.
@@ -241,7 +263,7 @@ git status --porcelain 2>/dev/null || true
 _pre_merge_untracked="$(git ls-files --others --exclude-standard 2>/dev/null || true)"
 if [ -n "${_pre_merge_untracked}" ]; then
   echo "untracked files:"
-  printf '%s\n' "${_pre_merge_untracked}" | head -20
+  head -20 <<<"${_pre_merge_untracked}"
 fi
 echo "====================================="
 

@@ -76,6 +76,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 LOG_PREFIX = "PREPUSH_TEST_GATE"
@@ -115,6 +116,15 @@ RANK_LABELS = {
 	1: "names a function changed in this round",
 	2: "other selected tests",
 }
+# Direct tests of a change (issue #12368). Without `--round-diff-file` the
+# gate used to run the selection in path order, so under the time budget the
+# direct test of a committed change could time out behind unrelated tests.
+# Unranked runs now start with group 0 (named done-check targets), then
+# group 1 (a changed test file, or the test named after a changed file), then
+# the rest. A timed-out unit of group 0 or 1 is also reported as
+# `timeout_direct`, next to its plain `timeout` entry.
+DIRECT_TEST_FIRST_REASONS = frozenset({"explicit", "tests_file"})
+DIRECT_TEST_MATCH_REASONS = frozenset({"changed_test", "naming"})
 DEFAULT_TIMEOUT_MINUTES = 15
 DEFAULT_SHARDS = 4
 DEFAULT_LARGE_FILE_TESTS = 50
@@ -225,6 +235,14 @@ _TEST_MODULE_IMPORT_RE = re.compile(r"^\s*(?:from\s+([A-Za-z_]\w*)\s+import\b|im
 # Name-level baseline comparison (issue #10249). The parsers keep at most 50
 # names, so 50 means "maybe more" and the names are not trusted as complete.
 MAX_PARSED_NAMES = 50
+# Inventory parity prints `FAIL: <message>` lines; at this many the output is
+# not compared line by line (unverified), issue #12199.
+MAX_FAIL_LINES = 200
+_FAIL_LINE_NUMBER_RE = re.compile(r"^(FAIL: [^\s:]+):\d+:")
+# A `node_modules/` path segment in a `FAIL:` line: scripts/prepush_test_gate_run.sh
+# bind-mounts node_modules into the `.git`-less /baseline (and /source), so the
+# guard's directory walk reports those packages; they are never tracked here.
+_FAIL_LINE_NODE_MODULES_RE = re.compile(r"(?:^|[\s/`'\"])node_modules/")
 # pytest exit codes that mean results are missing: 2 interrupted (for example
 # a collection error), 3 internal error, 4 usage error, 5 nothing collected.
 PYTEST_INCOMPLETE_RCS = (2, 3, 4, 5)
@@ -263,8 +281,53 @@ def gate_disabled() -> bool:
 	return os.environ.get("CLAUDE_PREPUSH_TEST_GATE", "").strip().lower() == "off"
 
 
+class HardEndReached(Exception):
+	"""The run's hard end passed (issue #12219); `stage` names where it was seen.
+
+	`stage` is a fixed token: git, selection, plan_units or assertion_diff.
+	"""
+
+	def __init__(self, stage: str):
+		super().__init__(stage)
+		self.stage = stage
+
+
+# Monotonic hard end for `run` (issue #12219, carried over from #11821): only
+# main() sets it, for the `run` command, and resets it afterwards. While it is
+# None (hook, stamp, select, assertion-diff, direct callers) _git runs with no
+# timeout and _check_hard_end does nothing, exactly as before.
+_GIT_HARD_END: float | None = None
+
+
+def _check_hard_end(stage: str) -> None:
+	if _GIT_HARD_END is not None and time.monotonic() >= _GIT_HARD_END:
+		raise HardEndReached(stage)
+
+
+def _hard_end_result(stage: str, elapsed: float) -> dict:
+	"""Minimal unverified result for a run that reached its hard end early.
+
+	Same keys as cmd_stamp's no_merge_base result, plus `not_run` and `timeout_direct`.
+	"""
+	return {"schema": RESULT_SCHEMA, "status": "unverified", "ran": [], "failures": [], "inherited": [],
+		"unverified": [{"item": stage, "reason": "hard_end_reached"}], "changed_assertions": [], "selected": 0,
+		"elapsed_secs": round(elapsed, 2), "not_run": 0, "timeout_direct": []}
+
+
 def _git(repo: Path, *args: str, check: bool = False, text: bool = True) -> subprocess.CompletedProcess:
-	return subprocess.run(["git", *GIT_SAFE, *args], cwd=repo, capture_output=True, text=text, check=check)
+	if _GIT_HARD_END is None:
+		return subprocess.run(["git", *GIT_SAFE, *args], cwd=repo, capture_output=True, text=text, check=check)
+	# Bounded by the time left to the hard end (issue #12219): one slow git
+	# call must not carry the gate past the wrapper's wall without a result.
+	# TimeoutExpired is not an OSError, so list_repo_files' fallback does not
+	# swallow it; on POSIX subprocess.run kills git and only waits for it.
+	remaining = _GIT_HARD_END - time.monotonic()
+	if remaining <= 0:
+		raise HardEndReached("git")
+	try:
+		return subprocess.run(["git", *GIT_SAFE, *args], cwd=repo, capture_output=True, text=text, check=check, timeout=remaining)
+	except subprocess.TimeoutExpired as exc:
+		raise HardEndReached("git") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -438,6 +501,280 @@ def _python_test_functions(path: Path) -> list[tuple[str, str]]:
 	return found
 
 
+def _word_union_re(names: set[str] | list[str]) -> re.Pattern[str] | None:
+	"""One whole-word regex for every name (rule 6's word boundaries), or None."""
+	words = sorted({n for n in names if n})
+	if not words:
+		return None
+	return re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(re.escape(n) for n in words) + r")(?![A-Za-z0-9_])")
+
+
+def _python_change_units(text: str) -> dict | None:
+	"""Parsed model of a test module for the changed-large-file rule (issue #12238).
+
+	None when the text does not parse. Otherwise:
+	``tests``: [(qualified name, source)] in file order, named like
+	_python_test_functions, the source starting at the first decorator line;
+	``helpers``: name -> source (decorators included) of top-level functions
+	not named ``test*`` and top-level classes not named ``Test*``;
+	``helper_decorators``: name -> decorator text of those helpers;
+	``class_frames``: Test class -> its header (decorators, bases, keywords)
+	plus every member that is not a ``test*`` method;
+	``classes``: [Test class names] in file order (duplicates kept);
+	``module_level``: ast.dump of every other top-level statement, in order;
+	``aliases``: helper name -> string ``name=`` keywords of its decorator
+	calls (``@pytest.fixture(name="client")``), the names tests request it by;
+	``unsupported``: helper classes that define ``test*`` methods (a
+	``unittest.TestCase`` subclass not named ``Test*``) and Test classes with
+	a nested class; their tests are not modelled one by one;
+	``class_bases``: every plain name used as a base by a top-level class.
+	pytest collects a base Test class's methods again under each subclass,
+	so a subset cannot list those inherited nodes (issue #12238);
+	``class_parents``: top-level class name -> the plain names it lists as
+	bases, so a changed subclass of an in-file test class is found.
+	The text is parsed only, never imported or run.
+	"""
+	try:
+		tree = ast.parse(text)
+	except (SyntaxError, ValueError, RecursionError, MemoryError):
+		return None
+	lines = text.splitlines()
+
+	def source(node: ast.AST) -> str:
+		start = getattr(node, "lineno", 1)
+		for decorator in getattr(node, "decorator_list", None) or []:
+			start = min(start, getattr(decorator, "lineno", start))
+		end = getattr(node, "end_lineno", None) or start
+		return "\n".join(lines[start - 1:end])
+
+	def decorators(node: ast.AST) -> str:
+		return "\n".join(ast.unparse(d) for d in getattr(node, "decorator_list", None) or [])
+
+	tests: list[tuple[str, str]] = []
+	helpers: dict[str, str] = {}
+	helper_decorators: dict[str, str] = {}
+	class_frames: dict[str, str] = {}
+	classes: list[str] = []
+	module_level: list[str] = []
+	aliases: dict[str, set[str]] = {}
+	unsupported: set[str] = set()
+	class_bases: set[str] = set()
+	class_parents: dict[str, set[str]] = {}
+	functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+	for node in tree.body:
+		if isinstance(node, ast.ClassDef):
+			parents = {base.id for base in node.bases if isinstance(base, ast.Name)}
+			class_bases |= parents
+			class_parents.setdefault(node.name, set()).update(parents)
+		if isinstance(node, functions) and node.name.startswith("test"):
+			tests.append((node.name, source(node)))
+		elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+			classes.append(node.name)
+			header = [ast.unparse(part) for part in (*node.decorator_list, *node.bases, *node.keywords)]
+			members: list[str] = []
+			for item in node.body:
+				if isinstance(item, functions) and item.name.startswith("test"):
+					tests.append((f"{node.name}::{item.name}", source(item)))
+				else:
+					if isinstance(item, ast.ClassDef):
+						unsupported.add(node.name)
+					members.append(source(item))
+			# A repeated class name keeps both frames, so neither copy is lost.
+			frame = "\n".join(header) + "\n--\n" + "\n".join(members)
+			class_frames[node.name] = class_frames[node.name] + "\n==\n" + frame if node.name in class_frames else frame
+		elif isinstance(node, (*functions, ast.ClassDef)):
+			# A redefined helper keeps both sources: an edit to either counts.
+			helpers[node.name] = helpers[node.name] + "\n==\n" + source(node) if node.name in helpers else source(node)
+			helper_decorators[node.name] = helper_decorators.get(node.name, "") + "\n" + decorators(node)
+			for decorator in getattr(node, "decorator_list", None) or []:
+				for decorator_keyword in getattr(decorator, "keywords", None) or []:
+					if decorator_keyword.arg == "name" and isinstance(decorator_keyword.value, ast.Constant) and isinstance(decorator_keyword.value.value, str):
+						aliases.setdefault(node.name, set()).add(decorator_keyword.value.value)
+			if isinstance(node, ast.ClassDef) and any(isinstance(item, functions) and item.name.startswith("test") for item in node.body):
+				unsupported.add(node.name)
+		else:
+			module_level.append(ast.dump(node))
+	return {
+		"tests": tests,
+		"helpers": helpers,
+		"helper_decorators": helper_decorators,
+		"class_frames": class_frames,
+		"classes": classes,
+		"module_level": module_level,
+		"aliases": aliases,
+		"unsupported": unsupported,
+		"class_bases": class_bases,
+		"class_parents": class_parents,
+	}
+
+
+def _changed_large_test_functions(head_text: str, base_text: str | None, needles: set[str]) -> tuple[list[str] | None, str, list[str]]:
+	"""(kept test names, reason, added names) for a large test file the change edits (issue #12238).
+
+	A None list means "run the whole file" (today's behaviour). Kept: tests
+	added or edited against the merge-base copy, tests that name a changed
+	helper or its fixture ``name=`` alias (followed through other helpers to a
+	fixed point), every test of a Test class whose frame changed or that
+	names such a class, and tests that name a needle (rule 6).
+	Module-level edits, an autouse fixture edit, a changed test class that is
+	not modelled, a kept or changed Test class another class inherits from,
+	a changed Test class that inherits from an in-file Test class or a class
+	with test methods, an unmodelled class naming a needle (``unsupported_class``), duplicate
+	test names, an unreadable or unparsable copy and an empty union keep the
+	whole file. ``added``
+	lists the kept names absent from the merge-base copy: the baseline re-run
+	must not name them (they do not exist there).
+	"""
+	if base_text is None:
+		return None, "base_unreadable", []
+	head = _python_change_units(head_text)
+	base = _python_change_units(base_text)
+	if head is None or base is None:
+		return None, "base_unparsable", []
+	for model in (head, base):
+		names = [name for name, _src in model["tests"]]
+		if len(names) != len(set(names)) or len(model["classes"]) != len(set(model["classes"])):
+			return None, "duplicate_names", []
+	if head["module_level"] != base["module_level"]:
+		return None, "module_level", []
+	base_tests = dict(base["tests"])
+	keep: set[str] = {name for name, src in head["tests"] if base_tests.get(name) != src}
+	head_helpers, base_helpers = head["helpers"], base["helpers"]
+	changed_helpers = {
+		name for name in set(head_helpers) | set(base_helpers)
+		if head_helpers.get(name) != base_helpers.get(name)
+	}
+	def helper_words(changed: set[str]) -> set[str]:
+		# A fixture declared with `name="client"` is requested as `client`.
+		return changed | {alias for name in changed for model in (head, base) for alias in model["aliases"].get(name, ())}
+
+	# Fixed point: a helper that names a changed helper is changed too.
+	# Bounded: each pass adds at least one of the finitely many helpers.
+	while True:
+		helper_re = _word_union_re(helper_words(changed_helpers))
+		if helper_re is None:
+			break
+		grown = {name for name, src in head_helpers.items() if name not in changed_helpers and helper_re.search(src)}
+		if not grown:
+			break
+		changed_helpers |= grown
+	for name in changed_helpers:
+		if "autouse" in head["helper_decorators"].get(name, "") or "autouse" in base["helper_decorators"].get(name, ""):
+			return None, "autouse_fixture", []
+	helper_re = _word_union_re(helper_words(changed_helpers))
+	changed_classes = {
+		name for name, frame in head["class_frames"].items()
+		if base["class_frames"].get(name) != frame or (helper_re is not None and helper_re.search(frame))
+	}
+	# A Test class whose frame names a changed Test class (as a base, for
+	# example) inherits the change; bounded like the helper fixed point.
+	while changed_classes:
+		class_re = _word_union_re(changed_classes)
+		grown = {name for name, frame in head["class_frames"].items() if name not in changed_classes and class_re.search(frame)}
+		if not grown:
+			break
+		changed_classes |= grown
+	# A changed helper class with test methods, or a changed Test class with a
+	# nested class, has tests this model does not list: run the whole file.
+	if (changed_helpers | changed_classes) & (head["unsupported"] | base["unsupported"]):
+		return None, "unsupported_class", []
+	needle_re = _word_union_re(needles)
+	for name, src in head["tests"]:
+		if name in keep:
+			continue
+		if "::" in name and name.split("::", 1)[0] in changed_classes:
+			keep.add(name)
+		elif helper_re is not None and helper_re.search(src):
+			keep.add(name)
+		elif needle_re is not None and needle_re.search(src):
+			keep.add(name)
+	# Tests this model does not list one by one: a kept or changed Test class
+	# that another class in the file inherits from (pytest also runs its
+	# methods as `Child::test_x` with the child's attributes), and an
+	# unmodelled class whose source names a needle. Run the whole file.
+	owners = changed_classes | {name.split("::", 1)[0] for name in keep if "::" in name}
+	if owners & ((head["class_bases"] | base["class_bases"]) & set(head["classes"] + base["classes"])):
+		return None, "unsupported_class", []
+	# The other direction: a Test class whose frame changed and that inherits
+	# tests from an in-file Test class or a class with test methods. pytest
+	# runs the inherited `Child::test_x` with the child's edited frame, and
+	# this model lists only the methods a class defines itself.
+	test_parents = set(head["classes"] + base["classes"]) | head["unsupported"] | base["unsupported"]
+	for name in changed_classes:
+		# Follow the parents transitively, so a test class reached through a
+		# helper class (`TestChild(Middle)`, `Middle(TestBase)`) is found too.
+		# Bounded: each pass adds at least one of the finitely many names.
+		ancestors = head["class_parents"].get(name, set()) | base["class_parents"].get(name, set())
+		while True:
+			added_parents = set().union(*(head["class_parents"].get(parent, set()) | base["class_parents"].get(parent, set()) for parent in ancestors)) - ancestors
+			if not added_parents:
+				break
+			ancestors |= added_parents
+		if ancestors & test_parents:
+			return None, "unsupported_class", []
+	if needle_re is not None and any(
+		needle_re.search(head_helpers.get(name) or head["class_frames"].get(name) or "") for name in head["unsupported"]
+	):
+		return None, "unsupported_class", []
+	ordered = [name for name, _src in head["tests"] if name in keep]
+	if not ordered:
+		return None, "empty", []
+	return ordered, "subset", [name for name in ordered if name not in base_tests]
+
+
+def _tree_base_reader(baseline: Path) -> Callable[[str], str | None]:
+	"""Reader of the merge-base copy from an exported tree (`run --baseline-tree`).
+
+	Returns the text of a repo-relative regular file inside ``baseline``, or
+	None (absolute path, ``..``, symlink, not a regular file, outside the
+	tree, larger than MAX_SCAN_BYTES, or any OS error). Never raises.
+	"""
+	def read(path: str) -> str | None:
+		try:
+			if not isinstance(path, str) or not path or path.startswith("/") or "\\" in path or "\x00" in path:
+				return None
+			if ".." in PurePosixPath(path).parts:
+				return None
+			candidate = baseline / path
+			if not _inside(candidate, baseline):
+				return None
+			info = candidate.lstat()
+			if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SCAN_BYTES:
+				return None
+			return candidate.read_text(encoding="utf-8", errors="ignore")
+		except (OSError, ValueError, RuntimeError):
+			return None
+	return read
+
+
+def _git_base_reader(repo: Path, commit: str) -> Callable[[str], str | None]:
+	"""Reader of the merge-base copy from git (`--base` and `stamp`).
+
+	``commit`` must be SHA-shaped; the blob is size-checked against
+	MAX_SCAN_BYTES with ``git cat-file -s`` and read with ``git cat-file
+	blob`` (no textconv, no shell; the path is one argv element). Returns
+	None on any failure. Never raises.
+	"""
+	def read(path: str) -> str | None:
+		if not isinstance(commit, str) or not _SHA_RE.match(commit):
+			return None
+		if not isinstance(path, str) or not path or path.startswith("/") or "\x00" in path or ".." in PurePosixPath(path).parts:
+			return None
+		spec = f"{commit}:{path}"
+		try:
+			size = _git(repo, "cat-file", "-s", spec)
+			value = size.stdout.strip()
+			if size.returncode != 0 or not value.isdigit() or int(value) > MAX_SCAN_BYTES:
+				return None
+			blob = _git(repo, "cat-file", "blob", spec, text=False)
+			if blob.returncode != 0:
+				return None
+			return blob.stdout.decode("utf-8", errors="ignore")
+		except (OSError, ValueError):
+			return None
+	return read
+
+
 def _has_make_target(repo: Path, target: str) -> bool:
 	makefile = repo / "Makefile"
 	if not makefile.is_file():
@@ -451,12 +788,21 @@ def select_tests(
 	planned: bool = False,
 	function_names: set[str] | None = None,
 	large_file_tests: int | None = None,
+	*,
+	base_reader: Callable[[str], str | None] | None = None,
 ) -> dict:
+	"""Select the affected tests (rules 1-6).
+
+	``base_reader`` (issue #12238) returns a path's merge-base text or None;
+	with it, rule 6 also narrows a large test file the change modifies.
+	Without it (the default) a changed test file runs whole, as before.
+	"""
 	repo = repo.resolve()
 	changes = _resolve_statuses(repo, changes, planned)
 	large_limit = large_file_tests if large_file_tests is not None else _int_env(
 		"PREPUSH_TEST_GATE_LARGE_FILE_TESTS", DEFAULT_LARGE_FILE_TESTS, 1, 100000)
 	files = list_repo_files(repo)
+	_check_hard_end("selection")
 	file_set = set(files)
 	test_files = [f for f in files if is_test_file(f)]
 	selected: dict[str, list[str]] = {}
@@ -487,6 +833,7 @@ def select_tests(
 		return texts[path]
 
 	for test_file in test_files:
+		_check_hard_end("selection")
 		text = text_of(test_file)
 		if not text:
 			continue
@@ -585,6 +932,25 @@ def select_tests(
 				keep = [name for name, source in functions if any(w.search(source) for w in word_res)]
 				if keep:
 					entry["functions"] = keep
+					entry["subset"] = {"total": len(functions), "reason": "mentions_change"}
+		elif path.endswith(".py") and changes.get(path) == "M":
+			# Issue #12238: a large test file the change modifies keeps the tests
+			# it adds or edits, the users of a changed helper and the tests that
+			# mention a change. Added, renamed, copied and type-changed files,
+			# and every doubtful case, still run whole.
+			functions = _python_test_functions(repo / path)
+			if len(functions) > large_limit:
+				base_text = base_reader(path) if base_reader is not None else None
+				kept, why, added = _changed_large_test_functions(_read_text(repo / path), base_text, needles)
+				if kept:
+					entry["functions"] = kept
+					entry["subset"] = {"total": len(functions), "reason": "changed_test"}
+					if added:
+						# Not on the merge-base copy: left out of the baseline re-run.
+						entry["added_functions"] = added
+				# Counts and reason tokens only: no path, no file content.
+				log(phase="large_changed_test", outcome="subset" if kept else "whole_file", reason=why,
+					kept=len(kept or []), total=len(functions))
 		affected.append(entry)
 	companions: list[str] = []
 	if planned:
@@ -699,6 +1065,16 @@ def _is_indirect_entry(entry: dict) -> bool:
 	)
 
 
+def _direct_test_group(entry: dict) -> int:
+	"""0 for a named done-check target, 1 for a direct test match, else 2 (issue #12368)."""
+	reasons = set(entry.get("reasons") or [])
+	if DIRECT_TEST_FIRST_REASONS & reasons:
+		return 0
+	if DIRECT_TEST_MATCH_REASONS & reasons:
+		return 1
+	return 2
+
+
 def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 	"""Turn a selection into runnable units; unresolvable items become unverified."""
 	units: list[dict] = []
@@ -712,16 +1088,31 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 			0 if {"explicit", "tests_file"} & set(entry.get("reasons") or []) else 1,
 			entry.get("rank") if entry.get("rank") in (0, 1, 2) else 2,
 		))
+	else:
+		# Unranked (issue #12368): direct tests first; the sort is stable,
+		# so each group keeps today's order.
+		affected = sorted(affected, key=_direct_test_group)
 	override = _validate_override(repo)
 	workflows = _workflow_text(repo)
 	pytest_ok = _pytest_configured(repo)
 	node = _node_runner(repo)
 	whole_added: set[str] = set()
+	# Static checks first, then registry checks, then tests (issue #12199):
+	# run_units starts units in list order, so a large selection used to
+	# spend the budget before ruff and shellcheck began. The set of units
+	# does not change, only their order.
+	for check in selection.get("static_checks", []):
+		if shutil.which(check["argv"][0]) is None:
+			unverified.append({"item": check["tool"], "reason": "tool_unavailable"})
+			continue
+		units.append({"id": check["tool"], "file": None, "argv": list(check["argv"]), "kind": "static", "files": list(check.get("files") or [])})
+	override_unit: dict | None = None
 	if override is not None:
 		if affected or "{files}" not in override:
 			files = " ".join(shlex.quote(entry["path"]) for entry in affected)
 			command = override.replace("{files}", files)
-			units.append({"id": "prepush_test_command", "file": None, "argv": ["bash", "-c", command], "kind": "test"})
+			# Appended in the tests slot, after the registry checks (issue #12199).
+			override_unit = {"id": "prepush_test_command", "file": None, "argv": ["bash", "-c", command], "kind": "test"}
 		for entry in affected:
 			if entry.get("functions") and "tests_file" in (entry.get("reasons") or []):
 				# `{files}` gets paths only: the listed `::name` filters do not apply.
@@ -729,11 +1120,43 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 		affected = []
 
 	def plan_entry(entry: dict) -> None:
+		_check_hard_end("plan_units")
 		first_unit = len(units)
 		_plan_entry_units(entry)
-		if entry.get("rank") in (0, 1, 2):
-			for unit in units[first_unit:]:
+		direct_test = _direct_test_group(entry) < 2
+		for unit in units[first_unit:]:
+			if entry.get("rank") in (0, 1, 2):
 				unit.setdefault("rank", entry["rank"])
+			if direct_test:
+				# Its timeout is also reported as `timeout_direct` (issue #12368).
+				unit["direct_test"] = True
+			if unit.get("file") == INVENTORY_GUARD:
+				# Inventory parity prints `FAIL: <message>` lines, not test
+				# names: classify_baseline compares those lines (issue #12199).
+				unit["fail_line_compare"] = True
+
+	def _mark_subset(unit: dict, entry: dict, names: list[str]) -> dict:
+		# Issue #12238: a unit that runs only some functions of a file says so,
+		# so a pass is not read as "the whole file passed".
+		subset = entry.get("subset")
+		if names and isinstance(subset, dict):
+			unit["subset"] = {"run": len(names), "total": subset.get("total"), "reason": subset.get("reason")}
+		return unit
+
+	def _baseline_names(unit: dict, entry: dict, names: list[str], build) -> dict:
+		# Issue #12238: names the change added do not exist on the merge-base
+		# copy. Naming them there makes a script runner print `FAIL <name>:
+		# unknown test name` (read as an inherited failure) and pytest exit 4,
+		# so the baseline re-run names only the tests that exist there. A unit
+		# of added tests only is not re-run: its failures are the change's.
+		added = set(entry.get("added_functions") or [])
+		if names and added & set(names):
+			existing = [name for name in names if name not in added]
+			if existing:
+				unit["baseline_argv"] = build(existing)
+			else:
+				unit["baseline_skip"] = True
+		return unit
 
 	def _plan_entry_units(entry: dict) -> None:
 		path = entry["path"]
@@ -741,8 +1164,15 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 		if path.endswith(".py"):
 			style = _workflow_style(workflows, path)
 			if style == "script":
+				subset = entry.get("subset")
+				if any("::" in name for name in names) and isinstance(subset, dict) and subset.get("reason") == "changed_test":
+					# A script runner knows only top-level `test_*` functions: a
+					# class method would be an unknown name on both trees and
+					# nothing would run. Run the whole file (issue #12238).
+					names = []
 				short = [name.split("::")[-1] for name in names]
-				units.append({"id": path, "file": path, "argv": ["python3", path, *short], "kind": "test"})
+				unit = _mark_subset({"id": path, "file": path, "argv": ["python3", path, *short], "kind": "test"}, entry, names)
+				units.append(_baseline_names(unit, entry, names, lambda kept: ["python3", path, *(name.split("::")[-1] for name in kept)]))
 			elif style == "pytest" or pytest_ok or (_python_test_functions(repo / path) and "__main__" not in _read_text(repo / path)):
 				# pytest is configured, or the file has test functions and no
 				# __main__ runner (`python3 <file>` would exit 0 without running
@@ -757,7 +1187,8 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 						# Named `--tests-only` targets: a node missing on the
 						# baseline is not evidence the failure is inherited.
 						unit["tests_file_nodes"] = True
-					units.append(unit)
+					prefix = unit["argv"][:-len(targets)]
+					units.append(_baseline_names(_mark_subset(unit, entry, names), entry, names, lambda kept: [*prefix, *(f"{path}::{name}" for name in kept)]))
 			else:
 				units.append({"id": path, "file": path, "argv": ["python3", path], "kind": "test"})
 				if names and "tests_file" in (entry.get("reasons") or []):
@@ -782,20 +1213,27 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 		else:
 			unverified.append({"item": path, "reason": "no_test_command"})
 
-	# Entries selected only because they import a selected test module
-	# (`helper:test_*`, issue #10249) are planned last: run_units starts units
-	# in list order, so these are the ones a spent budget leaves unverified.
+	# Order (issue #12199): static checks (planned above), registry guard
+	# entries (a `registry:` reason, for example inventory parity), registry
+	# checks, the other direct tests in their ranked order (issue #11935), and
+	# last the entries selected only because they import a selected test module
+	# (`helper:test_*`, issue #10249): run_units starts units in list order, so
+	# these are the ones a spent budget leaves unverified.
 	indirect = [entry for entry in affected if _is_indirect_entry(entry)]
-	for entry in affected:
-		if not _is_indirect_entry(entry):
-			plan_entry(entry)
+	direct = [entry for entry in affected if not _is_indirect_entry(entry)]
+	registry_entries = [entry for entry in direct if any(
+		isinstance(reason, str) and reason.startswith("registry:") for reason in entry.get("reasons") or []
+	)]
+	for entry in registry_entries:
+		plan_entry(entry)
 	for check in selection.get("registry_checks", []):
 		units.append({"id": check["check"], "file": None, "argv": list(check["argv"]), "kind": "registry"})
-	for check in selection.get("static_checks", []):
-		if shutil.which(check["argv"][0]) is None:
-			unverified.append({"item": check["tool"], "reason": "tool_unavailable"})
-			continue
-		units.append({"id": check["tool"], "file": None, "argv": list(check["argv"]), "kind": "static", "files": list(check.get("files") or [])})
+	if override_unit is not None:
+		units.append(override_unit)
+	registry_entry_ids = {id(entry) for entry in registry_entries}
+	for entry in direct:
+		if id(entry) not in registry_entry_ids:
+			plan_entry(entry)
 	for entry in indirect:
 		plan_entry(entry)
 	return units, unverified
@@ -819,7 +1257,7 @@ def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 	if remaining <= 0:
 		# `not_started`: the budget was spent before this unit began (issue #11935).
 		return {"status": "timeout", "rc": None, "tail": "", "full_names": None, "full_unittest_names": None, "full_first_failure": None,
-			"not_started": True}
+			"full_fail_lines": None, "not_started": True}
 	start = time.monotonic()
 	try:
 		proc = subprocess.Popen(
@@ -828,7 +1266,7 @@ def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 		)
 	except OSError:
 		return {"status": "error", "rc": None, "tail": "", "reason": "command_unavailable",
-			"full_names": None, "full_unittest_names": None, "full_first_failure": None}
+			"full_names": None, "full_unittest_names": None, "full_first_failure": None, "full_fail_lines": None}
 	try:
 		output, _ = proc.communicate(timeout=remaining)
 	except subprocess.TimeoutExpired:
@@ -854,7 +1292,7 @@ def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 				pass
 		return {"status": "timeout", "rc": None, "tail": output[-TAIL_BYTES:].decode("utf-8", "replace"),
 			"truncated": len(output) > TAIL_BYTES, "elapsed": round(time.monotonic() - start, 2),
-			"full_names": None, "full_unittest_names": None, "full_first_failure": None}
+			"full_names": None, "full_unittest_names": None, "full_first_failure": None, "full_fail_lines": None}
 	tail = output[-TAIL_BYTES:].decode("utf-8", "replace")
 	# `truncated`: the output was longer than the kept tail (issue #10249).
 	# `full_names` / `full_unittest_names`: the failing names of the whole output
@@ -863,12 +1301,17 @@ def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 	# result over the change's unit, which must not keep the change's lists.
 	# `full_first_failure`: baseline_first_failure() of the whole output, so the
 	# merge-base diagnostic is the first failure line, not one left in the tail.
+	# `full_fail_lines`: _fail_lines() of the whole output (issue #12199).
+	# `full_fail_line_seen`: _fail_line_seen() of the whole output, so a run
+	# whose `FAIL:` lines were all skipped still counts as readable.
 	full_text = output.decode("utf-8", "replace") if len(output) > TAIL_BYTES else None
 	return {"status": "pass" if proc.returncode == 0 else "fail", "rc": proc.returncode, "tail": tail,
 		"truncated": len(output) > TAIL_BYTES, "elapsed": round(time.monotonic() - start, 2),
 		"full_names": _output_failing_set(full_text) if full_text is not None else None,
 		"full_unittest_names": _unittest_qualified_names(full_text) if full_text is not None else None,
-		"full_first_failure": baseline_first_failure(full_text) if full_text is not None else None}
+		"full_first_failure": baseline_first_failure(full_text) if full_text is not None else None,
+		"full_fail_lines": _fail_lines(full_text) if full_text is not None else None,
+		"full_fail_line_seen": _fail_line_seen(full_text) if full_text is not None else None}
 
 
 def run_units(units: list[dict], cwd: Path, deadline: float, shards: int) -> list[dict]:
@@ -974,6 +1417,90 @@ def _unit_unittest_names(unit: dict) -> list[str]:
 	if isinstance(full, list):
 		return [name for name in full if isinstance(name, str)]
 	return _unittest_qualified_names(str(unit.get("tail") or ""))
+
+
+def _fail_lines(text: str) -> list[str]:
+	"""`FAIL: ...` lines of one run's output (inventory parity, issue #12199).
+
+	A `FAIL: <path>:<digits>:` line number becomes `<path>:N:`, so a finding
+	that only moved still matches. Lines naming a `node_modules/` path are
+	skipped (_FAIL_LINE_NODE_MODULES_RE). Stops at MAX_FAIL_LINES + 1 lines, so
+	a caller can tell the cap was hit.
+	"""
+	lines: list[str] = []
+	for line in str(text or "").splitlines():
+		line = _TIMESTAMP_PREFIX_RE.sub("", line).rstrip()
+		if not line.startswith("FAIL: "):
+			continue
+		if _FAIL_LINE_NODE_MODULES_RE.search(line[len("FAIL: "):]):
+			# Mounted packages, not a documented path: never compared or counted.
+			continue
+		lines.append(_FAIL_LINE_NUMBER_RE.sub(r"\1:N:", line, count=1))
+		if len(lines) > MAX_FAIL_LINES:
+			break
+	return lines
+
+
+def _fail_line_seen(text: str) -> bool:
+	"""True when the output has any `FAIL: ` line, skipped `node_modules` ones included.
+
+	Tells "no `FAIL:` line at all" (unreadable) apart from "every `FAIL:`
+	line was a skipped mounted-package line" (a readable empty set), #12199.
+	"""
+	return any(_TIMESTAMP_PREFIX_RE.sub("", line).startswith("FAIL: ") for line in str(text or "").splitlines())
+
+
+def _unit_fail_line_seen(unit: dict) -> bool:
+	"""_fail_line_seen() of one unit result (whole output when the tail was cut)."""
+	seen = unit.get("full_fail_line_seen")
+	if isinstance(seen, bool):
+		return seen
+	full = unit.get("full_fail_lines")
+	if isinstance(full, list) and full:
+		return True
+	return _fail_line_seen(str(unit.get("tail") or ""))
+
+
+def _unit_fail_lines(unit: dict) -> list[str]:
+	"""_fail_lines() of one unit result (whole output when the tail was cut)."""
+	full = unit.get("full_fail_lines")
+	if isinstance(full, list):
+		return [line for line in full if isinstance(line, str)]
+	return _fail_lines(str(unit.get("tail") or ""))
+
+
+def _fail_lines_without_root(lines: list[str], root: Path | None) -> list[str]:
+	"""`FAIL: <root>/<path>` becomes `FAIL: <path>` for one tree's lines.
+
+	The guard prints absolute paths in its parse-error exits (for example
+	`FAIL: /source/docs/INVENTORY.md:N:`), so the same failure differs
+	between the change's tree and the merge-base copy without this.
+	"""
+	if root is None:
+		return lines
+	prefixes = {"FAIL: " + str(root).rstrip("/") + "/"}
+	try:
+		prefixes.add("FAIL: " + str(root.resolve()).rstrip("/") + "/")
+	except OSError:
+		pass
+	stripped: list[str] = []
+	for line in lines:
+		for prefix in prefixes:
+			if line.startswith(prefix):
+				line = "FAIL: " + line[len(prefix):]
+				break
+		stripped.append(line)
+	return stripped
+
+
+def _fail_line_names(lines: list[str]) -> list[str]:
+	"""`FAIL: ` lines without the prefix, sanitised, for result.json `names`."""
+	names: list[str] = []
+	for line in lines:
+		name = _sanitize_name(line[len("FAIL: "):] if line.startswith("FAIL: ") else line)
+		if name:
+			names.append(name)
+	return names
 
 
 def _failing_names_readable(unit: dict, names: list[str]) -> bool:
@@ -1136,18 +1663,28 @@ def classify_baseline(
 	(issue #10249). Names failing on the change's tree only keep the unit in
 	pr_caused with `new_names` and `baseline_names`. When either side's names
 	cannot be read (_failing_names_readable) the unit gets `baseline_status`
-	"names_unreadable" and stays out of inherited. Registry units keep the
-	whole-unit comparison, and a single named `--tests-only` node missing on
+	"names_unreadable" and stays out of inherited. The inventory parity unit
+	(`fail_line_compare`, issue #12199) compares its `FAIL:` lines instead:
+	lines only the change prints become `new_names`; no line, or
+	MAX_FAIL_LINES or more, on either side is "names_unreadable" (a side whose
+	lines were all skipped `node_modules` lines is an empty set). Registry
+	units (`generate-check`, `assemble_agents`) keep the whole-unit
+	comparison, and a single named `--tests-only` node missing on
 	both trees (exit 4/5 on both) stays inherited. Units that fail on both
 	trees carry `baseline_first_failure`, the baseline's first failure line.
 	"""
 	if baseline is None or not baseline.is_dir():
 		return failed, []
 	inherited_ids: set[str] = set()
-	rerun = [unit for unit in failed if unit.get("kind") != "static" and (unit.get("file") is None or (baseline / unit["file"]).is_file())]
+	# A unit of tests the change added only (`baseline_skip`, issue #12238) is
+	# not re-run: it stays caused by the change.
+	rerun = [unit for unit in failed if unit.get("kind") != "static" and not unit.get("baseline_skip")
+		and (unit.get("file") is None or (baseline / unit["file"]).is_file())]
 	if rerun:
 		pr_rcs = {unit["id"]: unit.get("rc") for unit in rerun}
-		reran = run_units(rerun, baseline, deadline, shards)
+		# `baseline_argv` (issue #12238): the unit without the names the change added.
+		reran = run_units([{**unit, "argv": unit["baseline_argv"]} if isinstance(unit.get("baseline_argv"), list) else unit for unit in rerun],
+			baseline, deadline, shards)
 		baseline_statuses = {unit["id"]: unit.get("status") for unit in reran}
 		baseline_rcs = {unit["id"]: unit.get("rc") for unit in reran}
 		ambiguous_ids: set[str] = set()
@@ -1187,6 +1724,37 @@ def classify_baseline(
 			base_unit = reran_by_id.get(unit_id) or {}
 			full_first = base_unit.get("full_first_failure")
 			unit["baseline_first_failure"] = full_first if isinstance(full_first, str) else baseline_first_failure(str(base_unit.get("tail") or ""))
+			if unit.get("fail_line_compare"):
+				# Inventory parity (issue #12199): a `FAIL:` line the baseline
+				# does not print is caused by the change; a line both print is
+				# inherited. Compared as a multiset, like static findings.
+				# Tree roots are removed first: the guard's parse-error lines
+				# carry the absolute path of the tree they ran in.
+				pr_lines = _fail_lines_without_root(_unit_fail_lines(unit), repo)
+				base_lines = _fail_lines_without_root(_unit_fail_lines(base_unit), baseline)
+				# A side whose `FAIL:` lines were all skipped `node_modules`
+				# lines is a readable empty set (the #12185 merge-base copy),
+				# not "no `FAIL:` line": only the latter, or the cap, is unreadable.
+				pr_seen = bool(pr_lines) or _unit_fail_line_seen(unit)
+				base_seen = bool(base_lines) or _unit_fail_line_seen(base_unit)
+				if not pr_seen or not base_seen or len(pr_lines) >= MAX_FAIL_LINES or len(base_lines) >= MAX_FAIL_LINES:
+					unit["baseline_status"] = "names_unreadable"
+					inherited_ids.discard(unit_id)
+					continue
+				remaining_lines: dict[str, int] = {}
+				for line in base_lines:
+					remaining_lines[line] = remaining_lines.get(line, 0) + 1
+				added_lines: list[str] = []
+				for line in pr_lines:
+					if remaining_lines.get(line, 0) > 0:
+						remaining_lines[line] -= 1
+					else:
+						added_lines.append(line)
+				if added_lines:
+					unit["new_names"] = _fail_line_names(added_lines)[:MAX_PARSED_NAMES]
+					unit["baseline_names"] = _fail_line_names(base_lines)[:MAX_PARSED_NAMES]
+					inherited_ids.discard(unit_id)
+				continue
 			if unit.get("kind") != "test":
 				continue
 			if unit.get("tests_file_nodes") and pr_rcs.get(unit_id) in (4, 5) and baseline_rcs.get(unit_id) in (4, 5):
@@ -1236,6 +1804,7 @@ def classify_baseline(
 def assertion_diff(repo: Path, baseline: Path, changed: list[str]) -> list[dict]:
 	findings: list[dict] = []
 	for path in sorted(changed):
+		_check_hard_end("assertion_diff")
 		if not is_test_file(path):
 			continue
 		old_path = baseline / path
@@ -1428,6 +1997,7 @@ def run_gate(
 	expect_baseline_fail: list[str] | None = None,
 	*,
 	budget_start: float | None = None,
+	hard_end_resolved: tuple[float, str] | None = None,
 ) -> dict:
 	repo = repo.resolve()
 	timeout_minutes = timeout_minutes or _int_env("PREPUSH_TEST_GATE_TIMEOUT_MINUTES", DEFAULT_TIMEOUT_MINUTES, 1, 360)
@@ -1435,7 +2005,12 @@ def run_gate(
 	start = time.monotonic()
 	# `budget_start` (main(): before selection) makes selection time count
 	# against the derived hard end; callers without it start the clock here.
-	hard_end, hard_end_source = _resolve_hard_end(timeout_minutes, budget_start if budget_start is not None else start)
+	# `hard_end_resolved` (issue #12219): main() resolves the hard end once,
+	# before selection, and passes it here so both use the same end.
+	if hard_end_resolved is not None:
+		hard_end, hard_end_source = hard_end_resolved
+	else:
+		hard_end, hard_end_source = _resolve_hard_end(timeout_minutes, budget_start if budget_start is not None else start)
 	deadline = min(start + timeout_minutes * 60, hard_end)
 	# Validated `run --tests-only` lines (tests_file_selection; absent otherwise).
 	listed_tests = selection.get("tests_file_targets")
@@ -1465,9 +2040,15 @@ def run_gate(
 	unverified = [*selection.get("tests_file_rejected", []), *target_unverified, *unverified]
 	results = run_units(units, repo, deadline, shards)
 	ran = [r for r in results if r.get("status") in ("pass", "fail")]
+	timeout_direct: list[str] = []
 	for r in results:
 		if r.get("status") == "timeout":
 			unverified.append({"item": r["id"], "reason": "timeout"})
+			if r.get("direct_test") is True:
+				# A separate entry (issue #12368): the host summary steps keep
+				# only `item`, `reason` and `names` of each unverified entry.
+				unverified.append({"item": r["id"], "reason": "timeout_direct"})
+				timeout_direct.append(r["id"])
 		elif r.get("status") == "error":
 			unverified.append({"item": r["id"], "reason": r.get("reason", "command_unavailable")})
 	failed = [r for r in results if r.get("status") == "fail"]
@@ -1497,15 +2078,36 @@ def run_gate(
 			entry = {"item": r["id"], "reason": f"baseline_{r['baseline_status']}", "names": failing_names(r.get("tail", ""))}
 			if r.get("baseline_status") == "names_unreadable":
 				entry["names"] = _unit_failing_set(r)[:MAX_PARSED_NAMES]
+				if not entry["names"] and r.get("fail_line_compare"):
+					# Inventory parity: the change's `FAIL:` lines, for diagnosis.
+					entry["names"] = _fail_line_names(_fail_lines_without_root(_unit_fail_lines(r), repo))[:10]
 				entry["first_failure"] = r.get("baseline_first_failure", "")
 			unverified.append(entry)
-	changed_assertions = assertion_diff(repo, baseline, selection.get("changed_files", [])) if baseline is not None and baseline.is_dir() else []
+	# A hard end inside assertion_diff (issue #12219) keeps the test results
+	# already collected: failures the change caused stay reported, and a run
+	# without any is unverified.
+	try:
+		changed_assertions = assertion_diff(repo, baseline, selection.get("changed_files", [])) if baseline is not None and baseline.is_dir() else []
+	except HardEndReached:
+		changed_assertions = []
+		unverified.append({"item": "assertion_diff", "reason": "hard_end_reached"})
 	acceptance: dict[str, dict] = {}
 	if acceptance_requested:
 		# A base result is scored only when the head run passed, so skip the
 		# baseline re-run for red-on-base targets that already fail on head.
 		base_targets = [t for t in base_targets if _target_status(results, t[1], t[2]) == "pass"]
-		base_statuses = _baseline_target_statuses(repo, baseline, base_targets, baseline_deadline, shards) if base_targets else {}
+		# A hard end while planning this re-run (issue #12219) keeps the
+		# results already collected, like assertion_diff above; the base side
+		# of these targets is unverified.
+		try:
+			base_statuses = _baseline_target_statuses(repo, baseline, base_targets, baseline_deadline, shards) if base_targets else {}
+		except HardEndReached:
+			# Only plan_units on a baseline directory raises here, so targets
+			# absent on base keep the detail _baseline_target_statuses gives them.
+			base_statuses = {target: {"base": "not_run", "base_reason": "absent_on_base"}
+				if (baseline / path).is_symlink() or not (baseline / path).is_file() else {"base": "unverified"}
+				for target, path, _name in base_targets}
+			unverified.append({"item": "plan_units", "reason": "hard_end_reached"})
 		for target, path, name in head_targets:
 			entry = {"head": _target_status(results, path, name), "base": "not_run"}
 			entry.update(base_statuses.get(target, {}))
@@ -1539,10 +2141,25 @@ def run_gate(
 	# Units the spent budget never started, and the ranks left unfinished
 	# (issue #11935); additive fields.
 	result["not_run"] = sum(1 for r in results if r.get("not_started") is True)
+	# Direct tests that timed out (issue #12368); additive field.
+	result["timeout_direct"] = sorted(timeout_direct)
 	if selection.get("ranked"):
 		result["unfinished_ranks"] = sorted({r["rank"] for r in results if r.get("status") in ("timeout", "error") and r.get("rank") in (0, 1, 2)})
-	log(phase="run", outcome=status, selected=result["selected"], ran=len(ran), failures=len(pr_caused), inherited=len(inherited), unverified=len(unverified),
-		not_run=result["not_run"])
+	# Files run as a subset of their test functions (issue #12238); the key is
+	# added only when there is one, so other results stay byte-identical.
+	# Only units that ran to a result count: a unit that timed out, errored,
+	# never started or whose baseline re-run did not finish is listed as
+	# unverified instead.
+	subsets = [
+		{"path": unit.get("file"), "run": unit["subset"].get("run"), "total": unit["subset"].get("total"), "reason": unit["subset"].get("reason")}
+		for unit in ran if isinstance(unit.get("subset"), dict)
+		and unit.get("baseline_status") not in ("timeout", "error", "names_unreadable")
+	]
+	if subsets:
+		result["subsets"] = subsets
+	# The `timeout_direct` markers are counted on their own, not in `unverified=`.
+	log(phase="run", outcome=status, selected=result["selected"], ran=len(ran), failures=len(pr_caused), inherited=len(inherited),
+		unverified=len(unverified) - len(timeout_direct), not_run=result["not_run"], timeout_direct=len(timeout_direct))
 	return result
 
 
@@ -1550,7 +2167,55 @@ def _neutralise(text: str) -> str:
 	return "\n".join((" " + line) if line.lstrip().startswith("::") else line for line in text.splitlines())
 
 
+# Static and registry checks listed one by one in the summary (issue #12199),
+# static first, then registry.
+SUMMARY_CHECK_IDS = ("ruff", "shellcheck", INVENTORY_GUARD, WIRING_GUARD, LIVE_PARITY_GUARD, SIZE_GUARD, "generate-check", "assemble_agents")
+
+
+def _summary_check_lines(result: dict) -> list[str]:
+	"""One line per static or registry check in the result, with its outcome.
+
+	Reads only `failures`, `unverified`, `inherited` and `ran`, the fields the
+	host summary steps keep. A planned check the spent budget never started is
+	in `unverified` with reason `timeout`, so it is listed too.
+	"""
+	def ids(key: str, field: str) -> list[str]:
+		values = result.get(key) or []
+		if not isinstance(values, list):
+			return []
+		if field:
+			return [str(v.get(field)) for v in values if isinstance(v, dict)]
+		return [str(v) for v in values if isinstance(v, str)]
+
+	failed = set(ids("failures", "test"))
+	inherited = set(ids("inherited", "test"))
+	ran = set(ids("ran", ""))
+	unverified: dict[str, str] = {}
+	for u in result.get("unverified") or []:
+		if isinstance(u, dict) and str(u.get("item")) not in unverified:
+			unverified[str(u.get("item"))] = str(u.get("reason"))
+	lines: list[str] = []
+	for check in SUMMARY_CHECK_IDS:
+		if check in failed:
+			outcome = "failed (caused by this change)"
+		elif check in unverified:
+			reason = unverified[check]
+			outcome = "not finished (timed out or not started; budget spent)" if reason == "timeout" else f"unverified ({_sanitize_name(reason)})"
+		elif check in inherited:
+			outcome = "failed on the merge-base too (inherited)"
+		elif check in ran:
+			outcome = "passed"
+		else:
+			continue
+		lines.append(f"- `{_sanitize_name(check)}`: {outcome}")
+	return lines
+
+
 def write_summary(result: dict) -> str:
+	# `timeout_direct` entries mark a timed-out entry already counted as
+	# `timeout`, so the count leaves them out (issue #12368).
+	unverified_entries = result.get("unverified") or []
+	direct_timeouts = sum(1 for u in unverified_entries if isinstance(u, dict) and u.get("reason") == "timeout_direct")
 	lines = [
 		"## Pre-push test gate",
 		"",
@@ -1558,8 +2223,18 @@ def write_summary(result: dict) -> str:
 		f"- Tests and checks run: {len(result.get('ran', []))} (selected test files: {result.get('selected', 0)})",
 		f"- Failures caused by this change: {len(result.get('failures', []))}",
 		f"- Inherited failures (also failing on the merge-base): {len(result.get('inherited', []))}",
-		f"- Unverified: {len(result.get('unverified', []))}",
+		f"- Unverified: {len(unverified_entries) - direct_timeouts}",
 	]
+	# Issue #12238: files that ran as a subset of their test functions.
+	subsets = [
+		s for s in (result.get("subsets") if isinstance(result.get("subsets"), list) else [])
+		if isinstance(s, dict) and isinstance(s.get("path"), str)
+		and all(isinstance(s.get(k), int) and not isinstance(s.get(k), bool) for k in ("run", "total"))
+	]
+	if subsets:
+		lines.append(f"- Ran as a subset: {len(subsets)} test file(s) (the full files run in final CI)")
+	if direct_timeouts:
+		lines.append(f"- Direct tests timed out (this change is unverified): {direct_timeouts}")
 	not_run = result.get("not_run")
 	if isinstance(not_run, int) and not isinstance(not_run, bool) and not_run > 0:
 		lines.append(f"- Not started (budget spent): {not_run}")
@@ -1568,6 +2243,9 @@ def write_summary(result: dict) -> str:
 		ranks = sorted({r for r in unfinished if isinstance(r, int) and not isinstance(r, bool) and r in RANK_LABELS})
 		if ranks:
 			lines.append("- Ranks not finished: " + ", ".join(f"{r} ({RANK_LABELS[r]})" for r in ranks))
+	check_lines = _summary_check_lines(result)
+	if check_lines:
+		lines += ["", "### Static and registry checks", "", *check_lines]
 	for title, key in (("Failures caused by this change", "failures"), ("Inherited failures", "inherited")):
 		entries = result.get(key) or []
 		if entries:
@@ -1584,6 +2262,12 @@ def write_summary(result: dict) -> str:
 			first = u.get("first_failure")
 			merge_base = f" (merge-base: `{_sanitize_name(first)}`)" if isinstance(first, str) and first.strip() else ""
 			lines.append(f"- `{_sanitize_name(str(u.get('item')))}`: {_sanitize_name(str(u.get('reason')))}" + (f" (failed on this change: {names})" if names else "") + merge_base)
+	if subsets:
+		lines += ["", "### Ran as a subset", ""]
+		labels = {"changed_test": "changed test file", "mentions_change": "mentions a change"}
+		for s in subsets:
+			label = labels.get(s.get("reason"), "subset") if isinstance(s.get("reason"), str) else "subset"
+			lines.append(f"- `{_sanitize_name(s['path'])}`: {s['run']} of {s['total']} test functions ({label})")
 	if result.get("changed_assertions"):
 		lines += ["", "### Changed pre-existing assertions", ""]
 		lines += [f"- `{_sanitize_name(str(a.get('file')))}` ({a.get('kind')}): `{_sanitize_name(str(a.get('line')))}`" for a in result["changed_assertions"]]
@@ -1780,7 +2464,8 @@ def cmd_stamp(cwd: Path) -> int:
 			"unverified": [{"item": "merge_base", "reason": "no_merge_base"}], "changed_assertions": [], "selected": 0, "elapsed_secs": 0}
 	else:
 		changes, diff_text = changes_from_base(toplevel, merge_base, include_untracked=False)
-		selection = select_tests(toplevel, changes, function_names=changed_function_names(diff_text))
+		selection = select_tests(toplevel, changes, function_names=changed_function_names(diff_text),
+			base_reader=_git_base_reader(toplevel, merge_base))
 		with tempfile.TemporaryDirectory(prefix="prepush-baseline-") as baseline_dir:
 			baseline = Path(baseline_dir)
 			try:
@@ -2251,9 +2936,25 @@ def _selection_from_args(args: argparse.Namespace) -> dict:
 	repo = Path(args.repo_root).resolve()
 	if args.base:
 		changes, diff_text = changes_from_base(repo, args.base)
-		return select_tests(repo, changes, function_names=changed_function_names(diff_text))
+		# Issue #12238: the merge-base copy of a changed large test file comes
+		# from git; an unresolved merge base keeps the whole file.
+		git_reader = None
+		if not str(args.base).startswith("-"):
+			merge_base_proc = _git(repo, "merge-base", args.base, "HEAD")
+			merge_base_sha = merge_base_proc.stdout.strip()
+			if merge_base_proc.returncode == 0 and _SHA_RE.match(merge_base_sha):
+				git_reader = _git_base_reader(repo, merge_base_sha)
+		return select_tests(repo, changes, function_names=changed_function_names(diff_text), base_reader=git_reader)
 	source = args.paths_file or args.changed_files_file
 	lines = Path(source).read_text(encoding="utf-8").splitlines()
+	# Issue #12238: `run --baseline-tree` (the exported merge-base tree the
+	# wrapper mounts) gives rule 6 the merge-base copy of a changed large test
+	# file. `select` has no such option and `--paths-file` (planned changes)
+	# has no merge base, so both keep the whole file.
+	tree_reader = None
+	baseline_tree = getattr(args, "baseline_tree", None)
+	if baseline_tree and args.changed_files_file and not args.paths_file and Path(baseline_tree).is_dir():
+		tree_reader = _tree_base_reader(Path(baseline_tree))
 	# `--diff-file` (issue #11785) gives rule 6 the changed function names when
 	# the change comes as a file list; `--paths-file` (planned changes) and
 	# `--base` (names from git) ignore it. An unusable file keeps today's call.
@@ -2264,9 +2965,9 @@ def _selection_from_args(args: argparse.Namespace) -> dict:
 		if diff_text is not None:
 			names = changed_function_names(diff_text)
 			log(phase="diff_file", outcome="loaded", function_names=len(names))
-			selection = select_tests(repo, parse_changes(lines), function_names=names)
+			selection = select_tests(repo, parse_changes(lines), function_names=names, base_reader=tree_reader)
 	if selection is None:
-		selection = select_tests(repo, parse_changes(lines), planned=bool(args.paths_file))
+		selection = select_tests(repo, parse_changes(lines), planned=bool(args.paths_file), base_reader=tree_reader)
 	# `--round-diff-file` (issue #11935): the worktree's diff against HEAD,
 	# i.e. what this round changed, orders the selected tests (rank_selection).
 	# Same scope as `--diff-file`; an unusable or empty file keeps today's order.
@@ -2450,42 +3151,70 @@ def main(argv: list[str] | None = None) -> int:
 		changed = list(parse_changes(Path(args.changed_files_file).read_text(encoding="utf-8").splitlines()))
 		print(json.dumps(assertion_diff(Path(args.repo_root).resolve(), Path(args.baseline_tree), changed), indent=2))
 		return 0
-	if args.command == "run" and args.tests_only is not None:
-		selection = tests_file_selection(Path(args.repo_root), args.tests_only, list(_changes_from_args(args)))
-	else:
-		selection = _selection_from_args(args)
 	if args.command == "select":
+		selection = _selection_from_args(args)
 		text = json.dumps(selection, indent=2)
 		if args.out:
 			Path(args.out).write_text(text + "\n", encoding="utf-8")
 		else:
 			print(text)
 		return 0
+	return _cmd_run(args, main_start)
+
+
+def _cmd_run(args: argparse.Namespace, main_start: float) -> int:
+	"""The `run` command: selection, gate and result files.
+
+	The hard end is resolved here, before selection (issue #12219), and bounds
+	every git call (_GIT_HARD_END) and the checks between selection,
+	plan_units and assertion_diff. A HardEndReached outside run_gate's own
+	assertion_diff handling ends the run as unverified (hard_end_reached);
+	the --out and --summary files are written either way.
+	"""
+	global _GIT_HARD_END
 	timeout = args.timeout_minutes if args.timeout_minutes and 0 < args.timeout_minutes <= 360 else None
 	shards = args.shards if args.shards and 0 < args.shards <= 64 else None
-	baseline = Path(args.baseline_tree) if args.baseline_tree else None
-	# Explicit done-check targets (issue #8427, P3): absent options keep the
-	# run and its result exactly as before. `--tests-file` adds its targets to
-	# the selection. The `--tests-only` list was read and validated by
-	# tests_file_selection above (issue #8461); run_gate scores its accepted
-	# lines, so it is not read a second time here.
+	# Same expression run_gate uses; passed on so the env is read once.
+	effective_timeout = timeout or _int_env("PREPUSH_TEST_GATE_TIMEOUT_MINUTES", DEFAULT_TIMEOUT_MINUTES, 1, 360)
+	hard = _resolve_hard_end(effective_timeout, main_start)
 	target_lists: dict[str, list[str]] = {}
 	unreadable: list[str] = []
-	for key, option in (("tests_file", args.tests_file), ("expect_baseline_fail_file", args.expect_baseline_fail_file)):
-		if option:
-			lines = _read_target_file(option)
-			if lines is None:
-				unreadable.append(key)
-			target_lists[key] = lines or []
-	if target_lists:
-		result = run_gate(Path(args.repo_root), selection, baseline, timeout, shards,
-			explicit_tests=target_lists.get("tests_file", []), expect_baseline_fail=target_lists.get("expect_baseline_fail_file", []),
-			budget_start=main_start)
+	_GIT_HARD_END = hard[0]
+	try:
+		if args.tests_only is not None:
+			selection = tests_file_selection(Path(args.repo_root), args.tests_only, list(_changes_from_args(args)))
+		else:
+			selection = _selection_from_args(args)
+		_check_hard_end("selection")
+		baseline = Path(args.baseline_tree) if args.baseline_tree else None
+		# Explicit done-check targets (issue #8427, P3): absent options keep the
+		# run and its result exactly as before. `--tests-file` adds its targets to
+		# the selection. The `--tests-only` list was read and validated by
+		# tests_file_selection above (issue #8461); run_gate scores its accepted
+		# lines, so it is not read a second time here.
+		for key, option in (("tests_file", args.tests_file), ("expect_baseline_fail_file", args.expect_baseline_fail_file)):
+			if option:
+				lines = _read_target_file(option)
+				if lines is None:
+					unreadable.append(key)
+				target_lists[key] = lines or []
+		if target_lists:
+			result = run_gate(Path(args.repo_root), selection, baseline, effective_timeout, shards,
+				explicit_tests=target_lists.get("tests_file", []), expect_baseline_fail=target_lists.get("expect_baseline_fail_file", []),
+				budget_start=main_start, hard_end_resolved=hard)
+			result["unverified"] += [{"item": key, "reason": "tests_file_unreadable"} for key in unreadable]
+			if unreadable and result["status"] in ("pass", "skipped"):
+				result["status"] = "unverified"
+		else:
+			result = run_gate(Path(args.repo_root), selection, baseline, effective_timeout, shards, budget_start=main_start, hard_end_resolved=hard)
+	except HardEndReached as exc:
+		result = _hard_end_result(exc.stage, time.monotonic() - main_start)
 		result["unverified"] += [{"item": key, "reason": "tests_file_unreadable"} for key in unreadable]
-		if unreadable and result["status"] in ("pass", "skipped"):
-			result["status"] = "unverified"
-	else:
-		result = run_gate(Path(args.repo_root), selection, baseline, timeout, shards, budget_start=main_start)
+		log(phase="run", outcome="unverified", reason="hard_end_reached", stage=exc.stage, selected=0, ran=0, failures=0, inherited=0,
+			unverified=len(result["unverified"]), not_run=0)
+	finally:
+		# Tests import this module: never leave a deadline for a later caller.
+		_GIT_HARD_END = None
 	text = json.dumps(result, indent=2)
 	if args.out:
 		Path(args.out).write_text(text + "\n", encoding="utf-8")

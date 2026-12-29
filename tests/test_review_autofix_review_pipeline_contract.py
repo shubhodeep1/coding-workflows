@@ -7313,7 +7313,7 @@ def test_push_step_exports_edits_pushed_sentinel_for_summary_contract() -> None:
 def test_review_pipeline_summary_finalize_reason_distinguishes_push_not_allowed() -> None:
 	block = _step_block("Append review pipeline iteration summary")
 	assert re.search(
-		r'if max_iterations_reached and not skip_judge:.*?return "rb_judge_review_blocked"\n\s+if push_needed and not push_allowed:\n\s+return "push_not_allowed"\n\s+if push_needed and not edits_pushed:\n\s+return "push_failed"',
+		r'if max_iterations_reached and not skip_judge:.*?return "rb_judge_review_blocked"\n\s+if push_needed and not push_allowed:\n\s+return "push_not_allowed"\n(?:\s*#[^\n]*\n)*\s+if push_needed and not edits_pushed and not bool_env\("AUTOFIX_PUSH_ATTEMPTED"\):\n\s+return "push_not_attempted"\n\s+if push_needed and not edits_pushed:\n\s+return "push_failed"',
 		block,
 		re.S,
 	), "Summary finalize_reason contract must distinguish push-disabled runs before push_failed"
@@ -8968,6 +8968,177 @@ def test_review_support_ref_rejects_untrusted_workflow_identity() -> None:
 			assert (f"SCRIPT_REF={sha}" in github_env.read_text(encoding="utf-8")) == allowed
 
 
+# Issue #12355: fake gh for the support reads. It logs "<token> <argv>" and
+# answers from <TOKEN>_<KIND> env values (JOB_* for the job token, PAT_* for
+# GH_PAT); `api -i` gets a 200 header block first (gh_api_retry's form).
+_SUPPORT_READ_FAKE_GH = (
+	'#!/usr/bin/env bash\n'
+	'printf "%s %s\\n" "${GH_TOKEN:-}" "$*" >> "${GH_LOG}"\n'
+	'include=0\n'
+	'if [ "${1:-}" = api ] && [ "${2:-}" = -i ]; then include=1; shift 2; else shift 1; fi\n'
+	'if [ "${GH_TOKEN:-}" = job-token ]; then prefix=JOB; else prefix=PAT; fi\n'
+	'if [ "${prefix}" = JOB ] && [ "${JOB_REFUSE:-false}" = true ]; then echo "HTTP 403: API rate limit exceeded" >&2; exit 1; fi\n'
+	'case "${1:-}" in\n'
+	'  */branches/main) kind=MAIN ;;\n'
+	'  */branches/promote-candidate) kind=PROMOTE ;;\n'
+	'  */git/ref/tags/stable) kind=STABLE_REF ;;\n'
+	'  */git/tags/*) kind=STABLE_TAG ;;\n'
+	'  *) echo "HTTP 404: Not Found" >&2; exit 1 ;;\n'
+	'esac\n'
+	'name="${prefix}_${kind}"\n'
+	'body="${!name:-}"\n'
+	'[ -n "${body}" ] || { echo "HTTP 404: Not Found" >&2; exit 1; }\n'
+	'if [ "${include}" = 1 ]; then printf "HTTP/2.0 200 OK\\r\\ncontent-type: application/json\\r\\n\\r\\n"; fi\n'
+	'printf "%s\\n" "${body}"\n'
+)
+
+
+def _support_read_case(td: Path, case: str, workflow_ref: str, caller_repo: str, **overrides: str) -> tuple[subprocess.CompletedProcess[str], str, list[str]]:
+	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	step = next(s for s in workflow["jobs"]["gate"]["steps"] if s.get("name") == "Resolve trusted review support commit")
+	assert step["env"]["GH_READ_TOKEN"] == "${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}"
+	case_dir = td / case
+	mock_bin = case_dir / "bin"
+	mock_bin.mkdir(parents=True)
+	(mock_bin / "gh").write_text(_SUPPORT_READ_FAKE_GH, encoding="utf-8")
+	(mock_bin / "gh").chmod(0o755)
+	github_output = case_dir / "github_output"
+	github_output.write_text("", encoding="utf-8")
+	gh_log = case_dir / "gh.log"
+	main = json.dumps({"protected": True, "commit": {"sha": "b" * 40}})
+	promote = json.dumps({"protected": True, "commit": {"sha": "f" * 40}})
+	stable_ref = json.dumps({"object": {"type": "tag", "sha": "e" * 40}})
+	stable_tag = json.dumps({"object": {"type": "commit", "sha": "c" * 40}})
+	env = {
+		"PATH": f"{mock_bin}:{os.environ.get('PATH', '')}", "HOME": str(case_dir), "RUNNER_TEMP": str(case_dir),
+		"TMPDIR": str(case_dir), "GITHUB_OUTPUT": str(github_output), "GH_LOG": str(gh_log),
+		"GH_API_RETRY_HELPERS": str(REPO_ROOT / "scripts" / "gh_helpers.sh"), "GH_RETRY_MAX_ATTEMPTS": "1",
+		"GH_TOKEN": "pat-token", "GH_READ_TOKEN": "job-token", "CALLER_REPOSITORY": caller_repo,
+		"WORKFLOW_JOB_JSON": json.dumps({
+			"workflow_repository": "shubhodeep1/coding-workflows",
+			"workflow_ref": f"shubhodeep1/coding-workflows/.github/workflows/review_autofix.yml@{workflow_ref}",
+			"workflow_sha": "a" * 40,
+		}),
+		"JOB_MAIN": main, "PAT_MAIN": main, "JOB_PROMOTE": promote, "PAT_PROMOTE": promote,
+		"JOB_STABLE_REF": stable_ref, "PAT_STABLE_REF": stable_ref, "JOB_STABLE_TAG": stable_tag, "PAT_STABLE_TAG": stable_tag,
+	}
+	env.update(overrides)
+	result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True, timeout=120)
+	log = gh_log.read_text(encoding="utf-8").splitlines() if gh_log.exists() else []
+	return result, github_output.read_text(encoding="utf-8"), log
+
+
+_SUPPORT_READ_PATHS = (
+	("main", "refs/heads/main", "shubhodeep1/coding-workflows", "b" * 40, "refs/heads/main"),
+	("promote", "refs/heads/promote-candidate", "shubhodeep1/coding-workflows", "f" * 40, "refs/heads/promote-candidate"),
+	("stable", "refs/tags/stable", "consumer/repo", "c" * 40, "refs/tags/stable"),
+)
+
+
+def test_review_support_reads_with_job_token_first() -> None:
+	with tempfile.TemporaryDirectory(prefix="review-support-job-token-") as td:
+		for name, ref, caller, sha, out_ref in _SUPPORT_READ_PATHS:
+			result, output, log = _support_read_case(Path(td), name, ref, caller)
+			assert result.returncode == 0, (name, result.stderr)
+			assert f"review_support_sha={sha}\n" in output and f"review_support_ref={out_ref}\n" in output, name
+			assert "review_support_repo=shubhodeep1/coding-workflows\n" in output, name
+			assert log and all(line.startswith("job-token ") for line in log), (name, log)
+			assert not any(line.startswith("pat-token") for line in log), (name, log)
+
+
+def test_review_support_job_token_falls_back_to_pat() -> None:
+	with tempfile.TemporaryDirectory(prefix="review-support-pat-fallback-") as td:
+		base = Path(td)
+		# The job token is refused: GH_PAT gives the same outputs.
+		for name, ref, caller, sha, out_ref in _SUPPORT_READ_PATHS:
+			result, output, log = _support_read_case(base, f"refused-{name}", ref, caller, JOB_REFUSE="true")
+			assert result.returncode == 0, (name, result.stderr)
+			assert f"review_support_sha={sha}\n" in output and f"review_support_ref={out_ref}\n" in output, name
+			assert any(line.startswith("pat-token ") for line in log), (name, log)
+		# The job token's answer lacks `protected`: GH_PAT is read and wins.
+		result, output, log = _support_read_case(
+			base, "no-protected", "refs/heads/main", "shubhodeep1/coding-workflows",
+			JOB_MAIN=json.dumps({"commit": {"sha": "9" * 40}}),
+		)
+		assert result.returncode == 0, result.stderr
+		assert f"review_support_sha={'b' * 40}\n" in output
+		assert any(line.startswith("job-token ") for line in log)
+		assert "pat-token api -i repos/shubhodeep1/coding-workflows/branches/main" in log
+		# An unprotected promote-candidate on the job token is re-read with GH_PAT.
+		result, output, log = _support_read_case(
+			base, "promote-unprotected-job", "refs/heads/promote-candidate", "shubhodeep1/coding-workflows",
+			JOB_PROMOTE=json.dumps({"protected": False, "commit": {"sha": "9" * 40}}),
+		)
+		assert result.returncode == 0 and f"review_support_sha={'f' * 40}\n" in output, result.stderr
+		# `protected` false for both tokens: the step still refuses.
+		unprotected = json.dumps({"protected": False, "commit": {"sha": "b" * 40}})
+		result, output, log = _support_read_case(
+			base, "unprotected", "refs/heads/main", "shubhodeep1/coding-workflows", JOB_MAIN=unprotected, PAT_MAIN=unprotected,
+		)
+		assert result.returncode != 0 and output == "", result.stderr
+		assert "Review support main branch is not confirmed protected." in result.stdout
+		# A bad stable tag on both tokens still refuses.
+		bad_ref = json.dumps({"object": {"type": "tag", "sha": "invalid"}})
+		result, output, log = _support_read_case(
+			base, "bad-stable", "refs/tags/stable", "consumer/repo", JOB_STABLE_REF=bad_ref, PAT_STABLE_REF=bad_ref,
+		)
+		assert result.returncode != 0 and output == "", result.stderr
+		# GH_READ_TOKEN_ENABLED=false gives an empty GH_READ_TOKEN: only GH_PAT calls.
+		for name, ref, caller, sha, out_ref in _SUPPORT_READ_PATHS:
+			result, output, log = _support_read_case(base, f"disabled-{name}", ref, caller, GH_READ_TOKEN="")
+			assert result.returncode == 0, (name, result.stderr)
+			assert f"review_support_sha={sha}\n" in output and f"review_support_ref={out_ref}\n" in output, name
+			assert log and all(line.startswith("pat-token ") for line in log), (name, log)
+
+
+def test_review_gate_end_budget_prefers_core_headers() -> None:
+	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	step = next(s for s in workflow["jobs"]["gate"]["steps"] if s.get("name") == "Record GH_PAT budget at review gate end")
+	fake_gh = (
+		'#!/usr/bin/env bash\n'
+		'printf "%s\\n" "$*" >> "${GH_LOG}"\n'
+		'if [ "${1:-} ${2:-} ${3:-}" = "api -i repos/o/r" ]; then\n'
+		'  printf "HTTP/2.0 %s OK\\r\\nx-ratelimit-resource: core\\r\\nx-ratelimit-remaining: 120\\r\\n'
+		'x-ratelimit-reset: 2000\\r\\n\\r\\n{}\\n" "${HDR_STATUS:-200}"\n'
+		'  exit 0\n'
+		'fi\n'
+		'if [ "${1:-} ${2:-}" = "api rate_limit" ]; then printf "900\\t1000\\n"; exit 0; fi\n'
+		'exit 1\n'
+	)
+	counter_unknown = "calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown"
+	with tempfile.TemporaryDirectory(prefix="review-gate-end-budget-") as td:
+		mock_bin = Path(td) / "bin"
+		mock_bin.mkdir()
+		(mock_bin / "gh").write_text(fake_gh, encoding="utf-8")
+		(mock_bin / "gh").chmod(0o755)
+		snap = Path(td) / "snap"
+		gh_log = Path(td) / "gh.log"
+		env = {
+			"PATH": f"{mock_bin}:/usr/bin:/bin", "HOME": td, "RUNNER_TEMP": td, "TMPDIR": td,
+			"GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "pat-token", "GH_PAT_BUDGET_FILE": str(snap), "GH_LOG": str(gh_log),
+			"GH_API_RETRY_HELPERS": str(REPO_ROOT / "scripts" / "gh_helpers.sh"),
+		}
+		snap.write_text("130 2000\n", encoding="utf-8")
+		result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True, timeout=60)
+		assert result.returncode == 0, result.stderr
+		assert result.stdout.strip().splitlines()[-1] == (
+			f"GH_PAT_BUDGET phase=end workflow=review_autofix job=gate remaining=120 reset=2000 used_in_job=unknown {counter_unknown}"
+		)
+		assert not any(line.startswith("api rate_limit") for line in gh_log.read_text(encoding="utf-8").splitlines())
+		# A failed header read keeps today's /rate_limit line, with used_in_job.
+		snap.write_text("950 1000\n", encoding="utf-8")
+		result = subprocess.run(["bash", "-c", step["run"]], env={**env, "HDR_STATUS": "500"}, capture_output=True, text=True, timeout=60)
+		assert result.returncode == 0, result.stderr
+		assert result.stdout.strip().splitlines()[-1] == (
+			f"GH_PAT_BUDGET phase=end workflow=review_autofix job=gate remaining=900 reset=1000 used_in_job=50 {counter_unknown}"
+		)
+		# Helpers without gh_core_budget_from_headers (an older stable copy) also keep today's line.
+		result = subprocess.run(["bash", "-c", step["run"]], env={**env, "GH_API_RETRY_HELPERS": "/dev/null"}, capture_output=True, text=True, timeout=60)
+		assert result.stdout.strip().splitlines()[-1] == (
+			f"GH_PAT_BUDGET phase=end workflow=review_autofix job=gate remaining=900 reset=1000 used_in_job=50 {counter_unknown}"
+		)
+
+
 def test_post_merge_validate_dispatch_retries_label_removal_but_not_dispatch() -> None:
 	job = _job_block("post-merge-validate-dispatch")
 	assert "gh_retry gh issue edit \"${issue_number}\" --repo \"${REPOSITORY}\" --remove-label 'ai:orchestrator-validate-required'" in job
@@ -9255,7 +9426,7 @@ def test_push_pending_commits_transient_retry_contract() -> None:
 	)
 	server = "grep -qiE 'Internal Server Error|The requested URL returned error: 5[0-9][0-9]|HTTP 5[0-9][0-9]'"
 	rejected_failed = "grep -qiE 'remote rejected.*\\(failed\\)'"
-	network = "grep -qiE 'RPC failed|unexpected disconnect|early EOF|Connection reset|Could not resolve host|Operation timed out'"
+	network = "grep -qiE 'RPC failed|unexpected disconnect|early EOF|Connection reset|Could not resolve host|Operation timed out|handshake failed|TLS connection was non-properly terminated|GnuTLS recv error|SSL_ERROR_SYSCALL|Failed to connect|Connection timed out|Recv failure'"
 	for needle in (protected, server, rejected_failed, network):
 		assert needle in block, needle
 	assert block.index(protected) < block.index(server) < block.index(rejected_failed) < block.index(network)
@@ -9344,6 +9515,38 @@ def test_push_pending_commits_protected_rejection_is_never_retried(tmp_path: Pat
 	assert "for a reason other than [rejected]" in str(result["output"])
 
 
+@pytest.mark.parametrize(
+	"push_error",
+	[
+		# Run 52377935630 (PR #12430): the whole editor round was lost.
+		"fatal: unable to access 'https://github.com/o/r/': GnuTLS, handshake failed: The TLS connection was non-properly terminated.\n",
+		"fatal: unable to access 'https://github.com/o/r/': OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443\n",
+		"fatal: unable to access 'https://github.com/o/r/': Failed to connect to github.com port 443 after 21000 ms\n",
+		"fatal: unable to access 'https://github.com/o/r/': Recv failure: Connection timed out\n",
+	],
+)
+def test_push_pending_commits_transient_retry_covers_dropped_tls_connection(tmp_path: Path, push_error: str) -> None:
+	result = _run_push_pending_commits_step(tmp_path, [(128, push_error), (0, "")])
+	assert result["returncode"] == 0, result["output"]
+	assert result["pushes"] == 2
+	assert "class=network outcome=retry" in str(result["stdout"])
+	assert "AUTOFIX_EDITS_PUSHED=true" in str(result["github_env"])
+
+
+@pytest.mark.parametrize(
+	"push_error",
+	[
+		"fatal: unable to access 'https://github.com/o/r/': SSL certificate problem: unable to get local issuer certificate\n",
+		# GnuTLS reports a failed certificate check as a failed handshake.
+		"fatal: unable to access 'https://github.com/o/r/': GnuTLS, handshake failed: Error in the certificate verification.\n",
+	],
+)
+def test_push_pending_commits_certificate_error_is_not_retried(tmp_path: Path, push_error: str) -> None:
+	result = _run_push_pending_commits_step(tmp_path, [(128, push_error), (0, "")])
+	assert result["returncode"] == 128
+	assert result["pushes"] == 1
+
+
 def test_push_pending_commits_transient_retry_kill_switch(tmp_path: Path) -> None:
 	result = _run_push_pending_commits_step(
 		tmp_path,
@@ -9371,6 +9574,55 @@ def test_push_pending_commits_transient_retry_hands_advanced_remote_to_merge_pat
 	git_calls = result["git_calls"]
 	assert any(call[:1] == ["merge"] for call in git_calls)  # type: ignore[union-attr]
 	assert "AUTOFIX_EDITS_PUSHED=true" in str(result["github_env"])
+
+
+def test_workflow_pin_facts_step_runs_before_reviewers_and_feeds_every_review_prompt() -> None:
+	# Issue #12191: cross-repository reusable-workflow pins are checked on the
+	# host and the facts reach the reviewer, consolidator and editor prompts.
+	workflow = WORKFLOW.read_text(encoding="utf-8")
+	doc = yaml.safe_load(workflow)
+	steps = [step for job in doc["jobs"].values() for step in (job.get("steps") or [])]
+	names = [step.get("name") for step in steps]
+	facts_index = names.index("Collect cross-repository workflow pin facts")
+	assert names[facts_index + 1] == "Run reviewer models"
+	facts_step = steps[facts_index]
+	reviewer_step = steps[facts_index + 1]
+	assert facts_step["continue-on-error"] is True
+	assert facts_step["if"] == reviewer_step["if"]
+	assert facts_step["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
+	assert facts_step["env"]["REVIEW_WORKFLOW_PIN_FACTS_ENABLED"] == "${{ vars.REVIEW_WORKFLOW_PIN_FACTS_ENABLED || 'true' }}"
+	body = facts_step["run"]
+	assert '"${SUPPORT_SCRIPTS_DIR:-}/review_workflow_pin_facts.py"' in body
+	assert 'collect --repo "${GITHUB_REPOSITORY}" --diff-file "${PR_DIFF_FILE:-}" --out "${pin_facts_out}"' in body
+	assert '--diff-file "${ORIGINAL_PR_DIFF_FILE}"' in body
+	assert 'pin_facts_out="${RUNTIME_DIR}/workflow_pin_facts.json"' in body
+	assert "::notice::" in body
+
+	stage = _stage_helper_text()
+	assert 'OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} review_workflow_pin_facts.py activation_cross_repo.py"' in stage
+
+	reviewers = _reviewers_text()
+	assert 'WORKFLOW_PIN_FACTS_JSON="${WORKFLOW_PIN_FACTS_JSON:-${RUNTIME_DIR:-}/workflow_pin_facts.json}"' in reviewers
+	assert '--facts "${WORKFLOW_PIN_FACTS_JSON}" --role reviewer' in reviewers
+	assert '      cat "${WORKFLOW_PIN_FACTS_REVIEWER_FILE}"\n    fi\n    append_reviewer_checklist_block\n' in reviewers
+
+	consolidate = CONSOLIDATE.read_text(encoding="utf-8")
+	assert '--facts "${WORKFLOW_PIN_FACTS_JSON}" --role consolidator' in consolidate
+	assert consolidate.index('cat "${WORKFLOW_PIN_FACTS_CONSOLIDATOR_FILE}"') < consolidate.index('echo "=== REVIEWER BUNDLE ==="')
+
+	apply_fixes = APPLY_FIXES.read_text(encoding="utf-8")
+	assert '--facts "${WORKFLOW_PIN_FACTS_JSON}" --role editor' in apply_fixes
+	assert apply_fixes.index('cat "${EDITOR_PROMPT_BODY_FILE}"\n  if [ -s "${WORKFLOW_PIN_FACTS_EDITOR_FILE}" ]') < apply_fixes.index('mv "${prompt_tmp}" "${EDITOR_PROMPT_FILE}"')
+
+	# The helper only ever runs from the trusted support bundle, never the PR worktree.
+	for text in (reviewers, consolidate, apply_fixes):
+		assert '[[ "${SUPPORT_SCRIPTS_DIR:-}" == /* ]] && [ -f "${SUPPORT_SCRIPTS_DIR}/review_workflow_pin_facts.py" ]' in text
+
+	checklist = (REPO_ROOT / "prompts" / "review-reviewer-checklist.txt").read_text(encoding="utf-8")
+	consolidator_prompt = (REPO_ROOT / "prompts" / "review-consolidator.txt").read_text(encoding="utf-8")
+	for prompt in (checklist, consolidator_prompt):
+		assert "WORKFLOW PIN FACTS" in prompt
+		assert "`verified`" in prompt and "`unknown`" in prompt and "`missing`" in prompt
 
 
 def main() -> int:
@@ -11634,7 +11886,8 @@ def test_post_sync_test_repair_skips_every_reviewer_and_editor_step() -> None:
 	pre_review = [line for line in raw.splitlines() if "env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true'" in line]
 	# 19 since #8427 P3: the switch-gated done-check prepare and label steps.
 	# 21 since #9052: the review findings record write and upload steps.
-	assert len(pre_review) == 21, len(pre_review)
+	# 22 since #12191: the cross-repository workflow pin facts step.
+	assert len(pre_review) == 22, len(pre_review)
 	for line in pre_review:
 		assert line.lstrip().startswith("if: "), line
 		assert _POST_SYNC_REPAIR_SKIP_CLAUSE in line, line
@@ -11656,7 +11909,9 @@ def test_post_sync_test_repair_skips_every_reviewer_and_editor_step() -> None:
 		"Telegram success",
 	):
 		assert _POST_SYNC_REPAIR_SKIP_CLAUSE in _step_block(name), name
-	assert raw.count(_POST_SYNC_REPAIR_SKIP_CLAUSE) == 30
+	# 31 since #12191: the cross-repository workflow pin facts step.
+	# 32 since #12257: the pre-merge .claude live-copy check.
+	assert raw.count(_POST_SYNC_REPAIR_SKIP_CLAUSE) == 32
 
 
 def test_post_sync_test_repair_commit_is_pushed() -> None:
@@ -11898,9 +12153,11 @@ def test_repeated_reviewer_failure_workflow_wiring() -> None:
 	# The base-sync carry kill switch reaches every security-pass step. The
 	# fourth copy is the deterministic-skip-merge "Mark PR review-skipped ..."
 	# step, which runs the same pass inline after a merge-base update
-	# (merge-lease Phase 4, #10198, _pr_base_sync_inline_merge).
+	# (merge-lease Phase 4, #10198, _pr_base_sync_inline_merge). The fifth is
+	# "Pre-merge .claude live-copy check" (issue #12257), which reads the pass's
+	# status on the head (a merge-base sync head depends on the carry).
 	workflow_text = (_RRF_REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
-	assert workflow_text.count("SECURITY_PASS_BASE_SYNC_CARRY_ENABLED: ${{ vars.SECURITY_PASS_BASE_SYNC_CARRY_ENABLED || 'true' }}") == 4
+	assert workflow_text.count("SECURITY_PASS_BASE_SYNC_CARRY_ENABLED: ${{ vars.SECURITY_PASS_BASE_SYNC_CARRY_ENABLED || 'true' }}") == 5
 
 
 _RRF_MARK_BLOCKED = _RRF_REPO_ROOT / "scripts" / "review_autofix_step_mark_review_blocked_workflow_failure.sh"

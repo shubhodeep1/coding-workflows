@@ -143,6 +143,9 @@ READ_ONLY_LEASE_STEPS = {
 	("review_autofix.yml", "Commit changes"): frozenset({"MERGE_LEASE_ENABLED"}),
 	("review_autofix.yml", "Single-issue security pass"): frozenset({"MERGE_LEASE_ENABLED", "MERGE_LEASE_MAX_HOLDERS"}),
 	("review_autofix.yml", "Single-issue security pass (deterministic skip)"): frozenset({"MERGE_LEASE_ENABLED", "MERGE_LEASE_MAX_HOLDERS"}),
+	# Issue #12257: "Pre-merge .claude live-copy check" runs the hold check and
+	# review_single_issue_security_pass.sh status; neither writes the lease.
+	("review_autofix.yml", "Pre-merge .claude live-copy check"): frozenset({"MERGE_LEASE_ENABLED", "MERGE_LEASE_MAX_HOLDERS"}),
 }
 
 VALUE_RE = re.compile(r"^\$\{\{ vars\.([A-Z0-9_]+) \|\| '([^']*)' \}\}$")
@@ -406,6 +409,74 @@ class MergeLeaseEnvContractTest(unittest.TestCase):
 		self.assertGreater(sites, 0, "no env block passes MERGE_LEASE_READY_GRANT_ENABLED")
 		self.assertEqual(seen_release_sites, release_sites, "merge-train release step env block not found")
 		self.assertEqual(problems, [], "\n".join(problems))
+
+	def test_merge_controller_settings_forwarded_by_release_steps(self) -> None:
+		# Issue #12240: both merge-train release steps run the merge queue
+		# controller's shadow tick, so each forwards its four settings with
+		# exactly these expressions (mode shadow in coding-workflows, off
+		# elsewhere; the helper clamps out-of-range numbers to its defaults).
+		expected = {
+			"MERGE_CONTROLLER_MODE": "${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}",
+			"MERGE_CONTROLLER_MAX_ATTEMPTS": "${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}",
+			"MERGE_CONTROLLER_STALL_HOURS": "${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}",
+			"MERGE_CONTROLLER_STUCK_RUN_HOURS": "${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}",
+		}
+		release_sites = {
+			("orchestrate_poll.yml", "Release merge-queued PRs (merge train backstop)"),
+			("cancel_on_pr_close.yml", "Release merge-queued PRs (merge train)"),
+		}
+		seen = set()
+		problems = []
+		for name, text in _repo_workflow_files().items():
+			for wf, _job_id, step_name, env, _effective in collect_env_blocks(name, text):
+				if (wf, step_name) not in release_sites:
+					continue
+				seen.add((wf, step_name))
+				for key, value in expected.items():
+					if env.get(key) != value:
+						problems.append(f"{wf} step={step_name}: {key} is {env.get(key)!r}, expected {value!r}")
+		self.assertEqual(seen, release_sites, "merge-train release step env block not found")
+		self.assertEqual(problems, [], "\n".join(problems))
+
+	def test_merge_controller_settings_forwarded_to_standdown_sites(self) -> None:
+		# Issue #12389: every actor that can stand down for the merge queue
+		# controller reads its mode, so each env block that passes
+		# MERGE_LEASE_ENABLED in review, sweep and poller workflows, and the
+		# final-CI-failed hand-back step, sees the four settings with the
+		# phase-1 expressions (job env counts).
+		expected = {
+			"MERGE_CONTROLLER_MODE": "${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}",
+			"MERGE_CONTROLLER_MAX_ATTEMPTS": "${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}",
+			"MERGE_CONTROLLER_STALL_HOURS": "${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}",
+			"MERGE_CONTROLLER_STUCK_RUN_HOURS": "${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}",
+		}
+		lease_workflows = {"review_autofix.yml", "review_autofix_sweep.yml", "orchestrate_poll.yml"}
+		sites = {("ci.yml", "Send the PR back to review")}
+		seen = set()
+		problems = []
+		checked = 0
+		for name, text in _repo_workflow_files().items():
+			for wf, job_id, step_name, env, effective in collect_env_blocks(name, text):
+				if (wf, step_name) in sites:
+					seen.add((wf, step_name))
+				elif not (wf in lease_workflows and step_name and "MERGE_LEASE_ENABLED" in env):
+					continue
+				checked += 1
+				for key, value in expected.items():
+					if effective.get(key) != value:
+						problems.append(f"{wf} job={job_id or '-'} step={step_name}: {key} is {effective.get(key)!r}, expected {value!r}")
+		self.assertEqual(seen, sites, "final-ci-failed hand-back step env block not found")
+		self.assertGreaterEqual(checked, 8)
+		self.assertEqual(problems, [], "\n".join(problems))
+
+	def test_merge_controller_act_helper_staged(self) -> None:
+		# Issue #12389: the release steps stage the act script next to the
+		# decide helper, and review jobs stage both as optional helpers.
+		for wf in ("orchestrate_poll.yml", "cancel_on_pr_close.yml"):
+			text = (REPO_ROOT / ".github" / "workflows" / wf).read_text()
+			self.assertIn("for helper in merge_controller.py merge_controller_act.sh; do", text, wf)
+		stage = (REPO_ROOT / "scripts" / "stage_workflow_support.sh").read_text()
+		self.assertIn('OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} merge_controller.py merge_controller_act.sh"', stage)
 
 	def test_fixture_full_set_passes(self) -> None:
 		self.assertEqual(violations({"f.yml": _fixture(self._full())}, self.defaults), [])

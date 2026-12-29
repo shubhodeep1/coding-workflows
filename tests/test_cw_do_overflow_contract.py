@@ -19,7 +19,10 @@ only its `gate` and `deterministic-skip-merge` jobs overflow (#12158, #12206),
 through REVIEW_PATH_OVERFLOW_BRANCH, which adds a closed-PR guard and so never
 routes a closed pull request's run.
 ci.yml reads CW_DO_OVERFLOW only in its own
-droplet route, for attempt-1 pushes to orchestrator/project-* branches.
+droplet route, for attempt-1 pushes to orchestrator/project-* branches: the
+runs-on, the droplet timeout and, for the orchestrate-poll,
+tests-system-python and tests-sandbox-python matrices, the droplet arm of
+max-parallel.
 """
 
 from __future__ import annotations
@@ -143,16 +146,23 @@ def test_skip_merge_overflow_matches_the_gate() -> None:
 
 def test_ci_reads_the_variable_only_for_integration_branch_pushes() -> None:
 	# ci.yml's jobs share one expression (tests/test_runner_image_pin_contract.py):
-	# the runs-on and the longer droplet timeout of a job must agree.
+	# the runs-on and the longer droplet timeout of a job must agree. A routed
+	# matrix whose max-parallel has a droplet arm (#11868) carries it a third
+	# time, so a routed integration push starts every leg at once.
 	arm = "(vars.CW_DO_OVERFLOW == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-'))"
+	droplet_cap_jobs = {"orchestrate-poll", "tests-system-python", "tests-sandbox-python"}
 	jobs = _jobs(WORKFLOWS_DIR / "ci.yml")
 	routed = {job_id for job_id, job in jobs.items() if "do-runner-ci-" in str(job.get("runs-on"))}
 	assert routed
+	assert droplet_cap_jobs <= routed
 	for job_id, job in jobs.items():
 		text = str(job)
-		assert text.count("CW_DO_OVERFLOW") == text.count(arm) == (2 if job_id in routed else 0), job_id
+		expected = (3 if job_id in droplet_cap_jobs else 2) if job_id in routed else 0
+		assert text.count("CW_DO_OVERFLOW") == text.count(arm) == expected, job_id
 		if job_id in routed:
 			assert arm in job["runs-on"] and arm in job["timeout-minutes"], job_id
+		if job_id in droplet_cap_jobs:
+			assert arm in str(job["strategy"]["max-parallel"]), job_id
 
 
 @pytest.mark.parametrize("path", [p for p in sorted(WORKFLOWS_DIR.glob("*.yml")) if p.name not in EXCLUDED], ids=lambda p: p.name)

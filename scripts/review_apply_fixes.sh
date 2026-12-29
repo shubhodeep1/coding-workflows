@@ -3426,6 +3426,21 @@ for required_file in ./pre_assembled_static.txt "${PR_META_FILE}" "${LAST_RUN_DI
   echo "${required_file} bytes: $(wc -c < "${required_file}")"
 done
 
+# Issue #12191: host-checked cross-repository workflow pin facts plus the
+# editor rule (never delete a job for a verified or unknown pin). Rendered from
+# the trusted support bundle only, after render_prompt.sh, so no template pass
+# touches it; an empty file means no block.
+WORKFLOW_PIN_FACTS_JSON="${WORKFLOW_PIN_FACTS_JSON:-${RUNTIME_DIR:-}/workflow_pin_facts.json}"
+WORKFLOW_PIN_FACTS_EDITOR_FILE=""
+if [ -n "${RUNTIME_DIR:-}" ] && [ -d "${RUNTIME_DIR}" ]; then
+  WORKFLOW_PIN_FACTS_EDITOR_FILE="${RUNTIME_DIR}/workflow_pin_facts_editor.txt"
+  : > "${WORKFLOW_PIN_FACTS_EDITOR_FILE}"
+fi
+if [ -n "${WORKFLOW_PIN_FACTS_EDITOR_FILE}" ] && [[ "${SUPPORT_SCRIPTS_DIR:-}" == /* ]] && [ -f "${SUPPORT_SCRIPTS_DIR}/review_workflow_pin_facts.py" ] && [ -s "${WORKFLOW_PIN_FACTS_JSON}" ]; then
+  PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_SCRIPTS_DIR}/review_workflow_pin_facts.py" render \
+    --facts "${WORKFLOW_PIN_FACTS_JSON}" --role editor > "${WORKFLOW_PIN_FACTS_EDITOR_FILE}" 2>/dev/null || : > "${WORKFLOW_PIN_FACTS_EDITOR_FILE}"
+fi
+
 prompt_tmp="$(mktemp)"
 {
   cat ./pre_assembled_static.txt
@@ -3445,6 +3460,10 @@ prompt_tmp="$(mktemp)"
   echo "${PROMPT_ARTIFACT_PATH_HINT}"
   echo
   cat "${EDITOR_PROMPT_BODY_FILE}"
+  if [ -s "${WORKFLOW_PIN_FACTS_EDITOR_FILE}" ]; then
+    echo
+    cat "${WORKFLOW_PIN_FACTS_EDITOR_FILE}"
+  fi
 } > "${prompt_tmp}"
 mv "${prompt_tmp}" "${EDITOR_PROMPT_FILE}"
 
@@ -4206,9 +4225,9 @@ while [ "${attempt}" -le "${editor_max_attempts}" ]; do
         first_line="$(printf '%s\n' "${changes_section}" | grep -vE '^[[:space:]]*$' | head -1 || true)"
         no_change_first=false
         if [ -n "${first_line}" ]; then
-          if printf '%s\n' "${first_line}" | grep -qiE "^[[:space:]]*-[[:space:]]*(${no_change_phrase_regex})([[:space:][:punct:]].*)?$"; then
+          if grep -qiE "^[[:space:]]*-[[:space:]]*(${no_change_phrase_regex})([[:space:][:punct:]].*)?$" <<<"${first_line}"; then
             no_change_first=true
-          elif printf '%s\n' "${first_line}" | grep -qiE '^[[:space:]]*-[[:space:]]*none([[:space:][:punct:]]|$)'; then
+          elif grep -qiE '^[[:space:]]*-[[:space:]]*none([[:space:][:punct:]]|$)' <<<"${first_line}"; then
             no_change_first=true
           fi
         fi

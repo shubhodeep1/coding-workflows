@@ -19,8 +19,8 @@ keeps that split honest:
      `scripts/ci_system_python_shard.py` and the leg-load table (#12256), and caps how many of its legs run at once through
      `CI_SYSTEM_PYTHON_MAX_PARALLEL` (default 16, #10580); `orchestrate-poll`
      and `tests-sandbox-python` carry literal caps of 3 and 2 on hosted
-     runners (#10927) and start every leg at once when a final CI is routed
-     to droplets (#11868).
+     runners (#10927) and start every leg at once when a final CI, or an
+     integration-branch push, is routed to droplets (#11868).
 
 The aggregate step's shell is run for real against simulated `needs`
 results, so the tests cover what it does, not only what it says.
@@ -129,12 +129,14 @@ FINAL_CI_JOB_IF = "failure() && !cancelled() && github.event_name == 'workflow_d
 # needed test jobs are skipped (Phase 4).
 AGGREGATE_JOB_IF = "always() && inputs.mode != 'quick'"
 # The droplet arm of a matrix `max-parallel` (issues #11421, #11868): true only
-# in a first-attempt final CI routed to the runner-scaler droplets. Every
+# in a first-attempt final CI, or integration-branch push run, routed to the
+# runner-scaler droplets. Every
 # droplet-arm `max-parallel` uses this exact condition.
 _DROPLET_FINAL_CI_CONDITION = (
 	"!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true'"
 	" && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1'"
-	" && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true'"
+	" && ((github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true')"
+	" || (vars.CW_DO_OVERFLOW == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-')))"
 )
 
 
@@ -388,9 +390,9 @@ class SystemPythonJobTest(unittest.TestCase):
 
 		The hosted caps are literal fallbacks (no variable), the per-leg
 		`timeout-minutes` and the matrices are unchanged, and each hosted cap is
-		below its leg count. #11868: a final CI routed to droplets runs on its
-		own single-use droplets, so its droplet arm equals the leg count and
-		every leg starts at once (run 51449721914).
+		below its leg count. #11868: a final CI, or integration-branch push,
+		routed to droplets runs on its own single-use droplets, so its droplet
+		arm equals the leg count and every leg starts at once (run 51449721914).
 		"""
 		jobs = _ci_jobs()
 		for job_id, matrix_key, cap, timeout in (
@@ -545,6 +547,22 @@ class JobLayoutTest(unittest.TestCase):
 			"PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ci_job_split_contract.py",
 			CI_WORKFLOW.read_text(encoding="utf-8"),
 		)
+
+
+# #12361: run 52168288080 spent 3,598 s in the tests-main-delta checkout until
+# the job timeout cancelled it; the step now fails a stalled clone at 5 minutes.
+MAIN_DELTA_CHECKOUT_TIMEOUT_MINUTES = 5
+
+
+class MainDeltaCheckoutTimeoutTest(unittest.TestCase):
+	def test_delta_checkout_has_a_step_timeout(self) -> None:
+		job = _ci_jobs()[MAIN_DELTA_JOB_ID]
+		step = job["steps"][0]
+		self.assertEqual(step["name"], "Checkout repository")
+		self.assertIs(type(step.get("timeout-minutes")), int)
+		self.assertEqual(step["timeout-minutes"], MAIN_DELTA_CHECKOUT_TIMEOUT_MINUTES)
+		# A step timeout at or above the job timeout does nothing on the hosted route.
+		self.assertLess(step["timeout-minutes"], hosted_timeout_minutes(job["timeout-minutes"]))
 
 
 if __name__ == "__main__":

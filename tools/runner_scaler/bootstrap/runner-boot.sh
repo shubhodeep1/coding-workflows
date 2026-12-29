@@ -355,6 +355,171 @@ configure_git_transport()
 	{ git config --system http.lowSpeedLimit 1000 && git config --system http.lowSpeedTime 900; } || console "outcome=git_stall_timeout_default"
 }
 
+add_swap()
+{
+	# Images come without swap, so a job that needs more memory than the droplet
+	# has gets a process killed at once: on 2026-12-28 that hit about 1 in 5
+	# review jobs on 8 GB CI droplets, each time an AI reviewer. Swap lets
+	# such a peak pass. Only on droplets of about 8 GB: a 4 GB one must keep
+	# reporting its OOM kills, which move that job to 8 GB, and 16 GB has not
+	# run out. Set at boot, so it needs no new image; a failure leaves the
+	# droplet without swap and never stops a boot.
+	# add_swap [<meminfo> <swap file>] (the arguments are for the tests)
+	local meminfo="${1:-/proc/meminfo}" file="${2:-/swapfile}" total swap
+	total="$(awk '/^MemTotal:/ { print int($2 / 1024) }' "${meminfo}")" || return 1
+	swap="$(awk '/^SwapTotal:/ { print int($2 / 1024) }' "${meminfo}")" || return 1
+	[ "${total:-0}" -ge 6000 ] && [ "${total}" -le 12000 ] && [ "${swap:-0}" -eq 0 ] || return 0
+	# chmod too: umask only sets the mode of a newly created file, not a leftover one.
+	if (umask 077 && fallocate -l 8G "${file}") && chmod 600 "${file}" && mkswap "${file}" > /dev/null && swapon "${file}"; then
+		# Swap only under real memory pressure, not to grow the page cache.
+		sysctl -q -w vm.swappiness=10 || true
+		console "outcome=swap_added size_mb=8192"
+		return 0
+	fi
+	rm -f "${file}"
+	return 1
+}
+
+stalled_git_fetches()
+{
+	# stalled_git_fetches <proc dir> <state file> <samples>: one pass of the stall
+	# watch. Prints the pid of each git HTTP helper that serves a fetch, clone,
+	# pull or ls-remote and has been there for <samples> passes in a row while all
+	# git processes of the runner user together used under 1 s of CPU and the
+	# helper moved under 100 kB through its pipes (/proc/<pid>/io rchar + wchar),
+	# both counted from the first idle pass. curl's socket recv() adds to neither
+	# counter, but the helper writes every byte it downloads into git's pipe
+	# (wchar). A download or the index-pack after it uses CPU all the time, and a
+	# slow download that keeps up http.lowSpeedLimit moves far more than that; the
+	# helper of a `git push` waits idle while a pre-push hook runs, so it is never
+	# listed. A listed helper starts its count again, so it is reported once.
+	# With [ss output file] [quick samples], a helper is also listed after that
+	# many idle passes in which its sockets received no byte at all, while it has
+	# passed under 100 kB on to git since it started. A server that is packing
+	# sends a keepalive every few seconds, so only a dead connection matches.
+	# A helper that ss lists with no socket (another network namespace, or no
+	# connection yet) gets no quick check: only the <samples> limit applies.
+	python3 - "$1" "$2" "$3" "$(id -u "${RUNNER_USER}")" "${4:-}" "${5:-0}" << 'PY'
+import json, os, re, sys
+proc, state_file, samples, uid = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+# Bytes received per pid from `ss -tnpi`; None (no quick check) without its header.
+received, quick = None, int(sys.argv[6])
+try:
+	with open(sys.argv[5], encoding="utf-8", errors="replace") as handle:
+		lines = handle.read().splitlines()
+except OSError:
+	lines = []
+if quick > 0 and lines and lines[0].startswith("State"):
+	received, owners = {}, []
+	for line in lines[1:]:
+		if line[:1].isspace():
+			match = re.search(r"\bbytes_received:(\d+)", line)
+			for owner in owners if match else []:
+				received[owner] = received.get(owner, 0) + int(match.group(1))
+		else:
+			owners = [int(pid) for pid in re.findall(r"\bpid=(\d+)", line)]
+			# A listed socket counts as 0 bytes until its info line says more
+			# (ss leaves out bytes_received while it is 0).
+			for owner in owners:
+				received.setdefault(owner, 0)
+procs = {}
+for entry in os.listdir(proc):
+	if not entry.isdigit():
+		continue
+	try:
+		if os.stat(f"{proc}/{entry}").st_uid != uid:
+			continue
+		with open(f"{proc}/{entry}/stat", encoding="utf-8", errors="replace") as handle:
+			head, _, tail = handle.read().rpartition(")")
+		with open(f"{proc}/{entry}/cmdline", encoding="utf-8", errors="replace") as handle:
+			args = handle.read().split("\0")
+	except OSError:
+		continue
+	fields = tail.split()
+	procs[int(entry)] = {"comm": head.partition("(")[2], "ppid": int(fields[1]), "cpu": int(fields[11]) + int(fields[12]), "start": fields[19], "args": args}
+cpu = sum(p["cpu"] for p in procs.values() if p["comm"].startswith("git"))
+try:
+	with open(state_file, encoding="utf-8") as handle:
+		state = json.load(handle)
+except (OSError, ValueError):
+	state = {}
+new = {}
+for pid, p in procs.items():
+	if not p["comm"].startswith("git-remote-http"):
+		continue
+	# git-remote-https <- git remote-https <- git [-c ...] fetch ...
+	parent, reads = p["ppid"], False
+	for _ in range(2):
+		reads = reads or any(arg in ("fetch", "clone", "pull", "ls-remote") for arg in procs.get(parent, {}).get("args", []))
+		parent = procs.get(parent, {}).get("ppid", 0)
+	if not reads:
+		continue
+	key = f"{pid}:{p['start']}"
+	old = state.get(key)
+	# The state keeps the "rchar" key; its value is rchar + wchar.
+	rchar, wchar = 0, None
+	try:
+		with open(f"{proc}/{pid}/io", encoding="utf-8", errors="replace") as handle:
+			counters = {line.split()[0]: int(line.split()[1]) for line in handle if line.startswith(("rchar:", "wchar:"))}
+		rchar, wchar = sum(counters.values()), counters.get("wchar:")
+	except (OSError, ValueError, IndexError):
+		pass
+	# Exited git processes take their CPU out of the sum, so any drop resets too.
+	idle = old["idle"] + 1 if old and 0 <= cpu - old["cpu"] < 100 and 0 <= rchar - old.get("rchar", rchar) < 100000 else 0
+	got = None if received is None else received.get(pid)
+	silent = old.get("silent", 0) + 1 if idle and got is not None and got == old.get("got") and wchar is not None and wchar < 100000 else 0
+	new[key] = {"cpu": old["cpu"] if idle else cpu, "rchar": old.get("rchar", rchar) if idle else rchar, "idle": idle, "got": got, "silent": silent}
+	if idle >= samples or (quick > 0 and silent >= quick):
+		print(pid)
+		# Count again from here: a helper that outlives SIGTERM is not reported every pass.
+		# The quick count restarts below 0, so a silent survivor waits <samples>
+		# passes for its next listing too, not <quick>.
+		new[key] = {"cpu": cpu, "rchar": rchar, "idle": 0, "got": got, "silent": min(0, quick - samples)}
+with open(f"{state_file}.tmp", "w", encoding="utf-8") as handle:
+	json.dump(new, handle)
+os.replace(f"{state_file}.tmp", state_file)
+PY
+}
+
+watch_git_stalls()
+{
+	# Two fetches hung for a full 60 min (2026-12-27 and 2026-12-28), the second one
+	# with http.lowSpeedTime at 900 s. Why is not known: in tests that limit ended a
+	# silent server, and curl ended a stalled TLS handshake after 300 s. End the
+	# helper after 16 idle minutes whatever the cause, so git fails and
+	# actions/checkout retries, and report what it was waiting on. A normal whole-history fetch downloads in
+	# about 40 s and then keeps the CPU busy. 16 passes stay behind the 900 s
+	# http.lowSpeedTime of configure_git_transport, so this only backs it up.
+	# A download that receives nothing at all ends after 2 idle passes (2 to 3
+	# min): a checkout step allows 5 min, a normal one takes under 20 s, and on
+	# 2026-12-28 one that never got a byte used up all 5.
+	# Mask tokens before the cut, as the process sampler in main does: a remote
+	# URL or http.extraHeader in git's arguments can carry the job's token, and
+	# the report reaches the scaler's logs.
+	# A pass that fails (no python3, an unwritable state file) logs once and the
+	# watch goes on: it is a backstop and never ends the job.
+	local pid pids watch_failed=0
+	while sleep 60; do
+		# A failed or hung capture leaves no ss data (only the 16-pass limit) and
+		# never ends the watch, which still runs under errexit.
+		{ timeout 20 ss -tnpi > /tmp/git-stall.ss || : > /tmp/git-stall.ss; } 2> /dev/null || true
+		if ! pids="$(stalled_git_fetches /proc /tmp/git-stall.json 16 /tmp/git-stall.ss 2 2> /dev/null)"; then
+			[ "${watch_failed}" = 1 ] || console "outcome=git_stall_watch_failed"
+			watch_failed=1
+		fi
+		for pid in ${pids}; do
+			{
+				echo "pid=${pid} wchan=$(cat "/proc/${pid}/wchan" 2> /dev/null) low_speed=$(git config --system http.lowSpeedLimit 2> /dev/null)/$(git config --system http.lowSpeedTime 2> /dev/null)"
+				ss -tnoi 2> /dev/null -p | grep -A 1 "pid=${pid}," | cut -c1-600
+				ps -u "${RUNNER_USER}" -o pid,ppid,etimes,time,stat,args | grep '[g]it' | sed -E 's#://[^/@ ]*@#://<redacted>@#g; s/[A-Za-z0-9+\/=_-]{32,}/<redacted>/g' | cut -c1-120 | head -n 8
+			} > /tmp/git-stall.log 2>&1 || true
+			kill -TERM "${pid}" 2> /dev/null || true
+			console "outcome=git_stall_ended pid=${pid}"
+			boot_report runner_exited git_stall "" /tmp/git-stall.log
+		done
+	done
+}
+
 wait_for_docker()
 {
 	# The runner user reaches the daemon (group membership) without pulling an
@@ -665,18 +830,22 @@ job_resources_report()
 	p95="$(printf '%s\n' "${job_samples}" | awk '{print $3}' | sort -n | awk '{v[NR] = $1} END {i = int(NR * 0.95); if (i < 1) i = 1; print v[i] + 0}')"
 	# oom_kills counts system-wide OOM kills only: a container killed at its own
 	# memory cgroup cap would hit that cap on a bigger droplet too. Kills logged
-	# before the runner started (main's /tmp/runner-oom-base) are not the job's.
+	# before the runner started (main's /tmp/runner-oom-base) are not the job's,
+	# and neither are pages swapped out before it (main's /tmp/runner-swap-base).
 	printf '%s\n' "${job_samples}" | awk -v job="${job_name}" -v cores="$(nproc)" -v p95="${p95}" \
 		-v disk="$(df -BG --output=used / | tail -n 1 | tr -dc 0-9)" \
 		-v total="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || echo 0)" \
 		-v cpu="$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo 2> /dev/null | head -n 1 | tr -c 'A-Za-z0-9._\n-' '_' | cut -c1-40)" \
 		-v ooms="$(dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory' || true)" \
-		-v oom_base="$(cat /tmp/runner-oom-base 2> /dev/null || echo 0)" '
+		-v oom_base="$(cat /tmp/runner-oom-base 2> /dev/null || echo 0)" \
+		-v swapped="$(awk '$1 == "pswpout" { print $2 }' /proc/vmstat 2> /dev/null || echo 0)" \
+		-v swap_base="$(cat /tmp/runner-swap-base 2> /dev/null || echo 0)" '
 		{ n++; if (n == 1) { first = $1; mem0 = $2 } last = $1; if ($2 > peak) peak = $2; sum += $3; steal += $4 }
 		END {
 			ooms -= oom_base; if (ooms < 0) ooms = 0
+			swapped = int((swapped - swap_base) * 4 / 1024); if (swapped < 0) swapped = 0  # 4 KiB pages
 			if (cpu == "") cpu = "unknown"  # no "model name" line in /proc/cpuinfo
-			printf "job=%s secs=%d samples=%d mem_start_mb=%d mem_peak_mb=%d cpu_avg_cores=%.2f cpu_p95_cores=%.2f nproc=%d disk_used_gb=%d mem_total_mb=%d oom_kills=%d steal_pct=%.1f cpu=%s\n", job, last - first + 5, n, mem0, peak, sum / n / 1000 * cores, p95 / 1000 * cores, cores, disk, total, ooms, steal / n / 10, cpu
+			printf "job=%s secs=%d samples=%d mem_start_mb=%d mem_peak_mb=%d cpu_avg_cores=%.2f cpu_p95_cores=%.2f nproc=%d disk_used_gb=%d mem_total_mb=%d oom_kills=%d steal_pct=%.1f swapped_out_mb=%d cpu=%s\n", job, last - first + 5, n, mem0, peak, sum / n / 1000 * cores, p95 / 1000 * cores, cores, disk, total, ooms, steal / n / 10, swapped, cpu
 		}' > /tmp/runner-job-resources.log 2> /dev/null || return 0
 	[ -s /tmp/runner-job-resources.log ] || return 0
 	boot_report runner_exited job_resources 0 /tmp/runner-job-resources.log
@@ -706,6 +875,9 @@ main()
 	configure_runner_env || fail_boot runner_env_failed
 	grep -qx "RUNNER_TOOL_CACHE=${TOOL_CACHE_DIR}" "${RUNNER_DIR}/.env" || fail_boot runner_env_failed
 	configure_git_transport
+	# No stderr redirect: console() writes its copy for cloud-init-output.log to
+	# stderr, and a failed fallocate/mkswap/swapon leaves its cause there too.
+	add_swap || console "outcome=swap_missing"
 	self_check
 	console "outcome=self_check_passed"
 	prune_preloaded_repos || fail_boot preload_prune_failed
@@ -737,15 +909,20 @@ main()
 		prev_busy=${busy} prev_total=${total} prev_steal=${cst}
 	done >> /tmp/runner-usage.log ) 2> /dev/null &
 	local usage_watch=$!
+	watch_git_stalls > /dev/null 2>&1 &
+	local git_watch=$!
 	# System-wide OOM kills so far (bootstrap), left out of the job's oom_kills.
 	dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory' > /tmp/runner-oom-base 2> /dev/null || true
+	# Pages swapped out so far (bootstrap), left out of the job's swapped_out_mb.
+	{ awk '$1 == "pswpout" { print $2 }' /proc/vmstat; } > /tmp/runner-swap-base 2> /dev/null || true
 	set +e
 	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?
-	# Stop both samplers and the sleep each is in.
+	# Stop the samplers and the sleep each is in.
 	pkill -P "${ps_watch}" 2> /dev/null
 	pkill -P "${usage_watch}" 2> /dev/null
-	kill "${ps_watch}" "${usage_watch}" 2> /dev/null
+	pkill -P "${git_watch}" 2> /dev/null
+	kill "${ps_watch}" "${usage_watch}" "${git_watch}" 2> /dev/null
 	set -e
 	console "outcome=runner_exited exit_code=${rc}"
 	# The runner's own diagnostic log says why it stopped; fall back to its stdout.

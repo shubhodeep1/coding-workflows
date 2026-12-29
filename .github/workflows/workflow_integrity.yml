@@ -457,11 +457,40 @@ jobs:
           # workflow-templates/ and scripts/.
           UPSTREAM_ROOT="${WORK}/upstream"
           AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
-          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" clone -q --depth 1 --no-checkout \
+          # The clone and the commit fetch get 3 attempts with 5 s and 15 s
+          # waits for transport failures (#12280). A missing commit fails at
+          # once with release_commit_missing, and an auth/permission failure
+          # (bad credentials, 401/403, repository not found) fails at once
+          # with its existing reason. The retry line goes to stderr;
+          # the command line (it carries the auth header) is never printed.
+          INTEGRITY_GIT_RETRY_WAITS=(5 15)
+          INTEGRITY_GIT_ERR="${WORK}/git-retry.err"
+          INTEGRITY_MISSING_REF_RE='not our ref|unadvertised object|couldn.t find remote ref|no such remote ref|authentication failed|invalid username or password|repository not found|returned error: 40[13]'
+          # integrity_git_retry <clone|fetch> <clean-path|-> <command...>
+          integrity_git_retry() {
+            local igr_call="$1" igr_clean="$2" igr_attempt=1
+            shift 2
+            while :; do
+              if LC_ALL=C "$@" 2>"${INTEGRITY_GIT_ERR}"; then
+                return 0
+              fi
+              cat "${INTEGRITY_GIT_ERR}" >&2 || true
+              if [ "${igr_attempt}" -ge 3 ] || grep -qiE "${INTEGRITY_MISSING_REF_RE}" "${INTEGRITY_GIT_ERR}" 2>/dev/null; then
+                return 1
+              fi
+              sleep "${INTEGRITY_GIT_RETRY_WAITS[igr_attempt - 1]}"
+              if [ "${igr_clean}" != - ]; then
+                rm -rf -- "${igr_clean}"
+              fi
+              igr_attempt=$(( igr_attempt + 1 ))
+              echo "WORKFLOW_INTEGRITY_RETRY call=${igr_call} attempt=${igr_attempt}" >&2
+            done
+          }
+          integrity_git_retry clone "${UPSTREAM_ROOT}" git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" clone -q --depth 1 --no-checkout \
             --filter=blob:none --sparse "https://github.com/${INTEGRITY_UPSTREAM_REPO}.git" "${UPSTREAM_ROOT}" \
             || { echo "::error::WORKFLOW_INTEGRITY outcome=error reason=release_clone_failed"; exit 1; }
           git -C "${UPSTREAM_ROOT}" config "http.https://github.com/.extraheader" "${AUTH_HEADER}"
-          git -C "${UPSTREAM_ROOT}" fetch -q --force --no-tags --depth 1 origin "${RELEASE_SHA}" \
+          integrity_git_retry fetch - git -C "${UPSTREAM_ROOT}" fetch -q --force --no-tags --depth 1 origin "${RELEASE_SHA}" \
             || { echo "::error::WORKFLOW_INTEGRITY outcome=fail reason=release_commit_missing sha=${RELEASE_SHA}"; exit 1; }
           # The partial-clone checkout downloads blobs; retry a dropped
           # connection once before failing (#12041).
