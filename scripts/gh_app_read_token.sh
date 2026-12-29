@@ -16,7 +16,9 @@
 #                              fetches a new token only when fewer than 300 s
 #                              are left (or there is none) and the last
 #                              attempt is at least 300 s old, under a lock, so
-#                              parallel callers fetch once. Its no-op paths are
+#                              parallel callers fetch once; once the job's two
+#                              broker requests are used it is a no-op (an
+#                              expired token is still dropped). Its no-op paths are
 #                              silent. It prints `::add-mask::` to stdout, so a
 #                              caller must not capture its stdout as data.
 #   cleanup                    deletes the folder; safe to run twice.
@@ -363,6 +365,13 @@ refresh_due()
 	now="$(date +%s)"
 	expires="$(read_int_file "${gh_app_read_dir}/expires_epoch")"
 	if [ -f "${gh_app_read_dir}/token" ] && [ "$((expires - now))" -ge "${gh_app_read_min_left_secs}" ]; then
+		return 1
+	fi
+	# The job's broker requests are used up: never due again (a silent no-op,
+	# so per-read callers do not repeat the refusal), but still drop an
+	# expired token, as after any other failed attempt.
+	if [ "$(read_int_file "${gh_app_read_dir}/broker_requests")" -ge "${gh_app_read_request_cap}" ]; then
+		prune_expired_token
 		return 1
 	fi
 	last="$(read_int_file "${gh_app_read_dir}/last_attempt")"

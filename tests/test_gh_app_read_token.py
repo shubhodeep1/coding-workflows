@@ -430,11 +430,14 @@ def test_refresh_near_expiry_fetches_once_then_caps(env):
 	assert len(broker_posts()) == 2
 	assert (env["dir"] / "token").read_text(encoding="utf-8") == "ghs_appReadToken2x"
 	assert (env["dir"] / "broker_requests").read_text(encoding="utf-8") == "2"
-	_age_throttle(env)
-	result = run(env, "refresh")
-	assert only_line(result) == "GH_APP_READ_TOKEN op=refresh outcome=refused reason=request_cap"
+	# At the cap refresh is a silent no-op, on every later call too, so a
+	# per-read caller does not repeat the lock, route lookup and log line.
+	for _ in range(2):
+		_age_throttle(env)
+		result = run(env, "refresh")
+		assert result.stdout == ""
 	assert len(broker_posts()) == 2
-	# A still-valid token survives the refusal.
+	# A still-valid token survives at the cap.
 	assert (env["dir"] / "token").exists()
 
 
@@ -457,9 +460,13 @@ def test_cap_refusal_drops_expired_token(env):
 	(env["dir"] / "expires_epoch").write_text(str(int(time.time()) - 5), encoding="utf-8")
 	_age_throttle(env)
 	result = run(env, "refresh")
-	assert only_line(result) == "GH_APP_READ_TOKEN op=refresh outcome=refused reason=request_cap"
+	assert result.stdout == ""
 	assert len(broker_posts()) == 1
 	assert not (env["dir"] / "token").exists()
+	# A second call at the cap stays silent too.
+	result = run(env, "refresh")
+	assert result.stdout == ""
+	assert len(broker_posts()) == 1
 
 
 def test_oidc_failure_does_not_count_as_broker_request(env):
