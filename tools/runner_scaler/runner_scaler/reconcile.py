@@ -753,8 +753,12 @@ class Scaler:
 		# those missing for UNLISTED_SECONDS.
 		self.unlisted_since: dict[str, float] = {}
 		self.vanished: set[str] = set()
-		# Per size, when droplets vanished from the main region without a replacement yet.
-		self.vanished_credits: dict[str, list[float]] = {}
+		# Per size, (when, droplet) of each droplet that vanished from the main region
+		# without a replacement yet.
+		self.vanished_credits: dict[str, list[tuple[float, str]]] = {}
+		# Region of the create_droplet call last made ("" is the main region), so an
+		# ambiguous create records where it was sent.
+		self.last_create_region = ""
 		self.online_seen: set[str] = set()
 		self.counted: set[str] = set()
 		# Overdue job id -> when _oldest_still_queued last re-read it, so a stuck
@@ -1212,6 +1216,10 @@ class Scaler:
 		missing = {name for name in self.created if name not in listed_names}
 		self.unlisted_since = {name: self.unlisted_since.get(name, now) for name in missing}
 		self.created_in = {name: where for name, where in self.created_in.items() if name in self.created}
+		# A vanished droplet listed again needs no replacement: drop its unused credit.
+		returned = {name for name in self.vanished if name in listed_names}
+		if returned:
+			self.vanished_credits = {size: [credit for credit in entries if credit[1] not in returned] for size, entries in self.vanished_credits.items()}
 		self.vanished &= missing
 		for name, since in self.unlisted_since.items():
 			if name in self.vanished or now - since < UNLISTED_SECONDS:
@@ -1220,7 +1228,7 @@ class Scaler:
 			size, region = self.created_in.get(name, ("", ""))
 			self.log("droplet_vanished", droplet=name, repo=self._pool_repo(self.created[name][1]), size=size or None, region=region or None)
 			if size and not region and self._fallback_region():
-				self.vanished_credits.setdefault(size, []).append(now)
+				self.vanished_credits.setdefault(size, []).append((now, name))
 
 	def _fallback_region(self) -> str:
 		"""The usable fallback region, or "" when there is none."""
@@ -1718,32 +1726,38 @@ class Scaler:
 		"""
 		spec = {"name": name, "size": size, "image": self.config.image, "tags": tags, "user_data": user_data, "ssh_keys": self.config.ssh_keys}
 		fallback = self._fallback_region()
-		credits = [at for at in self.vanished_credits.pop(size, []) if self.clock() - at < VANISHED_CREDIT_SECONDS]
+		self.last_create_region = ""
+		credits = [credit for credit in self.vanished_credits.pop(size, []) if self.clock() - credit[0] < VANISHED_CREDIT_SECONDS]
 		if credits and fallback:
 			self.vanished_credits[size] = credits[1:]
 			# No refused=: the main region refused nothing here.
 			self.log("region_fallback", reason="vanished", repo=repo, droplet=name, size=size, region=fallback)
 			try:
+				self.last_create_region = fallback
 				self.do.create_droplet(region=fallback, vpc_uuid=self.config.fallback_vpc_uuid, **spec)
 				return fallback
 			except ApiError as exc:
-				if exc.status != 422:
-					# A transient error (429, 5xx) keeps the credit for the next try. A
-					# transport failure (status 0) uses it up: the fallback may have
-					# accepted that create.
-					if exc.status:
-						self.vanished_credits.setdefault(size, []).insert(0, credits[0])
+				# A transient error (429, 5xx) keeps the credit for the next try. A
+				# transport failure (status 0) uses it up: the fallback may have
+				# accepted that create. Any other status (422, other 4xx) is a definite
+				# refusal: the main region is tried at once, with no duplicate risk.
+				if exc.status == 429 or exc.status >= 500:
+					self.vanished_credits.setdefault(size, []).insert(0, credits[0])
+					raise
+				if not exc.status:
 					raise
 				self.log("region_fallback_refused", reason="vanished", repo=repo, droplet=name, size=size, region=fallback, status=exc.status)
 				# Refused there: the main region gets its normal try, without the fallback.
 				fallback = ""
 		try:
+			self.last_create_region = ""
 			self.do.create_droplet(region=self.config.region, vpc_uuid=self.config.vpc_uuid, **spec)
 			return ""
 		except ApiError as exc:
 			if exc.status != 422 or SIZE_SOLD_OUT not in exc.message.lower() or not fallback:
 				raise
 			self.log("region_fallback", repo=repo, droplet=name, size=size, region=fallback, refused=self.config.region)
+		self.last_create_region = fallback
 		self.do.create_droplet(region=fallback, vpc_uuid=self.config.fallback_vpc_uuid, **spec)
 		return fallback
 
@@ -1794,9 +1808,9 @@ class Scaler:
 				# shows it, it is dropped as create_lost after the register timeout and
 				# its offline runner is then deleted as an orphan.
 				self.created[name] = (now, pool)
-				# The region is unknown: treated as the main region, so if the droplet
-				# never shows up its replacement may go to the fallback region.
-				self.created_in[name] = (size, "")
+				# The region the create was sent to: if a main-region droplet never
+				# shows up its replacement may go to the fallback region.
+				self.created_in[name] = (size, self.last_create_region)
 				self.log("create_failed", reason="droplet_create_ambiguous", repo=repo, droplet=name, status=status)
 				self.alerter.alert("do_api_error", f"droplet create for {repo} got no response; counted as booting until it shows up or times out.")
 				return False
