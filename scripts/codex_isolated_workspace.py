@@ -1693,6 +1693,42 @@ def lockfile_regen_workspace_lock(work, entries, path):
 		parent = parent.parent
 
 
+def lockfile_regen_folder_owner(work, entries, path):
+	"""(ancestor, lock) of the npm project whose package.json names PATH as a `file:` folder, or None.
+
+	Issue #12515 review: an in-project `file:` folder has no lockfile of its
+	own; its dependencies are recorded in the lockfile of the nearest
+	ancestor that has one. That ancestor owns PATH only when it is an npm
+	project whose dependency fields hold a `file:` spec resolving to PATH.
+	Local specs nested too deep to read count as naming PATH (fail closed).
+	"""
+	if path == ".":
+		return None
+	parent = PurePosixPath(path).parent
+	while True:
+		ancestor = "." if str(parent) in ("", ".") else str(parent)
+		for lock_name, _ in NESTED_NODE_LOCKS:
+			rel = lockfile_regen_rel(ancestor, lock_name)
+			if entries.get(rel, [""])[0] != "f":
+				continue
+			if LOCKFILE_REGEN_MODES[lock_name] != "npm":
+				return None
+			parsed = lockfile_regen_parse(deps_manifest(work, lockfile_regen_rel(ancestor, "package.json")))
+			if parsed is None:
+				return None
+			for field in LOCKFILE_REGEN_DEP_FIELDS:
+				found = lockfile_regen_local_strings(parsed.get(field))
+				if found is None:
+					return ancestor, rel
+				for spec in found:
+					if spec.startswith("file:") and posixpath.normpath(lockfile_regen_rel(ancestor, spec[len("file:"):])) == path:
+						return ancestor, rel
+			return None
+		if ancestor == ".":
+			return None
+		parent = parent.parent
+
+
 def lockfile_regen_baseline(host, name, entry):
 	"""The pre-run package.json of HOST (the run's snapshot source), parsed.
 
@@ -1782,7 +1818,11 @@ def lockfile_regen_plan(work, manifest, out, host=None):
 	`file:` folders (lockfile_regen_local_folder, at most
 	LOCKFILE_REGEN_MAX_LOCAL_FOLDERS) is kept with "local_folders", the
 	sorted folder paths relative to the project (issue #12515); any other
-	local spec, or one in a Yarn or pnpm project, stays file_dependency. HOST (optional) is the run's snapshot source: a
+	local spec, or one in a Yarn or pnpm project, stays file_dependency. A
+	changed manifest of such a folder (lockfile_regen_folder_owner) stays
+	no_lockfile only when its owner is kept with the folder staged; else it
+	is planned against the owner's lockfile as file_dependency, so a granted
+	lockfile is reported failed instead of committed stale. HOST (optional) is the run's snapshot source: a
 	skipped project whose dependency fields and pnpm-workspace.yaml match the
 	pre-run package.json there gets "deps_unchanged": true (its lockfile is
 	still correct, so the hand-off reports it skipped even when granted).
@@ -1794,6 +1834,7 @@ def lockfile_regen_plan(work, manifest, out, host=None):
 	prep_roots = data["prep_roots"]
 	planned = []
 	kept = 0
+	folder_members = []
 	# The root project first, then subdirectory projects in path order.
 	for name in sorted(entries, key=lambda item: (item != "package.json", item)):
 		if PurePosixPath(name).name != "package.json" or entries[name][:1] != ["f"]:
@@ -1827,6 +1868,10 @@ def lockfile_regen_plan(work, manifest, out, host=None):
 			owner = lockfile_regen_workspace_lock(work, entries, path)
 			if owner is None:
 				item["skip"] = "no_lockfile"
+				folder_owner = lockfile_regen_folder_owner(work, entries, path)
+				if folder_owner is not None:
+					# Resolved after the loop: the owner may be planned later.
+					folder_members.append((item, name, folder_owner))
 				continue
 			# A workspace member: its changes are recorded in the root
 			# lockfile, which the phase does not regenerate (workspaces).
@@ -1879,6 +1924,8 @@ def lockfile_regen_plan(work, manifest, out, host=None):
 						folders = None
 						break
 					folders.add(folder)
+					if len(folders) > LOCKFILE_REGEN_MAX_LOCAL_FOLDERS:
+						break
 			if folders is None or len(folders) > LOCKFILE_REGEN_MAX_LOCAL_FOLDERS:
 				item["skip"] = "file_dependency"
 				continue
@@ -1889,6 +1936,31 @@ def lockfile_regen_plan(work, manifest, out, host=None):
 		# The project_limit cap is applied in lockfile-regen-stage, after the
 		# grant check, so ungranted candidates never use up the slots.
 		kept += 1
+	for item, member_name, (owner_path, owner_lock) in folder_members:
+		# Issue #12515 review: a changed `file:` folder manifest is recorded in
+		# its owner's lockfile. It stays no_lockfile only when that owner is
+		# regenerated here with the folder staged; otherwise it is planned
+		# against the owner's lock as file_dependency, so a granted lockfile is
+		# reported failed (BLOCKED) instead of being committed stale.
+		relative = item["path"] if owner_path == "." else item["path"][len(owner_path) + 1:]
+		member = lockfile_regen_parse(deps_manifest(work, member_name))
+		baseline = lockfile_regen_baseline(host, member_name, entries[member_name]) if member is not None else None
+		member_unchanged = baseline is not None and lockfile_regen_graph_view(baseline, "npm") == lockfile_regen_graph_view(member, "npm")
+		owner_item = next((other for other in planned if other["path"] == owner_path and other["lock"] == owner_lock
+			and not other["skip"] and relative in other.get("local_folders", ())), None)
+		if owner_item is not None:
+			# The owner's lockfile now depends on this folder's change, so an
+			# ungranted owner is reported failed even when its own manifest
+			# change was dependency-neutral.
+			if not member_unchanged:
+				owner_item.pop("deps_unchanged", None)
+			continue
+		item["lock"], item["mode"], item["skip"] = owner_lock, "npm", "file_dependency"
+		if member is None:
+			item["skip"] = "manifest_invalid"
+			continue
+		if member_unchanged:
+			item["deps_unchanged"] = True
 	Path(out).write_text(json.dumps(planned), encoding="utf-8")
 	for item in planned:
 		if item["lock"]:
@@ -2295,8 +2367,13 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container, granted=None)
 				if refresh == "ok" and lockfile_regen_relink(work, path, lock_data, local_folders) != "ok":
 					refresh = "failed"
 				for folder in local_folders:
-					if lockfile_regen_refresh(stage, work, index, path, prep_roots, folder) == "failed":
+					folder_refresh = lockfile_regen_refresh(stage, work, index, path, prep_roots, folder)
+					if folder_refresh == "failed":
 						refresh = "failed"
+					elif folder_refresh == "skipped" and refresh == "ok":
+						# An existing folder node_modules that is not a prep root
+						# is left alone, as for the project's own node_modules.
+						refresh = "skipped"
 			lockfile_regen_report(path, "ok", "resolved", refresh=refresh)
 	finally:
 		# Record a moved-in node_modules as a prep root even if a later

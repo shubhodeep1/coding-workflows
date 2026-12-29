@@ -2283,11 +2283,12 @@ def test_lockfile_regen_plan_still_skips_unsupported_file_specs(tmp_path, case):
 		body = {"dependencies": {"x": spec}}
 	_bump(work, ".", json.dumps(body))
 	plan, candidates = _plan(tmp_path, work, manifest)
-	# An edited folder manifest is a changed project of its own (no_lockfile).
+	# An edited folder manifest is a changed project of its own, planned
+	# against the root lockfile (the root is not regenerated).
 	root = [item for item in plan if item["path"] == "."]
 	assert [item["skip"] for item in root] == ["file_dependency"]
 	assert "local_folders" not in root[0]
-	assert candidates == [lock]
+	assert sorted(set(candidates)) == [lock]
 
 
 def test_lockfile_regen_stage_copies_only_the_file_folder_manifest(tmp_path):
@@ -2395,8 +2396,9 @@ def test_lockfile_regen_handoff_points_links_at_the_work_copy(tmp_path):
 	(project / "packages" / "engine-protocol" / "node_modules" / "dep" / "index.js").write_text("dep\n")
 	(project / "packages" / "web3-bzz-stub" / "node_modules").mkdir()
 	(project / "packages" / "web3-bzz-stub" / "node_modules" / "fresh").write_text("fresh\n")
+	# The agent-made folder node_modules is kept, so the refresh is partial.
 	assert _handoff(stage, work, plan_path, manifest) == [
-		"CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved refresh=ok"]
+		"CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved refresh=skipped"]
 	engine = work / "node_modules" / "@fun" / "engine-protocol"
 	bzz = work / "node_modules" / "web3-bzz"
 	assert engine.is_symlink() and os.readlink(engine) == "../../packages/engine-protocol"
@@ -2421,3 +2423,39 @@ def test_lockfile_regen_handoff_relink_refuses_a_symlinked_parent(tmp_path):
 	(line,) = _handoff(stage, work, plan_path, manifest)
 	assert line == "CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved refresh=failed"
 	assert list(outside.iterdir()) == []
+
+
+def test_lockfile_regen_folder_only_change_fails_against_the_owner_lock(tmp_path):
+	# Issue #12515 review: a changed `file:` folder manifest with an unchanged
+	# root is planned against the root lockfile, so a granted lockfile fails
+	# (BLOCKED) instead of being committed stale.
+	host, work, manifest = _folder_tree(tmp_path)
+	(host / "package.json").write_text(FOLDER_BODY)
+	(work / "package.json").write_text(FOLDER_BODY)
+	run("snapshot-workspace", host, work, manifest)
+	(work / "packages" / "engine-protocol" / "package.json").write_text(
+		json.dumps({"name": "engine-protocol", "version": "1.0.0", "dependencies": {"ws": "^8.0.0"}}) + "\n")
+	plan, candidates = _plan(tmp_path, work, manifest)
+	assert plan == [{"path": "packages/engine-protocol", "lock": "package-lock.json", "mode": "npm", "skip": "file_dependency"}]
+	assert candidates == ["package-lock.json"]
+	plan_path, stage, staged = _staged(tmp_path, work, manifest, {"package-lock.json": "granted"})
+	assert staged == 0
+	assert _handoff(stage, work, plan_path, manifest) == [
+		"CODEX_ISOLATION lockfile_regen project=packages/engine-protocol outcome=failed reason=file_dependency refresh=none"]
+
+
+def test_lockfile_regen_folder_change_is_covered_by_a_regenerated_owner(tmp_path):
+	# The root is regenerated with the folder staged: the folder stays
+	# no_lockfile, and its dependency change clears the root's deps_unchanged.
+	host, work, manifest = _folder_tree(tmp_path)
+	(host / "package.json").write_text(FOLDER_BODY)
+	run("snapshot-workspace", host, work, manifest)
+	(work / "package.json").write_text(FOLDER_BODY.replace('"name": "p"', '"name": "p", "description": "x"'))
+	(work / "packages" / "engine-protocol" / "package.json").write_text(
+		json.dumps({"name": "engine-protocol", "version": "1.0.0", "dependencies": {"ws": "^8.0.0"}}) + "\n")
+	plan, _ = _plan(tmp_path, work, manifest)
+	assert plan == [
+		{"path": ".", "lock": "package-lock.json", "mode": "npm", "skip": "",
+			"local_folders": ["packages/engine-protocol", "packages/web3-bzz-stub"]},
+		{"path": "packages/engine-protocol", "lock": "", "mode": "", "skip": "no_lockfile"},
+	]

@@ -355,7 +355,10 @@ sandbox has no registry access. An npm project whose `file:`
 dependencies or overrides name folders inside the project (a plain
 relative path such as `file:packages/x`, whose own `package.json` has no
 local specs or workspaces, at most 16 folders) is regenerated too, so edit
-its manifest and do not report `BLOCKED` for it. When the lockfile is
+its manifest and do not report `BLOCKED` for it. A change to such a
+folder's own `package.json` is regenerated only in a run that also
+changes the project's `package.json`; on its own it is reported as a
+lockfile regeneration failure. When the lockfile is
 outside that scope, or the project uses `link:`/`portal:` dependencies,
 `file:` paths outside the project (`../`, absolute or home paths,
 tarballs), `file:` in a Yarn or pnpm project, workspaces or a Yarn Berry
