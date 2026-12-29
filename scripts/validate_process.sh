@@ -1494,7 +1494,7 @@ ensure_label_exists()
   _label_err="$(cat "${_label_err_file}" 2>/dev/null || true)"
   [ "${_label_err_file}" = "/dev/null" ] || rm -f "${_label_err_file}"
 
-  if printf '%s' "${_label_err}" | grep -Eiq 'already[ _-]*exists|already_exists'; then
+  if grep -Eiq 'already[ _-]*exists|already_exists' <<<"${_label_err}"; then
     echo "::debug::ensure_label_exists: label already exists, skipping '${label_name}'." >&2
     return 0
   fi

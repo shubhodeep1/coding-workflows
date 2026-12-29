@@ -5926,7 +5926,7 @@ release_gate_oldest_queued_wait()
 		echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
 		return 0
 	fi
-	_rgw_candidate_count="$(printf '%s\n' "${_rgw_candidates}" | head -n 1)"
+	_rgw_candidate_count="$(head -n 1 <<<"${_rgw_candidates}")"
 	if ! [[ "${_rgw_candidate_count}" =~ ^[0-9]+$ ]]; then
 		echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
 		return 0

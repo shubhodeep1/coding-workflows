@@ -178,7 +178,7 @@ jobs:
           printf '%s' "${ISSUE_PAYLOAD}" > "${ISSUE_PAYLOAD_FILE}"
           ISSUE_BODY="$(printf '%s' "${ISSUE_PAYLOAD}" | jq -r '.body // ""')"
           ISSUE_TITLE="$(printf '%s' "${ISSUE_PAYLOAD}" | jq -r '.title // ""')"
-          if printf '%s' "${ISSUE_BODY}" | grep -qF 'Managed by: AI Orchestrator'; then
+          if grep -qF 'Managed by: AI Orchestrator' <<<"${ISSUE_BODY}"; then
             echo "is_orchestrator=true" >> "$GITHUB_OUTPUT"
             # Answer only clarify.yml's questions comment (first line
             # <!-- ai:clarification-questions -->; capacity replays keep it).
@@ -187,7 +187,7 @@ jobs:
             # required" (e.g. the ai:clarification label description) would
             # otherwise be answered again and loop until the loop breaker
             # escalates (issue #8650).
-            ORCHESTRATOR_FIRST_LINE="$(printf '%s\n' "${CLARIFY_RESPOND_COMMENT_BODY}" | head -n1 | tr -d '\r' | sed -e 's/[[:space:]]*$//')"
+            ORCHESTRATOR_FIRST_LINE="$(head -n1 <<<"${CLARIFY_RESPOND_COMMENT_BODY}" | tr -d '\r' | sed -e 's/[[:space:]]*$//')"
             if [ "${ORCHESTRATOR_FIRST_LINE}" != "<!-- ai:clarification-questions -->" ]; then
               echo "AI_PHASE_GATE_V1 phase=orchestrate_clarify_respond gate=orchestrator_questions reason=not_clarify_questions outcome=skip issue=${ISSUE_NUMBER}"
               echo "mode=skip" >> "$GITHUB_OUTPUT"
@@ -204,12 +204,12 @@ jobs:
             # Standalone mode: answer the questions clarify.yml posted, in
             # place of its RECOMMENDED-only auto-decide (which delegates here).
             STANDALONE_SKIP_REASON=""
-            STANDALONE_FIRST_LINE="$(printf '%s\n' "${CLARIFY_RESPOND_COMMENT_BODY}" | head -n1 | tr -d '\r' | sed -e 's/[[:space:]]*$//')"
+            STANDALONE_FIRST_LINE="$(head -n1 <<<"${CLARIFY_RESPOND_COMMENT_BODY}" | tr -d '\r' | sed -e 's/[[:space:]]*$//')"
             if [ "${STANDALONE_AUTO_DECIDE_ENABLED}" = "false" ] || [ "${STANDALONE_CLARIFY_RESPOND_ENABLED}" = "false" ]; then
               STANDALONE_SKIP_REASON="disabled"
             elif [ "${STANDALONE_FIRST_LINE}" != "<!-- ai:clarification-questions -->" ]; then
               STANDALONE_SKIP_REASON="not_clarify_questions"
-            elif printf '%s' "${CLARIFY_RESPOND_COMMENT_BODY}" | grep -qF '<!-- ai:clarification-human-answer -->'; then
+            elif grep -qF '<!-- ai:clarification-human-answer -->' <<<"${CLARIFY_RESPOND_COMMENT_BODY}"; then
               STANDALONE_SKIP_REASON="human_answer_requested"
             elif [ "$(printf '%s' "${ISSUE_PAYLOAD}" | jq -r '.state // "open"')" != "open" ]; then
               STANDALONE_SKIP_REASON="issue_closed"

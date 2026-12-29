@@ -3279,7 +3279,7 @@ _pr_base_freshness()
 			| "test_files=\($tests | length) no_patch=\([ $tests[] | select((.patch | type) != "string") ] | length)",
 			  ([ ($base | targets)[] | named_in($pr_blob) ] + [ ($pr | targets)[] | named_in($base_blob) ] | unique | .[])
 		' 2>/dev/null)"; then
-			freshness_test_head="$(printf '%s\n' "${freshness_test_out}" | head -n1)"
+			freshness_test_head="$(head -n1 <<<"${freshness_test_out}")"
 			if [[ "${freshness_test_head}" =~ ^test_files=([0-9]+)\ no_patch=([0-9]+)$ ]]; then
 				freshness_test_files="${BASH_REMATCH[1]}"
 				freshness_test_no_patch="${BASH_REMATCH[2]}"
@@ -6167,7 +6167,7 @@ _merge_lease_read()
 	MERGE_LEASE_TREE="$(jq -r '.tree.sha // ""' <<< "${lease_commit_json}" 2>/dev/null)"
 	lease_message="$(jq -r '.message // ""' <<< "${lease_commit_json}" 2>/dev/null)"
 	[[ "${MERGE_LEASE_TREE}" =~ ^[0-9a-f]{40}$ ]] || return 1
-	[ "$(printf '%s\n' "${lease_message}" | head -n1)" = "merge-lease v1" ] || return 1
+	[ "$(head -n1 <<<"${lease_message}")" = "merge-lease v1" ] || return 1
 	MERGE_LEASE_RECORD_MESSAGE="${lease_message}"
 	MERGE_LEASE_STATE="$(printf '%s\n' "${lease_message}" | sed -n 's/^state=//p' | head -n1)"
 	MERGE_LEASE_PR="$(printf '%s\n' "${lease_message}" | sed -n 's/^pr=//p' | head -n1)"
@@ -6326,7 +6326,7 @@ _merge_lease_rows_without()
 {
 	local rw_pr="$1" rw_rows rw_first rw_rest
 	rw_rows="$(printf '%s\n' "${2-${MERGE_LEASE_HOLDER_ROWS:-}}" | sed '/^$/d')"
-	rw_first="$(printf '%s\n' "${rw_rows}" | head -n1 | awk '{ print $1 }')"
+	rw_first="$(head -n1 <<<"${rw_rows}" | awk '{ print $1 }')"
 	rw_rest="$(printf '%s\n' "${rw_rows}" | awk -v p="${rw_pr}" 'NF && $1 != p')"
 	if [ -n "${rw_rest}" ] && [ "${rw_first}" = "${rw_pr}" ]; then
 		rw_rest="$(printf '%s\n' "${rw_rest}" | sort -k4,4n -k1,1n)"
