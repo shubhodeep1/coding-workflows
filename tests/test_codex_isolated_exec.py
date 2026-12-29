@@ -56,6 +56,8 @@ elif action == "symlink":
 	os.symlink("/etc/passwd", "evil")
 elif action == "bump_manifest":
 	open("package.json", "w").write('{"name":"test","dependencies":{"ws":"^8.18.0"},"overrides":{"tar":"^7.4.3"}}\n')
+elif action == "bump_manifest_file_folder":
+	open("package.json", "w").write('{"name":"test","dependencies":{"ws":"^8.18.0","p":"file:packages/p"}}\n')
 print("FAKE_CODEX_OUTPUT")
 sys.exit(int(__EXIT__))
 '''
@@ -1372,6 +1374,37 @@ def test_lockfile_regen_never_stages_npmrc_or_source(sandbox, tmp_path):
 		assert _regen_lines(root) == ["CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=resolve_failed refresh=none"]
 		assert json.loads(stage_list.read_text()) == [
 			".codex-lock/0/mode", ".codex-lock/0/package-lock.json", ".codex-lock/0/package.json"]
+	finally:
+		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
+
+
+def test_lockfile_regen_stages_only_the_file_folder_manifest(sandbox, tmp_path):
+	# Issue #12515: an in-project `file:` folder of an npm project contributes
+	# only its package.json, never its source or .npmrc.
+	stage_list = tmp_path / "stage-list.json"
+	_lockfile_project(sandbox, {"FAKE_LOCKFILE_REGEN_LIST": str(stage_list)})
+	folder = sandbox["repo"] / "packages" / "p"
+	folder.mkdir(parents=True)
+	(folder / "package.json").write_text('{"name":"p","version":"1.0.0"}\n')
+	(folder / "index.js").write_text("module.exports = 1;\n")
+	(folder / ".npmrc").write_text("//registry.npmjs.org/:_authToken=npm_secret\n")
+	prep = run_helper(sandbox, "prepare", "--deps")
+	assert prep.returncode == 0, prep.stderr
+	root = prep.stdout.strip()
+	try:
+		write_fake_codex(sandbox, action="bump_manifest_file_folder")
+		result = run_helper(sandbox, "run", "--mode", "workspace", "--root", root, *CODEX_ARGS,
+			env_extra={"CODEX_LOCKFILE_REGEN_GRANT_FILE": _grant(sandbox, "package.json", "package-lock.json")})
+		assert result.returncode == 0, result.stderr
+		(lock_run,) = _lockfile_runs(sandbox)
+		assert "npm_secret" not in json.dumps(lock_run)
+		assert json.loads(stage_list.read_text()) == [
+			".codex-lock/0/mode", ".codex-lock/0/package-lock.json", ".codex-lock/0/package.json",
+			".codex-lock/0/packages/p/package.json"]
+		lines = _regen_lines(root)
+		assert lines == ["CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=resolve_failed refresh=none"]
+		assert not any("file_dependency" in line for line in lines)
+		assert (sandbox["repo"] / "package-lock.json").read_text() == ORIGINAL_LOCK
 	finally:
 		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
 
