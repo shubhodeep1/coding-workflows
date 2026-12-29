@@ -4,41 +4,16 @@
     {
       "github_issue": 12429,
       "head_branch": "ai/issue-12429",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52405665727",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52412936456",
       "issue_status": "done",
       "local_id": "icdf-d2b-supersede-approval",
       "phase": "ai:done",
-      "run_id": 52405665727,
+      "run_id": 52412936456,
       "run_status": "in_progress",
-      "started_at": "2026-12-28T23:09:53Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 10,
-        "output": 5735,
-        "total": 5745
-      },
+      "started_at": "2026-12-28T23:59:12Z",
+      "substate": "LaunchingAgentProcess",
       "tracking_issue": 11872,
       "wave": 4,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12389,
-      "head_branch": "ai/issue-12389",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52401194521",
-      "issue_status": "done",
-      "local_id": "phase3-act-standdown",
-      "phase": "ai:done",
-      "run_id": 52401194521,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T22:40:59Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 2,
-        "output": 1522,
-        "total": 1524
-      },
-      "tracking_issue": 12239,
-      "wave": 3,
       "workflow": "Internal: AI Review & Autofix"
     },
     {
@@ -54,37 +29,17 @@
       "tracking_issue": 12360,
       "wave": 5,
       "workflow": "CI [pr:12438] [delta]"
-    },
-    {
-      "github_issue": 12445,
-      "head_branch": "ai/issue-12445",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52410658827",
-      "issue_status": "done",
-      "local_id": "p1-broker-route",
-      "phase": "ai:done",
-      "run_id": 52410658827,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T23:43:16Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 18,
-        "output": 7272,
-        "total": 7290
-      },
-      "tracking_issue": 12405,
-      "wave": 2,
-      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T00:06:40Z",
+  "tick_at": "2026-12-29T00:21:13Z",
   "totals": {
     "deferred": 0,
-    "running": 4,
+    "running": 2,
     "tokens": {
-      "input": 30,
-      "output": 14529,
-      "total": 14559
+      "input": 0,
+      "output": 0,
+      "total": 0
     },
     "tracking_issues": 4
   },
@@ -112,7 +67,7 @@
     },
     {
       "current_wave": 3,
-      "integration_ahead_by": "7",
+      "integration_ahead_by": "8",
       "issue_counts": {
         "closed": 0,
         "done": 1,
