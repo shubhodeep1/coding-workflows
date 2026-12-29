@@ -110,20 +110,6 @@
       "workflow": "CI [pr:12520] [delta]"
     },
     {
-      "github_issue": 12505,
-      "head_branch": "ai/issue-12505",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52540187469",
-      "issue_status": "done",
-      "local_id": "wfopt1227-g1-sweep-api-calls",
-      "phase": "ai:done",
-      "run_id": 52540187469,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T14:21:28Z",
-      "tracking_issue": 12501,
-      "wave": 1,
-      "workflow": "CI [pr:12513] [delta]"
-    },
-    {
       "github_issue": 12508,
       "head_branch": "ai/issue-12508",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52544519912",
@@ -180,10 +166,10 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T15:17:25Z",
+  "tick_at": "2026-12-29T15:30:08Z",
   "totals": {
     "deferred": 0,
-    "running": 10,
+    "running": 9,
     "tokens": {
       "input": 42,
       "output": 16032,
