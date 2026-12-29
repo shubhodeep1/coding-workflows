@@ -212,7 +212,7 @@ deterministic_skip_head_is_current()
 # follow-up routed to this PR's head branch) or cannot be read, including a
 # missing library (fail closed). Posts the ai:must-fix-hold:v1 PR marker the
 # review sweep resumes from. REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false turns
-# it off (this job's env does not map the variable yet, so it defaults on).
+# it off (the deterministic-skip-merge job maps the repository variable).
 deterministic_skip_must_fix_hold_active()
 {
   local ds_mf_state="unreadable"

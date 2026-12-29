@@ -2871,3 +2871,17 @@ def test_followup_sync_comment_path_calls_route_patch() -> None:
 	patch_call = text.index("review_unreachable_followup_route_patch || true", comment)
 	assert patch_call < text.index('rm -f "${ru_body_file}"', comment)
 	assert '[ "${ru_route}" = "pr_branch" ]' in text[comment:patch_call]
+
+
+def test_must_fix_hold_switch_mapped_for_det_skip_job_and_poller() -> None:
+	# Issue #12533: REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false must reach the
+	# deterministic-skip hold and the poller's final-merge hold too.
+	mapping = "REVIEW_UNREACHABLE_FOLLOWUP_ENABLED: ${{ vars.REVIEW_UNREACHABLE_FOLLOWUP_ENABLED || 'true' }}"
+	review = (SCRIPTS.parent / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	job = review[review.index("\n  deterministic-skip-merge:\n"):]
+	job = job[: job.index("\n    steps:\n")]
+	assert mapping in job
+	poll = (SCRIPTS.parent / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
+	step = poll[poll.index("      - name: Process each tracking issue\n"):]
+	step = step[: step.index("\n        run:")] if "\n        run:" in step else step
+	assert mapping in step
