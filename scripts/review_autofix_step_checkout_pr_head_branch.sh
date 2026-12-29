@@ -19,9 +19,9 @@ set -euo pipefail
 #   git_exit_class=<none|transport_5xx|network|auth|not_found|other>
 #   head_match=<true|false|na> exit_code=<n>
 # line per step run, so a slow or failed run shows whether the guards, the
-# ref-health repair, the fetch or the branch switch ended it. Purely additive:
-# the retry count, backoff, guards, exit codes and $GITHUB_ENV writes are
-# unchanged. The trap never calls exit (bash keeps the original status) and
+# ref-health repair, the fetch or the branch switch ended it. Purely additive
+# except on the stage=pr_closed path described below: the retry count, backoff,
+# guards, exit codes and $GITHUB_ENV writes are unchanged. The trap never calls exit (bash keeps the original status) and
 # every statement in it runs in an `|| true` context. Values are integers or
 # enum tokens only; git stderr text never reaches the summary line. The step
 # sources this file, so the trap fires once when the step shell exits; that
