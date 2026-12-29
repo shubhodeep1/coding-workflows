@@ -25,7 +25,9 @@
 #      the baked image (marker, runner, Codex CLI, Docker image) and powers
 #      off only if everything passes; otherwise the snapshot is deleted and
 #      the run fails, leaving the scaler on its current image.
-#   5. Set RUNNER_SCALER_IMAGE to the new snapshot id (the app redeploys) and
+#   5. Copy the snapshot to RUNNER_SCALER_FALLBACK_REGION when the app sets one
+#      (never fatal: without the copy the scaler only loses its fallback).
+#   6. Set RUNNER_SCALER_IMAGE to the new snapshot id (the app redeploys) and
 #      delete runner-bake-* snapshots beyond the newest REBAKE_KEEP_SNAPSHOTS
 #      (the previous one stays, for rollback).
 # Bake and verify droplets are tagged runner-bake (never gh-runner, which the
@@ -49,6 +51,7 @@ FORCE="${REBAKE_FORCE:-false}"
 BAKE_TIMEOUT_SECONDS=3600
 SSH_READY_TIMEOUT_SECONDS=1800
 VERIFY_TIMEOUT_SECONDS=600
+TRANSFER_TIMEOUT_SECONDS=900
 BOOT_SCRIPT_PATH="tools/runner_scaler/bootstrap/runner-boot.sh"
 RENDER_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rebake_render.py"
 
@@ -308,6 +311,16 @@ main()
 	if [ "${now_image}" != "${current_image}" ]; then
 		log "outcome=skipped reason=image_changed image=${now_image} was=${current_image} snapshot=${snapshot}"
 		return 0
+	fi
+	local fallback_region
+	fallback_region="$(spec_field RUNNER_SCALER_FALLBACK_REGION)"
+	if [[ "${fallback_region}" =~ ^[a-z0-9-]{1,63}$ ]] && [ "${fallback_region}" != "${REGION}" ]; then
+		if timeout "${TRANSFER_TIMEOUT_SECONDS}" doctl compute image-action transfer "${snapshot}" --region "${fallback_region}" --wait > /dev/null; then
+			log "outcome=transferred snapshot=${snapshot} region=${fallback_region}"
+		else
+			log "outcome=transfer_failed snapshot=${snapshot} region=${fallback_region}"
+			echo "::warning::The runner image was not copied to ${fallback_region}; the scaler cannot use that region until it is (the token needs image update)."
+		fi
 	fi
 	python3 "${RENDER_PY}" set-image "${WORK}/spec.json" "${snapshot}" > "${WORK}/spec-new.json"
 	doctl apps update "${APP_ID}" --spec "${WORK}/spec-new.json" --wait > /dev/null

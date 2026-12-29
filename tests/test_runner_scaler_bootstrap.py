@@ -1353,3 +1353,12 @@ def test_bake_installs_security_updates_and_fails_without_them() -> None:
 	bake = TEXT[TEXT.index("bake()\n{"):TEXT.index("self_check()\n{")]
 	assert "retry install_security_updates || fail_boot security_updates_failed" in bake
 	assert bake.index("install_security_updates") < bake.index("cloud-init clean")
+
+
+def test_rebake_copies_the_verified_image_to_the_fallback_region_before_deploying() -> None:
+	main = (BOOT_SCRIPT.parent / "rebake.sh").read_text(encoding="utf-8").split("main()", 1)[1]
+	copy = 'if timeout "${TRANSFER_TIMEOUT_SECONDS}" doctl compute image-action transfer "${snapshot}" --region "${fallback_region}" --wait'
+	assert main.index("outcome=verified") < main.index("reason=image_changed") < main.index(copy) < main.index("doctl apps update")
+	# A failed copy warns and the deploy goes on.
+	failed = main[main.index("outcome=transfer_failed"):main.index("doctl apps update")]
+	assert "::warning::" in failed and "exit" not in failed and "return" not in failed

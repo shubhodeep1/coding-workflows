@@ -3478,3 +3478,55 @@ def test_move_switch_defaults_on() -> None:
 
 	assert from_env({}).ci_move_stuck_runs is True
 	assert from_env({"RUNNER_SCALER_CI_MOVE_STUCK_RUNS": "false"}).ci_move_stuck_runs is False
+
+
+FALLBACK_VPC = "22222222-2222-4222-8222-222222222222"
+SOLD_OUT = ApiError(422, "Size is not available in this region.")
+
+
+def _create_regions(h: Harness) -> list[tuple[str, str]]:
+	return [(call[2], call[6]) for call in h.do.calls if call[0] == "create"]
+
+
+def test_a_sold_out_size_is_created_in_the_fallback_region_and_its_own_vpc() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.do.fail["create:nyc3"] = SOLD_OUT
+	h.queue(1)
+	h.scaler.reconcile()
+	assert _create_regions(h) == [("nyc3", VPC), ("nyc1", FALLBACK_VPC)]
+	assert len(h.do.names()) == 1 and not h.outcomes("create_failed") and not h.alerter.alerts
+	assert h.outcomes("region_fallback")[0]["region"] == "nyc1" and h.outcomes("created")[0]["region"] == "nyc1"
+
+
+def test_the_main_region_is_used_while_it_has_the_size() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	assert _create_regions(h) == [("nyc3", VPC)] and h.outcomes("created")[0]["region"] is None
+
+
+@pytest.mark.parametrize("error, config", [
+	(ApiError(0, "timed out"), {"fallback_region": "nyc1", "fallback_vpc_uuid": FALLBACK_VPC}),
+	(ApiError(500, "size is not available"), {"fallback_region": "nyc1", "fallback_vpc_uuid": FALLBACK_VPC}),
+	(ApiError(422, "creating this/these droplet(s) will exceed your droplet limit"), {"fallback_region": "nyc1", "fallback_vpc_uuid": FALLBACK_VPC}),
+	(SOLD_OUT, {}),
+	(SOLD_OUT, {"fallback_region": "nyc1"}),
+	(SOLD_OUT, {"fallback_region": "nyc3", "fallback_vpc_uuid": FALLBACK_VPC}),
+])
+def test_no_other_failure_or_partial_setting_uses_the_fallback_region(error: ApiError, config: dict[str, str]) -> None:
+	h = Harness(**config)
+	h.do.fail["create:nyc3"] = error
+	h.queue(1)
+	h.scaler.reconcile()
+	assert {region for region, _vpc in _create_regions(h)} == {"nyc3"}
+	assert h.outcomes("create_failed") and not h.outcomes("region_fallback")
+
+
+def test_a_refusal_in_both_regions_is_a_failed_create() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.do.fail["create"] = SOLD_OUT
+	h.queue(1)
+	h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)][:2] == ["nyc3", "nyc1"]
+	assert not h.do.names() and h.outcomes("create_failed")[0]["reason"] == "droplet_create_failed"
+	assert not h.github.runners.get(REPO)
