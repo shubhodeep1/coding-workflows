@@ -1389,8 +1389,12 @@ def wip_cap_hold_since(detail: dict[str, Any] | None, pipeline_login: str) -> dt
 			continue
 		posted = parse_time(comment.get("at"))
 		if posted is None:
-			# Unknown order: the hold cannot be placed against plan/approval.
-			return None
+			body_text = str(comment.get("body") or "")
+			if AUDIT_WIP_CAP_HOLD_MARKER in body_text or AUDIT_WIP_CAP_HOLD_MARKER in str(comment.get("marker_tail") or "") or AUDIT_PLAN_COMMENT_RE.search(body_text) or AUDIT_APPROVED_COMMENT_RE.search(body_text):
+				# Unknown order: the hold cannot be placed against plan/approval.
+				return None
+			# An unrelated comment does not affect the ordering: skip it.
+			continue
 		trusted.append(((posted, index), comment))
 	trusted.sort(key=lambda pair: pair[0])
 	plan_key = None

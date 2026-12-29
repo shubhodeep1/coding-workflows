@@ -1089,6 +1089,11 @@ def test_wip_cap_hold_fail_open_keeps_stalled_pipeline() -> None:
 	# A timestamp that does not parse.
 	bad_time = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment(WIP_HOLD_BODY, 30, at="not-a-time"))
 	assert ipa.blocked_latch(_queued_item(), bad_time, NOW, settings) == expected
+	bad_plan_time = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40, at="not-a-time"), _wip_comment(WIP_HOLD_BODY, 30))
+	assert ipa.blocked_latch(_queued_item(), bad_plan_time, NOW, settings) == expected
+	# An unrelated trusted comment with a bad timestamp is skipped.
+	bad_other_time = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment(WIP_HOLD_BODY, 30), _wip_comment("thanks", 20, at="not-a-time"))
+	assert ipa.blocked_latch(_queued_item(), bad_other_time, NOW, settings) == "queued:wip_cap"
 	# Pull requests never get the queue latch.
 	pr = _item(pr=True, labels=["ai:awaiting-approval"], updated_at=_iso(30))
 	hold = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment(WIP_HOLD_BODY, 30))
