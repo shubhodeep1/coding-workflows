@@ -923,7 +923,7 @@ def test_prepush_gate_status_is_set_on_every_return():
 	# Transient early returns (the gate never ran) report unverified, not skipped.
 	budget = body.index('outcome=skipped reason=step_budget" >&2\n')
 	assert body.index("_resolver_prepush_gate_status=unverified", budget) < body.index("return 0", budget)
-	assert 'if ! mkdir -p "${gate_dir}" 2>/dev/null; then\n    _resolver_prepush_gate_status=unverified\n    return 0' in body
+	assert 'if ! mkdir -p "${gate_dir}" 2>/dev/null; then\n    echo "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=gate_dir" >&2\n    _resolver_prepush_gate_status=unverified\n    return 0' in body
 	assert tail.index("_resolver_prepush_gate_status") < tail.index("return 0")
 
 

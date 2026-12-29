@@ -99,6 +99,10 @@ Inputs:
                           Print {"markers": [...], "grants": [...]} for the
                           decisions whose chosen options allow files outside
                           files_touched (#10735); always exits 0.
+                          The record also has "protected": [...], the
+                          chosen options' exact protected files (automation
+                          or db/contracts/ paths) outside files_touched that
+                          no grant can cover (#12463).
                           With --issue-meta-file, a plan whose Files section
                           lists an exact file outside the issue's
                           files_touched list holds with reason
@@ -1755,6 +1759,54 @@ def decision_scope_grant_paths(option_texts: list[str], issue_body: str, issue_n
 	return paths
 
 
+def _decision_scope_protected_path(path: object) -> bool:
+	"""True for an exact repo path that no decision scope grant can cover (#12463).
+
+	Same exactness checks as decision_scope_grant_path_ok, then the protected
+	test _decision_scope_grant_check applies: an automation path
+	(AUTOMATION_PATH_PREFIXES) or a db/contracts/ file.
+	"""
+	if not isinstance(path, str) or not path or len(path) > 512:
+		return False
+	if path.startswith("/") or path.endswith("/") or ".." in path.split("/") or any(c in path for c in _GLOB_CHARS):
+		return False
+	if _plan_grant_path(path) != path:
+		return False
+	return is_automation_path(path) or path.lower().startswith("db/contracts/")
+
+
+def decision_scope_protected_paths(option_texts: list[str], issue_body: str, issue_number: object) -> list[str]:
+	"""Exact protected files outside files_touched that the chosen options name (#12463).
+
+	Mirrors decision_scope_grant_paths: an issue without a files_touched list
+	gives [], an option with exclusion wording outside backticks contributes
+	nothing, and only backticked spans and protected-path tokens are read.
+	The result is de-duplicated in order and capped at
+	DECISION_SCOPE_GRANT_MAX_PATHS. The plan gate refuses every such path
+	(_decision_scope_grant_check returns "protected"), so the caller can
+	report the decision as unsatisfiable instead of granting it.
+	"""
+	allowlist = normalize_allowlist(extract_files_touched(issue_body or "") or [])
+	if not allowlist:
+		return []
+	paths: list[str] = []
+	for text in option_texts:
+		if not isinstance(text, str):
+			continue
+		if _DECISION_SCOPE_EXCLUDE_RE.search(_PLAN_GRANT_BACKTICK_RE.sub(" ", text)):
+			continue
+		raws = _PLAN_GRANT_BACKTICK_RE.findall(text)
+		raws.extend(match.group(1) for match in _PLAN_PATH_TOKEN_RE.finditer(text))
+		for raw in raws:
+			path = _plan_grant_path(raw)
+			if not path or path in paths or not _decision_scope_protected_path(path):
+				continue
+			if path_in_scope(path, allowlist, allow_lockfiles=False, own_fragment_issue=issue_number):
+				continue
+			paths.append(path)
+	return paths[:DECISION_SCOPE_GRANT_MAX_PATHS]
+
+
 def refile_scope_candidates(texts: list[str]) -> list[str]:
 	"""Every qualifying path for refile_scope_paths, uncapped (issue #11636)."""
 	paths: list[str] = []
@@ -1827,6 +1879,7 @@ def build_decision_scope_grant_markers(decisions: object, render: object, issue_
 	body = issue_meta.get("body") if isinstance(issue_meta.get("body"), str) else ""
 	markers: list[str] = []
 	grants: list[dict] = []
+	protected: list[str] = []
 	for decision in items:
 		if not isinstance(decision, dict):
 			continue
@@ -1841,12 +1894,17 @@ def build_decision_scope_grant_markers(decisions: object, render: object, issue_
 		picked = decision.get("picked")
 		texts = [option.get("text") for option in (picked if isinstance(picked, list) else [])
 			if isinstance(option, dict) and option.get("letter") in letters and isinstance(option.get("text"), str)]
+		# #12463: protected files outside files_touched never become a grant;
+		# report them so the caller can flag the decision as unsatisfiable.
+		for protected_path in decision_scope_protected_paths(texts, body, number):
+			if protected_path not in protected and len(protected) < DECISION_SCOPE_GRANT_MAX_PATHS:
+				protected.append(protected_path)
 		paths = decision_scope_grant_paths(texts, body, number)
 		if not paths:
 			continue
 		markers.append(build_decision_scope_grant_marker(number, decision_id, paths))
 		grants.append({"decision": decision_id, "paths": paths})
-	return {"markers": markers, "grants": grants}
+	return {"markers": markers, "grants": grants, "protected": protected}
 
 
 def _decision_scope_grant_comment_trusted(comment: dict, pipeline_login: str) -> bool:
@@ -2983,7 +3041,7 @@ def main(argv: list[str] | None = None) -> int:
 			issue_meta = json.loads(_read_text_file(args.issue_meta_file))
 			record = build_decision_scope_grant_markers(decisions, render, issue_meta, args.issue_number)
 		except (ValueError, TypeError, KeyError, AttributeError):
-			record = {"markers": [], "grants": [], "error": True}
+			record = {"markers": [], "grants": [], "protected": [], "error": True}
 		sys.stdout.write(json.dumps(record) + "\n")
 		return 0
 	if args.remediation_no_code_check:

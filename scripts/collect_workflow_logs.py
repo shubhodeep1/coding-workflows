@@ -68,6 +68,10 @@ SCHEMA_VERSION = "workflow_log_collector.v2"
 LOG_EXPORT_CATEGORIES = ("errors", "slow", "recent")
 LOG_EXCERPT_MAX_CHARS = 4000
 SLOW_RUNS_PER_REPO = 10
+# wfopt-2026-12-28 S2: default cap on extra jobs-API calls main() spends on the
+# slowest successful trusted runs (0 disables). Successful runs otherwise get
+# jobs_fetch_status="not_required" and carry no slowest_step / runner wait.
+DEFAULT_SLOW_JOBS_MAX = 20
 DEFAULT_SUCCESS_SAMPLE_RATE = 0.07
 # Upper bound on the slots select_notable_runs_for_logs() reserves for sampled
 # successful runs when notable runs would otherwise fill --max-log-runs.
@@ -159,6 +163,29 @@ IMPLEMENT_RUN_RESULT_PREFIX = "IMPLEMENT_RUN_RESULT "
 IMPLEMENT_RUN_RESULT_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?IMPLEMENT_RUN_RESULT ((?:[a-z_]+=\S*)(?: [a-z_]+=\S*)*)$"
 )
+# workflow-optimization-2026-12-28 R2: updater verify outcome lines emitted by
+# .github/workflows/update_workflows.yml (consumer updater):
+#   ::error::UPDATER_PR_VERIFY outcome=rejected reason=<token> stage=<stage>
+#     (fetch/verify rejections: release_tag_missing, release_clone_failed,
+#     release_sha_mismatch, release_lookup_failed, status_post_failed, ...)
+#   UPDATER_PR_VERIFY outcome=passed ...
+#   UPDATER_PR_VERIFY outcome=rejected reason=verify_failed stage=final pr=... head=... auto_merge=none
+#   ::error::UPDATER_PR_VERIFY outcome=merge_blocked ...
+# The line pattern picks out every outcome so a later passed/merge_blocked line
+# overrides an earlier rejection. It is anchored (optional Actions timestamp,
+# optional ::error:: or its archived ##[error] form) so echoed script text and
+# set -x traces never match, and bounded so very long lines never match.
+UPDATER_PR_VERIFY_PREFIX = "UPDATER_PR_VERIFY "
+UPDATER_PR_VERIFY_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::error::|##\[error\])?UPDATER_PR_VERIFY (outcome=.{0,480})$"
+)
+UPDATER_PR_VERIFY_REJECTED_BODY = re.compile(r"outcome=rejected reason=([a-z0-9_]{1,48})(?: .*)?")
+UPDATER_VERIFY_ROOT_FAILURE_PREFIX = "updater_verify_"
+# The "Mark verify failure" step always prints the generic reason=verify_failed
+# line after a specific reject() line, and extract_full_logs orders steps by a
+# string sort of archive names, not by execution order. The generic reason
+# therefore never masks a specific rejection seen in the same run.
+UPDATER_PR_VERIFY_GENERIC_REASON = "verify_failed"
 # workflow-optimization-2026-12-28-2 R3: fallback root failure classes for
 # promote-cycle and runner env-gap runs, read from the already downloaded logs.
 # Emitted by fail_cycle in scripts/promote_main_cycle.sh:
@@ -288,6 +315,40 @@ RESOLVER_TERMINAL_INT_BOUNDS = {
     "fp_violations": 10**7 - 1,
     "markers": 10**7 - 1,
 }
+# Pre-push gate detail line (scripts/review_conflict_resolve.sh
+# _resolver_prepush_gate_detail_log). Anchored at both ends, ASCII-only and
+# bounded; the optional prefix is the GitHub Actions log timestamp, as in
+# RESOLVER_TERMINAL_LINE. The unverified_reasons value is captured loosely
+# (printable ASCII, no spaces) so a bad token is dropped token by token by
+# PREPUSH_UNVERIFIED_REASON_TOKEN; the reasons of the run's last valid line are
+# stored as prepush_unverified_reasons on its last resolver_terminal entry.
+PREPUSH_RESOLVER_DETAIL_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?PREPUSH_TEST_GATE phase=resolver_detail "
+    r"status=(?:pass|fail|unverified|skipped) unverified=[0-9]{1,7} not_run=(?:[0-9]{1,12}|unknown) "
+    r"selected=(?:[0-9]{1,12}|unknown) elapsed_secs=(?:[0-9]{1,12}|unknown) unverified_reasons=([!-~]{0,400})$"
+)
+PREPUSH_UNVERIFIED_REASON_TOKEN = re.compile(r"[a-z_]{1,64}")
+PREPUSH_UNVERIFIED_REASONS_MAX = 5
+# The resolver gate's two early exits that record `unverified` without running
+# the gate (scripts/review_conflict_resolve.sh _resolver_prepush_test_gate,
+# reason=step_budget and reason=gate_dir) print no resolver_detail line. Their
+# skipped line counts as a one-reason detail line, so those parks carry
+# prepush_unverified_reasons too; the run's last line of either kind wins.
+PREPUSH_RESOLVER_GATE_LINE_MARKER = "PREPUSH_TEST_GATE phase=resolver"
+PREPUSH_RESOLVER_UNVERIFIED_SKIP_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?PREPUSH_TEST_GATE phase=resolver "
+    r"outcome=skipped reason=(step_budget|gate_dir)$"
+)
+# The scoped re-check's budget fallback (_resolver_prepush_gate_scope_recheck)
+# also records `unverified` and removes result.json, so no resolver_detail line
+# follows; its warning line counts as a detail line with the matched
+# scope_selected_none or scope_inherited token plus step_budget (the line is
+# printed only when the step budget cannot fit the re-run).
+PREPUSH_RESOLVER_SCOPE_FALLBACK_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?PREPUSH_TEST_GATE phase=resolver "
+    r"outcome=warning reason=(scope_selected_none|scope_inherited) fallback=unverified "
+    r"status=(?:skipped|pass) inherited=[0-9]{1,6}$"
+)
 # Validation failure summary lines (scripts/validate_process.sh, the three
 # VALIDATION_FAILURE_SUMMARY emitters, Refs #11197). Used with .match, so it
 # is anchored at the start only: the fields up to `summary=` are matched in
@@ -634,6 +695,36 @@ def _resolver_terminal_tail_value_ok(key: Any, value: Any) -> bool:
     return pattern.fullmatch(value) is not None
 
 
+def _sanitized_prepush_unverified_reasons(value: Any) -> list[str]:
+    """Bound a prepush_unverified_reasons value: a comma-separated string or a
+    list of strings becomes a fresh list of at most
+    PREPUSH_UNVERIFIED_REASONS_MAX unique tokens that fully match
+    PREPUSH_UNVERIFIED_REASON_TOKEN, in order. `none`, empty values and any
+    other type give []. Shared by the log parser and the cache sanitizer (log
+    text and cached data are untrusted); never raises."""
+    try:
+        if isinstance(value, str):
+            tokens: list[Any] = value.split(",")
+        elif isinstance(value, list):
+            tokens = value
+        else:
+            return []
+        reasons: list[str] = []
+        for token in tokens:
+            if (
+                isinstance(token, str)
+                and token != "none"
+                and PREPUSH_UNVERIFIED_REASON_TOKEN.fullmatch(token) is not None
+                and token not in reasons
+            ):
+                reasons.append(token)
+                if len(reasons) >= PREPUSH_UNVERIFIED_REASONS_MAX:
+                    break
+        return reasons
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _sanitized_resolver_terminal_entry(entry: Any) -> dict[str, Any] | None:
     """Rebuild one resolver_terminal entry from allowlisted keys, bounded ints
     and allowlisted tokens; None when a required field fails (cached data is
@@ -658,6 +749,9 @@ def _sanitized_resolver_terminal_entry(entry: Any) -> dict[str, Any] | None:
         tail_value = entry.get(tail_key)
         if _resolver_terminal_tail_value_ok(tail_key, tail_value):
             ordered[tail_key] = tail_value
+    prepush_reasons = _sanitized_prepush_unverified_reasons(entry.get("prepush_unverified_reasons"))
+    if prepush_reasons:
+        ordered["prepush_unverified_reasons"] = prepush_reasons
     return ordered
 
 
@@ -847,11 +941,10 @@ def _cached_ai_memory(row: dict[str, Any] | None) -> dict[str, Any] | None:
     cleaned: dict[str, Any] = {key: _non_negative_int(summary.get(key)) for key in AI_MEMORY_SUMMARY_INT_KEYS}
     # retrieve_duration_ms_max is a max of per-line values, not a sum: bound it
     # like fresh parsing does (AI_MEMORY_TELEMETRY_MAX_INT, issue #12204).
-    if cleaned["retrieve_duration_ms_max"] > AI_MEMORY_TELEMETRY_MAX_INT:
-        cleaned["retrieve_duration_ms_max"] = 0
-    # Same per-line bound for the select-duration max (issue #12396).
-    if cleaned["retrieve_select_duration_ms_max"] > AI_MEMORY_TELEMETRY_MAX_INT:
-        cleaned["retrieve_select_duration_ms_max"] = 0
+    # retrieve_select_duration_ms_max is a per-line max too (Refs #12360).
+    for per_line_max_key in ("retrieve_duration_ms_max", "retrieve_select_duration_ms_max"):
+        if cleaned[per_line_max_key] > AI_MEMORY_TELEMETRY_MAX_INT:
+            cleaned[per_line_max_key] = 0
     keyword_method = summary.get("keyword_method")
     if not isinstance(keyword_method, dict):
         keyword_method = {}
@@ -1032,6 +1125,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--log-output-dir",
         default=None,
         help="Optional directory path for categorized full-log export artifacts.",
+    )
+    parser.add_argument(
+        "--slow-jobs-max",
+        type=int,
+        default=DEFAULT_SLOW_JOBS_MAX,
+        help="Cap on extra jobs-API calls for the slowest successful trusted runs (0 = disabled).",
     )
     parser.add_argument("--pat-budget-day", help="UTC day (YYYY-MM-DD) to rank PAT usage for.")
     parser.add_argument("--pat-budget-output", help="Markdown output for the UTC-day PAT budget ranking.")
@@ -1450,7 +1549,8 @@ def _runner_slot_seconds_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, int]
     ``started_at`` or ``completed_at`` is skipped. ``job_count`` counts only
     the jobs that contributed. Returns None when no job yields a value, so the
     caller omits both fields (fail open). The collector fetches the jobs
-    payload only for failed and cancelled runs, so the value covers those
+    payload for failed and cancelled runs and for a bounded sample of the
+    slowest successful runs (--slow-jobs-max), so the value covers those
     runs only.
     """
     slots: list[int] = []
@@ -1526,8 +1626,9 @@ def _slowest_step_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, Any] | None
     span) are skipped; on a tie the first step found wins (job order, then
     step order). Returns ``{"job", "step", "seconds"}`` with sanitized,
     capped names, or None when no step has a duration so the caller omits the
-    field (fail open). The collector fetches the jobs payload only for failed
-    and cancelled runs, so the value covers those runs only.
+    field (fail open). The collector fetches the jobs payload for failed and
+    cancelled runs and for a bounded sample of the slowest successful runs
+    (--slow-jobs-max), so the value covers those runs only.
     """
     best: tuple[int, Any, Any] | None = None
     for job in jobs or []:
@@ -2175,7 +2276,8 @@ def _runner_wait_family_stats(runs: list[dict[str, Any]]) -> dict[str, dict[str,
 
     Rows without the field (no jobs payload, or cached before the field
     existed) are left out; families with no qualifying run are omitted.
-    The jobs payload is fetched only for failed and cancelled runs, so these
+    The jobs payload is fetched for failed and cancelled runs and for a
+    bounded sample of the slowest successful runs (--slow-jobs-max), so these
     percentiles describe those runs' queue wait, not the whole family's.
     """
     by_family: dict[str, list[int]] = {}
@@ -2200,8 +2302,9 @@ def _runner_slots_family_stats(runs: list[dict[str, Any]]) -> dict[str, dict[str
 
     Rows without the fields (no jobs payload, or cached before the fields
     existed) or with a non-int, bool or negative value are left out; families
-    with no qualifying run are omitted. The jobs payload is fetched only for
-    failed and cancelled runs, so these sums describe those runs only.
+    with no qualifying run are omitted. The jobs payload is fetched for failed
+    and cancelled runs and for a bounded sample of the slowest successful runs
+    (--slow-jobs-max), so these sums describe those runs only.
     """
     by_family: dict[str, dict[str, int]] = {}
     for item in runs:
@@ -2359,6 +2462,140 @@ def _eligible_runs_for_log_selection(runs: list[dict[str, Any]]) -> list[dict[st
         and run.get("origin_trust", "trusted") == "trusted"
         and run.get("log_download_status") != "excluded_untrusted_origin"
     ]
+
+
+def _slow_run_selection_sort_key(item: dict[str, Any]) -> tuple[int, datetime, str, int]:
+    # Mirrors the global slow_runs sort key in select_notable_runs_for_logs()
+    # and the categorized-export selector (use with reverse=True), so the runs
+    # chosen for the slow-run jobs fetch are the ones the report lists as slow.
+    return (
+        _to_int(item.get("duration_seconds"), 0),
+        _run_created_at(item),
+        str(item.get("repository") or ""),
+        _to_int(item.get("run_id"), _to_int(item.get("id"), 0)),
+    )
+
+
+# Job-derived row keys compute_run_metrics() sets from a jobs payload. The
+# slow-run jobs fetch copies only these into an existing row; a key the
+# recomputed row omits is popped, as compute_run_metrics() leaves it out.
+_SLOW_RUN_JOB_DERIVED_KEYS = (
+    "jobs_fetch_status",
+    "observed_job_conclusions",
+    "runner_wait_seconds_max",
+    "runner_wait_seconds_sum",
+    "runner_slot_seconds",
+    "job_count",
+    "slowest_step",
+)
+
+
+def _fetch_jobs_for_slow_successful_runs(
+    run_rows: list[dict[str, Any]],
+    live_runs: dict[tuple[str, int, int], dict[str, Any]],
+    *,
+    max_count: int,
+    per_page: int,
+    max_pages: int,
+    token: str,
+    errors: list[dict[str, str]],
+) -> dict[str, int]:
+    """Fetch jobs for the slowest successful trusted runs (wfopt-2026-12-28 S2).
+
+    Input: the built run rows (changed in place) and the live run payloads
+    keyed by (repository, run_id, run_attempt). Cost: one jobs page per
+    chosen run, so at most max_count jobs requests; a transient error is
+    retried by gh_api_json (up to 3 attempts, as on the failure path), so a
+    degraded API can cost up to 3 * max_count requests. max_pages is capped
+    at 1 here, so a run with per_page jobs or more (filter=all spans every
+    attempt) is read from its first page only and its row gets the
+    diagnostic reason "jobs: first_page_only". Candidates are trusted rows
+    whose conclusion is success
+    (failed and cancelled runs keep their existing fetch path) with
+    jobs_fetch_status "not_required", or "failure" left by this pass in an
+    earlier collection and reused from the cache (retried within the cap).
+    A row reused from the cache
+    with "success" is never fetched again. Fail open: an exception marks the
+    row jobs_fetch_status="failure", records the jobs diagnostic reason and
+    an errors entry, and never raises. Returns fetched/failed/candidates.
+    """
+    counts = {"fetched": 0, "failed": 0, "candidates": 0}
+    if max_count <= 0:
+        return counts
+    candidates: list[dict[str, Any]] = []
+    for row in _eligible_runs_for_log_selection(run_rows):
+        if (row.get("conclusion") or "").lower() != "success":
+            continue
+        if row.get("jobs_fetch_status") not in {"not_required", "failure"}:
+            continue
+        live_key = (
+            str(row.get("repository")),
+            _to_int(row.get("run_id"), 0),
+            max(1, _to_int(row.get("run_attempt"), 1)),
+        )
+        if live_key not in live_runs:
+            continue
+        candidates.append(row)
+    counts["candidates"] = len(candidates)
+    # Never-tried rows rank ahead of rows a previous collection left at
+    # "failure", so a persistently failing run cannot hold a slot over them.
+    candidates.sort(
+        key=lambda row: (row.get("jobs_fetch_status") != "failure", _slow_run_selection_sort_key(row)),
+        reverse=True,
+    )
+
+    chosen: list[dict[str, Any]] = []
+    chosen_identities: set[tuple[str, int]] = set()
+    for row in candidates:
+        if len(chosen) >= max_count:
+            break
+        identity = _run_identity(row)
+        if identity in chosen_identities:
+            continue
+        chosen_identities.add(identity)
+        chosen.append(row)
+
+    for row in chosen:
+        repository = str(row.get("repository"))
+        run_id = _to_int(row.get("run_id"), 0)
+        live_run = live_runs[(repository, run_id, max(1, _to_int(row.get("run_attempt"), 1)))]
+        try:
+            jobs = list_jobs_for_run(
+                repository,
+                run_id,
+                per_page=per_page,
+                # One jobs page per chosen run, so --slow-jobs-max bounds
+                # the extra API calls (list_jobs_for_run otherwise asks for a
+                # trailing empty page); gh_api_json still retries a
+                # transient error, up to 3 attempts.
+                max_pages=min(max_pages, 1),
+                token=token,
+            )
+            recomputed = compute_run_metrics(repository, live_run, jobs, jobs_fetch_status="success")
+        except Exception as exc:  # noqa: BLE001
+            row["jobs_fetch_status"] = "failure"
+            _set_diagnostic_failure_reason(row, "jobs", _normalize_error_text(exc))
+            errors.append(
+                {
+                    "repository": repository,
+                    "run_id": str(run_id),
+                    "scope": "jobs",
+                    "message": str(exc),
+                }
+            )
+            counts["failed"] += 1
+            continue
+        for job_key in _SLOW_RUN_JOB_DERIVED_KEYS:
+            if job_key in recomputed:
+                row[job_key] = recomputed[job_key]
+            else:
+                row.pop(job_key, None)
+        # A full first page may hide more jobs, so job_count, runner slot and
+        # wait sums and slowest_step can be undercounted: mark the row.
+        first_page_full = per_page > 0 and len(jobs) >= per_page
+        _set_diagnostic_failure_reason(row, "jobs", "first_page_only" if first_page_full else None)
+        counts["fetched"] += 1
+    return counts
 
 
 def _deterministic_seed(runs: list[dict[str, Any]]) -> str:
@@ -2870,6 +3107,54 @@ def _root_failure_class_from_implement_run_result(full_logs: Any) -> str | None:
         return None
 
 
+def _root_failure_class_from_updater_pr_verify(full_logs: Any) -> str | None:
+    """Map the last UPDATER_PR_VERIFY line to updater_verify_<reason> when rejected.
+
+    Fallback only: the REVIEW_AUTOFIX_RUN_SUMMARY_V1 and IMPLEMENT_RUN_RESULT
+    parsers take precedence at the apply site. The last UPDATER_PR_VERIFY line of
+    any outcome across all steps decides whether the run is rejected, so a final
+    passed or merge_blocked line yields None. When the decisive line carries the
+    generic reason=verify_failed, the last specific rejected reason seen since
+    the last non-rejected line is used instead, so the result does not depend on
+    the archive step order. The reason is limited to [a-z0-9_]{1,48}, so the
+    class is at most 63 characters. Fails open: any missing or malformed input
+    yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        last_body: str | None = None
+        last_specific_reason: str | None = None
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or UPDATER_PR_VERIFY_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                match = UPDATER_PR_VERIFY_LINE.fullmatch(line.rstrip())
+                if match is None:
+                    continue
+                last_body = match.group(1)
+                if not last_body.startswith("outcome=rejected "):
+                    last_specific_reason = None
+                    continue
+                specific = UPDATER_PR_VERIFY_REJECTED_BODY.fullmatch(last_body)
+                if specific is not None and specific.group(1) != UPDATER_PR_VERIFY_GENERIC_REASON:
+                    last_specific_reason = specific.group(1)
+        if last_body is None:
+            return None
+        rejected = UPDATER_PR_VERIFY_REJECTED_BODY.fullmatch(last_body)
+        if rejected is None:
+            return None
+        reason = rejected.group(1)
+        if reason == UPDATER_PR_VERIFY_GENERIC_REASON and last_specific_reason is not None:
+            reason = last_specific_reason
+        return _root_failure_class_from_value(UPDATER_VERIFY_ROOT_FAILURE_PREFIX + reason)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _last_anchored_match_group(full_logs: list[Any], prefix: str, pattern: "re.Pattern[str]") -> str | None:
     """Return group(1) of the last line across all steps that fullmatches pattern."""
     last_value: str | None = None
@@ -2946,6 +3231,8 @@ def _apply_root_failure_class_from_full_logs(run: dict[str, Any], full_logs: lis
         root_failure_class = _root_failure_class_from_full_logs(full_logs)
         if root_failure_class is None:
             root_failure_class = _root_failure_class_from_implement_run_result(full_logs)
+        if root_failure_class is None:
+            root_failure_class = _root_failure_class_from_updater_pr_verify(full_logs)
         if root_failure_class is None:
             root_failure_class = _root_failure_class_from_promote_cycle_failed(full_logs)
         if root_failure_class is None:
@@ -3232,6 +3519,47 @@ def _resolver_terminal_from_full_logs(full_logs: Any) -> list[dict[str, Any]]:
         return []
 
 
+def _prepush_unverified_reasons_from_full_logs(full_logs: Any) -> list[str]:
+    """Return the sanitized unverified_reasons of the run's LAST valid
+    PREPUSH_TEST_GATE phase=resolver_detail line, or []. An early-exit
+    `phase=resolver outcome=skipped reason=step_budget|gate_dir` line counts
+    as a detail line whose only reason is that token, and the scoped
+    re-check's `outcome=warning reason=<scope reason> fallback=unverified`
+    line counts as a detail line with `<scope reason>,step_budget`. A line that fails every pattern is ignored (an earlier valid line
+    stands).
+    Fails open: any error yields []."""
+    try:
+        if not isinstance(full_logs, list):
+            return []
+        last_reasons: str | None = None
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or PREPUSH_RESOLVER_GATE_LINE_MARKER not in content:
+                continue
+            for line in content.splitlines():
+                if PREPUSH_RESOLVER_GATE_LINE_MARKER not in line:
+                    continue
+                match = PREPUSH_RESOLVER_DETAIL_LINE.fullmatch(line.rstrip())
+                if match is None:
+                    match = PREPUSH_RESOLVER_UNVERIFIED_SKIP_LINE.fullmatch(line.rstrip())
+                if match is None:
+                    match = PREPUSH_RESOLVER_SCOPE_FALLBACK_LINE.fullmatch(line.rstrip())
+                    if match is not None:
+                        # fallback=unverified is printed only when the step budget
+                        # cannot fit the re-run, so record that cause after the scope token.
+                        last_reasons = match.group(1) + ",step_budget"
+                        continue
+                if match is not None:
+                    last_reasons = match.group(1) or ""
+        if last_reasons is None:
+            return []
+        return _sanitized_prepush_unverified_reasons(last_reasons)
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _apply_resolver_terminal_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
     """Set run["resolver_terminal"] for a trusted-origin run with lines; otherwise drop the key."""
     entries: list[dict[str, Any]] = []
@@ -3240,6 +3568,10 @@ def _apply_resolver_terminal_from_full_logs(run: dict[str, Any], full_logs: list
         and run.get("log_download_status") != "excluded_untrusted_origin"
     ):
         entries = _resolver_terminal_from_full_logs(full_logs)
+        if entries:
+            prepush_reasons = _prepush_unverified_reasons_from_full_logs(full_logs)
+            if prepush_reasons:
+                entries[-1]["prepush_unverified_reasons"] = prepush_reasons
     if entries:
         run["resolver_terminal"] = entries
     else:
@@ -3443,8 +3775,8 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
                         summary["retrieve_duration_ms_max"], payload["duration_ms"]
                     )
                 if payload["op"] == "retrieve" and "select_duration_ms" in payload:
-                    # Selection time (may include the keyword LLM call) apart from the
-                    # memory-branch read; exact op match only (issue #12396, finding S1).
+                    # Selection-only latency (Refs #12360), separable from the branch
+                    # read inside duration_ms. Exact op match like issue #12204.
                     summary["retrieve_select_duration_ms_max"] = max(
                         summary["retrieve_select_duration_ms_max"], payload["select_duration_ms"]
                     )
@@ -4054,6 +4386,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.slow_jobs_max < 0:
+        print("ERROR: --slow-jobs-max must be >= 0", file=sys.stderr)
+        return 2
 
     success_sample_rate = max(0.0, min(1.0, args.success_sample_rate))
 
@@ -4104,6 +4439,11 @@ def main(argv: list[str] | None = None) -> int:
     coverage_failed: list[dict[str, str]] = []
     coverage_truncated: list[str] = []
     coverage_page_limit_reached = False
+    # Live run payloads by (repository, run_id, run_attempt), references only,
+    # for the slow-run jobs fetch: compute_run_metrics() re-derives
+    # origin_trust from the payload, so recomputing from the live payload keeps
+    # the row's trust result (and its slowest_step) intact.
+    slow_jobs_live_runs: dict[tuple[str, int, int], dict[str, Any]] = {}
 
     for repo in repositories:
         repo_cache = cached_repositories.get(repo) if isinstance(cached_repositories, dict) else None
@@ -4260,6 +4600,7 @@ def main(argv: list[str] | None = None) -> int:
             cache_key = _cache_run_key(run_id, run_attempt) if run_id > 0 else None
             if run_id > 0:
                 runs_snapshot_for_repo.append(_run_snapshot_for_cache(run))
+                slow_jobs_live_runs[(repo, run_id, run_attempt)] = run
 
             reused_row = cached_rows_by_run_id.get(cache_key) if cache_key is not None else None
             needs_cancelled_backfill = _cached_row_needs_cancelled_failure_point_backfill(
@@ -4506,6 +4847,30 @@ def main(argv: list[str] | None = None) -> int:
         cached_repositories[repo] = repo_cache_updated
 
     cache_payload["repositories"] = cached_repositories
+
+    # wfopt-2026-12-28 S2: bounded post-pass, at most --slow-jobs-max extra
+    # jobs calls per collection. PAT-budget mode keeps its documented API cost.
+    slow_jobs_counts = {"fetched": 0, "failed": 0, "candidates": 0}
+    if pat_budget_day_utc is not None:
+        slow_jobs_reason = "pat_budget"
+    elif args.slow_jobs_max == 0:
+        slow_jobs_reason = "disabled"
+    else:
+        slow_jobs_reason = "ok"
+        slow_jobs_counts = _fetch_jobs_for_slow_successful_runs(
+            run_rows,
+            slow_jobs_live_runs,
+            max_count=args.slow_jobs_max,
+            per_page=args.per_page,
+            max_pages=args.max_pages,
+            token=token,
+            errors=errors,
+        )
+    print(
+        f"COLLECT_SLOW_JOBS fetched={slow_jobs_counts['fetched']} failed={slow_jobs_counts['failed']} "
+        f"max={args.slow_jobs_max} candidates={slow_jobs_counts['candidates']} reason={slow_jobs_reason}",
+        file=sys.stderr,
+    )
 
     run_rows_by_identity: dict[tuple[str, int], dict[str, Any]] = {
         _run_identity(row): row

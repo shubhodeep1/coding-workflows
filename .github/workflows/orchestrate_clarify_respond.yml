@@ -1523,6 +1523,141 @@ jobs:
             echo "::warning::Data-provision guard script failed (fail-open); using original answers."
           fi
 
+      # #12463: a standalone decision whose chosen option needs protected files
+      # (.github/, .claude/, scripts/, prompts/, workflow-templates/,
+      # db/contracts/) outside files_touched can never be granted, so the plan
+      # gate would hold the plan. Before the poster runs, each such question
+      # becomes ESCALATE, with an ESCALATION block naming the files, so the
+      # poster takes its existing escalation path (escalation comment,
+      # ai:blocked, no /answer) instead of posting an answer planning must
+      # reject, and one per-issue operator step asks for a files_touched edit
+      # or a different /answer. Fail-open: any helper failure leaves the
+      # answer as it was, and "Record standalone auto-decisions" still logs it.
+      - name: Protected-scope decision guard
+        if: env.CLAUDE_CAPACITY_WAIT != 'true' && (steps.check_orchestrator.outputs.mode == 'standalone' && steps.check_orchestrator.outputs.respond == 'true' && (steps.run_codex.outcome == 'success' || steps.semantic_cache_lookup.outputs.cache_hit == 'true' || steps.standalone_fallback.outputs.ready == 'true'))
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          # #10735: off (false/0/no/off) also turns this guard off.
+          PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}
+        run: |
+          set -euo pipefail
+          case "$(printf '%s' "${PLAN_DECISION_SCOPE_GRANT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs)" in
+            false|0|no|off) exit 0 ;;
+          esac
+          PS_GUARD="${SUPPORT_SCRIPTS_DIR:-scripts}/files_touched_scope_guard.py"
+          PS_AUTO="${SUPPORT_SCRIPTS_DIR:-scripts}/auto_decisions.py"
+          PS_META_FILE="${RUNTIME_DIR}/issue_meta.json"
+          if [ ! -s "${PS_META_FILE}" ] && [ -n "${ISSUE_PAYLOAD_FILE:-}" ] && [ -s "${ISSUE_PAYLOAD_FILE}" ]; then
+            PS_META_FILE="${ISSUE_PAYLOAD_FILE}"
+          fi
+          if [ ! -f "${PS_GUARD}" ] || [ ! -f "${PS_AUTO}" ] || [ ! -s "${PS_META_FILE}" ] \
+            || [ ! -f "${RUNTIME_DIR}/clarification_comment.txt" ] || [ ! -s "${CODEX_OUTPUT_FILE}" ]; then
+            exit 0
+          fi
+          # An answer that already escalates one question is still checked:
+          # an ESCALATE pick names no option (no protected paths), but another
+          # question's protected pick still gets its log line, operator step
+          # and ESCALATION entry, so the escalation comment carries the
+          # files_touched gap too (the poster quotes every ESCALATION block).
+          PS_DECISIONS_FILE="${RUNTIME_DIR}/protected_scope_decisions.json"
+          if ! python3 "${PS_AUTO}" from-answers \
+            --questions-file "${RUNTIME_DIR}/clarification_comment.txt" \
+            --answers-file "${CODEX_OUTPUT_FILE}" > "${PS_DECISIONS_FILE}" 2>/dev/null; then
+            echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=clarify_respond_guard"
+            exit 0
+          fi
+          # One guard call per question (at most 20), so each protected path
+          # is tied to the question whose chosen option names it.
+          PS_ESC='[]'
+          PS_QIDS="$(jq -r '[.decisions[]?.qid | strings | select(test("^Q[1-9][0-9]{0,5}$"))] | unique | .[:20] | .[]' "${PS_DECISIONS_FILE}" 2>/dev/null || true)"
+          for PS_QID in ${PS_QIDS}; do
+            if ! jq -c --arg q "${PS_QID}" '.decisions |= [.[] | select(.qid == $q)]' "${PS_DECISIONS_FILE}" > "${PS_DECISIONS_FILE}.one" 2>/dev/null; then
+              echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=clarify_respond_guard"
+              exit 0
+            fi
+            PS_RECORD="$(python3 -I -B "${PS_GUARD}" --decision-scope-grant-markers \
+              --decisions-file "${PS_DECISIONS_FILE}.one" \
+              --issue-meta-file "${PS_META_FILE}" --issue-number "${ISSUE_NUMBER}" 2>/dev/null || true)"
+            if ! printf '%s' "${PS_RECORD}" | jq -e '(.error // false) == false and ((.protected // null) | type) == "array"' >/dev/null 2>&1; then
+              echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=clarify_respond_guard"
+              exit 0
+            fi
+            PS_ESC="$(jq -c --arg q "${PS_QID}" --argjson rec "${PS_RECORD}" \
+              '. + ([$rec.protected[] | strings | select(test("^[A-Za-z0-9._/@+-]{1,512}$"))] as $p | if ($p | length) > 0 then [{qid: $q, paths: $p}] else [] end)' <<<"${PS_ESC}")"
+          done
+          rm -f "${PS_DECISIONS_FILE}.one"
+          if ! printf '%s' "${PS_ESC}" | jq -e 'length > 0' >/dev/null 2>&1; then
+            exit 0
+          fi
+          PS_PATHS_JSON="$(jq -c '[.[].paths[]] | reduce .[] as $p ([]; if index([$p]) then . else . + [$p] end) | .[:20]' <<<"${PS_ESC}")"
+          PS_PATH_COUNT="$(jq -r 'length' <<<"${PS_PATHS_JSON}" | tr -cd '0-9')"
+          PS_QUESTION_COUNT="$(jq -r 'length' <<<"${PS_ESC}" | tr -cd '0-9')"
+          # Rewrite only the DECISIONS lines (same section and pick rules as
+          # auto_decisions.py) and append the ESCALATION block the poster
+          # quotes in its escalation comment.
+          PS_ANSWER_STATE="kept"
+          if PS_ESC="${PS_ESC}" python3 -I -B -c '
+          import json, os, re
+          path = os.environ["CODEX_OUTPUT_FILE"]
+          esc = json.loads(os.environ["PS_ESC"])
+          paths_by_qid = {item["qid"]: item["paths"] for item in esc}
+          section_re = re.compile(r"^\s*(?:#{1,6}\s*)?(?:\*\*)?([A-Z][A-Z -]*[A-Z])(?:\*\*)?\s*(?:\([^)]*\))?\s*:\s*(?:\*\*)?\s*$")
+          answer_re = re.compile(r"^\s*\*?\*?(Q[1-9][0-9]*)\*?\*?\s*:\s*\*?\*?([A-Z](?:\+[A-Z])*|DERIVE_FROM_REPO|SYNTHESIZE|REFRAME)\*?\*?\s*$")
+          text = open(path, encoding="utf-8").read()
+          lines = text.splitlines()
+          section = ""
+          done = set()
+          for index, line in enumerate(lines):
+              heading = section_re.match(line)
+              if heading:
+                  section = heading.group(1).strip().upper()
+                  continue
+              if section in ("", "DECISIONS"):
+                  answer = answer_re.match(line)
+                  if answer and answer.group(1) in paths_by_qid and answer.group(1) not in done:
+                      lines[index] = answer.group(1) + ": ESCALATE"
+                      done.add(answer.group(1))
+          if done != set(paths_by_qid):
+              raise SystemExit(1)
+          block = ["", "ESCALATION:"]
+          for item in esc:
+              files = ", ".join("`" + p + "`" for p in item["paths"])
+              block += [
+                  item["qid"] + ":",
+                  "  missing: a files_touched list that covers " + files,
+                  "  why_not_derivable: the chosen option needs protected files outside the issue files_touched list, and a decision scope grant cannot add them (#12463)",
+                  "  suggested_scope_change: add " + files + " to files_touched, or post /answer with an option that stays inside files_touched",
+              ]
+          with open(path + ".escalated", "w", encoding="utf-8") as handle:
+              handle.write("\n".join(lines).rstrip("\n") + "\n" + "\n".join(block) + "\n")
+          os.replace(path + ".escalated", path)
+          ' 2>/dev/null; then
+            PS_ANSWER_STATE="escalated"
+          fi
+          rm -f "${CODEX_OUTPUT_FILE}.escalated"
+          PS_OP_STEP_STATE="failed"
+          PS_OP_STEPS_FILE="${RUNTIME_DIR}/decision_scope_operator_step.json"
+          PS_OP_HELPER="${SUPPORT_SCRIPTS_DIR:-scripts}/operator_step_issue.py"
+          if ! jq -c --arg issue "${ISSUE_NUMBER}" \
+            '. as $paths | [{
+              title: ("Issue #" + $issue + ": a clarify decision needs protected files outside files_touched"),
+              instructions: (($paths | map("`" + . + "`") | join(", ")) + ". A decision scope grant cannot add these files. Add them to the files_touched list of the issue, or post /answer with an option that stays inside files_touched. Until then, the plan for the current answer is held on scope.")
+            }]' <<<"${PS_PATHS_JSON}" > "${PS_OP_STEPS_FILE}" 2>/dev/null || [ ! -s "${PS_OP_STEPS_FILE}" ]; then
+            PS_OP_STEP_STATE="failed"
+          elif [ -L "${PS_OP_HELPER}" ] || [ ! -f "${PS_OP_HELPER}" ]; then
+            PS_OP_STEP_STATE="helper_unavailable"
+          elif env -u AI_COMMENT_SIGNING_SECRET -u AI_COMMENT_JOB_TOKEN \
+            timeout 240 python3 -I -B "${PS_OP_HELPER}" upsert \
+            --repo "${{ github.repository }}" \
+            --key "decision-scope-${ISSUE_NUMBER}" \
+            --source "Decision scope for #${ISSUE_NUMBER}" \
+            --steps-file "${PS_OP_STEPS_FILE}" >/dev/null 2>&1; then
+            PS_OP_STEP_STATE="written"
+          fi
+          echo "PLAN_DECISION_SCOPE_GRANT outcome=unsatisfiable issue=${ISSUE_NUMBER} paths=${PS_PATH_COUNT} questions=${PS_QUESTION_COUNT} operator_step=${PS_OP_STEP_STATE} answer=${PS_ANSWER_STATE} source=clarify_respond_guard"
+
       - name: Parse and post answer
         # A standalone worker failure without a RECOMMENDED fallback posts
         # nothing (the fallback step paged a human instead).
@@ -1612,7 +1747,7 @@ jobs:
             AD_GRANTS="$(python3 -I -B "${AD_GUARD}" --decision-scope-grant-markers \
               --decisions-file "${AD_DECISIONS_FILE}" --render-file "${AD_RENDER_FILE}" \
               --issue-meta-file "${AD_META_FILE}" --issue-number "${ISSUE_NUMBER}" 2>/dev/null || true)"
-            if ! printf '%s' "${AD_GRANTS}" | jq -e '(.error // false) == false and (.markers | type) == "array"' >/dev/null 2>&1; then
+            if ! printf '%s' "${AD_GRANTS}" | jq -e '(.error // false) == false and (.markers | type) == "array" and ((.protected // []) | type) == "array"' >/dev/null 2>&1; then
               echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=clarify_respond"
             else
               AD_NEW_MARKERS="$(jq -c --argjson grants "${AD_GRANTS}" '.body as $body | [$grants.markers[] | . as $m | select(($body | contains($m)) | not)]' "${AD_RENDER_FILE}" 2>/dev/null || echo '[]')"
@@ -1624,6 +1759,39 @@ jobs:
                 echo "PLAN_DECISION_SCOPE_GRANT outcome=recorded issue=${ISSUE_NUMBER} decision=$(printf '%s' "${AD_GRANTS}" | jq -r '[.grants[]?.decision] | unique | join(",")' | tr -cd 'A-Z0-9,-' | cut -c1-200) paths=$(printf '%s' "${AD_GRANTS}" | jq -r '[.grants[]?.paths[]?] | unique | length' | tr -cd '0-9') source=clarify_respond"
               fi
               rm -f "${AD_RENDER_FILE}.grants"
+              # #12463: a chosen option that needs protected files (.github/,
+              # .claude/, scripts/, prompts/, workflow-templates/, db/contracts/)
+              # outside files_touched can never be granted, so the plan gate
+              # will hold it. Log it and upsert one per-issue operator step
+              # asking for a files_touched edit or a different /answer. The
+              # "Protected-scope decision guard" step normally turns such a
+              # question into ESCALATE before the poster runs, so no /answer
+              # is posted and this step does not run; this backstop is reached
+              # only when that guard failed open and the /answer was posted
+              # (a held plan can still be approved by a person).
+              AD_PROTECTED_COUNT="$(printf '%s' "${AD_GRANTS}" | jq -r '[(.protected // [])[] | strings] | unique | length' 2>/dev/null | tr -cd '0-9')"
+              if [ "${AD_PROTECTED_COUNT:-0}" -gt 0 ] 2>/dev/null; then
+                AD_OP_STEP_STATE="failed"
+                AD_OP_STEPS_FILE="${RUNTIME_DIR}/decision_scope_operator_step.json"
+                AD_OP_HELPER="${SUPPORT_SCRIPTS_DIR:-scripts}/operator_step_issue.py"
+                if ! printf '%s' "${AD_GRANTS}" | jq -c --arg issue "${ISSUE_NUMBER}" \
+                  '[(.protected // [])[] | strings] | unique as $paths | [{
+                    title: ("Issue #" + $issue + ": a clarify decision needs protected files outside files_touched"),
+                    instructions: (($paths | map("`" + . + "`") | join(", ")) + ". A decision scope grant cannot add these files. Add them to the files_touched list of the issue, or post /answer with an option that stays inside files_touched. Until then, the plan for the current answer is held on scope.")
+                  }]' > "${AD_OP_STEPS_FILE}" 2>/dev/null || [ ! -s "${AD_OP_STEPS_FILE}" ]; then
+                  AD_OP_STEP_STATE="failed"
+                elif [ -L "${AD_OP_HELPER}" ] || [ ! -f "${AD_OP_HELPER}" ]; then
+                  AD_OP_STEP_STATE="helper_unavailable"
+                elif env -u AI_COMMENT_SIGNING_SECRET -u AI_COMMENT_JOB_TOKEN \
+                  timeout 240 python3 -I -B "${AD_OP_HELPER}" upsert \
+                  --repo "${{ github.repository }}" \
+                  --key "decision-scope-${ISSUE_NUMBER}" \
+                  --source "Decision scope for #${ISSUE_NUMBER}" \
+                  --steps-file "${AD_OP_STEPS_FILE}" >/dev/null 2>&1; then
+                  AD_OP_STEP_STATE="written"
+                fi
+                echo "PLAN_DECISION_SCOPE_GRANT outcome=unsatisfiable issue=${ISSUE_NUMBER} paths=${AD_PROTECTED_COUNT} operator_step=${AD_OP_STEP_STATE} source=clarify_respond"
+              fi
             fi
           fi
           AD_EXISTING_ID="$(jq -r '.comment_id // empty' "${AD_RENDER_FILE}")"
