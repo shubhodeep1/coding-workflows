@@ -5,13 +5,29 @@
   "entry_id": "processed_command_12515_8188383132_approved",
   "issue_number": 12515,
   "metadata": {
+    "branch": "ai/issue-12515",
+    "changed_files": [
+      "agents.d/12515-lockfile-regen-file-folders.md",
+      "changelog.d/12515-lockfile-regen-file-folders.md",
+      "scripts/codex_isolated_exec.sh",
+      "scripts/codex_isolated_workspace.py",
+      "scripts/implement_step_run_codex_implementation.sh",
+      "tests/test_codex_isolated_exec.py",
+      "tests/test_codex_isolated_exec_docker_e2e.py",
+      "tests/test_codex_isolated_workspace.py"
+    ],
+    "issue_number": 12515,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12515",
+    "pr_number": 12525,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12525",
+    "run_attempt": "1",
+    "run_id": "52539058636",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52539058636"
   },
   "run_attempt": 1,
   "run_id": "52539058636",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-29T14:18:06Z",
+  "status": "completed",
+  "timestamp": "2026-12-29T15:06:13Z",
   "workflow": "implement"
 }
