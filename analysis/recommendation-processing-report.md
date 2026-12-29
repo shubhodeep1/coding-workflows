@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (151)
+## Processed source docs (152)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -156,6 +156,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-24.md`
 - `analysis/workflow-optimization-2026-12-23-2.md`
 - `analysis/workflow-optimization-2026-12-26.md`
+- `analysis/workflow-optimization-2026-12-28.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2586,3 +2587,20 @@ Source commit: `34eed13838cf0bbcccd3a50e4d0fb6d7d9a666de`
 | Model and panel value; Semble/Serena; GH API audit | rejected | The doc proposes no change: "no change is recommended" for the panel, Semble shows no static duplication and Serena sends no telemetry, and the API audit proposes no batching change. |
 | Doc-dropped "already fixed on this ref" (the wedged queued run 47900652161, guarded by the stale guard and the opt-in reaper `scripts/review_autofix_sweep_reaper.sh`; CI quick parity diagnostics, report line 1571) | already-implemented | Already on the ref, per the doc's own notes. |
 | Doc-dropped "previously decided" (CI re-sharding / queue; cancellation provenance and attempt-2 reruns; Semble bootstrap/index cache; poller `SEMBLE_AVAILABLE=false`; issue-event fan-out / skipped-run events; prompt-cache layout and instrumentation, report lines 874 and 2287; poller tick summary) | rejected | Decided earlier, as the doc itself records. |
+
+### `analysis/workflow-optimization-2026-12-28.md`
+Source doc: `analysis/workflow-optimization-2026-12-28.md`
+Processed: 2026-12-29
+Source commit: `dbff546289d1fde14d0dae947e526fc52c896596`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (step `timeout-minutes` on the `tests-main-delta` "Checkout repository" step) | applied | The step carries `timeout-minutes: 5` in `.github/workflows/ci.yml` (from #12302), which is stricter than the 15 minutes the doc proposed; the step comment cites run 52168288080. PR 12380 pins the 5-minute limit in `tests/test_ci_job_split_contract.py`. Changelog `changelog.d/wfopt-2026-12-28-delta-checkout-timeout.md`; no agents fragment. Merged as PR 12380 (issue 12361). |
+| S2 (jobs fetch for the top-N slow successful runs, `--slow-jobs-max`) | applied | `--slow-jobs-max` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-28-collector-slow-jobs.md`, fragment `agents.d/wfopt-2026-12-28-collector-slow-jobs.md`. Merged as PR 12438 (issue 12436). |
+| R1 shell (`PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=gate_dir`) | applied | The `reason=gate_dir` line on the `mkdir -p "${gate_dir}"` failure branch in `scripts/review_conflict_resolve.sh`. Changelog `changelog.d/wfopt-2026-12-28-resolver-gate-dir-log.md`, fragment `agents.d/wfopt-2026-12-28-resolver-gate-dir-log.md`. Merged as PR 12375 (issue 12362). |
+| R1 collector (`prepush_unverified_reasons` on `resolver_terminal`) | applied | `_sanitized_prepush_unverified_reasons` in `scripts/collect_workflow_logs.py`, passed through by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-28-collector-prepush-reasons.md`; no agents fragment. Merged as PR 12402 (issue 12398). |
+| R2 (`updater_verify_<reason>` `root_failure_class` fallback from `UPDATER_PR_VERIFY outcome=rejected reason=`) | applied | `UPDATER_VERIFY_ROOT_FAILURE_PREFIX` and the fallback parser in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-28-collector-updater-verify-root-failure.md`; no agents fragment. Merged as PR 12425 (issue 12422). |
+| M1 (`retrieve_select_duration_ms_max`) | applied | `retrieve_select_duration_ms_max` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-28-memory-select-duration-max.md`; no agents fragment. Merged as PR 12410 (issue 12409). The 2026-12-28-2 project delivered the same field as its S1 (PR 12399, recorded in the entry above). |
+| Cost Optimizations, GH API Call Audit, Prompt Cache & Memory System, fail-open and MCP status, Orchestrator Health notes | rejected | The doc proposes no change. |
+| Doc-dropped "already fixed on this ref" (wedged queued-run guard for 47900652161; Semble contract-test fallback exclusion, PR 11910) | already-implemented | Already on the ref, per the doc's own notes (Metrics Appendix, "dropped: already fixed on this ref"). |
+| Doc-dropped "previously decided" (fun-token dependency audit gate; Finalize Project 26; CI runner queue / re-sharding; Semble bootstrap/index cache; poller `SEMBLE_AVAILABLE=false` under lazy mode; skipped-run fan-out / comment router; prompt-cache layout and instrumentation; promote-candidate unfreeze; poller per-phase timing line) | rejected | Decided earlier, as the doc itself records. |
