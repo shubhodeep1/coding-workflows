@@ -1,0 +1,20 @@
+{
+  "discovered_at": "2026-12-29T12:24:26Z",
+  "issue_number": 12484,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=tests/test_gh_app_read_token_isolation.py:72-87; cited_path=scripts/validate_process.sh, scripts/validate_driver.sh, scripts/issue_dedup_gate.py, scripts/check_failure_triage.sh, scripts/alert_self_fix.sh, scripts/alert_self_fix_break_glass.sh, scripts/alert_triage_route.sh, scripts/plan_autopilot.py, scripts/claude_live_sync_auto_approve.py, scripts/validate_scheduled_sink.sh, scripts/workflow_failure_heal.py; files_touched=agents.d/github-app-read-isolation.md, changelog.d/github-app-read-isolation.md, scripts/codex_isolated_exec.sh, scripts/codex_isolated_workspace.py, scripts/review_untrusted_sandbox.sh, scripts/validation_harness_sandbox.sh, tests/test_gh_app_read_token_isolation.py.",
+  "phase": "review_autofix",
+  "pr_number": 12493,
+  "record_id": "lesson_20261229122426_13ebebc198",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/validate_process.sh, scripts/validate_driver.sh, scripts/issue_dedup_gate.py, scripts/check_failure_triage.sh, scripts/alert_self_fix.sh, scripts/alert_self_fix_break_glass.sh, scripts/alert_triage_route.sh, scripts/plan_autopilot.py, scripts/claud",
+    "tests/test_gh_app_read_token_isolation.py",
+    "agents.d/github-app-read-isolation.md",
+    "changelog.d/github-app-read-isolation.md",
+    "scripts/codex_isolated_exec.sh",
+    "scripts/codex_isolated_workspace.py",
+    "scripts/review_untrusted_sandbox.sh",
+    "scripts/validation_harness_sandbox.sh"
+  ]
+}
