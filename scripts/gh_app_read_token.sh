@@ -199,10 +199,9 @@ request_token()
 {
 	local op="$1" scope="$2" count now oidc_code broker_code broker_curl_rc error_code sep
 	count="$(read_int_file "${gh_app_read_dir}/broker_requests")"
-	[ "${count}" -lt "${gh_app_read_request_cap}" ] || finish "${op}" refused request_cap
+	[ "${count}" -lt "${gh_app_read_request_cap}" ] || finish_failed "${op}" refused request_cap
 	now="$(date +%s)"
 	write_state last_attempt "${now}" || finish "${op}" error state_write_failed
-	write_state broker_requests "$((count + 1))" || finish "${op}" error state_write_failed
 
 	gh_app_read_work="${gh_app_read_dir}/work"
 	if [ -L "${gh_app_read_work}" ]; then
@@ -244,6 +243,8 @@ PY
 	rm -f -- "${gh_app_read_work}/oidc.json"
 
 	# The broker: exactly one POST. scope is own|fleet (validated by callers).
+	# Counted only now, so an OIDC failure does not use up a broker request.
+	write_state broker_requests "$((count + 1))" || finish_failed "${op}" error state_write_failed
 	broker_code="$(curl -sS -o "${gh_app_read_work}/broker.json" -w '%{http_code}' \
 		--max-time "${gh_app_read_timeout}" --connect-timeout "${gh_app_read_connect_timeout}" -X POST \
 		-H @"${gh_app_read_work}/broker-request-headers" -H 'Content-Type: application/json' \
@@ -388,7 +389,7 @@ cmd_refresh()
 	else
 		if ! mkdir -- "${gh_app_read_dir}/lock.d" 2>/dev/null; then
 			now="$(date +%s)"
-			mtime="$(stat -c %Y -- "${gh_app_read_dir}/lock.d" 2>/dev/null || echo "${now}")"
+			mtime="$(stat -c %Y -- "${gh_app_read_dir}/lock.d" 2>/dev/null || stat -f %m -- "${gh_app_read_dir}/lock.d" 2>/dev/null || echo "${now}")"
 			[[ "${mtime}" =~ ^[0-9]+$ ]] || mtime="${now}"
 			[ "$((now - mtime))" -gt 60 ] || finish_quiet
 			rmdir -- "${gh_app_read_dir}/lock.d" 2>/dev/null || finish_quiet

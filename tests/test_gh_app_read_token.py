@@ -450,6 +450,25 @@ def test_failed_refresh_drops_expired_token(env):
 	assert not (env["dir"] / "token").exists()
 
 
+def test_cap_refusal_drops_expired_token(env):
+	_Stub.expires_in = 120
+	run(env, "fetch")
+	(env["dir"] / "broker_requests").write_text("2", encoding="utf-8")
+	(env["dir"] / "expires_epoch").write_text(str(int(time.time()) - 5), encoding="utf-8")
+	_age_throttle(env)
+	result = run(env, "refresh")
+	assert only_line(result) == "GH_APP_READ_TOKEN op=refresh outcome=refused reason=request_cap"
+	assert len(broker_posts()) == 1
+	assert not (env["dir"] / "token").exists()
+
+
+def test_oidc_failure_does_not_count_as_broker_request(env):
+	result = run(env, "fetch", ACTIONS_ID_TOKEN_REQUEST_TOKEN="wrong-request-token")
+	assert only_line(result) == "GH_APP_READ_TOKEN op=fetch outcome=error reason=oidc_request_failed_401"
+	assert broker_posts() == []
+	assert not (env["dir"] / "broker_requests").exists()
+
+
 def test_parallel_refresh_fetches_once(env):
 	_Stub.expires_in = 120
 	run(env, "fetch")
