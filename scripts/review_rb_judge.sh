@@ -3173,7 +3173,7 @@ rb_judge_red_check_base_sync()
   if [ "${overlap}" = "__truncated__" ]; then
     listed="300+ files (the compare list is truncated, so the failing tests may be among them)"
   else
-    listed="$(printf '%s\n' "${overlap}" | head -n 10 | sed 's/^/`/; s/$/`/' | paste -sd, - | sed 's/,/, /g')"
+    listed="$(head -n 10 <<<"${overlap}" | sed 's/^/`/; s/$/`/' | paste -sd, - | sed 's/,/, /g')"
   fi
   body="$(printf '**Final CI is red on head `%s`, but the branch was %s commit(s) behind `%s`, which changed the failing test file(s), so the branch was updated instead of handing this PR to a person.**\n\nThe review-blocked judge chose `%s`; the final-CI repair for this head cannot run again (%s). `%s` changed: %s\n\nThe branch update creates a new head. CI and review run again on it, and it gets its own final-CI repair. This happens at most once per head and %s times per PR; after that a red head is handed over as before.\n\n<!-- ai:rb-judge-base-sync:v1 pr=%s head=%s -->' \
     "${RB_JUDGED_HEAD_SHA:0:12}" "${behind_by}" "${base_label}" "${decision:-merge}" \

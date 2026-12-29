@@ -243,7 +243,7 @@ psbr_main()
 	fi
 	guard_dir="$(psbr_guard_dir)" || return 1
 	selection="$(psbr_select_paths "${guard_dir}")" || return 1
-	first="$(printf '%s\n' "${selection}" | head -n 1)"
+	first="$(head -n 1 <<<"${selection}")"
 	case "${first}" in
 		"reason "*)
 			psbr_emit false 0 "" "$(printf '%s' "${first#reason }" | tr -cd 'a-z_')"

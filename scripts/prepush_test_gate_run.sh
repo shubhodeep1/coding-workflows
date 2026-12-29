@@ -546,6 +546,43 @@ env -i PATH="${PATH}" timeout --kill-after=30s "${wall}" docker run --rm --init 
 	--timeout-minutes "${timeout_minutes}" ${run_extra[@]+"${run_extra[@]}"} --out /results/result.json --summary /results/summary.md \
 	> "${root}/container.log" 2>&1 || rc=$?
 env -i PATH="${PATH}" docker rm -f "${container}" >/dev/null 2>&1 || true
+# The container's own log when it crashed, was killed or overran (issues
+# #11821, #12219): without it an overrun leaves no evidence of the slow step.
+# Printed before the container_survived check, because a container killed by
+# `timeout` can end there. The log is untrusted test output: only the last
+# 64 KiB and its last 40 lines are read, token-like strings are redacted
+# (defence in depth: the container runs under `env -i` with no secrets), each
+# line is cleaned like the baseline lines below (control characters dropped,
+# whitespace as `_`, cut to 200 characters) and starts with the prefix, so no
+# line can start with `::`. Any error prints nothing (fail-open).
+if [ "${rc}" -ne 0 ]; then
+	python3 -I -c '
+import os, re, sys
+MAX_BYTES = 65536
+MAX_LINES = 40
+SECRET = re.compile(r"gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}")
+def clean(value):
+	text = SECRET.sub("[redacted]", re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(value)))
+	return re.sub(r"\s+", "_", text.strip())[:200]
+try:
+	rc = sys.argv[2] if re.fullmatch(r"[0-9]{1,5}", sys.argv[2]) else "invalid"
+	with open(sys.argv[1], "rb") as handle:
+		handle.seek(0, os.SEEK_END)
+		size = handle.tell()
+		handle.seek(max(0, size - MAX_BYTES))
+		data = handle.read(MAX_BYTES)
+	lines = data.decode("utf-8", errors="replace").splitlines()
+	if size > MAX_BYTES and lines:
+		lines = lines[1:]  # the first line was cut by the seek
+	lines = [line for line in lines if line.strip()]
+	tail = lines[-MAX_LINES:]
+	out = ["PREPUSH_TEST_GATE phase=container_log rc=%s lines=%d total=%d" % (rc, len(tail), len(lines))]
+	out += ["PREPUSH_TEST_GATE phase=container_log rc=%s text=%s" % (rc, clean(line)) for line in tail]
+	sys.stdout.write("".join(line + "\n" for line in out))
+except Exception:
+	pass
+' "${root}/container.log" "${rc}" >&2 2>/dev/null || true
+fi
 if [ -n "$(env -i PATH="${PATH}" docker ps -aq --filter "name=^/${container}$" 2>/dev/null)" ]; then
 	synthetic_result container_survived
 	exit 0

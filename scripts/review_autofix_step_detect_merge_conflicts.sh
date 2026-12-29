@@ -216,7 +216,7 @@ git status --porcelain 2>/dev/null || true
 _pre_merge_untracked="$(git ls-files --others --exclude-standard 2>/dev/null || true)"
 if [ -n "${_pre_merge_untracked}" ]; then
   echo "untracked files:"
-  printf '%s\n' "${_pre_merge_untracked}" | head -20
+  head -20 <<<"${_pre_merge_untracked}"
 fi
 echo "====================================="
 

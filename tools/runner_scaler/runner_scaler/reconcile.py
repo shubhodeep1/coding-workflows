@@ -121,7 +121,7 @@ BOOT_PROBE_PORT = 22
 # BOOT_PROBE_MAX_PER_PASS x RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS.
 BOOT_PROBE_MAX_PER_PASS = 5
 BOOT_PROBE_RESULTS = ("yes", "refused", "no", "unreachable", "error")
-JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb", "mem_total_mb", "oom_kills", "steal_pct", "cpu")
+JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb", "mem_total_mb", "oom_kills", "steal_pct", "swapped_out_mb", "cpu")
 # A ci.yml job id, as the job name runner-boot.sh reports starts (a matrix
 # job's " (N)" suffix becomes "__N_"); only such a name enters the 8 GB list.
 CI_JOB_ID_RE = re.compile(r"^([a-z0-9][a-z0-9-]{0,59})(?:__.*)?$")
@@ -1713,8 +1713,9 @@ class Scaler:
 				self.log("create_failed", reason="droplet_create_ambiguous", repo=repo, droplet=name, status=status)
 				self.alerter.alert("do_api_error", f"droplet create for {repo} got no response; counted as booting until it shows up or times out.")
 				return False
-			self.log("create_failed", reason="droplet_create_failed", repo=repo, droplet=name, status=status)
-			self.alerter.alert("do_api_error", f"droplet create failed for {repo} (HTTP {status}).")
+			detail = exc.message if isinstance(exc, ApiError) else type(exc).__name__
+			self.log("create_failed", reason="droplet_create_failed", repo=repo, droplet=name, status=status, detail=detail)
+			self.alerter.alert("do_api_error", f"droplet create failed for {repo} (HTTP {status}: {detail}).")
 			try:
 				self.github.delete_runner(repo, runner_id)
 			except ApiError:

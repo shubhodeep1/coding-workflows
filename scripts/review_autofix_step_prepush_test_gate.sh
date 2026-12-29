@@ -1025,7 +1025,7 @@ review_prepush_test_gate_initial_fail_detail()
 		return 0
 	fi
 	if [[ "${idf_out}" == *$'\n'* ]]; then
-		idf_body="$(printf '%s\n' "${idf_out#*$'\n'}" | head -n 40)"
+		idf_body="$(head -n 40 <<<"${idf_out#*$'\n'}")"
 		idf_count="$(printf '%s\n' "${idf_body}" | awk 'END{print NR}')"
 	fi
 	echo "PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL phase=${rpg_phase:-review} failures=${idf_failures} tests=${idf_ids} truncated=${idf_trunc} lines=${idf_count}" >&2
@@ -1124,7 +1124,7 @@ review_prepush_test_gate_repair()
 	# One line per editor turn: what the editor left behind (#9519). Paths are
 	# untrusted worktree names, so keep [A-Za-z0-9._/-] only and at most 10.
 	repair_changed_after="$(review_prepush_test_gate_changed || true)"
-	repair_diff_paths="$(printf '%s\n' "${repair_changed_after}" | head -n 10 | tr -cd 'A-Za-z0-9._/\n-' | sed '/^$/d' | paste -sd, - || true)"
+	repair_diff_paths="$(head -n 10 <<<"${repair_changed_after}" | tr -cd 'A-Za-z0-9._/\n-' | sed '/^$/d' | paste -sd, - || true)"
 	review_prepush_test_gate_log "outcome=repair_diff before=$(printf '%s\n' "${repair_changed_before}" | awk 'NF{n++} END{print n+0}' || true) after=$(printf '%s\n' "${repair_changed_after}" | awk 'NF{n++} END{print n+0}' || true) paths=${repair_diff_paths}"
 	if [ "${rc}" -ne 0 ]; then
 		# The sandbox writes edits back even after a failed attempt;

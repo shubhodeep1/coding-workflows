@@ -173,7 +173,7 @@ if [ "${review_twin_changes_lost_suppressed}" != "true" ] && [ -s "${EDITOR_SUMM
       # exactly which bullets were considered.
       if [ -n "${substantive}" ]; then
         echo "Substantive bullets retained by detector regex:"
-        printf '%s\n' "${substantive}" | head -20
+        head -20 <<<"${substantive}"
       fi
     fi
   fi
@@ -210,7 +210,7 @@ if [ "${review_twin_changes_lost_suppressed}" != "true" ] && [ -s "${EDITOR_SUMM
       echo "::error::Editor claimed changes but no commit was produced. Push is disabled (CAN_PUSH=${CAN_PUSH:-false}), so this does not necessarily indicate a tool persistence failure."
     fi
     echo "Editor-claimed changes:"
-    printf '%s\n' "${changes_section}" | head -20
+    head -20 <<<"${changes_section}"
     EDITOR_CHANGES_LOST="true"
   fi
 fi
