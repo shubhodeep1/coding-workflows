@@ -22,18 +22,18 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12389,
-      "head_branch": "ai/issue-12389",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52407615703",
+      "github_issue": 12429,
+      "head_branch": "ai/issue-12429",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52420471993",
       "issue_status": "done",
-      "local_id": "phase3-act-standdown",
+      "local_id": "icdf-d2b-supersede-approval",
       "phase": "ai:done",
-      "run_id": 52407615703,
+      "run_id": 52420471993,
       "run_status": "in_progress",
-      "started_at": "2026-12-28T23:35:23Z",
-      "tracking_issue": 12239,
-      "wave": 3,
-      "workflow": "CI [pr:12424] [delta]"
+      "started_at": "2026-12-29T00:52:49Z",
+      "tracking_issue": 11872,
+      "wave": 4,
+      "workflow": "CI [pr:12430] [delta]"
     },
     {
       "github_issue": 12445,
@@ -71,7 +71,7 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T01:06:33Z",
+  "tick_at": "2026-12-29T01:17:51Z",
   "totals": {
     "deferred": 0,
     "running": 4,
@@ -127,7 +127,7 @@
     },
     {
       "current_wave": 5,
-      "integration_ahead_by": "17",
+      "integration_ahead_by": "20",
       "issue_counts": {
         "closed": 0,
         "done": 0,
