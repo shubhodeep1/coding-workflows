@@ -460,3 +460,9 @@
 - symptom (exact error line): "Runner scaler: 2 CI droplet boots failed in a row (droplet do-runner-ci-52448499234-aa8cd078 reported: no boot report); new final-CI runs go to GitHub-hosted runners for 30 min" (04:40:25Z) and "Runner scaler: droplet create failed for shubhodeep1/tele-funtoken-msg-scoring (HTTP 422)." (03:57:51Z)
 - first seen / how many runs: the boot pause came back 3.5 hours after R47 (first at 01:15Z); the 422 was seen once
 - suspected cause (optional): not proven. Slow starts at DigitalOcean, as in R47, would fit: an app build there also took 31 minutes instead of 2 (03:11-03:42Z). The 422 body is not in the alert, so its reason is unknown to us.
+
+## 2026-12-29 06:51Z R49
+- repo / run or PR link: alert at 2026-12-29T06:01:19Z for shubhodeep1/tele-funtoken-msg-scoring (no run link in the alert)
+- symptom (exact error line): `Runner scaler: droplet create failed for shubhodeep1/tele-funtoken-msg-scoring (HTTP 422: Size is not available in this region.).`
+- first seen / how many runs: 06:01Z, one alert so far. Follow-up to R48: this is DigitalOcean's own message for the refusal.
+- suspected cause (optional): the requested droplet size is sold out in NYC3 for now. A fallback size or a second region when DigitalOcean gives this message would keep jobs moving; your call.
