@@ -349,6 +349,29 @@ describe("refused", () => {
 		expect([status, body]).toEqual([400, { error: reason }]);
 		expect(s.mints).toHaveLength(0);
 	});
+
+	it("answers 400 to a chunked body over the cap without Content-Length", async () => {
+		const s = stub();
+		stubs.push(s);
+		const jwt = await sign(claims());
+		s.jwts.push(jwt);
+		const chunk = new TextEncoder().encode("x".repeat(300));
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				for (let i = 0; i < 5; i++) {
+					controller.enqueue(chunk);
+				}
+				controller.close();
+			},
+		});
+		const init = { method: "POST", headers: { authorization: `Bearer ${jwt}` }, body: stream, duplex: "half" } as RequestInit;
+		const request = new Request(`https://claude-pool-broker.example.workers.dev${GITHUB_READ_ROUTE}`, init);
+		expect(request.headers.get("content-length")).toBeNull();
+		const response = await createHandler(s.deps)(request, env());
+		expect(response.status).toBe(400);
+		expect(await response.json()).toEqual({ error: "invalid_body" });
+		expect(s.mints).toHaveLength(0);
+	});
 });
 
 describe("fleet scope", () => {
