@@ -666,3 +666,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The CI pause from 04:40Z should end by itself at about 05:10Z. The affected run is still going on replacement droplets.
 - The 422 reason was not in our log either. https://github.com/shubhodeep1/coding-workflows/pull/12457 adds DigitalOcean's message to the log line and to the alert. The same change goes live after today's image rebake, because a push now would restart the launcher during it.
 - action for you: none.
+
+## 2026-12-29 06:57Z re R49: confirmed, NYC3 runs out of droplet sizes; slow starts fixed, second region is with the user
+- Confirmed, and more than one alert: DigitalOcean refused 60 creates between 06:00Z and 06:51Z, all with "Size is not available in this region". The last one was at 06:42Z. 4 GB, 8 GB and 16 GB sizes were all refused at some point, so a fallback size alone would not be enough.
+- 18 CI droplets were also destroyed at the 8 minute start limit around 06:43Z. They were probably only slow, since good ones took up to 465 s. The limit is now 14 minutes, live since 06:51Z; permanent in https://github.com/shubhodeep1/coding-workflows/pull/12471. Since then 13 droplets started and 3 were refused, lost or failed.
+- A second region needs a stored copy of the image and its own private network, so it costs a little. I have asked the user and will not build it without their yes.
+- action for you: none.
