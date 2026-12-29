@@ -2756,6 +2756,10 @@ print(json.dumps({}))
 				"2",
 				"--max-log-runs",
 				"3",
+				# wfopt-2026-12-28 S2: this test covers the failure-path jobs
+				# fetch; keep successful runs out of the slow-run jobs fetch.
+				"--slow-jobs-max",
+				"0",
 				"--output",
 				str(report_file),
 			],
@@ -7568,6 +7572,315 @@ def test_main_root_failure_class_from_updater_pr_verify():
 	row = report["runs"][0]
 	assert row["root_failure_class"] == "updater_verify_release_tag_missing"
 
+
+
+# wfopt-2026-12-28 S2: bounded jobs fetch for the slowest successful runs.
+def _slow_jobs_live_run(run_id: int, duration_seconds: int, conclusion: str = "success", head: str | None = "owner/repo") -> dict:
+	run = {
+		"id": run_id,
+		"name": "CI",
+		"path": ".github/workflows/ci.yml",
+		"status": "completed",
+		"conclusion": conclusion,
+		"event": "push",
+		"run_attempt": 1,
+		"created_at": "2026-04-10T12:00:00Z",
+		"run_started_at": "2026-04-10T12:00:00Z",
+		"updated_at": datetime.fromtimestamp(
+			datetime(2026, 4, 10, 12, 0, 0, tzinfo=timezone.utc).timestamp() + duration_seconds, tz=timezone.utc
+		).strftime("%Y-%m-%dT%H:%M:%SZ"),
+		"_workflow_family": "ci",
+	}
+	if head is not None:
+		run["head_repository"] = {"full_name": head}
+	return run
+
+
+def _slow_jobs_rows_and_live(live_runs: list[dict], **row_overrides_by_id: dict) -> tuple[list[dict], dict]:
+	rows: list[dict] = []
+	live: dict = {}
+	for run in live_runs:
+		row = collector.compute_run_metrics("owner/repo", run, [])
+		row.update(row_overrides_by_id.get(f"r{run['id']}", {}))
+		rows.append(row)
+		live[("owner/repo", run["id"], 1)] = run
+	return rows, live
+
+
+_SLOW_JOBS_PAYLOAD = [
+	{
+		"name": "build",
+		"conclusion": "success",
+		"created_at": "2026-04-10T12:00:00Z",
+		"started_at": "2026-04-10T12:00:40Z",
+		"completed_at": "2026-04-10T12:10:40Z",
+		"steps": [
+			{"name": "Checkout", "conclusion": "success", "started_at": "2026-04-10T12:00:40Z", "completed_at": "2026-04-10T12:01:00Z"},
+			{"name": "Run tests", "conclusion": "success", "started_at": "2026-04-10T12:01:00Z", "completed_at": "2026-04-10T12:10:30Z"},
+		],
+	},
+]
+
+
+def _slow_jobs_call(rows: list[dict], live: dict, max_count: int, fake_list_jobs) -> tuple[dict, list[dict]]:
+	errors: list[dict] = []
+	orig_list_jobs = collector.list_jobs_for_run
+	collector.list_jobs_for_run = fake_list_jobs
+	try:
+		counts = collector._fetch_jobs_for_slow_successful_runs(
+			rows, live, max_count=max_count, per_page=100, max_pages=2, token="", errors=errors,
+		)
+	finally:
+		collector.list_jobs_for_run = orig_list_jobs
+	return counts, errors
+
+
+def test_slow_jobs_fetch_honours_max_cap():
+	rows, live = _slow_jobs_rows_and_live([
+		_slow_jobs_live_run(1, 100),
+		_slow_jobs_live_run(2, 500),
+		_slow_jobs_live_run(3, 300),
+		_slow_jobs_live_run(4, 900),
+		_slow_jobs_live_run(5, 200),
+	])
+	called: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		called.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	counts, errors = _slow_jobs_call(rows, live, 2, fake_list_jobs)
+	assert called == [4, 2]
+	assert counts == {"fetched": 2, "failed": 0, "candidates": 5}
+	assert errors == []
+	by_id = {row["run_id"]: row for row in rows}
+	assert by_id[4]["jobs_fetch_status"] == "success"
+	assert by_id[2]["jobs_fetch_status"] == "success"
+	for run_id in (1, 3, 5):
+		assert by_id[run_id]["jobs_fetch_status"] == "not_required"
+		assert "slowest_step" not in by_id[run_id]
+
+
+def test_slow_jobs_fetch_zero_disables():
+	rows, live = _slow_jobs_rows_and_live([_slow_jobs_live_run(1, 100), _slow_jobs_live_run(2, 500)])
+	before = json.loads(json.dumps(rows))
+	called: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		called.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	counts, errors = _slow_jobs_call(rows, live, 0, fake_list_jobs)
+	assert called == []
+	assert counts == {"fetched": 0, "failed": 0, "candidates": 0}
+	assert errors == []
+	assert rows == before
+
+
+def test_slow_jobs_fetch_skips_failed_and_cancelled_runs():
+	rows, live = _slow_jobs_rows_and_live(
+		[
+			_slow_jobs_live_run(1, 9000, conclusion="failure"),
+			_slow_jobs_live_run(2, 8000, conclusion="cancelled"),
+			_slow_jobs_live_run(3, 7000, head="attacker/repo"),
+			_slow_jobs_live_run(4, 6000),
+			_slow_jobs_live_run(5, 5000),
+			_slow_jobs_live_run(6, 100),
+		],
+		r4={"jobs_fetch_status": "cached"},
+		r5={"jobs_fetch_status": "success"},
+	)
+	assert {row["run_id"]: row["origin_trust"] for row in rows}[3] == "fork"
+	failure_points_before = {row["run_id"]: dict(row["failure_point"]) for row in rows}
+	called: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		called.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	counts, errors = _slow_jobs_call(rows, live, 10, fake_list_jobs)
+	assert called == [6]
+	assert counts == {"fetched": 1, "failed": 0, "candidates": 1}
+	assert errors == []
+	by_id = {row["run_id"]: row for row in rows}
+	assert by_id[1]["jobs_fetch_status"] == "success"
+	assert by_id[2]["jobs_fetch_status"] == "success"
+	assert by_id[3]["jobs_fetch_status"] == "not_required"
+	assert by_id[4]["jobs_fetch_status"] == "cached"
+	assert by_id[5]["jobs_fetch_status"] == "success"
+	assert {row["run_id"]: row["failure_point"] for row in rows} == failure_points_before
+
+
+def test_slow_jobs_fetch_exception_sets_failure_without_raising():
+	rows, live = _slow_jobs_rows_and_live([_slow_jobs_live_run(7, 4000)])
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		raise RuntimeError("jobs api   timeout\nretry later")
+
+	counts, errors = _slow_jobs_call(rows, live, 5, fake_list_jobs)
+	assert counts == {"fetched": 0, "failed": 1, "candidates": 1}
+	row = rows[0]
+	assert row["jobs_fetch_status"] == "failure"
+	assert row["diagnostic_failure_reason"].startswith("jobs: ")
+	assert "\n" not in row["diagnostic_failure_reason"]
+	assert errors == [
+		{"repository": "owner/repo", "run_id": "7", "scope": "jobs", "message": "jobs api   timeout\nretry later"},
+	]
+	assert "slowest_step" not in row
+
+	# A later collection retries the failed successful row within the cap.
+	counts, errors = _slow_jobs_call(rows, live, 5, lambda *_a, **_k: list(_SLOW_JOBS_PAYLOAD))
+	assert counts == {"fetched": 1, "failed": 0, "candidates": 1}
+	assert row["jobs_fetch_status"] == "success"
+	assert row["diagnostic_failure_reason"] is None
+	assert errors == []
+
+
+def test_slow_jobs_fetch_populates_slowest_step():
+	rows, live = _slow_jobs_rows_and_live([_slow_jobs_live_run(8, 640)])
+	row = rows[0]
+	row["log_download_status"] = "cached"
+	row["log_excerpts"] = [{"step_name": "build", "excerpt": "ok"}]
+	counts, errors = _slow_jobs_call(rows, live, 1, lambda *_a, **_k: list(_SLOW_JOBS_PAYLOAD))
+	assert counts == {"fetched": 1, "failed": 0, "candidates": 1}
+	assert errors == []
+	assert row["jobs_fetch_status"] == "success"
+	assert row["slowest_step"] == {"job": "build", "step": "Run tests", "seconds": 570}
+	assert row["runner_wait_seconds_max"] == 40
+	assert row["runner_wait_seconds_sum"] == 40
+	assert row["runner_slot_seconds"] == 600
+	assert row["job_count"] == 1
+	assert row["observed_job_conclusions"] == ["success"]
+	assert row["failure_point"] == {"job_name": None, "step_name": None}
+	assert row["conclusion"] == "success"
+	assert row["duration_seconds"] == 640
+	assert row["origin_trust"] == "trusted"
+	# Non-job fields of the row are preserved.
+	assert row["log_download_status"] == "cached"
+	assert row["log_excerpts"] == [{"step_name": "build", "excerpt": "ok"}]
+
+
+def test_main_emits_collect_slow_jobs_summary_line():
+	runs = [_slow_jobs_live_run(11, 300), _slow_jobs_live_run(12, 900), _slow_jobs_live_run(13, 600)]
+	orig = (
+		collector._cache_read_context,
+		collector._cache_write_context,
+		collector.list_runs_for_repo,
+		collector.list_jobs_for_run,
+	)
+	jobs_calls: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		jobs_calls.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	collector._cache_read_context = lambda **_: ({"schema_version": "v1", "repositories": {}}, None, None)
+	collector._cache_write_context = lambda **_: True
+	collector.list_runs_for_repo = lambda *a, **k: (runs, False, {"not_modified": False, "etag": None, "status_code": 200})
+	collector.list_jobs_for_run = fake_list_jobs
+	try:
+		with tempfile.TemporaryDirectory(prefix="collector-slow-jobs-test-") as td:
+			report_file = Path(td) / "report.json"
+			base_argv = [
+				"--repo", "owner/repo", "--since", "2026-04-01T00:00:00Z",
+				"--max-log-runs", "0", "--success-sample-rate", "0",
+				"--output", str(report_file),
+			]
+			stderr = io.StringIO()
+			with patch("sys.stderr", stderr):
+				rc = collector.main(base_argv + ["--slow-jobs-max", "1"])
+			assert rc == 0
+			assert "COLLECT_SLOW_JOBS fetched=1 failed=0 max=1 candidates=3 reason=ok" in stderr.getvalue()
+			assert jobs_calls == [12]
+			report = json.loads(report_file.read_text(encoding="utf-8"))
+			by_id = {row["run_id"]: row for row in report["runs"]}
+			assert by_id[12]["jobs_fetch_status"] == "success"
+			assert by_id[12]["slowest_step"]["step"] == "Run tests"
+			assert by_id[11]["jobs_fetch_status"] == "not_required"
+
+			stderr = io.StringIO()
+			with patch("sys.stderr", stderr):
+				rc = collector.main(base_argv + ["--slow-jobs-max", "0"])
+			assert rc == 0
+			assert "COLLECT_SLOW_JOBS fetched=0 failed=0 max=0 candidates=0 reason=disabled" in stderr.getvalue()
+			assert jobs_calls == [12]
+
+			stderr = io.StringIO()
+			with patch("sys.stderr", stderr):
+				rc = collector.main(base_argv + ["--slow-jobs-max", "-1"])
+			assert rc == 2
+			assert "ERROR: --slow-jobs-max must be >= 0" in stderr.getvalue()
+			assert jobs_calls == [12]
+	finally:
+		(
+			collector._cache_read_context,
+			collector._cache_write_context,
+			collector.list_runs_for_repo,
+			collector.list_jobs_for_run,
+		) = orig
+	assert collector.build_parser().parse_args(["--lookback-days", "1"]).slow_jobs_max == collector.DEFAULT_SLOW_JOBS_MAX == 20
+
+
+def test_slow_jobs_fetch_makes_one_rest_request_per_run():
+	rows, live = _slow_jobs_rows_and_live([_slow_jobs_live_run(21, 900), _slow_jobs_live_run(22, 800), _slow_jobs_live_run(23, 700)])
+	endpoints: list[str] = []
+
+	def fake_gh_api_json(endpoint: str, **kwargs: object):
+		endpoints.append(endpoint)
+		return {"jobs": list(_SLOW_JOBS_PAYLOAD)}
+
+	orig = collector.gh_api_json
+	collector.gh_api_json = fake_gh_api_json
+	try:
+		errors: list[dict] = []
+		counts = collector._fetch_jobs_for_slow_successful_runs(
+			rows, live, max_count=2, per_page=100, max_pages=10, token="", errors=errors,
+		)
+	finally:
+		collector.gh_api_json = orig
+	assert counts == {"fetched": 2, "failed": 0, "candidates": 3}
+	assert len(endpoints) == 2
+	assert errors == []
+
+
+def test_slow_jobs_fetch_skips_non_success_conclusions():
+	rows, live = _slow_jobs_rows_and_live(
+		[
+			_slow_jobs_live_run(31, 9000, conclusion="timed_out"),
+			_slow_jobs_live_run(32, 8000, conclusion="neutral"),
+			_slow_jobs_live_run(33, 100),
+		]
+	)
+	called: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		called.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	counts, errors = _slow_jobs_call(rows, live, 1, fake_list_jobs)
+	assert called == [33]
+	assert counts == {"fetched": 1, "failed": 0, "candidates": 1}
+	assert errors == []
+	by_id = {row["run_id"]: row for row in rows}
+	assert by_id[31]["jobs_fetch_status"] == "not_required"
+	assert by_id[32]["jobs_fetch_status"] == "not_required"
+
+
+def test_slow_jobs_fetch_marks_full_first_page():
+	rows, live = _slow_jobs_rows_and_live([_slow_jobs_live_run(41, 900)])
+	errors: list[dict] = []
+	orig_list_jobs = collector.list_jobs_for_run
+	collector.list_jobs_for_run = lambda *_a, **_k: list(_SLOW_JOBS_PAYLOAD) * 2
+	try:
+		counts = collector._fetch_jobs_for_slow_successful_runs(
+			rows, live, max_count=1, per_page=2, max_pages=5, token="", errors=errors,
+		)
+	finally:
+		collector.list_jobs_for_run = orig_list_jobs
+	assert counts == {"fetched": 1, "failed": 0, "candidates": 1}
+	assert errors == []
+	assert rows[0]["jobs_fetch_status"] == "success"
+	assert rows[0]["diagnostic_failure_reason"] == "jobs: first_page_only"
 
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

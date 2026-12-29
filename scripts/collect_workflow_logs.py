@@ -68,6 +68,10 @@ SCHEMA_VERSION = "workflow_log_collector.v2"
 LOG_EXPORT_CATEGORIES = ("errors", "slow", "recent")
 LOG_EXCERPT_MAX_CHARS = 4000
 SLOW_RUNS_PER_REPO = 10
+# wfopt-2026-12-28 S2: default cap on extra jobs-API calls main() spends on the
+# slowest successful trusted runs (0 disables). Successful runs otherwise get
+# jobs_fetch_status="not_required" and carry no slowest_step / runner wait.
+DEFAULT_SLOW_JOBS_MAX = 20
 DEFAULT_SUCCESS_SAMPLE_RATE = 0.07
 # Upper bound on the slots select_notable_runs_for_logs() reserves for sampled
 # successful runs when notable runs would otherwise fill --max-log-runs.
@@ -1103,6 +1107,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional directory path for categorized full-log export artifacts.",
     )
+    parser.add_argument(
+        "--slow-jobs-max",
+        type=int,
+        default=DEFAULT_SLOW_JOBS_MAX,
+        help="Cap on extra jobs-API calls for the slowest successful trusted runs (0 = disabled).",
+    )
     parser.add_argument("--pat-budget-day", help="UTC day (YYYY-MM-DD) to rank PAT usage for.")
     parser.add_argument("--pat-budget-output", help="Markdown output for the UTC-day PAT budget ranking.")
     return parser
@@ -1520,7 +1530,8 @@ def _runner_slot_seconds_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, int]
     ``started_at`` or ``completed_at`` is skipped. ``job_count`` counts only
     the jobs that contributed. Returns None when no job yields a value, so the
     caller omits both fields (fail open). The collector fetches the jobs
-    payload only for failed and cancelled runs, so the value covers those
+    payload for failed and cancelled runs and for a bounded sample of the
+    slowest successful runs (--slow-jobs-max), so the value covers those
     runs only.
     """
     slots: list[int] = []
@@ -1596,8 +1607,9 @@ def _slowest_step_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, Any] | None
     span) are skipped; on a tie the first step found wins (job order, then
     step order). Returns ``{"job", "step", "seconds"}`` with sanitized,
     capped names, or None when no step has a duration so the caller omits the
-    field (fail open). The collector fetches the jobs payload only for failed
-    and cancelled runs, so the value covers those runs only.
+    field (fail open). The collector fetches the jobs payload for failed and
+    cancelled runs and for a bounded sample of the slowest successful runs
+    (--slow-jobs-max), so the value covers those runs only.
     """
     best: tuple[int, Any, Any] | None = None
     for job in jobs or []:
@@ -2245,7 +2257,8 @@ def _runner_wait_family_stats(runs: list[dict[str, Any]]) -> dict[str, dict[str,
 
     Rows without the field (no jobs payload, or cached before the field
     existed) are left out; families with no qualifying run are omitted.
-    The jobs payload is fetched only for failed and cancelled runs, so these
+    The jobs payload is fetched for failed and cancelled runs and for a
+    bounded sample of the slowest successful runs (--slow-jobs-max), so these
     percentiles describe those runs' queue wait, not the whole family's.
     """
     by_family: dict[str, list[int]] = {}
@@ -2270,8 +2283,9 @@ def _runner_slots_family_stats(runs: list[dict[str, Any]]) -> dict[str, dict[str
 
     Rows without the fields (no jobs payload, or cached before the fields
     existed) or with a non-int, bool or negative value are left out; families
-    with no qualifying run are omitted. The jobs payload is fetched only for
-    failed and cancelled runs, so these sums describe those runs only.
+    with no qualifying run are omitted. The jobs payload is fetched for failed
+    and cancelled runs and for a bounded sample of the slowest successful runs
+    (--slow-jobs-max), so these sums describe those runs only.
     """
     by_family: dict[str, dict[str, int]] = {}
     for item in runs:
@@ -2429,6 +2443,135 @@ def _eligible_runs_for_log_selection(runs: list[dict[str, Any]]) -> list[dict[st
         and run.get("origin_trust", "trusted") == "trusted"
         and run.get("log_download_status") != "excluded_untrusted_origin"
     ]
+
+
+def _slow_run_selection_sort_key(item: dict[str, Any]) -> tuple[int, datetime, str, int]:
+    # Mirrors the global slow_runs sort key in select_notable_runs_for_logs()
+    # and the categorized-export selector (use with reverse=True), so the runs
+    # chosen for the slow-run jobs fetch are the ones the report lists as slow.
+    return (
+        _to_int(item.get("duration_seconds"), 0),
+        _run_created_at(item),
+        str(item.get("repository") or ""),
+        _to_int(item.get("run_id"), _to_int(item.get("id"), 0)),
+    )
+
+
+# Job-derived row keys compute_run_metrics() sets from a jobs payload. The
+# slow-run jobs fetch copies only these into an existing row; a key the
+# recomputed row omits is popped, as compute_run_metrics() leaves it out.
+_SLOW_RUN_JOB_DERIVED_KEYS = (
+    "jobs_fetch_status",
+    "observed_job_conclusions",
+    "runner_wait_seconds_max",
+    "runner_wait_seconds_sum",
+    "runner_slot_seconds",
+    "job_count",
+    "slowest_step",
+)
+
+
+def _fetch_jobs_for_slow_successful_runs(
+    run_rows: list[dict[str, Any]],
+    live_runs: dict[tuple[str, int, int], dict[str, Any]],
+    *,
+    max_count: int,
+    per_page: int,
+    max_pages: int,
+    token: str,
+    errors: list[dict[str, str]],
+) -> dict[str, int]:
+    """Fetch jobs for the slowest successful trusted runs (wfopt-2026-12-28 S2).
+
+    Input: the built run rows (changed in place) and the live run payloads
+    keyed by (repository, run_id, run_attempt). Cost: one jobs page per
+    chosen run, so at most max_count jobs requests; a transient error is
+    retried by gh_api_json (up to 3 attempts, as on the failure path), so a
+    degraded API can cost up to 3 * max_count requests. max_pages is capped
+    at 1 here, so a run with per_page jobs or more (filter=all spans every
+    attempt) is read from its first page only and its row gets the
+    diagnostic reason "jobs: first_page_only". Candidates are trusted rows
+    whose conclusion is success
+    (failed and cancelled runs keep their existing fetch path) with
+    jobs_fetch_status "not_required", or "failure" left by this pass in an
+    earlier collection and reused from the cache (retried within the cap).
+    A row reused from the cache
+    with "success" is never fetched again. Fail open: an exception marks the
+    row jobs_fetch_status="failure", records the jobs diagnostic reason and
+    an errors entry, and never raises. Returns fetched/failed/candidates.
+    """
+    counts = {"fetched": 0, "failed": 0, "candidates": 0}
+    if max_count <= 0:
+        return counts
+    candidates: list[dict[str, Any]] = []
+    for row in _eligible_runs_for_log_selection(run_rows):
+        if (row.get("conclusion") or "").lower() != "success":
+            continue
+        if row.get("jobs_fetch_status") not in {"not_required", "failure"}:
+            continue
+        live_key = (
+            str(row.get("repository")),
+            _to_int(row.get("run_id"), 0),
+            max(1, _to_int(row.get("run_attempt"), 1)),
+        )
+        if live_key not in live_runs:
+            continue
+        candidates.append(row)
+    counts["candidates"] = len(candidates)
+    candidates.sort(key=_slow_run_selection_sort_key, reverse=True)
+
+    chosen: list[dict[str, Any]] = []
+    chosen_identities: set[tuple[str, int]] = set()
+    for row in candidates:
+        if len(chosen) >= max_count:
+            break
+        identity = _run_identity(row)
+        if identity in chosen_identities:
+            continue
+        chosen_identities.add(identity)
+        chosen.append(row)
+
+    for row in chosen:
+        repository = str(row.get("repository"))
+        run_id = _to_int(row.get("run_id"), 0)
+        live_run = live_runs[(repository, run_id, max(1, _to_int(row.get("run_attempt"), 1)))]
+        try:
+            jobs = list_jobs_for_run(
+                repository,
+                run_id,
+                per_page=per_page,
+                # One jobs page per chosen run, so --slow-jobs-max bounds
+                # the extra API calls (list_jobs_for_run otherwise asks for a
+                # trailing empty page); gh_api_json still retries a
+                # transient error, up to 3 attempts.
+                max_pages=min(max_pages, 1),
+                token=token,
+            )
+            recomputed = compute_run_metrics(repository, live_run, jobs, jobs_fetch_status="success")
+        except Exception as exc:  # noqa: BLE001
+            row["jobs_fetch_status"] = "failure"
+            _set_diagnostic_failure_reason(row, "jobs", _normalize_error_text(exc))
+            errors.append(
+                {
+                    "repository": repository,
+                    "run_id": str(run_id),
+                    "scope": "jobs",
+                    "message": str(exc),
+                }
+            )
+            counts["failed"] += 1
+            continue
+        for job_key in _SLOW_RUN_JOB_DERIVED_KEYS:
+            if job_key in recomputed:
+                row[job_key] = recomputed[job_key]
+            else:
+                row.pop(job_key, None)
+        # A full first page may hide more jobs, so job_count, runner slot and
+        # wait sums and slowest_step can be undercounted: mark the row.
+        first_page_full = per_page > 0 and len(jobs) >= per_page
+        _set_diagnostic_failure_reason(row, "jobs", "first_page_only" if first_page_full else None)
+        counts["fetched"] += 1
+    return counts
 
 
 def _deterministic_seed(runs: list[dict[str, Any]]) -> str:
@@ -4206,6 +4349,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.slow_jobs_max < 0:
+        print("ERROR: --slow-jobs-max must be >= 0", file=sys.stderr)
+        return 2
 
     success_sample_rate = max(0.0, min(1.0, args.success_sample_rate))
 
@@ -4256,6 +4402,11 @@ def main(argv: list[str] | None = None) -> int:
     coverage_failed: list[dict[str, str]] = []
     coverage_truncated: list[str] = []
     coverage_page_limit_reached = False
+    # Live run payloads by (repository, run_id, run_attempt), references only,
+    # for the slow-run jobs fetch: compute_run_metrics() re-derives
+    # origin_trust from the payload, so recomputing from the live payload keeps
+    # the row's trust result (and its slowest_step) intact.
+    slow_jobs_live_runs: dict[tuple[str, int, int], dict[str, Any]] = {}
 
     for repo in repositories:
         repo_cache = cached_repositories.get(repo) if isinstance(cached_repositories, dict) else None
@@ -4412,6 +4563,7 @@ def main(argv: list[str] | None = None) -> int:
             cache_key = _cache_run_key(run_id, run_attempt) if run_id > 0 else None
             if run_id > 0:
                 runs_snapshot_for_repo.append(_run_snapshot_for_cache(run))
+                slow_jobs_live_runs[(repo, run_id, run_attempt)] = run
 
             reused_row = cached_rows_by_run_id.get(cache_key) if cache_key is not None else None
             needs_cancelled_backfill = _cached_row_needs_cancelled_failure_point_backfill(
@@ -4658,6 +4810,30 @@ def main(argv: list[str] | None = None) -> int:
         cached_repositories[repo] = repo_cache_updated
 
     cache_payload["repositories"] = cached_repositories
+
+    # wfopt-2026-12-28 S2: bounded post-pass, at most --slow-jobs-max extra
+    # jobs calls per collection. PAT-budget mode keeps its documented API cost.
+    slow_jobs_counts = {"fetched": 0, "failed": 0, "candidates": 0}
+    if pat_budget_day_utc is not None:
+        slow_jobs_reason = "pat_budget"
+    elif args.slow_jobs_max == 0:
+        slow_jobs_reason = "disabled"
+    else:
+        slow_jobs_reason = "ok"
+        slow_jobs_counts = _fetch_jobs_for_slow_successful_runs(
+            run_rows,
+            slow_jobs_live_runs,
+            max_count=args.slow_jobs_max,
+            per_page=args.per_page,
+            max_pages=args.max_pages,
+            token=token,
+            errors=errors,
+        )
+    print(
+        f"COLLECT_SLOW_JOBS fetched={slow_jobs_counts['fetched']} failed={slow_jobs_counts['failed']} "
+        f"max={args.slow_jobs_max} candidates={slow_jobs_counts['candidates']} reason={slow_jobs_reason}",
+        file=sys.stderr,
+    )
 
     run_rows_by_identity: dict[tuple[str, int], dict[str, Any]] = {
         _run_identity(row): row
