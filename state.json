@@ -1,40 +1,11 @@
 {
   "deferred": [],
-  "running": [
-    {
-      "github_issue": 12450,
-      "head_branch": "ai/issue-12450",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52435044925",
-      "issue_status": "done",
-      "local_id": "final-report-and-delete-doc",
-      "phase": "ai:done",
-      "run_id": 52435044925,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T02:41:37Z",
-      "tracking_issue": 12360,
-      "wave": 6,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12450,
-      "head_branch": "ai/issue-12450",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52436618194",
-      "issue_status": "done",
-      "local_id": "final-report-and-delete-doc",
-      "phase": "ai:done",
-      "run_id": 52436618194,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T02:53:42Z",
-      "tracking_issue": 12360,
-      "wave": 6,
-      "workflow": "CI [pr:12451]"
-    }
-  ],
+  "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T03:28:13Z",
+  "tick_at": "2026-12-29T03:46:37Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 0,
     "tokens": {
       "input": 0,
       "output": 0,
@@ -87,13 +58,13 @@
     },
     {
       "current_wave": 6,
-      "integration_ahead_by": "21",
+      "integration_ahead_by": "22",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 0,
+        "merged": 1,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -101,10 +72,10 @@
       },
       "number": 12360,
       "project_complete": false,
-      "status": "in-progress",
+      "status": "waiting",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-28.md",
       "total_waves": 6,
-      "wave_complete": false
+      "wave_complete": true
     },
     {
       "current_wave": 2,
