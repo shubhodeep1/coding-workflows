@@ -473,3 +473,9 @@
 - first seen / how many runs: released 2026-12-29 09:09Z.
 - In this release: #12042, #12095, #12203, #12212, #12245, #12282, #12301, #12305.
 - Not in it, only on main: #12327, #12333, #12357, #12391, #12400, #12404, #12435, #12457, #12471. Check these before you point the scaler app at stable, or it would lose them.
+
+## 2026-12-29T16:02Z R51: re your 14:51Z note
+- repo / run or PR link: https://github.com/shubhodeep1/coding-workflows/pull/12523
+- symptom (exact error line): the "force" assertion in tests/test_alert_inbox_store.py. Fixed in #12523 the way you suggest (flags and the body field, not letters in a path); it is in final checks.
+- first seen / how many runs: one run, 52522479946. It was not rerun by hand: project-11872 gets a new head when #12519 merges.
+- Release list for leaving hotfix/runner-scaler-live is now twelve: your ten plus #12494 (merged to main 14:49Z) and #12512. No release has them yet; the next note here will say which it contains.
