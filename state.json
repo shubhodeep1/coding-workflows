@@ -34,13 +34,41 @@
       "tracking_issue": 12501,
       "wave": 3,
       "workflow": "CI [pr:12548] [delta]"
+    },
+    {
+      "github_issue": 12551,
+      "head_branch": "ai/issue-12551",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52625882212",
+      "issue_status": "done",
+      "local_id": "final-report-and-delete-source",
+      "phase": "ai:done",
+      "run_id": 52625882212,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T22:17:57Z",
+      "tracking_issue": 12507,
+      "wave": 3,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12551,
+      "head_branch": "ai/issue-12551",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52626322307",
+      "issue_status": "done",
+      "local_id": "final-report-and-delete-source",
+      "phase": "ai:done",
+      "run_id": 52626322307,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T22:20:40Z",
+      "tracking_issue": 12507,
+      "wave": 3,
+      "workflow": "CI [pr:12557]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T22:23:32Z",
+  "tick_at": "2026-12-29T22:37:53Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 4,
     "tokens": {
       "input": 6,
       "output": 1727,
@@ -70,14 +98,14 @@
       "wave_complete": false
     },
     {
-      "current_wave": 5,
-      "integration_ahead_by": "12",
+      "current_wave": 6,
+      "integration_ahead_by": "13",
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
-        "in_progress": 0,
-        "merged": 2,
+        "in_progress": 5,
+        "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -85,10 +113,10 @@
       },
       "number": 12405,
       "project_complete": false,
-      "status": "waiting",
+      "status": "in-progress",
       "title": "[Orchestrator] A second GitHub request allowance for pipeline reads, through a read-only GitHub App",
       "total_waves": 7,
-      "wave_complete": true
+      "wave_complete": false
     },
     {
       "current_wave": 3,
@@ -116,9 +144,9 @@
       "integration_ahead_by": "6",
       "issue_counts": {
         "closed": 0,
-        "done": 0,
+        "done": 1,
         "implementation_failed": 0,
-        "in_progress": 1,
+        "in_progress": 0,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
