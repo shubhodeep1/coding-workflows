@@ -85,6 +85,9 @@ jobs:
       # Issue #11164: wait before the single retry of a failed questions POST
       # (the step body keeps its own default of 60 and clamps to 0-300).
       CLARIFY_POST_RETRY_WAIT_SECS: ${{ vars.CLARIFY_POST_RETRY_WAIT_SECS || '60' }}
+      # Read-only GitHub App token (Refs #12405, issue #12530): both default off.
+      GH_APP_READ_ENABLED: ${{ vars.GH_APP_READ_ENABLED || 'false' }}
+      GH_RETRY_READ_ROUTING_ENABLED: ${{ vars.GH_RETRY_READ_ROUTING_ENABLED || 'false' }}
 
     steps:
       - name: Log trigger context
@@ -751,6 +754,26 @@ jobs:
           fi
 
           rm -rf .codex-workflow-src-main
+
+      # Read-only GitHub App token, Refs #12405 (Phase 3 step 9), issue #12530.
+      # Runs only the copy in the trusted support checkout, never a PR-head
+      # script (like "Report refused AI engine fallbacks"); a symlinked helper is
+      # refused. The helper writes its folder under RUNNER_TEMP, which is never
+      # mounted into the isolated agent containers, exports only
+      # GH_APP_READ_TOKEN_DIR and always exits 0. Its stdout is never captured,
+      # so its ::add-mask:: line reaches the runner. Off until GH_APP_READ_ENABLED.
+      - name: Fetch read-only GitHub App token
+        if: steps.refctx.outputs.label_missing_hold != 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          gh_app_read_helper="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/gh_app_read_token.sh"
+          if [ ! -f "${gh_app_read_helper}" ] || [ -L "${gh_app_read_helper}" ]; then
+            echo "::notice::gh_app_read_token.sh is not in the workflow support checkout (${SCRIPT_REF:-unknown}); the read-only GitHub App token is not fetched."
+            exit 0
+          fi
+          bash "${gh_app_read_helper}" fetch --scope own || true
+          exit 0
 
       - name: Install gh call counter
         # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
@@ -3349,6 +3372,22 @@ jobs:
         if: always() && steps.refctx.outputs.label_missing_hold != 'true'
         continue-on-error: true
         uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
+
+      # Read-only GitHub App token cleanup, Refs #12405 (Phase 3 step 10), issue
+      # #12530. always() plus the same hold gate(s) as the fetch step: a held or
+      # deferred run never fetched, so no folder can exist there. Never fails.
+      - name: Clean up read-only GitHub App token
+        if: always() && steps.refctx.outputs.label_missing_hold != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          gh_app_read_helper="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/gh_app_read_token.sh"
+          if [ -f "${gh_app_read_helper}" ] && [ ! -L "${gh_app_read_helper}" ]; then
+            bash "${gh_app_read_helper}" cleanup || true
+          else
+            echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; nothing to clean up."
+          fi
+          exit 0
 
       - name: Record GH_PAT budget at clarify end
         if: always()
