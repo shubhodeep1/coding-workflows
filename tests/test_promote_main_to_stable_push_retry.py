@@ -39,6 +39,34 @@ REMOTE_FAILED_OUTPUT = (
 	" ! [remote rejected]         HEAD -> stable (failed)\n"
 	"error: failed to push some refs\n"
 )
+# Issue #12442: a dropped TLS handshake (run 52377935630), with no older
+# network token in it, so the new errors alone must trigger the retry.
+TLS_HANDSHAKE_OUTPUT = (
+	"fatal: unable to access 'https://github.com/o/r.git/': GnuTLS, handshake failed: "
+	"The TLS connection was non-properly terminated.\n"
+)
+CERTIFICATE_ERROR_OUTPUT = (
+	"fatal: unable to access 'https://github.com/o/r.git/': SSL certificate problem: "
+	"unable to get local issuer certificate\n"
+)
+# GnuTLS wordings of certificate failures (runner git links libcurl-gnutls);
+# "gnutls_handshake() failed" sits next to the `handshake failed` token.
+GNUTLS_CERTIFICATE_ERROR_OUTPUTS = (
+	(
+		"fatal: unable to access 'https://github.com/o/r.git/': server certificate verification "
+		"failed. CAfile: /etc/ssl/certs/ca-certificates.crt CRLfile: none\n"
+	),
+	(
+		"fatal: unable to access 'https://github.com/o/r.git/': gnutls_handshake() failed: "
+		"Error in the certificate.\n"
+	),
+	# curl 8.x wording: shares the `handshake failed` token with the TLS drop.
+	"fatal: unable to access 'https://github.com/o/r.git/': GnuTLS, handshake failed: Error in the certificate.\n",
+)
+TLS_NETWORK_TOKENS = (
+	"handshake failed|TLS connection was non-properly terminated|GnuTLS recv error|"
+	"SSL_ERROR_SYSCALL|Failed to connect|Connection timed out|Recv failure"
+)
 RETRY_LINE = "PROMOTE_STABLE_PUSH_RETRY"
 
 FAKE_GIT = r"""#!/usr/bin/env python3
@@ -264,6 +292,31 @@ class PromoteStablePushRetryTest(unittest.TestCase):
 		self.assertEqual(len(pushes), 1)
 		self.assertNotIn(RETRY_LINE, proc.stdout)
 
+	def test_tls_handshake_drop_is_retried_as_network(self):
+		proc, pushes, sleeps, out = self._run(
+			[[1, TLS_HANDSHAKE_OUTPUT], [0, ""]], [OLD, TARGET]
+		)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertEqual(len(pushes), 2)
+		self.assertEqual(sleeps, ["5"])
+		self.assertIn("moved=true", out)
+		self.assertIn(f"sha={TARGET}", out)
+		self.assertIn(
+			"PROMOTE_STABLE_PUSH_RETRY attempt=1/2 class=network outcome=retry",
+			proc.stdout,
+		)
+
+	def test_certificate_error_is_not_retried(self):
+		for cert_output in (CERTIFICATE_ERROR_OUTPUT, *GNUTLS_CERTIFICATE_ERROR_OUTPUTS):
+			with self.subTest(cert_output=cert_output):
+				proc, pushes, sleeps, out = self._run([[1, cert_output]], [OLD])
+				self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+				self.assertEqual(len(pushes), 1)
+				self.assertNotIn(RETRY_LINE, proc.stdout)
+				self.assertEqual(sleeps, [])
+				self.assertIn("not retrying", proc.stdout)
+				self.assertNotIn("moved=true", out)
+
 	def test_kill_switch_disables_retry(self):
 		proc, pushes, sleeps, out = self._run(
 			[[1, SERVER_ERROR_OUTPUT], [0, ""]],
@@ -318,6 +371,16 @@ class PromoteStablePushRetryTest(unittest.TestCase):
 		]
 		positions = [script.index(token) for token in order]
 		self.assertEqual(positions, sorted(positions))
+		# Issue #12442: the TLS errors extend the same `network` line.
+		self.assertIn(TLS_NETWORK_TOKENS, script)
+		network_line = next(
+			line for line in script.splitlines() if "RPC failed|unexpected disconnect" in line
+		)
+		self.assertIn(TLS_NETWORK_TOKENS, network_line)
+		self.assertGreater(
+			network_line.index(TLS_NETWORK_TOKENS),
+			network_line.index("RPC failed|unexpected disconnect"),
+		)
 		for line in script.splitlines():
 			if line.strip().startswith("#"):
 				continue
