@@ -11,14 +11,14 @@
       "run_id": 52495567070,
       "run_status": "in_progress",
       "started_at": "2026-12-29T09:54:43Z",
-      "substate": "Succeeded",
+      "substate": "InitializingSession",
       "tracking_issue": 11872,
       "wave": 5,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T10:08:04Z",
+  "tick_at": "2026-12-29T10:20:05Z",
   "totals": {
     "deferred": 0,
     "running": 1,
