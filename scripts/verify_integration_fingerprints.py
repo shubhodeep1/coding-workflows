@@ -368,6 +368,10 @@ _BASE_DELETION_FLAG_WARNED = False
 # (working-tree mode, non-re.escape regex, line removed by a resolver commit
 # or before capture, no attributable commit, or any plumbing/parse error —
 # the defense fails CLOSED so genuine resolver regressions still fail).
+# Working-tree mode reaches it only through
+# _working_tree_post_capture_evolution_commit with an explicit
+# ``--evolution-ref`` resolved to a commit SHA (#12448), so the key's first
+# element is always a committed ref, never the working tree.
 _POST_CAPTURE_EVOLUTION_CACHE: dict[tuple[str, str, str, str], str | None] = {}
 
 # Cache for the must_contain resolver-union-merge defense, keyed like the
@@ -605,6 +609,12 @@ def _is_must_contain_post_capture_evolution_false_positive(
 	removed by a resolver commit or at/before capture, no attributable
 	commit, or any git plumbing/encoding error all return None so genuine
 	resolver regressions still hard-fail the gate.
+
+	Working-tree mode (``ref=None``) is still refused here. The conflict
+	resolver's working-tree checks reach this pickaxe only through
+	:func:`_working_tree_post_capture_evolution_commit`, which passes the
+	``--evolution-ref`` commit (the integration branch head before the merge)
+	as ``ref`` after confirming the same miss at that commit (#12448).
 
 	API call count: zero (local ``git log`` only). Cached per
 	(ref, normalized_path, regex_src, captured_at).
@@ -1091,6 +1101,73 @@ def _is_must_not_contain_post_capture_evolution_false_positive(
 	)
 
 
+def _resolve_evolution_ref(raw: str | None) -> str | None:
+	"""Resolve an ``--evolution-ref`` value to a full commit SHA (#12448).
+
+	Returns None (the working-tree checks stay strict) for a missing or blank
+	value, a value starting with ``-`` (it must never reach git as an
+	option), or a value that does not resolve to a commit. Resolving once at
+	startup pins the verdict: a ``HEAD`` that moves mid-run cannot change it.
+	"""
+	if not isinstance(raw, str):
+		return None
+	value = raw.strip()
+	if not value or value.startswith("-"):
+		return None
+	return _rev_parse_commit(value)
+
+
+def _working_tree_post_capture_evolution_commit(
+	evolution_ref: str | None,
+	captured_at: Any,
+	path: str,
+	regex_src: str,
+	pattern: re.Pattern[str],
+	kind: str,
+	file_cache: dict[str, tuple[str | None, str | None]],
+) -> str | None:
+	"""Post-capture evolution defense for the working-tree checks (#12448).
+
+	The conflict resolver checks the merged working tree, which has no single
+	commit to attribute a change to, so
+	:func:`_is_must_contain_post_capture_evolution_false_positive` refuses it.
+	``evolution_ref`` MUST be the integration branch head before the merge
+	(``HEAD`` while ``git merge --no-commit`` is in progress); the resolver
+	scripts only pass it while ``MERGE_HEAD`` exists.
+
+	A working-tree miss (must_contain) or reappearance (must_not_contain) is
+	accepted only when both hold:
+
+	* the same state already holds in that file at ``evolution_ref`` — a
+	line present there and lost in the working tree is the resolver's
+	doing and stays a violation (likewise a deleted line the working tree
+	re-adds);
+	* the existing first-parent pickaxe on ``evolution_ref`` names a commit
+	dated after ``captured_at`` that is not an ``[ai-merge-resolve]``
+	commit.
+
+	Returns that commit SHA, else None. Fails CLOSED: no evolution ref, any
+	other kind, a read error, the file absent at the evolution ref, or any
+	guard of the shared pickaxe helper all return None.
+	"""
+	if not evolution_ref or kind not in ("must_contain", "must_not_contain"):
+		return None
+	try:
+		content, read_error = _read_file_result(path, file_cache, ref=evolution_ref)
+		if read_error is not None or content is None:
+			return None
+		present = bool(pattern.search(content))
+	except Exception:  # noqa: BLE001 — defense must stay fail-closed
+		return None
+	if kind == "must_contain" and present:
+		return None
+	if kind == "must_not_contain" and not present:
+		return None
+	return _post_capture_non_resolver_line_change_commit(
+		evolution_ref, captured_at, path, regex_src,
+	)
+
+
 def _fp_key(fp: Any) -> tuple[str, str] | None:
 	if not isinstance(fp, dict):
 		return None
@@ -1547,11 +1624,18 @@ def _evaluate_fp_state(
 	ref: str | None = None,
 	captured_at: Any = None,
 	deletion_captured_at: Any = None,
+	evolution_ref: str | None = None,
 ) -> dict[str, Any] | None:
 	# deletion_captured_at feeds only the base-deletion supersede defense, so
 	# the baseline/compare call sites can enable it without also switching on
 	# the captured_at-gated evolution/union defenses (unchanged behaviour).
 	effective_deletion_captured_at = deletion_captured_at if deletion_captured_at is not None else captured_at
+	# evolution_ref (#12448): a commit SHA, used only in working-tree mode and
+	# only by the post-capture evolution defense. It gets captured_at, falling
+	# back to deletion_captured_at, so the baseline/compare paths get that one
+	# defense without switching on the union-merge defense.
+	working_tree_evolution_ref = evolution_ref if _normalize_ref(ref) is None else None
+	evolution_captured_at = captured_at if captured_at is not None else deletion_captured_at
 	if not isinstance(fp, dict):
 		return None
 	path = fp.get("file", "")
@@ -1683,12 +1767,21 @@ def _evaluate_fp_state(
 		evolution_sha = _is_must_contain_post_capture_evolution_false_positive(
 			ref, captured_at, path, regex_src,
 		)
+		evolution_mode_fields = ""
+		if not evolution_sha and working_tree_evolution_ref:
+			evolution_sha = _working_tree_post_capture_evolution_commit(
+				working_tree_evolution_ref, evolution_captured_at, path, regex_src,
+				pattern, kind, file_cache,
+			)
+			if evolution_sha:
+				evolution_mode_fields = f" mode=working_tree evolution_ref={working_tree_evolution_ref[:12]}"
 		if evolution_sha:
 			print(
 				f"::warning::FINGERPRINT_POST_CAPTURE_EVOLUTION_FALSE_POSITIVE_V1 "
 				f"issue=#{issue_num} pr=#{pr_num} file={path} "
 				f"superseding_commit={evolution_sha[:12]} "
-				f"reason=must_contain_line_modified_after_capture_by_non_resolver_commit",
+				f"reason=must_contain_line_modified_after_capture_by_non_resolver_commit"
+				f"{evolution_mode_fields}",
 				flush=True,
 				file=sys.stderr,
 			)
@@ -1812,12 +1905,24 @@ def _evaluate_fp_state(
 		reintroduction_sha = _is_must_not_contain_post_capture_evolution_false_positive(
 			ref, captured_at, path, regex_src,
 		)
+		reintroduction_mode_fields = ""
+		if not reintroduction_sha and working_tree_evolution_ref:
+			# Working-tree counterpart (#12448): the line must already be
+			# present at the evolution ref, so a resolver that re-adds a
+			# deleted line in the working tree still fails.
+			reintroduction_sha = _working_tree_post_capture_evolution_commit(
+				working_tree_evolution_ref, evolution_captured_at, path, regex_src,
+				pattern, kind, file_cache,
+			)
+			if reintroduction_sha:
+				reintroduction_mode_fields = f" mode=working_tree evolution_ref={working_tree_evolution_ref[:12]}"
 		if reintroduction_sha:
 			print(
 				f"::warning::FINGERPRINT_POST_CAPTURE_REINTRODUCTION_FALSE_POSITIVE_V1 "
 				f"issue=#{issue_num} pr=#{pr_num} file={path} "
 				f"superseding_commit={reintroduction_sha[:12]} "
-				f"reason=must_not_contain_line_reintroduced_after_capture_by_non_resolver_commit",
+				f"reason=must_not_contain_line_reintroduced_after_capture_by_non_resolver_commit"
+				f"{reintroduction_mode_fields}",
 				flush=True,
 				file=sys.stderr,
 			)
@@ -2065,9 +2170,11 @@ def verify_with_tier(
 	branch: str,
 	tier: str,
 	ref: str | None = None,
+	*,
+	evolution_ref: str | None = None,
 ) -> int:
 	if tier == "strict":
-		return verify(fingerprints, branch, ref=ref)
+		return verify(fingerprints, branch, ref=ref, evolution_ref=evolution_ref)
 
 	violations: list[str] = []
 	warn_only_violations: list[str] = []
@@ -2086,7 +2193,7 @@ def verify_with_tier(
 		for fp in issue_entry["must_contain"]:
 			state = _evaluate_fp_state(
 				fp, "must_contain", issue_num, pr_num, file_cache, exists_cache,
-				ref=ref, captured_at=issue_entry.get("captured_at"),
+				ref=ref, captured_at=issue_entry.get("captured_at"), evolution_ref=evolution_ref,
 			)
 			if state is None:
 				continue
@@ -2098,7 +2205,7 @@ def verify_with_tier(
 		for fp in issue_entry["must_not_contain"]:
 			state = _evaluate_fp_state(
 				fp, "must_not_contain", issue_num, pr_num, file_cache, exists_cache,
-				ref=ref, captured_at=issue_entry.get("captured_at"),
+				ref=ref, captured_at=issue_entry.get("captured_at"), evolution_ref=evolution_ref,
 			)
 			if state is None or state["satisfied"]:
 				continue
@@ -2161,9 +2268,11 @@ def compare_against_baseline_with_tier(
 	branch: str,
 	tier: str,
 	ref: str | None = None,
+	*,
+	evolution_ref: str | None = None,
 ) -> int:
 	if tier == "strict":
-		return compare_against_baseline(fingerprints, baseline_state, branch, ref=ref)
+		return compare_against_baseline(fingerprints, baseline_state, branch, ref=ref, evolution_ref=evolution_ref)
 
 	baseline_index = _baseline_satisfied_index(baseline_state)
 	violations: list[str] = []
@@ -2208,6 +2317,7 @@ def compare_against_baseline_with_tier(
 				state = _evaluate_fp_state(
 					fp, kind, issue_num, pr_num, file_cache, exists_cache,
 					ref=ref, deletion_captured_at=issue_entry.get("captured_at"),
+					evolution_ref=evolution_ref,
 				)
 				if state is None:
 					continue
@@ -2304,7 +2414,12 @@ def compare_against_baseline_with_tier(
 	return 0
 
 
-def list_violated_files(fingerprints: dict[str, Any], ref: str | None = None) -> list[str]:
+def list_violated_files(
+	fingerprints: dict[str, Any],
+	ref: str | None = None,
+	*,
+	evolution_ref: str | None = None,
+) -> list[str]:
 	"""Return a sorted, de-duplicated list of file paths that currently
 	fail at least one fingerprint check against the cwd tree (or the
 	tree at ``ref`` when supplied).
@@ -2335,7 +2450,7 @@ def list_violated_files(fingerprints: dict[str, Any], ref: str | None = None) ->
 		must_not_exist = entry.get("must_not_exist", []) or []
 
 		for fp in must_contain:
-			state = _evaluate_fp_state(fp, "must_contain", issue_num=issue_num, pr_num=pr_num, file_cache=file_cache, exists_cache=exists_cache, ref=ref, captured_at=entry.get("captured_at"))
+			state = _evaluate_fp_state(fp, "must_contain", issue_num=issue_num, pr_num=pr_num, file_cache=file_cache, exists_cache=exists_cache, ref=ref, captured_at=entry.get("captured_at"), evolution_ref=evolution_ref)
 			if state is None:
 				continue
 			if state["check_error"] is not None:
@@ -2344,7 +2459,7 @@ def list_violated_files(fingerprints: dict[str, Any], ref: str | None = None) ->
 				violated.add(state["path"])
 
 		for fp in must_not_contain:
-			state = _evaluate_fp_state(fp, "must_not_contain", issue_num=issue_num, pr_num=pr_num, file_cache=file_cache, exists_cache=exists_cache, ref=ref, captured_at=entry.get("captured_at"))
+			state = _evaluate_fp_state(fp, "must_not_contain", issue_num=issue_num, pr_num=pr_num, file_cache=file_cache, exists_cache=exists_cache, ref=ref, captured_at=entry.get("captured_at"), evolution_ref=evolution_ref)
 			if state is None:
 				continue
 			if state["check_error"] is not None:
@@ -2367,7 +2482,13 @@ def list_violated_files(fingerprints: dict[str, Any], ref: str | None = None) ->
 	return sorted(violated)
 
 
-def verify(fingerprints: dict[str, Any], branch: str, ref: str | None = None) -> int:
+def verify(
+	fingerprints: dict[str, Any],
+	branch: str,
+	ref: str | None = None,
+	*,
+	evolution_ref: str | None = None,
+) -> int:
 	violations: list[str] = []
 	mc_total_expected = 0
 	mc_total_satisfied = 0
@@ -2421,7 +2542,7 @@ def verify(fingerprints: dict[str, Any], branch: str, ref: str | None = None) ->
 		for fp in must_contain:
 			state = _evaluate_fp_state(
 				fp, "must_contain", issue_num, pr_num, file_cache, exists_cache,
-				ref=ref, captured_at=entry.get("captured_at"),
+				ref=ref, captured_at=entry.get("captured_at"), evolution_ref=evolution_ref,
 			)
 			if state is None:
 				continue
@@ -2434,7 +2555,7 @@ def verify(fingerprints: dict[str, Any], branch: str, ref: str | None = None) ->
 		for fp in must_not_contain:
 			state = _evaluate_fp_state(
 				fp, "must_not_contain", issue_num, pr_num, file_cache, exists_cache,
-				ref=ref, captured_at=entry.get("captured_at"),
+				ref=ref, captured_at=entry.get("captured_at"), evolution_ref=evolution_ref,
 			)
 			if state is None:
 				continue
@@ -2484,6 +2605,8 @@ def capture_baseline_state(
 	out_path: str,
 	branch: str,
 	ref: str | None = None,
+	*,
+	evolution_ref: str | None = None,
 ) -> int:
 	file_cache: dict[str, tuple[str | None, str | None]] = {}
 	exists_cache: dict[str, tuple[bool, str | None]] = {}
@@ -2534,6 +2657,7 @@ def capture_baseline_state(
 				state = _evaluate_fp_state(
 					fp, kind, issue_num, pr_num, file_cache, exists_cache,
 					ref=ref, deletion_captured_at=entry.get("captured_at"),
+					evolution_ref=evolution_ref,
 				)
 				if state is None:
 					continue
@@ -2605,6 +2729,8 @@ def compare_against_baseline(
 	baseline_state: dict[str, Any],
 	branch: str,
 	ref: str | None = None,
+	*,
+	evolution_ref: str | None = None,
 ) -> int:
 	baseline_index = _baseline_satisfied_index(baseline_state)
 	violations: list[str] = []
@@ -2671,6 +2797,7 @@ def compare_against_baseline(
 				state = _evaluate_fp_state(
 					fp, kind, issue_num, pr_num, file_cache, exists_cache,
 					ref=ref, deletion_captured_at=entry.get("captured_at"),
+					evolution_ref=evolution_ref,
 				)
 				if state is None:
 					continue
@@ -2814,6 +2941,11 @@ def main(argv: list[str] | None = None) -> int:
 	compare_baseline_path: str | None = None
 	verification_tier = "strict"
 	cli_ref_supplied = False
+	# --evolution-ref <ref> (#12448): working-tree mode only. MUST name the
+	# integration branch head before the merge (HEAD while the resolver's
+	# `git merge --no-commit` is in progress).
+	evolution_ref_raw: str | None = None
+	evolution_ref_supplied = False
 	while args:
 		if args[0] == "--list-violated-files":
 			list_mode = True
@@ -2835,6 +2967,26 @@ def main(argv: list[str] | None = None) -> int:
 		if args[0].startswith("--ref="):
 			ref = args[0][len("--ref="):]
 			cli_ref_supplied = True
+			args = args[1:]
+			continue
+		if args[0] == "--evolution-ref":
+			# A following option (e.g. --list-violated-files) is a missing
+			# value, not the ref: consuming it would silently drop that mode.
+			if len(args) < 2 or args[1].startswith("--"):
+				print(
+					"::warning::verify_integration_fingerprints: --evolution-ref requires an argument; ignoring.",
+					flush=True,
+					file=sys.stderr,
+				)
+				args = args[1:]
+				continue
+			evolution_ref_raw = args[1]
+			evolution_ref_supplied = True
+			args = args[2:]
+			continue
+		if args[0].startswith("--evolution-ref="):
+			evolution_ref_raw = args[0][len("--evolution-ref="):]
+			evolution_ref_supplied = True
 			args = args[1:]
 			continue
 		if args[0] == "--baseline-fingerprints-state":
@@ -2911,6 +3063,26 @@ def main(argv: list[str] | None = None) -> int:
 		if env_ref:
 			ref = env_ref
 
+	evolution_ref: str | None = None
+	if evolution_ref_supplied:
+		if ref is not None:
+			print(
+				"::warning::verify_integration_fingerprints: --evolution-ref ignored in ref mode "
+				"(the ref-mode post-capture evolution defense already applies).",
+				flush=True,
+				file=sys.stderr,
+			)
+		else:
+			evolution_ref = _resolve_evolution_ref(evolution_ref_raw)
+			if evolution_ref is None:
+				print(
+					f"::warning::FINGERPRINT_EVOLUTION_REF_UNRESOLVED_V1 "
+					f"ref={_sanitize_log_label(evolution_ref_raw or '', 64)} "
+					"reason=blank_option_like_or_not_a_commit; working-tree checks stay strict.",
+					flush=True,
+					file=sys.stderr,
+				)
+
 	if baseline_out_path is not None and compare_baseline_path is not None:
 		print(
 			"::error::verify_integration_fingerprints: --baseline-fingerprints-state and --compare-against-baseline are mutually exclusive",
@@ -2960,21 +3132,23 @@ def main(argv: list[str] | None = None) -> int:
 	data = _drop_superseded_issues(data, _load_superseded_issues())
 
 	if baseline_out_path is not None:
-		return capture_baseline_state(data, baseline_out_path, branch, ref=ref)
+		return capture_baseline_state(data, baseline_out_path, branch, ref=ref, evolution_ref=evolution_ref)
 
 	if compare_baseline_path is not None:
 		baseline_state, baseline_err = _load_baseline_state(compare_baseline_path)
 		if baseline_err is not None:
 			print(f"::warning::baseline malformed ({baseline_err}); using absolute verification.", flush=True)
-			return verify_with_tier(data, branch, verification_tier, ref=ref)
+			return verify_with_tier(data, branch, verification_tier, ref=ref, evolution_ref=evolution_ref)
 		assert baseline_state is not None
-		return compare_against_baseline_with_tier(data, baseline_state, branch, verification_tier, ref=ref)
+		return compare_against_baseline_with_tier(
+			data, baseline_state, branch, verification_tier, ref=ref, evolution_ref=evolution_ref,
+		)
 
 	if list_mode:
 		# Always exit 0 in list mode — the caller is collecting input
 		# for the resolver's working set, not enforcing.  Empty JSON
 		# simply prints nothing.
-		for path in list_violated_files(data, ref=ref):
+		for path in list_violated_files(data, ref=ref, evolution_ref=evolution_ref):
 			print(path, flush=True)
 		return 0
 
@@ -2985,7 +3159,7 @@ def main(argv: list[str] | None = None) -> int:
 		)
 		return 0
 
-	return verify_with_tier(data, branch, verification_tier, ref=ref)
+	return verify_with_tier(data, branch, verification_tier, ref=ref, evolution_ref=evolution_ref)
 
 
 if __name__ == "__main__":

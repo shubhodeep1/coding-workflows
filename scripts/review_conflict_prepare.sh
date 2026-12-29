@@ -2605,15 +2605,40 @@ fi
 # verifier's downstream hard-fail surface the issue normally.
 FP_VIOLATED_FILES_LIST=""
 _fp_check_ok=false
+# _fp_prepare_evolution_ref_args (#12448): fill _fp_prepare_evolution_args
+# with `--evolution-ref HEAD` so a line a non-resolver commit corrected on the
+# integration branch after capture is not handed to the resolver as a
+# violation. Only while a merge is in progress (MERGE_HEAD exists, so HEAD is
+# the integration branch head before the merge) and only when the staged
+# verifier knows the option: an older verifier exits 2 on an unknown option,
+# which this expansion treats as fail-open. Otherwise the array stays empty
+# and the check stays strict.
+_fp_prepare_evolution_args=()
+_fp_prepare_evolution_ref_args()
+{
+  _fp_prepare_evolution_args=()
+  if ! git rev-parse -q --verify 'MERGE_HEAD^{commit}' >/dev/null 2>&1; then
+    echo "Fingerprint-violation expansion: evolution ref not used (reason=no_merge_head)."
+    return 0
+  fi
+  if ! grep -q -- '--evolution-ref' "${SUPPORT_SCRIPTS_DIR}/verify_integration_fingerprints.py" 2>/dev/null; then
+    echo "Fingerprint-violation expansion: evolution ref not used (reason=verifier_lacks_option)."
+    return 0
+  fi
+  _fp_prepare_evolution_args=(--evolution-ref HEAD)
+  echo "Fingerprint-violation expansion: evolution ref used (--evolution-ref HEAD, the integration head before the merge)."
+}
 if [ "${IS_INTEGRATION_SYNC:-false}" = "true" ] \
    && [ -n "${INTEGRATION_FINGERPRINTS_FILE:-}" ] \
    && [ -f "${INTEGRATION_FINGERPRINTS_FILE}" ] \
    && [ -f "${SUPPORT_SCRIPTS_DIR}/verify_integration_fingerprints.py" ]; then
   _fp_violated_tmp="$(mktemp)"
   _fp_list_exit=0
+  _fp_prepare_evolution_ref_args
   INTEGRATION_BRANCH_NAME="${INTEGRATION_BRANCH_NAME:-${TARGET_BRANCH:-}}" \
     PYTHONDONTWRITEBYTECODE=1 \
     python3 "${SUPPORT_SCRIPTS_DIR}/verify_integration_fingerprints.py" \
+      "${_fp_prepare_evolution_args[@]}" \
       --list-violated-files "${INTEGRATION_FINGERPRINTS_FILE}" \
       > "${_fp_violated_tmp}" 2>/dev/null || _fp_list_exit=$?
   if [ "${_fp_list_exit}" -eq 0 ]; then

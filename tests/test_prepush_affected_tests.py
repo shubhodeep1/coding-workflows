@@ -3031,6 +3031,500 @@ def test_wrapper_round_diff_lists_untracked_files_and_pins_prefixes(tmp_path):
 	assert "reason=round_diff_file" not in proc.stderr
 
 
+# --- rule 6 on a changed large test file (issue #12238) ------------------------
+
+BIG_PATH = "tests/test_big.py"
+BIG_HEADER = "import os\n\n\n"
+BIG_ENGINE_TEST = "\ndef test_uses_engine():\n\tassert 'engine.py'\n"
+BIG_NEW_TEST = "\ndef test_new():\n\tassert True\n"
+
+
+def _edit_case_3(text: str) -> str:
+	edited = text.replace("def test_case_3():\n\tassert 3 == 3\n", "def test_case_3():\n\tassert 3 + 0 == 3\n")
+	assert edited != text
+	return edited
+
+
+def _baseline_tree(tmp_path: Path, text: str, name: str = "baseline") -> Path:
+	baseline = tmp_path / name
+	(baseline / "tests").mkdir(parents=True)
+	(baseline / BIG_PATH).write_text(text, encoding="utf-8")
+	return baseline
+
+
+def test_rule6_changed_large_file_keeps_added_edited_and_mentioning_tests(tmp_path, capsys):
+	base = BIG_HEADER + _big_test_file(60) + BIG_ENGINE_TEST
+	head = _edit_case_3(base) + BIG_NEW_TEST
+	root = _repo(tmp_path, {"lib/engine.py": "", BIG_PATH: head})
+	reader = gate._tree_base_reader(_baseline_tree(tmp_path, base))
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", "M\tlib/engine.py", base_reader=reader))[BIG_PATH]
+	assert entry["functions"] == ["test_case_3", "test_uses_engine", "test_new"]
+	assert entry["subset"] == {"total": 62, "reason": "changed_test"}
+	err = capsys.readouterr().err
+	assert "PREPUSH_TEST_GATE phase=large_changed_test outcome=subset reason=subset kept=3 total=62" in err
+	# Neither the path nor the content is logged.
+	assert "test_big" not in err and "engine.py" not in err
+
+
+def test_rule6_changed_large_file_keeps_users_of_an_edited_helper(tmp_path):
+	helpers = "def _helper():\n\treturn {value}\n\n\ndef _wrapper():\n\treturn _helper() + 1\n\n\n"
+	users = (
+		"\nclass TestGroup:\n\tdef test_in_class(self):\n\t\tassert True\n"
+		"\ndef test_direct():\n\tassert _helper()\n"
+		"\ndef test_indirect():\n\tassert _wrapper()\n"
+	)
+	base = BIG_HEADER + helpers.format(value=1) + _big_test_file(60) + users
+	head = BIG_HEADER + helpers.format(value=2) + _big_test_file(60) + users
+	root = _repo(tmp_path, {BIG_PATH: head})
+	reader = gate._tree_base_reader(_baseline_tree(tmp_path, base))
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert entry["functions"] == ["test_direct", "test_indirect"]
+	# A changed member of a Test class keeps every test of that class.
+	class_head = base.replace("class TestGroup:\n", "class TestGroup:\n\tlimit = 3\n\n")
+	(root / BIG_PATH).write_text(class_head, encoding="utf-8")
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert entry["functions"] == ["TestGroup::test_in_class"]
+
+
+AUTOUSE_BASE = BIG_HEADER + "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef _setup():\n\treturn 1\n\n\n" + _big_test_file(60)
+FALLBACK_BASE = BIG_HEADER + _big_test_file(60)
+FALLBACK_CASES = {
+	"module_level": (FALLBACK_BASE, _edit_case_3("import sys\n\n\n" + _big_test_file(60)), "M", "tree", "module_level"),
+	"no_reader": (FALLBACK_BASE, _edit_case_3(FALLBACK_BASE), "M", None, "base_unreadable"),
+	"reader_none": (FALLBACK_BASE, _edit_case_3(FALLBACK_BASE), "M", "none", "base_unreadable"),
+	"unparsable_base": ("def (:\n", _edit_case_3(FALLBACK_BASE), "M", "tree", "base_unparsable"),
+	"empty": (FALLBACK_BASE, FALLBACK_BASE.replace("\ndef test_case_5", "# a note\ndef test_case_5"), "M", "tree", "empty"),
+	"autouse": (AUTOUSE_BASE, AUTOUSE_BASE.replace("\treturn 1\n", "\treturn 2\n", 1), "M", "tree", "autouse_fixture"),
+	"duplicate_names": (FALLBACK_BASE, _edit_case_3(FALLBACK_BASE) + "\ndef test_case_1():\n\tassert True\n", "M", "tree", "duplicate_names"),
+	"added_file": (FALLBACK_BASE, _edit_case_3(FALLBACK_BASE), "A", "tree", None),
+}
+
+
+@pytest.mark.parametrize("case", sorted(FALLBACK_CASES))
+def test_rule6_changed_large_file_falls_back_to_whole_file(tmp_path, capsys, case):
+	base, head, status, reader_kind, reason = FALLBACK_CASES[case]
+	root = _repo(tmp_path, {BIG_PATH: head})
+	reader = None
+	if reader_kind == "tree":
+		reader = gate._tree_base_reader(_baseline_tree(tmp_path, base))
+	elif reader_kind == "none":
+		reader = lambda _path: None  # noqa: E731
+	entry = _by_path(_select(root, f"{status}\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert "functions" not in entry
+	assert "subset" not in entry
+	err = capsys.readouterr().err
+	if reason is None:
+		assert "phase=large_changed_test" not in err
+	else:
+		assert f"phase=large_changed_test outcome=whole_file reason={reason} kept=0" in err
+
+
+def test_rule6_changed_file_under_limit_is_unchanged(tmp_path, capsys):
+	base = BIG_HEADER + _big_test_file(10)
+	root = _repo(tmp_path, {BIG_PATH: _edit_case_3(base)})
+	reader = gate._tree_base_reader(_baseline_tree(tmp_path, base))
+	with_reader = _select(root, f"M\t{BIG_PATH}", base_reader=reader)
+	assert _by_path(with_reader)[BIG_PATH] == {"path": BIG_PATH, "reasons": ["changed_test"]}
+	assert with_reader == _select(root, f"M\t{BIG_PATH}")
+	assert "phase=large_changed_test" not in capsys.readouterr().err
+
+
+def test_summary_and_result_name_subset_counts(tmp_path):
+	base = BIG_HEADER + _big_test_file(60)
+	root = _repo(tmp_path, {BIG_PATH: _edit_case_3(base) + BIG_NEW_TEST})
+	reader = gate._tree_base_reader(_baseline_tree(tmp_path, base))
+	selection = _select(root, f"M\t{BIG_PATH}", base_reader=reader)
+	selection["static_checks"] = []
+	result = gate.run_gate(root, selection, None, 5, 1)
+	assert result["status"] == "pass", result
+	assert result["subsets"] == [{"path": BIG_PATH, "run": 2, "total": 61, "reason": "changed_test"}]
+	summary = gate.write_summary(result)
+	subset_line = "- Ran as a subset: 1 test file(s) (the full files run in final CI)\n"
+	section = f"\n### Ran as a subset\n\n- `{BIG_PATH}`: 2 of 61 test functions (changed test file)\n"
+	assert subset_line in summary and section in summary
+	without = {key: value for key, value in result.items() if key != "subsets"}
+	assert gate.write_summary(without) == summary.replace(subset_line, "").replace(section, "")
+	# A forged count (bool, str) is not reported.
+	forged = {**without, "subsets": [{"path": BIG_PATH, "run": True, "total": "61", "reason": "changed_test"}]}
+	assert gate.write_summary(forged) == gate.write_summary(without)
+	# A whole-file run adds no `subsets` key.
+	whole = gate.run_gate(root, _select(root, f"M\t{BIG_PATH}"), None, 5, 1)
+	assert "subsets" not in whole
+
+
+def _namespace(**fields) -> object:
+	import argparse
+	values = {"repo_root": ".", "base": None, "paths_file": None, "changed_files_file": None, "diff_file": None, "round_diff_file": None}
+	values.update(fields)
+	return argparse.Namespace(**values)
+
+
+def test_selection_from_args_reads_merge_base_copy(tmp_path):
+	base = BIG_HEADER + _big_test_file(60)
+	head = _edit_case_3(base)
+	changed = tmp_path / "changed.txt"
+	changed.write_text(f"M\t{BIG_PATH}\n", encoding="utf-8")
+	root = _repo(tmp_path, {BIG_PATH: head})
+	baseline = _baseline_tree(tmp_path, base)
+	tree_args = _namespace(repo_root=str(root), changed_files_file=str(changed), baseline_tree=str(baseline))
+	assert _entry(gate._selection_from_args(tree_args), BIG_PATH)["functions"] == ["test_case_3"]
+	# `select` has no --baseline-tree: the whole file runs.
+	select_args = _namespace(repo_root=str(root), changed_files_file=str(changed))
+	assert "functions" not in _entry(gate._selection_from_args(select_args), BIG_PATH)
+	missing_args = _namespace(repo_root=str(root), changed_files_file=str(changed), baseline_tree=str(tmp_path / "absent"))
+	assert "functions" not in _entry(gate._selection_from_args(missing_args), BIG_PATH)
+	# `--base`: the merge-base copy comes from git.
+	git_root = _repo(tmp_path, {BIG_PATH: base}, name="git_repo")
+	first = _git(git_root, "rev-parse", "HEAD")
+	_commit(git_root, {BIG_PATH: head})
+	git_args = _namespace(repo_root=str(git_root), base=first)
+	assert _entry(gate._selection_from_args(git_args), BIG_PATH)["functions"] == ["test_case_3"]
+
+
+def test_base_readers_refuse_escapes(tmp_path):
+	baseline = _baseline_tree(tmp_path, "x = 1\n")
+	(tmp_path / "outside.py").write_text("secret = 1\n", encoding="utf-8")
+	(baseline / "tests" / "link.py").symlink_to(tmp_path / "outside.py")
+	(baseline / "tests" / "dir.py").mkdir()
+	reader = gate._tree_base_reader(baseline)
+	assert reader(BIG_PATH) == "x = 1\n"
+	for path in ("../outside.py", "tests/../../outside.py", str(tmp_path / "outside.py"), "tests/link.py", "tests/dir.py", "tests/absent.py", ""):
+		assert reader(path) is None, path
+	root = _repo(tmp_path, {BIG_PATH: "y = 2\n"}, name="git_repo")
+	head = _git(root, "rev-parse", "HEAD")
+	assert gate._git_base_reader(root, head)(BIG_PATH) == "y = 2\n"
+	assert gate._git_base_reader(root, head)("tests/absent.py") is None
+	assert gate._git_base_reader(root, "HEAD")(BIG_PATH) is None
+	assert gate._git_base_reader(root, head)("../x.py") is None
+
+
+# --- review fixes for rule 6 on a changed large test file (issue #12238) -------
+
+FAILING_NEW_TEST = "\ndef test_new():\n\tassert False\n"
+
+
+def test_rule6_added_failing_test_is_caused_by_the_change(tmp_path):
+	# An added test does not exist on the merge-base copy: the baseline re-run
+	# must not name it, so its failure is the change's (not unverified or inherited).
+	base = BIG_HEADER + _big_test_file(60)
+	head = _edit_case_3(base) + FAILING_NEW_TEST
+	root = _repo(tmp_path, {BIG_PATH: head})
+	baseline = _baseline_tree(tmp_path, base)
+	selection = _select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(baseline))
+	entry = _by_path(selection)[BIG_PATH]
+	assert entry["functions"] == ["test_case_3", "test_new"]
+	assert entry["added_functions"] == ["test_new"]
+	units, _ = gate.plan_units(root, selection)
+	unit = next(u for u in units if u["id"] == BIG_PATH)
+	assert unit["argv"][-2:] == [f"{BIG_PATH}::test_case_3", f"{BIG_PATH}::test_new"]
+	assert unit["baseline_argv"] == [*unit["argv"][:-1]]
+	selection["static_checks"] = []
+	result = gate.run_gate(root, selection, baseline, 5, 1)
+	assert result["status"] == "fail", result
+	assert any("test_new" in name for failure in result["failures"] for name in failure["names"])
+	# Only added tests: no baseline re-run, still the change's failure.
+	only_added = base + FAILING_NEW_TEST
+	(root / BIG_PATH).write_text(only_added, encoding="utf-8")
+	selection = _select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(baseline))
+	units, _ = gate.plan_units(root, selection)
+	assert next(u for u in units if u["id"] == BIG_PATH)["baseline_skip"] is True
+	selection["static_checks"] = []
+	assert gate.run_gate(root, selection, baseline, 5, 1)["status"] == "fail"
+
+
+def test_rule6_script_style_class_method_runs_whole_file(tmp_path):
+	cls = "\nclass TestGroup:\n\tdef test_in_class(self):\n\t\tassert True\n"
+	base = BIG_HEADER + _big_test_file(60) + cls
+	head = base.replace("\t\tassert True\n", "\t\tassert 1\n")
+	root = _repo(tmp_path, {BIG_PATH: head, ".github/workflows/ci.yml": f"run: python3 {BIG_PATH}\n"})
+	selection = _select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(_baseline_tree(tmp_path, base)))
+	assert _by_path(selection)[BIG_PATH]["functions"] == ["TestGroup::test_in_class"]
+	units, _ = gate.plan_units(root, selection)
+	unit = next(u for u in units if u["id"] == BIG_PATH)
+	assert unit["argv"] == ["python3", BIG_PATH]
+	assert "subset" not in unit and "baseline_argv" not in unit
+
+
+def test_rule6_changed_large_file_follows_subclasses_and_fixture_aliases(tmp_path):
+	classes = (
+		"\nclass TestBase:\n\tlimit = {value}\n\n\tdef test_base(self):\n\t\tassert True\n"
+		"\nclass TestChild(TestBase):\n\tdef test_child(self):\n\t\tassert True\n"
+	)
+	base = BIG_HEADER + _big_test_file(60) + classes.format(value=1)
+	head = BIG_HEADER + _big_test_file(60) + classes.format(value=2)
+	root = _repo(tmp_path, {BIG_PATH: head})
+	reader = gate._tree_base_reader(_baseline_tree(tmp_path, base))
+	# pytest also runs `TestChild::test_base` (inherited) with the child's
+	# attributes; the model cannot list it, so the whole file runs.
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert "functions" not in entry
+	# An edit to a base method body only: the same inherited node, whole file.
+	body_head = base.replace("\tdef test_base(self):\n\t\tassert True\n", "\tdef test_base(self):\n\t\tassert 1\n")
+	assert body_head != base
+	(root / BIG_PATH).write_text(body_head, encoding="utf-8")
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert "functions" not in entry
+	# An edit to the child only keeps the child's own tests.
+	child_head = base.replace("\tdef test_child(self):\n\t\tassert True\n", "\tdef test_child(self):\n\t\tassert 1\n")
+	assert child_head != base
+	(root / BIG_PATH).write_text(child_head, encoding="utf-8")
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert entry["functions"] == ["TestChild::test_child"]
+	# An edit to the child's frame only: pytest runs the inherited
+	# `TestChild::test_base` with the edited frame, so the whole file runs.
+	frame_head = base.replace("class TestChild(TestBase):\n", "class TestChild(TestBase):\n\tlimit = 5\n\n")
+	assert frame_head != base
+	(root / BIG_PATH).write_text(frame_head, encoding="utf-8")
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert "functions" not in entry
+	# The same through a mixin not named Test* that defines test methods.
+	mixin = "\nclass SharedChecks:\n\tdef test_shared(self):\n\t\tassert True\n\nclass TestMixed(SharedChecks):\n\tlimit = {value}\n\n\tdef test_own(self):\n\t\tassert True\n"
+	mixin_base = BIG_HEADER + _big_test_file(60) + mixin.format(value=1)
+	mixin_head = BIG_HEADER + _big_test_file(60) + mixin.format(value=2)
+	mixin_root = _repo(tmp_path, {BIG_PATH: mixin_head}, name="mixin_repo")
+	mixin_reader = gate._tree_base_reader(_baseline_tree(tmp_path, mixin_base, "mixin_base"))
+	entry = _by_path(_select(mixin_root, f"M\t{BIG_PATH}", base_reader=mixin_reader))[BIG_PATH]
+	assert "functions" not in entry
+	# The same through a helper class between the two (`TestChild(Middle)`,
+	# `Middle(TestBase)`): the inherited `TestChild::test_base` runs too.
+	chain = (
+		"\nclass TestBase:\n\tdef test_base(self):\n\t\tassert True\n"
+		"\nclass Middle(TestBase):\n\tpass\n"
+		"\nclass TestChild(Middle):\n\tlimit = {value}\n\n\tdef test_child(self):\n\t\tassert True\n"
+	)
+	chain_root = _repo(tmp_path, {BIG_PATH: BIG_HEADER + _big_test_file(60) + chain.format(value=2)}, name="chain_repo")
+	chain_reader = gate._tree_base_reader(_baseline_tree(tmp_path, BIG_HEADER + _big_test_file(60) + chain.format(value=1), "chain_base"))
+	entry = _by_path(_select(chain_root, f"M\t{BIG_PATH}", base_reader=chain_reader))[BIG_PATH]
+	assert "functions" not in entry
+	fixture = "import pytest\n\n\n@pytest.fixture(name=\"client\")\ndef _make_client():\n\treturn {value}\n\n\n"
+	users = "\ndef test_uses_client(client):\n\tassert client\n"
+	base = BIG_HEADER + fixture.format(value=1) + _big_test_file(60) + users
+	head = BIG_HEADER + fixture.format(value=2) + _big_test_file(60) + users
+	root = _repo(tmp_path, {BIG_PATH: head}, name="alias_repo")
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(_baseline_tree(tmp_path, base, "alias_base"))))[BIG_PATH]
+	assert entry["functions"] == ["test_uses_client"]
+
+
+def test_rule6_changed_unmodelled_test_class_runs_whole_file(tmp_path, capsys):
+	cls = "\nclass GroupTests(unittest.TestCase):\n\tdef test_method(self):\n\t\tassert True\n"
+	base = BIG_HEADER + "import unittest\n\n\n" + _big_test_file(60) + cls
+	head = _edit_case_3(base).replace("\t\tassert True\n", "\t\tassert 1\n")
+	root = _repo(tmp_path, {BIG_PATH: head})
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(_baseline_tree(tmp_path, base))))[BIG_PATH]
+	assert "functions" not in entry
+	assert "reason=unsupported_class" in capsys.readouterr().err
+	# Unchanged, but one of its tests names a changed file: whole file too.
+	cls = "\nclass GroupTests(unittest.TestCase):\n\tdef test_method(self):\n\t\tassert 'engine.py'\n"
+	base = BIG_HEADER + "import unittest\n\n\n" + _big_test_file(60) + cls
+	root = _repo(tmp_path, {"lib/engine.py": "", BIG_PATH: _edit_case_3(base)}, name="needle_repo")
+	reader = gate._tree_base_reader(_baseline_tree(tmp_path, base, "needle_base"))
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", "M\tlib/engine.py", base_reader=reader))[BIG_PATH]
+	assert "functions" not in entry
+	assert "reason=unsupported_class" in capsys.readouterr().err
+
+
+def test_subsets_list_only_units_that_ran(tmp_path):
+	base = BIG_HEADER + _big_test_file(60)
+	root = _repo(tmp_path, {BIG_PATH: _edit_case_3(base)})
+	selection = _select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(_baseline_tree(tmp_path, base)))
+	selection["static_checks"] = []
+	# A budget already spent: the unit never starts and is not reported as run.
+	result = gate.run_gate(root, selection, None, 5, 1, budget_start=time.monotonic() - 3600)
+	assert result["status"] == "unverified", result
+	assert "subsets" not in result
+
+
+# ---------------------------------------------------------------------------
+# Issue #12219 (carried over from #11821): git calls are bounded by the hard
+# end, and the wrapper prints the container log tail when the container fails.
+# ---------------------------------------------------------------------------
+
+_RESULT_KEYS = {"schema", "status", "ran", "failures", "inherited", "unverified", "changed_assertions", "selected", "elapsed_secs", "not_run", "timeout_direct"}
+
+
+def test_git_call_that_hangs_ends_the_run_unverified_at_the_hard_end(tmp_path, monkeypatch, capsys):
+	repo = _plain_tree(tmp_path / "repo", {"lib/a.py": "X = 1\n", "tests/test_a.py": "# lib/a.py\n"})
+	changed = tmp_path / "changed.txt"
+	changed.write_text("M\tlib/a.py\n", encoding="utf-8")
+	# No fake git script under tmp_path: the test must pass when temp directories are mounted noexec (#12431).
+	real_run = gate.subprocess.run
+
+	def hanging_git_run(*args, **kwargs):
+		cmd = args[0] if args else kwargs.get("args")
+		if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "git" and "timeout" in kwargs:
+			time.sleep(min(0.2, max(kwargs["timeout"] or 0, 0)))
+			raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+		return real_run(*args, **kwargs)
+
+	monkeypatch.setattr(gate.subprocess, "run", hanging_git_run)
+	monkeypatch.setattr(gate, "RESULT_WRITE_MARGIN_SECS", 1)
+	monkeypatch.setenv(gate.WALL_END_ENV, str(int(time.time()) + 4))
+	out = tmp_path / "result.json"
+	summary = tmp_path / "summary.md"
+	start = time.monotonic()
+	rc = gate.main(["run", "--repo-root", str(repo), "--changed-files-file", str(changed), "--out", str(out), "--summary", str(summary)])
+	elapsed = time.monotonic() - start
+	assert rc == 0
+	assert elapsed < 12, elapsed
+	assert out.is_file() and summary.is_file()
+	result = json.loads(out.read_text(encoding="utf-8"))
+	assert result["status"] == "unverified"
+	assert {"item": "git", "reason": "hard_end_reached"} in result["unverified"]
+	assert set(result) == _RESULT_KEYS
+	assert "phase=run outcome=unverified reason=hard_end_reached stage=git" in capsys.readouterr().err
+	# The deadline never outlives the run.
+	assert gate._GIT_HARD_END is None
+
+
+def test_git_has_no_timeout_outside_a_run_hard_end(tmp_path, monkeypatch):
+	assert gate._GIT_HARD_END is None
+	seen: list[dict] = []
+	real_run = gate.subprocess.run
+
+	def recording_run(*args, **kwargs):
+		seen.append(dict(kwargs))
+		return real_run(*args, **kwargs)
+
+	monkeypatch.setattr(gate.subprocess, "run", recording_run)
+	gate._git(tmp_path, "--version")
+	assert seen and "timeout" not in seen[0]
+	monkeypatch.setattr(gate.subprocess, "run", real_run)
+	# A normal run is unchanged: no hard_end_reached entry, today's keys.
+	repo = _plain_tree(tmp_path / "repo", {"tests/test_ok.sh": "#!/usr/bin/env bash\ntrue\n"})
+	changed = tmp_path / "changed.txt"
+	changed.write_text("M\ttests/test_ok.sh\n", encoding="utf-8")
+	out = tmp_path / "result.json"
+	assert gate.main(["run", "--repo-root", str(repo), "--changed-files-file", str(changed), "--out", str(out)]) == 0
+	result = json.loads(out.read_text(encoding="utf-8"))
+	assert result["status"] == "pass", result
+	assert "tests/test_ok.sh" in result["ran"]
+	assert all(entry.get("reason") != "hard_end_reached" for entry in result["unverified"])
+	assert set(result) == _RESULT_KEYS
+	assert gate._GIT_HARD_END is None
+
+
+def test_hard_end_checkpoints_in_plan_units_and_assertion_diff(tmp_path, monkeypatch):
+	head = _plain_tree(tmp_path / "head", {"tests/test_case.sh": "exit 1\n"})
+	base = _plain_tree(tmp_path / "base", {"tests/test_case.sh": "exit 0\n"})
+	selection = {"affected_tests": [{"path": "tests/test_case.sh", "reasons": ["changed_test"]}], "changed_files": ["tests/test_case.sh"]}
+	monkeypatch.setattr(gate, "_GIT_HARD_END", time.monotonic() - 1)
+	with pytest.raises(gate.HardEndReached) as planned:
+		gate.plan_units(head, selection)
+	assert planned.value.stage == "plan_units"
+	with pytest.raises(gate.HardEndReached) as diffed:
+		gate.assertion_diff(head, base, ["tests/test_case.sh"])
+	assert diffed.value.stage == "assertion_diff"
+	with pytest.raises(gate.HardEndReached) as gitted:
+		gate._git(head, "--version")
+	assert gitted.value.stage == "git"
+	monkeypatch.setattr(gate, "_GIT_HARD_END", None)
+
+	# A hard end inside assertion_diff keeps the failures the change caused.
+	def fake_run_units(units, cwd, deadline, shards):
+		on_head = Path(cwd).resolve() == head.resolve()
+		return [{**unit, "status": "fail" if on_head else "pass", "rc": 1 if on_head else 0, "tail": ""} for unit in units]
+
+	def hard_end_diff(repo, baseline, changed):
+		raise gate.HardEndReached("assertion_diff")
+
+	monkeypatch.setattr(gate, "run_units", fake_run_units)
+	monkeypatch.setattr(gate, "assertion_diff", hard_end_diff)
+	result = gate.run_gate(head, selection, base, 1, 1)
+	assert result["status"] == "fail"
+	assert [f["test"] for f in result["failures"]] == ["tests/test_case.sh"]
+	assert {"item": "assertion_diff", "reason": "hard_end_reached"} in result["unverified"]
+	assert result["changed_assertions"] == []
+
+
+def _noisy_container_lines() -> list[str]:
+	return [f"line {n}" for n in range(1, 57)] + [
+		"::error::forged", "\x1b[31mred\x1b[0m", "token ghp_" + "A" * 36, "y" * 500]
+
+
+def test_wrapper_prints_a_cleaned_bounded_container_log_tail_on_non_zero_exit(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	noise = tmp_path / "noise.txt"
+	noise.write_text("\n".join(_noisy_container_lines()) + "\n", encoding="utf-8")
+	fake = tmp_path / "bin" / "docker"
+	fake.write_text(fake.read_text(encoding="utf-8").replace('\nfi\nexit 0\n', f'\n\tcat "{noise}"\n\texit 1\nfi\nexit 0\n'), encoding="utf-8")
+	proc, out = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert proc.returncode == 0
+	lines = proc.stderr.splitlines()
+	tail = [line for line in lines if "phase=container_log" in line]
+	assert tail[0] == "PREPUSH_TEST_GATE phase=container_log rc=1 lines=40 total=60", tail[:2]
+	texts = [line for line in tail if " text=" in line]
+	assert len(texts) == 40 and len(tail) == 41
+	assert all(line.startswith("PREPUSH_TEST_GATE phase=container_log rc=1 ") for line in tail)
+	assert not any(line.startswith("::") for line in lines)
+	assert "\x1b" not in proc.stderr
+	assert "ghp_" + "A" * 36 not in proc.stderr and "[redacted]" in proc.stderr
+	assert all(len(line.split(" text=", 1)[1]) <= 200 for line in texts)
+	assert texts[0].endswith("text=line_21") and texts[-1].endswith("y" * 50)
+	result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+	assert result["status"] == "unverified" and result["reason"] == "container_rc_1"
+
+
+def test_wrapper_prints_no_container_log_tail_on_zero_exit(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	proc, out = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	assert "phase=container_log" not in proc.stderr
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass"
+
+
+def test_hard_end_while_planning_the_baseline_target_rerun_keeps_collected_results(tmp_path, monkeypatch):
+	files = {"tests/test_case.sh": "exit 1\n", "tests/test_green.sh": "exit 0\n"}
+	head = _plain_tree(tmp_path / "head", files)
+	base = _plain_tree(tmp_path / "base", {"tests/test_case.sh": "exit 0\n", "tests/test_green.sh": "exit 0\n"})
+	selection = {"affected_tests": [{"path": "tests/test_case.sh", "reasons": ["changed_test"]}], "changed_files": []}
+
+	# The head run uses the budget up: the hard end passes before the
+	# done-check target's baseline re-run is planned.
+	def fake_run_units(units, cwd, deadline, shards):
+		on_head = Path(cwd).resolve() == head.resolve()
+		if on_head:
+			monkeypatch.setattr(gate, "_GIT_HARD_END", time.monotonic() - 1)
+		out = []
+		for unit in units:
+			failing = on_head and unit.get("id") == "tests/test_case.sh"
+			out.append({**unit, "status": "fail" if failing else "pass", "rc": 1 if failing else 0, "tail": ""})
+		return out
+
+	monkeypatch.setattr(gate, "run_units", fake_run_units)
+	monkeypatch.setattr(gate, "assertion_diff", lambda repo, baseline, changed: [])
+	try:
+		result = gate.run_gate(head, selection, base, 1, 1, expect_baseline_fail=["tests/test_green.sh"])
+	finally:
+		monkeypatch.setattr(gate, "_GIT_HARD_END", None)
+	assert result["status"] == "fail"
+	assert [f["test"] for f in result["failures"]] == ["tests/test_case.sh"]
+	assert {"item": "plan_units", "reason": "hard_end_reached"} in result["unverified"]
+	assert result["acceptance"]["tests/test_green.sh"] == {"head": "pass", "base": "unverified"}
+
+
+def test_hard_end_while_planning_the_baseline_target_rerun_keeps_absent_on_base(tmp_path, monkeypatch):
+	head = _plain_tree(tmp_path / "head", {"tests/test_green.sh": "exit 0\n", "tests/test_new.sh": "exit 0\n"})
+	base = _plain_tree(tmp_path / "base", {"tests/test_green.sh": "exit 0\n"})
+	selection = {"affected_tests": [], "changed_files": []}
+
+	def fake_run_units(units, cwd, deadline, shards):
+		if Path(cwd).resolve() == head.resolve():
+			monkeypatch.setattr(gate, "_GIT_HARD_END", time.monotonic() - 1)
+		return [{**unit, "status": "pass", "rc": 0, "tail": ""} for unit in units]
+
+	monkeypatch.setattr(gate, "run_units", fake_run_units)
+	monkeypatch.setattr(gate, "assertion_diff", lambda repo, baseline, changed: [])
+	try:
+		result = gate.run_gate(head, selection, base, 1, 1, expect_baseline_fail=["tests/test_green.sh", "tests/test_new.sh"])
+	finally:
+		monkeypatch.setattr(gate, "_GIT_HARD_END", None)
+	assert {"item": "plan_units", "reason": "hard_end_reached"} in result["unverified"]
+	assert result["acceptance"]["tests/test_green.sh"] == {"head": "pass", "base": "unverified"}
+	assert result["acceptance"]["tests/test_new.sh"] == {"head": "pass", "base": "not_run", "base_reason": "absent_on_base"}
+
+
 # ---------------------------------------------------------------------------
 # Issue #12199: static and registry checks first, inventory FAIL: lines
 # ---------------------------------------------------------------------------

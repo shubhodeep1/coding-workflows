@@ -261,6 +261,35 @@ def test_many_review_rounds_skips_trusted_orchestrator_integration_pr() -> None:
 	assert "many_review_rounds" not in signals
 
 
+def test_merged_checks_failing_signal() -> None:
+	"""AUD-003 (#12462; PR #12401): a merged PR whose last-commit check rollup is red reaches deep review."""
+	settings = _settings(pipeline_login="pipeline-bot")
+	merged = _item(number=12401, pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1))
+	for rollup in ("FAILURE", "ERROR"):
+		assert "merged_checks_failing" in ipa.waste_signals(merged, {"rollup": rollup}, [], settings), rollup
+	for detail in ({"rollup": "SUCCESS"}, {"rollup": "PENDING"}, {"rollup": "EXPECTED"}, {"rollup": ""}, {}, None):
+		assert "merged_checks_failing" not in ipa.waste_signals(merged, detail, [], settings), detail
+	unmerged = _item(number=12402, pr=True, state="closed", closed_at=_iso(1))
+	signals = ipa.waste_signals(unmerged, {"rollup": "FAILURE"}, [], settings)
+	assert "closed_unmerged_pr" in signals
+	assert "merged_checks_failing" not in signals
+	open_pr = _item(number=12403, pr=True)
+	assert "merged_checks_failing" not in ipa.waste_signals(open_pr, {"rollup": "FAILURE"}, [], settings)
+	issue = _item(number=12404, state="closed", state_reason="completed", closed_at=_iso(1))
+	assert "merged_checks_failing" not in ipa.waste_signals(issue, {"rollup": "FAILURE"}, [], settings)
+
+	def pr(head: str, author: str = "pipeline-bot", association: str = "NONE") -> dict:
+		return _item(number=10683, pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1), author=author,
+			association=association, head={"ref": head})
+
+	red = {"rollup": "FAILURE"}
+	assert "merged_checks_failing" not in ipa.waste_signals(pr("orchestrator/project-10679"), red, [], settings)
+	assert "merged_checks_failing" in ipa.waste_signals(pr("orchestrator/project-10679", author="mallory"), red, [], settings)
+	# Fails closed when the pipeline login could not be read.
+	assert "merged_checks_failing" in ipa.waste_signals(pr("orchestrator/project-10679"), red, [], _settings(pipeline_login=""))
+	assert "merged_checks_failing" in ipa.waste_signals(pr("ai/issue-10679"), red, [], settings)
+
+
 def test_automation_issue_noop_and_fast_close() -> None:
 	settings = _settings()
 	issue = _item(state="closed", state_reason="completed", created_at=_iso(2), closed_at=_iso(1.8), labels=["ai:workflow-heal"])
@@ -1390,6 +1419,38 @@ def test_failure_label_uses_the_labels_at_close() -> None:
 	added_later = _item(state="closed", closed_at=_iso(5), labels=["ai:plan-failed"])
 	events = [{"type": "LabeledEvent", "at": _iso(2), "label": "ai:plan-failed"}]
 	assert "failure_label_at_close" not in ipa.waste_signals(added_later, {"events": events}, [], settings)
+
+
+
+def test_merged_acceptance_unmet_signal() -> None:
+	settings = _settings()
+	labels = ["ai:acceptance-unmet", "ai:review-skipped"]
+	merged = _item(pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1), labels=labels)
+	signals = ipa.waste_signals(merged, None, [], settings)
+	assert "merged_acceptance_unmet" in signals
+	assert "failure_label_at_close" not in signals
+	unmerged = _item(pr=True, state="closed", closed_at=_iso(1), labels=labels)
+	signals = ipa.waste_signals(unmerged, None, [], settings)
+	assert "merged_acceptance_unmet" not in signals
+	assert "closed_unmerged_pr" in signals
+	issue = _item(state="closed", state_reason="completed", closed_at=_iso(1), labels=labels)
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(issue, None, [], settings)
+	open_pr = _item(pr=True, labels=labels)
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(open_pr, None, [], settings)
+
+
+def test_merged_acceptance_unmet_uses_the_labels_at_close() -> None:
+	settings = _settings()
+	label = "ai:acceptance-unmet"
+	removed_before = _item(pr=True, state="closed", closed_at=_iso(5), merged_at=_iso(5))
+	events = [{"type": "UnlabeledEvent", "at": _iso(10), "label": label}]
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(removed_before, {"events": events}, [], settings)
+	removed_later = _item(pr=True, state="closed", closed_at=_iso(5), merged_at=_iso(5))
+	events = [{"type": "UnlabeledEvent", "at": _iso(2), "label": label}]
+	assert "merged_acceptance_unmet" in ipa.waste_signals(removed_later, {"events": events}, [], settings)
+	added_later = _item(pr=True, state="closed", closed_at=_iso(5), merged_at=_iso(5), labels=[label])
+	events = [{"type": "LabeledEvent", "at": _iso(2), "label": label}]
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(added_later, {"events": events}, [], settings)
 
 
 def test_failure_label_skips_recovered_scheduled_validation_sink() -> None:
