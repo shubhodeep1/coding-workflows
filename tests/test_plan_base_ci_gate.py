@@ -1237,6 +1237,123 @@ def test_poller_wip_gate_passes_security_followup_of_open_pr() -> None:
 	assert "rc[612]=1" in out and "STALL_SKIP issue=612" in out
 
 
+# --- #12469: follow-ups that only finish an open pull request ----------------
+
+
+def ROUTED_FOLLOWUP_BODY(pr: object, *, blocking: object = 1, followup_pr: object = None, head: str = "ai/issue-11135",
+	target_line: bool = True, extra_route: bool = False, followup: bool = True, prepended: bool = False) -> str:
+	"""A review-unreachable findings issue routed onto PR ``pr``'s head branch.
+
+	The default layout mirrors the create branch of scripts/review_apply_fixes.sh;
+	``prepended`` mirrors _routed_body in scripts/dependency_wait_resume.py.
+	"""
+	route = [f"- **Target branch:** `{head}`"] if target_line else []
+	route.append(f"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr={pr} route=pr_branch blocking={blocking} -->")
+	excerpt = ["### Finding", "", "Reviewer excerpt."]
+	if extra_route:
+		excerpt.append(f"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr={pr} route=pr_branch blocking={blocking} -->")
+	tail = [f"<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr={followup_pr if followup_pr is not None else pr} -->"] if followup else []
+	if prepended:
+		lines = [f"This follow-up holds {blocking} finding(s) that keep PR #{pr} blocked.", "", *route, "",
+			"Review findings the editor could not reach.", "", "Refs #1", f"PR: https://github.com/owner/repo/pull/{pr}",
+			"", *excerpt, "", *tail]
+	else:
+		lines = ["Review findings the editor could not reach.", "", f"These keep PR #{pr} blocked, so fix them on its branch.",
+			*route, "", "Refs #1", f"PR: https://github.com/owner/repo/pull/{pr}", "", *excerpt, "", *tail]
+	return "\n".join(lines)
+
+
+def TRIAGE_BODY(pr: object, *, first: str | None = None, extra_pr: object = None) -> str:
+	"""The check-failure triage header (scripts/check_failure_triage.sh)."""
+	lines = [first if first is not None else "<!-- check-failure-triage:fp=" + "b" * 64 + " -->",
+		"<!-- check-failure-triage:gen=1 -->", "<!-- check-failure-triage:root=" + "b" * 64 + " -->",
+		f"<!-- check-failure-triage:pr={pr} -->"]
+	if extra_pr is not None:
+		lines.append(f"<!-- check-failure-triage:pr={extra_pr} -->")
+	lines += ["", "A required check failed on the pull request.", "", "Details."]
+	return "\n".join(lines)
+
+
+INTEGRATION_PR_ROW = {"number": 11261, "head": {"ref": "orchestrator/project-9", "repo": {"full_name": "owner/repo"}}}
+TRIAGE_LABELS = '["ai:check-triage","ai:awaiting-approval"]'
+
+
+def test_wip_cap_routed_review_followup_of_open_pr_is_not_held() -> None:
+	"""#12469: a blocking review follow-up routed onto an open PR's branch is never held by the cap."""
+	pulls = _pulls(1, 2, extra=[SECURITY_PR_ROW])
+	result = _wip_helper(WIP_CHECK, pulls=pulls, env={"LABELS": '["ai:clarification"]', "BODY": ROUTED_FOLLOWUP_BODY(11139)})
+	assert "rc=1 reason=followup_of_in_flight_pr in_flight=3 cap=2" in result.stdout, result.stdout
+	assert "PIPELINE_WIP_CAP outcome=pass issue=123 in_flight=3 cap=2 reason=followup_of_in_flight_pr" in result.stdout
+	# Only the pulls read: no GraphQL queue read.
+	assert _wip_calls(result) == ["api repos/owner/repo/pulls?state=open&per_page=100"]
+	for name, body in (("crlf", ROUTED_FOLLOWUP_BODY(11139).replace("\n", "\r\n")),
+		("prepended", ROUTED_FOLLOWUP_BODY(11139, prepended=True)),
+		("blocking_2", ROUTED_FOLLOWUP_BODY(11139, blocking=2))):
+		case = _wip_helper(WIP_CHECK, pulls=pulls, env={"LABELS": "[]", "BODY": body})
+		assert "rc=1 reason=followup_of_in_flight_pr" in case.stdout, (name, case.stdout)
+
+
+def test_wip_cap_check_triage_followup_of_open_pr_is_not_held() -> None:
+	"""#12469: a check-failure triage issue of an open integration PR is never held by the cap."""
+	pulls = _pulls(1, 2, extra=[INTEGRATION_PR_ROW])
+	result = _wip_helper(WIP_CHECK, pulls=pulls, env={"LABELS": TRIAGE_LABELS, "BODY": TRIAGE_BODY(11261)})
+	assert "rc=1 reason=followup_of_in_flight_pr in_flight=2 cap=2" in result.stdout, result.stdout
+	assert _wip_calls(result) == ["api repos/owner/repo/pulls?state=open&per_page=100"]
+	crlf = _wip_helper(WIP_CHECK, pulls=pulls,
+		env={"LABELS": TRIAGE_LABELS, "BODY": TRIAGE_BODY(11261).replace("\n", "\r\n")})
+	assert "rc=1 reason=followup_of_in_flight_pr" in crlf.stdout, crlf.stdout
+
+
+def test_wip_cap_inflight_followup_fails_closed() -> None:
+	pulls = _pulls(1, 2, extra=[SECURITY_PR_ROW, INTEGRATION_PR_ROW])
+	fork_row = {"number": 11139, "head": {"ref": "ai/issue-11135", "repo": {"full_name": "fork/repo"}}}
+	fork_pulls = _pulls(1, 2, extra=[fork_row])
+	cases = (
+		("blocking_zero", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139, blocking=0), ""),
+		("blocking_double_zero", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139, blocking="00"), ""),
+		("routed_pr_not_open", pulls, "[]", ROUTED_FOLLOWUP_BODY(11140), ""),
+		("routed_fork_pr", fork_pulls, "[]", ROUTED_FOLLOWUP_BODY(11139), ""),
+		("two_route_markers", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139, extra_route=True), ""),
+		("no_target_line", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139, target_line=False), ""),
+		("followup_other_pr", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139, followup_pr=11140), ""),
+		("followup_missing", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139, followup=False), ""),
+		("route_marker_mid_line", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139).replace(
+			"<!-- AI_REVIEW_UNREACHABLE_ROUTE", "quoted <!-- AI_REVIEW_UNREACHABLE_ROUTE"), ""),
+		("routed_cache_preset", pulls, "[]", ROUTED_FOLLOWUP_BODY(11139), "PIPELINE_WIP_IN_FLIGHT_CACHE='[1,2,3]'; "),
+		("triage_no_label", pulls, '["ai:awaiting-approval"]', TRIAGE_BODY(11261), ""),
+		("triage_bad_first_line", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261, first="intro"), ""),
+		("triage_two_pr_markers", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261, extra_pr=11139), ""),
+		("triage_pr_not_open", pulls, TRIAGE_LABELS, TRIAGE_BODY(11262), ""),
+		("triage_issue_number_not_pr", pulls, TRIAGE_LABELS, TRIAGE_BODY(11135), ""),
+		("triage_cache_preset", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261), "PIPELINE_WIP_IN_FLIGHT_CACHE='[1,2,3]'; "),
+		("empty_body", pulls, TRIAGE_LABELS, "", ""),
+	)
+	for name, case_pulls, labels, body, prefix in cases:
+		result = _wip_helper(prefix + WIP_CHECK, pulls=case_pulls, env={"LABELS": labels, "BODY": body})
+		assert "rc=0 reason=cap_reached" in result.stdout, (name, result.stdout)
+		assert "followup_of_in_flight_pr" not in result.stdout, name
+	# A failed or truncated pulls read keeps the existing fail-open reason.
+	for extra_env, case_pulls in (({"PULLS_FAIL": "true"}, pulls), ({}, _pulls(*range(1, 100), extra=[SECURITY_PR_ROW]))):
+		result = _wip_helper(WIP_CHECK, pulls=case_pulls,
+			env={"LABELS": "[]", "BODY": ROUTED_FOLLOWUP_BODY(11139), **extra_env})
+		assert "rc=1 reason=in_flight_lookup_failed" in result.stdout, (extra_env, result.stdout)
+		assert "followup_of_in_flight_pr" not in result.stdout
+
+
+def test_poller_wip_gate_passes_inflight_followup_of_open_pr() -> None:
+	details = {"621": {"labels": ["ai:clarification", "ai:awaiting-approval"], "body": ROUTED_FOLLOWUP_BODY(11139)},
+		"622": {"labels": [{"name": "ai:check-triage"}, "ai:awaiting-approval"], "body": TRIAGE_BODY(11261)},
+		"623": {"labels": ["ai:awaiting-approval"], "body": TRIAGE_BODY(11261)}}
+	result = _run_poller_wip_gate("gate 621\ngate 622\ngate 623",
+		pulls=_pulls(1, 2, extra=[SECURITY_PR_ROW, INTEGRATION_PR_ROW]), details=details)
+	out = result["stdout"]
+	assert "rc[621]=0" in out and "rc[622]=0" in out, out
+	assert "reason=followup_of_in_flight_pr" in out
+	assert "STALL_SKIP issue=621" not in out and "STALL_SKIP issue=622" not in out
+	# Without the ai:check-triage label the same triage body is held.
+	assert "rc[623]=1" in out and "STALL_SKIP issue=623" in out
+
+
 def test_wip_cap_priority_label_is_exempt_by_default() -> None:
 	# #11390: ai:priority (the merge-train priority label, #10048) is in the
 	# default exempt list, so a pipeline-queue fix is never held by the cap.
