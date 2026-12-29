@@ -960,7 +960,8 @@ generate_symbol_diff_summary.py gh_api_retry.py gh_helpers.sh git_ref_health_che
 emit_event.py implement_staged_support_workspace.sh implement_step_prepush_test_gate.sh install_semble.sh
 mcp_handshake_probe.py serena_stats_emit.py setup_serena.sh
 label_helpers.sh ledger_emit_substate.sh lint_pr_body_auto_close.py load_workflow_overlay.py
-memory_helpers.sh memory_injection_patterns.py nag_reminder.sh opencode_helpers.sh
+memory_helpers.sh memory_injection_patterns.py merge_controller.py merge_controller_act.sh
+nag_reminder.sh opencode_helpers.sh
 openrouter_prompt_cache.py operator_step_issue.py orchestrate_force_tick.sh
 orchestrate_poll_process.sh orchestrate_state_v2.py partial_delivery.py post_review_comment.sh
 pr_checks_lib.sh prepush_test_gate_run.sh provider_outage.py render_prompt.py render_prompt.sh

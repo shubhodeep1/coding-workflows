@@ -1264,6 +1264,11 @@ jobs:
       MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
       MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
       MERGE_LEASE_QUEUE_READY_ONLY_ENABLED: ${{ vars.MERGE_LEASE_QUEUE_READY_ONLY_ENABLED || 'true' }}
+      # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+      MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+      MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+      MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+      MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
       # Issue #10401: same cap as ci.yml tests-sync-quick; the script defaults to 60.
       MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
       # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
@@ -1402,6 +1407,11 @@ jobs:
           CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
+          # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           SECURITY_PASS_PENDING_MARKER_ATTEMPTS: ${{ vars.SECURITY_PASS_PENDING_MARKER_ATTEMPTS || '3' }}
           SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS: ${{ vars.SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS || '5' }}
           SECURITY_PASS_DISPATCH_RETRIES: ${{ vars.SECURITY_PASS_DISPATCH_RETRIES || '2' }}
@@ -3744,6 +3754,11 @@ jobs:
           # Issue #12257: the hold reads this switch too (mirror-release via=auto_check).
           CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
+          # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
         run: |
           set -euo pipefail
           bash "${SUPPORT_SCRIPTS_DIR}/review_commit_changes.sh"
@@ -4426,6 +4441,11 @@ jobs:
           CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
+          # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           SECURITY_PASS_PENDING_MARKER_ATTEMPTS: ${{ vars.SECURITY_PASS_PENDING_MARKER_ATTEMPTS || '3' }}
           SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS: ${{ vars.SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS || '5' }}
           SECURITY_PASS_DISPATCH_RETRIES: ${{ vars.SECURITY_PASS_DISPATCH_RETRIES || '2' }}
@@ -4488,6 +4508,11 @@ jobs:
           # "Single-issue security pass".
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
+          # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           SECURITY_PASS_PENDING_MARKER_ATTEMPTS: ${{ vars.SECURITY_PASS_PENDING_MARKER_ATTEMPTS || '3' }}
           SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS: ${{ vars.SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS || '5' }}
           SECURITY_PASS_DISPATCH_RETRIES: ${{ vars.SECURITY_PASS_DISPATCH_RETRIES || '2' }}
@@ -4569,6 +4594,11 @@ jobs:
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
           MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
           MERGE_LEASE_QUEUE_READY_ONLY_ENABLED: ${{ vars.MERGE_LEASE_QUEUE_READY_ONLY_ENABLED || 'true' }}
+          # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
           # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
           # _pr_base_sync_inline_merge). `false` restores update-and-return.
@@ -4713,6 +4743,11 @@ jobs:
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
           MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
           MERGE_LEASE_QUEUE_READY_ONLY_ENABLED: ${{ vars.MERGE_LEASE_QUEUE_READY_ONLY_ENABLED || 'true' }}
+          # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
           # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
           # _pr_base_sync_inline_merge). `false` restores update-and-return.

@@ -3223,6 +3223,17 @@ _mt_merge_lease_tick()
 			tick_first_row="$(jq -c --argjson n "${tick_first}" '[ .[] | select(.number == $n) ][0] // {}' <<< "${tick_base_prs}" 2>/dev/null)" || tick_first_row="{}"
 			tick_first_labels="$(jq -r '[ (.labels // [])[] | if type == "object" then .name else . end ] | join("\n")' <<< "${tick_first_row}" 2>/dev/null)" || tick_first_labels=""
 			tick_cand_head="$(jq -r '.head_sha // ""' <<< "${tick_first_row}" 2>/dev/null)" || tick_cand_head=""
+			# Merge queue controller Phase 3 (issue #12389): a waiter the
+			# controller owns is left to it (no grant, hand-back or dispatch);
+			# it keeps its label. No API call outside mode `on`.
+			if declare -F _mc_owns_enabled >/dev/null 2>&1 && _mc_owns_enabled \
+				&& _mc_owns "${tick_base}" "$(jq -r '.head_repo // "-"' <<< "${tick_first_row}" 2>/dev/null)" - - "${tick_first}" "${tick_cand_head}"; then
+				_mt_log "MERGE_CONTROLLER_STANDDOWN actor=lease_tick pr=${tick_first}"
+				tick_excluded="${tick_excluded:+${tick_excluded},}${tick_first}"
+				tick_first=""
+				[ "${tick_cand_n}" -lt "${tick_max_candidates}" ] || break
+				continue
+			fi
 			# #9983 G5: does a soft skip entry hold this candidate's head?
 			tick_first_soft=0
 			tick_unpark_why=""
@@ -3747,6 +3758,13 @@ _mt_merge_lease_holder_redispatch()
 				break
 			fi
 		done <<< "${rd_read_rows}"
+		# Merge queue controller Phase 3 (issue #12389): an owned holder's
+		# re-dispatch is left to the controller (no marker write, no dispatch).
+		if [ -n "${rd_listed}" ] && declare -F _mc_owns_enabled >/dev/null 2>&1 && _mc_owns_enabled \
+			&& _mc_owns "${rd_base}" - - - "${rd_h}" "${rd_listed}"; then
+			_mt_log "MERGE_CONTROLLER_STANDDOWN actor=lease_tick pr=${rd_h}"
+			continue
+		fi
 		# Marker first: only the compare-and-swap winner dispatches. The
 		# dispatch consumes H's `waited` marker.
 		MERGE_LEASE_REDISPATCHED="$(printf '%s\n%s\n' "${MERGE_LEASE_REDISPATCHED:-}" "${rd_h}:${rd_listed}" | { grep -Fxv -- "${rd_h}:waited" || true; } | sed '/^$/d')"
@@ -4219,6 +4237,13 @@ _mt_merge_lease_tick_multi()
 		tm_excluded="${tm_excluded:+${tm_excluded},}${tm_first}"
 		tm_first_row="$(jq -c --argjson n "${tm_first}" '[ .[] | select(.number == $n) ][0] // {}' <<< "${tm_base_prs}" 2>/dev/null)" || tm_first_row="{}"
 		tm_first_head="$(jq -r '.head_sha // ""' <<< "${tm_first_row}" 2>/dev/null)" || tm_first_head=""
+		# Merge queue controller Phase 3 (issue #12389): an owned waiter is
+		# left to the controller (already in tm_excluded; keeps its label).
+		if [ "${tm_fb_take}" != 1 ] && declare -F _mc_owns_enabled >/dev/null 2>&1 && _mc_owns_enabled \
+			&& _mc_owns "${tm_base}" "$(jq -r '.head_repo // "-"' <<< "${tm_first_row}" 2>/dev/null)" - - "${tm_first}" "${tm_first_head}"; then
+			_mt_log "MERGE_CONTROLLER_STANDDOWN actor=lease_tick_multi pr=${tm_first}"
+			continue
+		fi
 		tm_first_labels="$(jq -r '[ (.labels // [])[] | if type == "object" then .name else . end ] | join("\n")' <<< "${tm_first_row}" 2>/dev/null)" || tm_first_labels=""
 		tm_first_gate=""
 		tm_first_soft=0
@@ -4900,6 +4925,13 @@ _mt_final_ci_merge_resume()
 			_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha:-?} outcome=dropped reason=not_eligible"
 			continue
 		fi
+		# Merge queue controller Phase 3 (issue #12389): an owned PR is left to
+		# the controller (no merge, no label change). No API call outside `on`.
+		if declare -F _mc_owns_enabled >/dev/null 2>&1 && _mc_owns_enabled \
+			&& _mc_owns "${resume_base}" "${resume_head_repo}" - - "${resume_num}" "${resume_sha}"; then
+			_mt_log "MERGE_CONTROLLER_STANDDOWN actor=final_ci_merge_resume pr=${resume_num}"
+			continue
+		fi
 		# Forward-merge fallback heads must keep stable's ancestry: merge
 		# commit only (never squash or rebase). One place decides the flag.
 		resume_merge_method="squash"
@@ -5391,6 +5423,12 @@ _mt_merge_lease_requeue_released()
 # here, not only in the workflow env); any other value counts as off. `on`
 # runs as shadow in Phase 1 (nothing calls scripts/merge_controller_act.sh
 # yet); without that script it also logs outcome=act_unavailable.
+# Phase 3 (issue #12389): `on` with scripts/merge_controller_act.sh next to
+# merge_controller.py is the effective mode `on`: after the decision lines
+# _mc_tick_run sources that script and calls _mc_act_run (claim, then one
+# existing function per decision; MERGE_CONTROLLER_ACT lines). Without the
+# script `on` still runs as shadow with outcome=act_unavailable. Shadow and
+# off are unchanged. New outcome tokens: claim_lost, act_skipped.
 # MERGE_CONTROLLER_MAX_ATTEMPTS (2, 1-5), MERGE_CONTROLLER_STALL_HOURS (6,
 # 1-48) and MERGE_CONTROLLER_STUCK_RUN_HOURS (24) are read and clamped by
 # scripts/merge_controller.py.
@@ -5414,7 +5452,7 @@ _MC_RECORD_TREE=""
 _MC_RECORD_MSG=""
 _MC_RECORD_WRITE_STATE=""
 
-# _mc_mode: sets _MC_MODE to off|shadow (effective mode) and logs
+# _mc_mode: sets _MC_MODE to off|shadow|on (effective mode) and logs
 # outcome=act_unavailable when `on` is requested without the act script.
 _mc_mode()
 {
@@ -5433,9 +5471,12 @@ _mc_mode()
 		on)
 			if [ ! -f "$(_mc_script_dir)/merge_controller_act.sh" ]; then
 				_mt_log "MERGE_CONTROLLER outcome=act_unavailable mode=on"
+				# Without the act script `on` behaves as shadow.
+				_MC_MODE="shadow"
+			else
+				# Phase 3 (issue #12389): the act step runs.
+				_MC_MODE="on"
 			fi
-			# Phase 1 never acts: `on` behaves as shadow.
-			_MC_MODE="shadow"
 			;;
 		*) _MC_MODE="off" ;;
 	esac
@@ -5485,19 +5526,34 @@ _mc_record_read()
 _mc_record_write()
 {
 	local mcw_base="${1:-}" mcw_msg="${2:-}" mcw_rc=0 mcw_prev="${_MC_RECORD_SHA}" mcw_reread=0
+	local mcw_new="" mcw_new_sha="" mcw_new_tree=""
 	_MC_RECORD_WRITE_STATE="failed"
 	if ! declare -F _merge_lease_cas_commit >/dev/null 2>&1; then
 		_mt_log "MERGE_CONTROLLER outcome=record_write_failed reason=lib_missing"
 		return 0
 	fi
-	(
+	# Issue #12389: the subshell prints the written commit and tree, so a
+	# later claim of the same tick (the act step) descends from it.
+	mcw_new="$(
 		MERGE_LEASE_REF_PREFIX="refs/merge-controller/"
 		MERGE_LEASE_SHA="${_MC_RECORD_SHA}"
 		MERGE_LEASE_TREE="${_MC_RECORD_TREE}"
-		_merge_lease_cas_commit "${mcw_base}" "${mcw_msg}"
-	) >/dev/null 2>&1 || mcw_rc=$?
+		_merge_lease_cas_commit "${mcw_base}" "${mcw_msg}" >/dev/null 2>&1 || exit $?
+		printf '%s %s' "${MERGE_LEASE_SHA:-}" "${MERGE_LEASE_TREE:-}"
+	)" 2>/dev/null || mcw_rc=$?
 	if [ "${mcw_rc}" -eq 0 ]; then
 		_MC_RECORD_WRITE_STATE="written"
+		read -r mcw_new_sha mcw_new_tree _ <<< "${mcw_new}" || true
+		if [[ "${mcw_new_sha:-}" =~ ^[0-9a-f]{40}$ ]] && [[ "${mcw_new_tree:-}" =~ ^[0-9a-f]{40}$ ]]; then
+			_MC_RECORD_SHA="${mcw_new_sha}"
+			_MC_RECORD_TREE="${mcw_new_tree}"
+			_MC_RECORD_MSG="${mcw_msg}"
+		else
+			# The write landed but its commit is unknown: a later claim of
+			# this tick would race a stale SHA, so report it as failed.
+			_MC_RECORD_WRITE_STATE="failed"
+			_mt_log "MERGE_CONTROLLER outcome=record_write_failed reason=state_unread"
+		fi
 		return 0
 	fi
 	if [ "${mcw_rc}" -ne 3 ]; then
@@ -5768,6 +5824,26 @@ _mc_tick_run()
 			(if (.attempts | type) == "object" and (.attempts | length) > 0 then ([.attempts | to_entries[] | "\(.key):\(.value)"] | join(",")) else "-" end),
 			(if (.waits_on | type) == "array" and (.waits_on | length) > 0 then ([.waits_on[] | tostring] | join(",")) else "-" end)]
 		| @tsv' "${mct_tmp}/decisions.jsonl" 2>/dev/null)
+	# Phase 3 (issue #12389): in `on` the act step makes the record writes
+	# (tick claim, then one claim per action). A failed source falls back to
+	# the shadow write below.
+	if [ "${_MC_MODE}" = "on" ]; then
+		if [ "${mct_record_state}" = "unreadable" ]; then
+			_mt_log "MERGE_CONTROLLER outcome=act_skipped reason=record_unreadable"
+		elif [ ! -s "${mct_tmp}/record-next.txt" ]; then
+			mct_record_state="failed"
+		else
+			# shellcheck source=/dev/null
+			if source "${mct_dir}/merge_controller_act.sh" 2>/dev/null && declare -F _mc_act_run >/dev/null 2>&1; then
+				[ "${mct_record_present}" -eq 1 ] || { _MC_RECORD_SHA=""; _MC_RECORD_TREE=""; }
+				_mc_act_run "${mct_tmp}" "${mct_default}"
+				mct_record_state="${_MC_ACT_RECORD_STATE:-failed}"
+				_mt_log "MERGE_CONTROLLER outcome=decided mode=${_MC_MODE} owned=${mct_owned} decisions=${mct_logged} record=${mct_record_state}"
+				return 0
+			fi
+			_mt_log "MERGE_CONTROLLER outcome=act_unavailable mode=on"
+		fi
+	fi
 	if [ "${mct_record_state}" != "unreadable" ]; then
 		if [ ! -s "${mct_tmp}/record-next.txt" ]; then
 			mct_record_state="failed"

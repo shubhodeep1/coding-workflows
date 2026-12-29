@@ -498,9 +498,21 @@ class ShadowTick(unittest.TestCase):
 		self.assertIn("MERGE_CONTROLLER outcome=disabled mode=off", res.stdout)
 
 	def test_on_without_act_script_runs_as_shadow(self) -> None:
-		res, _calls = self._tick(self._state([_pull(8)], {"pr_8": _graphql_node(8)}), env={"MERGE_CONTROLLER_MODE": "on"})
+		# Issue #12389 ships scripts/merge_controller_act.sh, so the staged copy
+		# without it is built here (the rollout case: a ref that lacks it).
+		support = self.dir / "support_no_act"
+		support.mkdir()
+		for name in ("gh_helpers.sh", "pr_checks_lib.sh", "label_helpers.sh", "merge_controller.py"):
+			shutil.copy(REPO_ROOT / "scripts" / name, support / name)
+		train = support / "review_merge_train.sh"
+		shutil.copy(TRAIN, train)
+		self.state_path.write_text(json.dumps(self._state([_pull(8)], {"pr_8": _graphql_node(8)})))
+		self.log_path.write_text("")
+		run_env = {**self.env, "SUPPORT_SCRIPTS_DIR": str(support), "MERGE_CONTROLLER_MODE": "on"}
+		res = subprocess.run(["bash", str(train), "release"], env=run_env, capture_output=True, text=True, timeout=180)
 		self.assertIn("MERGE_CONTROLLER outcome=act_unavailable mode=on", res.stdout)
 		self.assertIn("mode=shadow decision=merge", res.stdout)
+		self.assertNotIn("MERGE_CONTROLLER_ACT", res.stdout)
 
 	def test_record_conflict(self) -> None:
 		old, peer = "a" * 40, "b" * 40

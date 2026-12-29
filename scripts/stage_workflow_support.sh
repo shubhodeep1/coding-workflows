@@ -145,6 +145,10 @@ OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} review_workflow_pin_fa
 # REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF outcome=fallback reason=helper_missing
 # and the finding goes to the unreachable follow-up issue as before.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} operator_step_issue.py"
+# Merge queue controller Phase 3 (issue #12389; Refs #12239): _mc_owns in
+# pr_checks_lib.sh stands the old actors down only when both files sit next
+# to the library; when a ref lacks them the old actors run as before.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} merge_controller.py merge_controller_act.sh"
 # claude_live_sync_auto_approve.py + comment_signature.py: the staged
 # sync_claude_live_copies.py loads both from its own directory to verify the
 # pre-merge check's signed record (mirror-release via=auto_check, #12257)

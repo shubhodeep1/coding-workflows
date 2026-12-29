@@ -9319,6 +9319,13 @@ _merge_lease_deadlock_kick()
 		*) return 1 ;;
 	esac
 	_merge_lease_deadlock_has_wait_label "${mldk_pr_json}" || return 1
+	# Issue #12389: a PR the merge queue controller owns is not kicked.
+	if _mc_owns_enabled 2>/dev/null && _mc_owns "${mldk_base}" \
+		"$(jq -r 'if type == "object" then (.head.repo.full_name // .head_repo // "-") else "-" end' <<< "${mldk_pr_json:-null}" 2>/dev/null || echo -)" - - "${mldk_pr}" "${mldk_head}"; then
+		echo "MERGE_CONTROLLER_STANDDOWN actor=lease_deadlock_kick pr=${mldk_pr}"
+		MERGE_LEASE_DEADLOCK_REASON="merge_controller_owned"
+		return 1
+	fi
 	# Only a checks_incomplete refusal follows the arm's reset of these side
 	# channels and its wait; base_not_fresh returns before that reset, so
 	# their values could belong to another PR and are not read.
@@ -9674,6 +9681,11 @@ _merge_lease_waiter_recovery()
 	[[ "${wr_head}" =~ ^[0-9a-f]{40}$ ]] || return 0
 	[[ "${wr_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "${wr_repo}" != *..* ]] || return 0
 	_merge_lease_valid_base "${wr_base}" || return 0
+	# Issue #12389: a PR the merge queue controller owns is left to it.
+	if _mc_owns_enabled 2>/dev/null && _mc_owns "${wr_base}" - - - "${wr_pr}" "${wr_head}"; then
+		echo "MERGE_CONTROLLER_STANDDOWN actor=lease_waiter_recovery pr=${wr_pr}"
+		return 0
+	fi
 	wr_statuses="$(gh_retry _safe_gh_jq "repos/${wr_repo}/commits/${wr_head}/statuses?per_page=100" 2>/dev/null)" || return 0
 	# Newest first, as in _merge_lease_direct_ready. Fields: gate state,
 	# gate creator login (lowercased, `-` when empty), gate green-since epoch,
@@ -10113,12 +10125,152 @@ _merge_lease_security_priority_apply()
 	return 0
 }
 
+# ---------------------------------------------------------------------------
+# Merge queue controller, Phase 3: ownership check (issue #12389; Refs #12239).
+#
+# _mc_owns_enabled: 0 only when MERGE_CONTROLLER_MODE resolves to `on` (the
+# same parse as _mc_mode in scripts/review_merge_train.sh: empty means shadow
+# in shubhodeep1/coding-workflows and off elsewhere; lowercased, whitespace
+# removed). Pure, no output, no API call. Callers check it first, so off and
+# shadow add no work at any stand-down site.
+#
+# _mc_owns <base_ref> <head_repo> <head_gate_state> <gate_creator> [<pr> <head_sha>]
+# Returns 0 only when every check passes; any doubt returns 1 and the old
+# path continues:
+#   - the mode is `on`;
+#   - merge_controller.py and merge_controller_act.sh are regular files in
+#     this library's own directory;
+#   - head_repo is `-` (not in the caller's hand) or equals the repository
+#     (case-insensitive);
+#   - head_gate_state is `success` or `-`;
+#   - gate_creator is `-`, or equals MT_AUTOMATION_LOGIN when that is cached
+#     (a creator that cannot be compared returns 1);
+#   - pr and head_sha are given and valid;
+#   - the controller record refs/merge-controller/<base_ref> starts with
+#     `merge-controller v1`, carries a `tick=<epoch>` no older than 3600 s and
+#     no more than 300 s in the future (a stalled controller hands every PR
+#     back to the old actors on its own), and holds
+#     `since=<pr> <head_sha> <decision> <reason> <epoch>` with a reason other
+#     than facts_unreadable. Only the default branch gets a record, so a
+#     missing record also covers "base is not the default branch".
+#     The record must also carry an `act=on` line, which only the act step's
+#     claims write (_mc_act_compose in scripts/merge_controller_act.sh), after
+#     merge_controller.py decided every PR. A shadow write, a record left from
+#     before a shadow-to-on flip, and the mode-`on` act_unavailable fallback
+#     write (review_merge_train.sh _mc_tick_run) carry no such line, so they
+#     grant no ownership and the old actors keep acting. An act pass
+#     interrupted after its tick claim leaves PRs owned until the next release
+#     pass re-decides them, and never for longer than the 3600 s bound above.
+# On 0 it sets _MC_OWNS_DECISION, and _MC_OWNS_HOLD=true when the decision is
+# `hold`, or `wait` for at least MERGE_CONTROLLER_STALL_HOURS (default 6,
+# 1-48, anything else 6, as in scripts/merge_controller.py).
+# The record is read once per process per base and cached (a failed read is
+# cached as failed, so the process makes no further call). A subshell loses
+# the cache, which costs at most one more record read there.
+# §14: audited calls - the open-PR listing, the active-run listing, the
+# lease record read and the head status reads the callers already hold carry
+# no controller record, so the record read below is new: one
+# `git/matching-refs/merge-controller/<base>` plus one `git/commits/<sha>`
+# (the same shape as _mc_record_read), fail-open to 1.
+# Never prints to stdout; set -u safe.
+# ---------------------------------------------------------------------------
+_MC_OWNS_CACHE_BASE=""
+_MC_OWNS_CACHE_STATE=""
+_MC_OWNS_CACHE_MSG=""
+_MC_OWNS_DECISION=""
+_MC_OWNS_HOLD=""
+
+_mc_owns_enabled()
+{
+	local mcoe_mode="${MERGE_CONTROLLER_MODE:-}" mcoe_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	if [ -z "${mcoe_mode}" ]; then
+		if [ "$(printf '%s' "${mcoe_repo}" | tr '[:upper:]' '[:lower:]')" = "shubhodeep1/coding-workflows" ]; then
+			mcoe_mode="shadow"
+		else
+			mcoe_mode="off"
+		fi
+	fi
+	mcoe_mode="$(printf '%s' "${mcoe_mode}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+	[ "${mcoe_mode}" = "on" ]
+}
+
+_mc_owns()
+{
+	local mco_base="${1:-}" mco_head_repo="${2:-}" mco_gate="${3:-}" mco_creator="${4:-}" mco_pr="${5:-}" mco_head="${6:-}"
+	local mco_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" mco_dir="" mco_refs="" mco_sha="" mco_commit=""
+	local mco_tick="" mco_now="" mco_entry="" mco_decision="" mco_reason="" mco_since="" mco_stall="${MERGE_CONTROLLER_STALL_HOURS:-6}"
+	_MC_OWNS_DECISION=""
+	_MC_OWNS_HOLD=""
+	_mc_owns_enabled 2>/dev/null || return 1
+	mco_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || return 1
+	[ -f "${mco_dir}/merge_controller.py" ] && [ -f "${mco_dir}/merge_controller_act.sh" ] || return 1
+	[[ "${mco_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "${mco_repo}" != *..* ]] || return 1
+	[[ "${mco_pr}" =~ ^[1-9][0-9]{0,9}$ ]] && [[ "${mco_head}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	declare -F _merge_lease_valid_base >/dev/null 2>&1 && _merge_lease_valid_base "${mco_base}" || return 1
+	if [ "${mco_head_repo}" != "-" ] \
+		&& [ "$(printf '%s' "${mco_head_repo}" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "${mco_repo}" | tr '[:upper:]' '[:lower:]')" ]; then
+		return 1
+	fi
+	case "${mco_gate}" in
+		success|-) ;;
+		*) return 1 ;;
+	esac
+	if [ "${mco_creator}" != "-" ]; then
+		[ -n "${MT_AUTOMATION_LOGIN:-}" ] || return 1
+		[ "$(printf '%s' "${mco_creator}" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "${MT_AUTOMATION_LOGIN}" | tr '[:upper:]' '[:lower:]')" ] || return 1
+	fi
+	if [ "${_MC_OWNS_CACHE_BASE}" != "${mco_base}" ] || [ -z "${_MC_OWNS_CACHE_STATE}" ]; then
+		_MC_OWNS_CACHE_BASE="${mco_base}"
+		_MC_OWNS_CACHE_STATE="failed"
+		_MC_OWNS_CACHE_MSG=""
+		declare -F gh_retry >/dev/null 2>&1 && declare -F _safe_gh_jq >/dev/null 2>&1 || return 1
+		mco_refs="$(gh_retry _safe_gh_jq "repos/${mco_repo}/git/matching-refs/merge-controller/${mco_base}" 2>/dev/null)" || return 1
+		mco_sha="$(jq -r --arg r "refs/merge-controller/${mco_base}" 'if type == "array" then ([ .[] | select(type == "object" and .ref == $r) | .object.sha // empty ][0] // "") else "!" end' <<< "${mco_refs}" 2>/dev/null)" || return 1
+		if [ -z "${mco_sha}" ]; then
+			_MC_OWNS_CACHE_STATE="absent"
+			return 1
+		fi
+		[[ "${mco_sha}" =~ ^[0-9a-f]{40}$ ]] || return 1
+		mco_commit="$(gh_retry _safe_gh_jq "repos/${mco_repo}/git/commits/${mco_sha}" 2>/dev/null)" || return 1
+		_MC_OWNS_CACHE_MSG="$(jq -r 'if type == "object" then (.message // "") else "" end' <<< "${mco_commit}" 2>/dev/null)" || return 1
+		_MC_OWNS_CACHE_STATE="ok"
+	fi
+	[ "${_MC_OWNS_CACHE_STATE}" = "ok" ] || return 1
+	[ "$(printf '%s\n' "${_MC_OWNS_CACHE_MSG}" | head -n1)" = "merge-controller v1" ] || return 1
+	mco_tick="$(printf '%s\n' "${_MC_OWNS_CACHE_MSG}" | sed -n 's/^tick=\([0-9]\{1,12\}\)$/\1/p' | head -n1)"
+	[[ "${mco_tick}" =~ ^[0-9]{1,12}$ ]] || return 1
+	mco_now="$(date -u +%s 2>/dev/null)"
+	[[ "${mco_now}" =~ ^[0-9]{1,12}$ ]] || return 1
+	[ $((10#${mco_now} - 10#${mco_tick})) -le 3600 ] && [ $((10#${mco_tick} - 10#${mco_now})) -le 300 ] || return 1
+	# Issue #12389: only a record the act step wrote grants ownership.
+	grep -Fxq -- 'act=on' <<<"${_MC_OWNS_CACHE_MSG}" || return 1
+	mco_entry="$(printf '%s\n' "${_MC_OWNS_CACHE_MSG}" | awk -v k="since=${mco_pr}" -v h="${mco_head}" 'NF == 5 && $1 == k && $2 == h { print $3, $4, $5; exit }')"
+	read -r mco_decision mco_reason mco_since _ <<< "${mco_entry}" || true
+	[[ "${mco_decision:-}" =~ ^(wait|hold|merge|sync_base|dispatch_review|dispatch_final_ci)$ ]] || return 1
+	[[ "${mco_reason:-}" =~ ^[A-Za-z0-9:._/=@,-]{1,120}$ ]] && [ "${mco_reason}" != "facts_unreadable" ] || return 1
+	[[ "${mco_since:-}" =~ ^[0-9]{1,12}$ ]] || return 1
+	[[ "${mco_stall}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${mco_stall}))" -ge 1 ] && [ "$((10#${mco_stall}))" -le 48 ] || mco_stall=6
+	_MC_OWNS_DECISION="${mco_decision}"
+	if [ "${mco_decision}" = "hold" ] \
+		|| { [ "${mco_decision}" = "wait" ] && [ $((10#${mco_now} - 10#${mco_since})) -ge $((10#${mco_stall} * 3600)) ]; }; then
+		_MC_OWNS_HOLD="true"
+	fi
+	return 0
+}
+
 # _merge_lease_label_wait <pr> [<pulls_json>]: adds the wait label. Issue
 # #10980: then _merge_lease_security_priority_apply (the optional listing
 # the caller already read saves its PR read); never changes the result.
 _merge_lease_label_wait()
 {
 	local lease_pr="$1" lease_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	# Issue #12389: the auto-merge fast path sets this call-scoped switch for
+	# a PR the merge queue controller owns; the controller takes the next
+	# step, so no wait label is written. Default empty: unchanged.
+	if [ "${MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL:-}" = "true" ]; then
+		echo "MERGE_CONTROLLER_STANDDOWN actor=lease_wait_label pr=${lease_pr}"
+		return 0
+	fi
 	GH_RETRY_IDEMPOTENT=true gh_retry _safe_gh_jq -X POST "repos/${lease_repo}/issues/${lease_pr}/labels" \
 		-f "labels[]=${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" >/dev/null 2>&1 \
 		|| { echo "::warning::MERGE_LEASE pr=${lease_pr} outcome=label_failed (the merge-train release cannot find this waiter; the review sweep still re-dispatches it)"; return 1; }
