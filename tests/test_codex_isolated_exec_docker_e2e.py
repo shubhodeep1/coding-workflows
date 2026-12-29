@@ -432,3 +432,63 @@ def test_real_pnpm_lockfile_regen_with_conflicting_npm_overrides(e2e):
 		assert "EOVERRIDE" not in resolver_log
 	finally:
 		subprocess.run(["bash", str(support / "codex_isolated_exec.sh"), "cleanup", "--root", str(root)], env=env, capture_output=True, check=False)
+
+
+# Issue #12515: an npm project whose dependencies and overrides name
+# in-project `file:` folders is regenerated; only each folder's package.json
+# is staged, and the refreshed node_modules links point at the work copy.
+E2E_FOLDER_PACKAGE = {"name": "e2e", "version": "1.0.0"}
+E2E_FOLDER_LOCAL = {"name": "local-pkg", "version": "1.0.0"}
+E2E_FOLDER_STUB = {"name": "ms", "version": "2.1.3"}
+ADD_FILE_FOLDERS = (
+	"python3 -c 'import json; p=json.load(open(\"package.json\")); "
+	"p[\"dependencies\"]={\"local-pkg\":\"file:packages/local\",\"debug\":\"4.3.4\"}; "
+	"p[\"overrides\"]={\"ms\":\"file:packages/ms-stub\"}; "
+	"json.dump(p, open(\"package.json\",\"w\"))'"
+)
+
+
+def test_real_lockfile_regen_with_in_project_file_folders(e2e):
+	support, repo, runner_temp = e2e
+	env_git = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+	(repo / "package.json").write_text(json.dumps(E2E_FOLDER_PACKAGE) + "\n")
+	(repo / "package-lock.json").write_text(json.dumps(E2E_LOCK) + "\n")
+	for folder, manifest in (("packages/local", E2E_FOLDER_LOCAL), ("packages/ms-stub", E2E_FOLDER_STUB)):
+		(repo / folder).mkdir(parents=True)
+		(repo / folder / "package.json").write_text(json.dumps(manifest) + "\n")
+		(repo / folder / "index.js").write_text("module.exports = 1;\n")
+	subprocess.run(["git", "add", "-A"], cwd=repo, env=env_git, check=True)
+	subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "folders"], cwd=repo, env=env_git, check=True)
+	grant = runner_temp / "grant.txt"
+	grant.write_text("package.json\npackage-lock.json\n")
+	env = dict(os.environ)
+	env.update({"GH_TOKEN": TOKEN, "OPENROUTER_API_KEY": KEY, "RUNNER_TEMP": str(runner_temp), "PYTHONDONTWRITEBYTECODE": "1",
+		"CODEX_LOCKFILE_REGEN_GRANT_FILE": str(grant)})
+	prep = subprocess.run(["bash", str(support / "codex_isolated_exec.sh"), "prepare", "--workdir", str(repo), "--deps"],
+		cwd=repo, capture_output=True, text=True, env=env, timeout=1800, check=False)
+	assert prep.returncode == 0, prep.stderr
+	root = Path(prep.stdout.strip())
+	try:
+		FakeResponses.requests = []
+		FakeResponses.command = ADD_FILE_FOLDERS
+		(root / "lockfile-regen.log").unlink(missing_ok=True)
+		proc = subprocess.run(
+			["bash", str(support / "codex_isolated_exec.sh"), "run", "--mode", "workspace", "--root", str(root), "--reasoning", "low",
+			"--web-search", "disabled", "--", "--ask-for-approval", "never", "exec", "--skip-git-repo-check", "--model", "openai/gpt-5.4",
+			"--sandbox", "danger-full-access"],
+			cwd=repo, input="Add the local packages", capture_output=True, text=True, env=env, timeout=1800, check=False,
+		)
+		assert proc.returncode == 0, proc.stderr
+		lines = (root / "lockfile-regen.log").read_text().splitlines()
+		assert lines == ["CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved refresh=ok"], lines
+		packages = json.loads((repo / "package-lock.json").read_text())["packages"]
+		assert packages["node_modules/local-pkg"].get("link") is True
+		assert packages["node_modules/local-pkg"]["resolved"] == "packages/local"
+		assert packages["node_modules/debug"]["integrity"].startswith("sha512-")
+		linked = root / "work" / "node_modules" / "local-pkg"
+		assert linked.is_symlink()
+		assert linked.resolve() == (root / "work" / "packages" / "local").resolve()
+		assert (linked / "index.js").exists()
+		assert not (repo / "node_modules").exists()
+	finally:
+		subprocess.run(["bash", str(support / "codex_isolated_exec.sh"), "cleanup", "--root", str(root)], env=env, capture_output=True, check=False)

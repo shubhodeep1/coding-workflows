@@ -2191,3 +2191,233 @@ def test_implement_step_lockfile_grant_source_from_plan():
 	# Heal route: no grant is written and the default none line is logged.
 	heal = block[block.index('if [ "${HEAL_ROUTE:-false}" = true ]; then'):block.index("elif [ -f")]
 	assert "files_touched_scope_guard.py" not in heal and "lockfile_regen_grant_line=" not in heal
+
+
+# ---- Lockfile regeneration: in-project `file:` folders (issue #12515) ----
+
+def _folder_tree(tmp_path, folders=("packages/engine-protocol", "packages/web3-bzz-stub"), lock="package-lock.json"):
+	"""A root project with LOCK plus the given folders, each holding a plain package.json."""
+	host = tmp_path / "host"
+	host.mkdir()
+	(host / "package.json").write_text('{"name":"p"}\n')
+	(host / lock).write_text("{}\n" if lock == "package-lock.json" else "# lock\n")
+	for folder in folders:
+		(host / folder).mkdir(parents=True)
+		(host / folder / "package.json").write_text(json.dumps({"name": _folder_name(folder), "version": "1.0.0"}) + "\n")
+	work, manifest = tmp_path / "work", tmp_path / "manifest.json"
+	run("snapshot-workspace", host, work, manifest)
+	return host, work, manifest
+
+
+def _folder_name(folder):
+	return folder.rsplit("/", 1)[-1]
+
+
+FOLDER_BODY = json.dumps({"name": "p", "dependencies": {"@fun/engine-protocol": "file:packages/engine-protocol", "ws": "^8.0.0"},
+	"overrides": {"web3-bzz": "file:packages/web3-bzz-stub"}}) + "\n"
+
+
+def test_lockfile_regen_plan_accepts_in_project_file_folders(tmp_path):
+	_host, work, manifest = _folder_tree(tmp_path)
+	_bump(work, ".", FOLDER_BODY)
+	plan, candidates = _plan(tmp_path, work, manifest)
+	assert plan == [{"path": ".", "lock": "package-lock.json", "mode": "npm", "skip": "",
+		"local_folders": ["packages/engine-protocol", "packages/web3-bzz-stub"]}]
+	assert candidates == ["package-lock.json"]
+
+
+@pytest.mark.parametrize("case", [
+	"parent", "absolute", "home", "dot_slash", "trailing_slash", "backslash", "upper_prefix", "symlink", "symlinked_parent",
+	"hidden", "node_modules", "reserved", "nested_local_spec", "nested_workspaces", "missing_manifest", "tarball",
+	"too_many", "yarn", "pnpm",
+])
+def test_lockfile_regen_plan_still_skips_unsupported_file_specs(tmp_path, case):
+	lock = {"yarn": "yarn.lock", "pnpm": "pnpm-lock.yaml"}.get(case, "package-lock.json")
+	folders = [f"packages/p{index}" for index in range(17)] if case == "too_many" else ["packages/p"]
+	_host, work, manifest = _folder_tree(tmp_path, folders, lock)
+	spec = "file:packages/p"
+	if case == "parent":
+		spec = "file:../x"
+	elif case == "absolute":
+		spec = f"file:{work}/packages/p"
+	elif case == "home":
+		spec = "file:~/x"
+	elif case == "dot_slash":
+		spec = "file:./packages/p"
+	elif case == "trailing_slash":
+		spec = "file:packages/p/"
+	elif case == "backslash":
+		spec = "file:packages\\p"
+	elif case == "upper_prefix":
+		spec = "FILE:packages/p"
+	elif case == "symlink":
+		(work / "linked").symlink_to(work / "packages" / "p")
+		spec = "file:linked"
+	elif case == "symlinked_parent":
+		(work / "alias").symlink_to(work / "packages")
+		spec = "file:alias/p"
+	elif case == "hidden":
+		(work / ".hidden").mkdir()
+		(work / ".hidden" / "package.json").write_text('{"name":"h"}\n')
+		spec = "file:.hidden"
+	elif case == "node_modules":
+		(work / "node_modules" / "x").mkdir(parents=True)
+		(work / "node_modules" / "x" / "package.json").write_text('{"name":"x"}\n')
+		spec = "file:node_modules/x"
+	elif case == "reserved":
+		(work / "mode").mkdir()
+		(work / "mode" / "package.json").write_text('{"name":"m"}\n')
+		spec = "file:mode"
+	elif case == "nested_local_spec":
+		(work / "packages" / "p" / "package.json").write_text('{"name":"p","dependencies":{"q":"file:../q"}}\n')
+	elif case == "nested_workspaces":
+		(work / "packages" / "p" / "package.json").write_text('{"name":"p","workspaces":["a/*"]}\n')
+	elif case == "missing_manifest":
+		(work / "packages" / "p" / "package.json").unlink()
+	elif case == "tarball":
+		(work / "packages" / "p.tgz").write_bytes(b"\x1f\x8b")
+		spec = "file:packages/p.tgz"
+	if case == "too_many":
+		body = {"dependencies": {f"p{index}": f"file:packages/p{index}" for index in range(17)}}
+	else:
+		body = {"dependencies": {"x": spec}}
+	_bump(work, ".", json.dumps(body))
+	plan, candidates = _plan(tmp_path, work, manifest)
+	# An edited folder manifest is a changed project of its own (no_lockfile).
+	root = [item for item in plan if item["path"] == "."]
+	assert [item["skip"] for item in root] == ["file_dependency"]
+	assert "local_folders" not in root[0]
+	assert candidates == [lock]
+
+
+def test_lockfile_regen_stage_copies_only_the_file_folder_manifest(tmp_path):
+	_host, work, manifest = _folder_tree(tmp_path, ("packages/engine-protocol",))
+	folder = work / "packages" / "engine-protocol"
+	(folder / "index.js").write_text("module.exports = 1;\n")
+	(folder / "src").mkdir()
+	(folder / "src" / "lib.js").write_text("x\n")
+	(folder / ".npmrc").write_text("//registry.npmjs.org/:_authToken=npm_secret\n")
+	_bump(work, ".", json.dumps({"name": "p", "dependencies": {"@fun/engine-protocol": "file:packages/engine-protocol"}}))
+	plan_path, stage, staged = _staged(tmp_path, work, manifest, {"package-lock.json": "granted"})
+	assert staged == 1
+	files = sorted(str(path.relative_to(stage)) for path in stage.rglob("*") if path.is_file())
+	assert files == [".codex-lock/0/mode", ".codex-lock/0/package-lock.json", ".codex-lock/0/package.json",
+		".codex-lock/0/packages/engine-protocol/package.json"]
+	assert (stage / ".codex-lock/0/packages/engine-protocol/package.json").read_bytes() == (folder / "package.json").read_bytes()
+	assert json.loads(plan_path.read_text())[0]["index"] == 0
+
+	# A folder replaced by a symlink after planning stages nothing.
+	other = tmp_path / "other"
+	other.mkdir()
+	plan_path = tmp_path / "plan.json"
+	run("lockfile-regen-plan", work, manifest, plan_path)
+	real = tmp_path / "real-folder"
+	folder.rename(real)
+	folder.symlink_to(real)
+	granted = tmp_path / "granted.txt"
+	granted.write_text("granted package-lock.json\n")
+	proc = run("lockfile-regen-stage", work, plan_path, granted, other)
+	assert proc.stdout.strip() == "0"
+	assert [path for path in other.rglob("*") if path.is_file()] == []
+	assert json.loads(plan_path.read_text())[0]["skip"] == "stage_failed"
+	assert _handoff(other, work, plan_path, manifest, "none") == [
+		"CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=stage_failed refresh=none"]
+
+
+def _folder_lock(packages):
+	return json.dumps({"lockfileVersion": 3, "packages": {"": {"name": "p"}, **packages}}) + "\n"
+
+
+LINKED_PACKAGES = {
+	"node_modules/@fun/engine-protocol": {"resolved": "packages/engine-protocol", "link": True},
+	"node_modules/web3-bzz": {"resolved": "packages/web3-bzz-stub", "link": True},
+	"packages/engine-protocol": {"name": "engine-protocol", "version": "1.0.0"},
+	"packages/web3-bzz-stub": {"name": "web3-bzz-stub", "version": "1.0.0"},
+	"node_modules/ws": {"version": "8.18.0", "resolved": "https://registry.npmjs.org/ws/-/ws-8.18.0.tgz", "integrity": "sha512-abc=="},
+}
+
+
+def _folder_staged(tmp_path):
+	_host, work, manifest = _folder_tree(tmp_path)
+	_bump(work, ".", FOLDER_BODY)
+	plan_path, stage, staged = _staged(tmp_path, work, manifest, {"package-lock.json": "granted"})
+	assert staged == 1
+	return work, manifest, plan_path, stage
+
+
+def test_lockfile_regen_handoff_accepts_file_folder_link_entries(tmp_path):
+	work, manifest, plan_path, stage = _folder_staged(tmp_path)
+	lock_text = _folder_lock(LINKED_PACKAGES)
+	_resolve(stage, 0, lock_text=lock_text)
+	assert _handoff(stage, work, plan_path, manifest) == [
+		"CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved refresh=ok"]
+	assert (work / "package-lock.json").read_text() == lock_text
+
+
+@pytest.mark.parametrize("packages", [
+	{"node_modules/other": {"resolved": "packages/other", "link": True}},
+	{"node_modules/ws": {"version": "8.18.0", "resolved": "https://registry.npmjs.org/ws/-/ws-8.18.0.tgz"}},
+	{"node_modules/../x": {"resolved": "packages/engine-protocol", "link": True}},
+	{"node_modules": {"resolved": "packages/engine-protocol", "link": True}},
+	{"node_modules/web3-bzz": {"resolved": "packages/web3-bzz-stub", "link": "true"}},
+	{"packages/engine-protocol": {"resolved": "https://r/x.tgz"}},
+])
+def test_lockfile_regen_handoff_rejects_unknown_hashless_entries(tmp_path, packages):
+	work, manifest, plan_path, stage = _folder_staged(tmp_path)
+	_resolve(stage, 0, lock_text=_folder_lock(packages))
+	assert _handoff(stage, work, plan_path, manifest) == [
+		"CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=integrity_missing refresh=none"]
+	assert (work / "package-lock.json").read_text() == "{}\n"
+
+
+def test_lockfile_regen_handoff_rejects_link_entries_without_staged_folders(tmp_path):
+	_host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
+	_bump(work, ".")
+	plan_path, stage, _ = _staged(tmp_path, work, manifest, {"package-lock.json": "granted"})
+	_resolve(stage, 0, lock_text=_folder_lock({"node_modules/x": {"resolved": "packages/engine-protocol", "link": True}}))
+	assert _handoff(stage, work, plan_path, manifest)[0].endswith("outcome=failed reason=integrity_missing refresh=none")
+
+
+def test_lockfile_regen_handoff_points_links_at_the_work_copy(tmp_path):
+	work, manifest, plan_path, stage = _folder_staged(tmp_path)
+	before = {path: path.read_bytes() for path in (work / "packages").rglob("*") if path.is_file()}
+	# An existing agent-made folder node_modules (not a prep root) is left alone.
+	(work / "packages" / "web3-bzz-stub" / "node_modules").mkdir()
+	(work / "packages" / "web3-bzz-stub" / "node_modules" / "keep").write_text("agent\n")
+	_resolve(stage, 0, lock_text=_folder_lock(LINKED_PACKAGES))
+	project = stage / ".codex-lock" / "0"
+	# A stub copy (install-links) and a dangling absolute symlink at the link paths.
+	(project / "node_modules" / "@fun" / "engine-protocol").mkdir(parents=True)
+	(project / "node_modules" / "@fun" / "engine-protocol" / "package.json").write_text('{"name":"stub"}\n')
+	(project / "node_modules" / "web3-bzz").symlink_to("/codex-lock/.codex-lock/0/packages/web3-bzz-stub")
+	# Unhoisted dependencies of the folders.
+	(project / "packages" / "engine-protocol" / "node_modules" / "dep").mkdir(parents=True)
+	(project / "packages" / "engine-protocol" / "node_modules" / "dep" / "index.js").write_text("dep\n")
+	(project / "packages" / "web3-bzz-stub" / "node_modules").mkdir()
+	(project / "packages" / "web3-bzz-stub" / "node_modules" / "fresh").write_text("fresh\n")
+	assert _handoff(stage, work, plan_path, manifest) == [
+		"CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved refresh=ok"]
+	engine = work / "node_modules" / "@fun" / "engine-protocol"
+	bzz = work / "node_modules" / "web3-bzz"
+	assert engine.is_symlink() and os.readlink(engine) == "../../packages/engine-protocol"
+	assert bzz.is_symlink() and os.readlink(bzz) == "../packages/web3-bzz-stub"
+	assert engine.resolve() == (work / "packages" / "engine-protocol").resolve()
+	assert bzz.resolve() == (work / "packages" / "web3-bzz-stub").resolve()
+	for path, data in before.items():
+		assert path.read_bytes() == data
+	assert (work / "packages" / "engine-protocol" / "node_modules" / "dep" / "index.js").read_text() == "dep\n"
+	assert (work / "packages" / "web3-bzz-stub" / "node_modules" / "keep").read_text() == "agent\n"
+	assert not (work / "packages" / "web3-bzz-stub" / "node_modules" / "fresh").exists()
+	assert json.loads(manifest.read_text())["prep_roots"] == ["node_modules", "packages/engine-protocol/node_modules"]
+
+
+def test_lockfile_regen_handoff_relink_refuses_a_symlinked_parent(tmp_path):
+	work, manifest, plan_path, stage = _folder_staged(tmp_path)
+	outside = tmp_path / "outside"
+	outside.mkdir()
+	_resolve(stage, 0, lock_text=_folder_lock(LINKED_PACKAGES))
+	# A hostile resolver plants a symlinked scope directory at the link's parent.
+	(stage / ".codex-lock" / "0" / "node_modules" / "@fun").symlink_to(outside)
+	(line,) = _handoff(stage, work, plan_path, manifest)
+	assert line == "CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved refresh=failed"
+	assert list(outside.iterdir()) == []

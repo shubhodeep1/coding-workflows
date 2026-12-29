@@ -98,14 +98,19 @@ Subcommands:
       Stage only package.json, the lockfile and a mode file of every project
       GRANTED marks `granted` (at most 7; the rest skip as project_limit)
       under `STAGE/.codex-lock/<n>/` (a full-file Markdown fence around
-      package.json is stripped, as the syntax check does); never .npmrc,
-      .yarnrc*, source or file: packages. PLAN is updated in place.
+      package.json is stripped, as the syntax check does). Of an npm
+      project's in-project `file:` folders (issue #12515) only each
+      folder's package.json is staged, at the same relative path; never
+      .npmrc, .yarnrc*, source or any other file. PLAN is updated in place.
 
   lockfile-regen-handoff STAGE WORK PLAN MANIFEST CONTAINER [GRANTED]
       Validate each regenerated lockfile (npm: every resolved entry has an
-      integrity hash; a failed frozen install is refresh_failed), replace the
-      existing WORK lockfile, move the refreshed
-      node_modules in as a prep root (never copied back to the host), list
+      integrity hash, except the link and folder entries of the project's
+      staged `file:` folders; a failed frozen install is refresh_failed),
+      replace the existing WORK lockfile, move the refreshed
+      node_modules in as a prep root (never copied back to the host), point
+      its `file:` folder links at the folders of the WORK copy and move a
+      staged folder's own node_modules in as a prep root too, list
       the exact lockfiles written back in lockfile-regen-handed-back.txt and
       the exact project path of every failed line in
       lockfile-regen-failed-projects.txt next to PLAN (both appended to; the
@@ -1430,9 +1435,13 @@ def stage_deps(work, stage):
 # ---- Post-agent lockfile regeneration (issue #10862) ----
 # The isolated executor runs these after the agent's turn, on a root prepared
 # with --deps. Only a changed package.json and its existing lockfile are ever
-# staged for the networked (proxy-only) resolver container; .npmrc, .yarnrc*,
-# source and file:/link: packages never are. Every report line is built here
-# from fixed tokens; no container text is ever echoed.
+# staged for the networked (proxy-only) resolver container, plus, for an npm
+# project, the package.json of each in-project `file:` folder (issue #12515:
+# a plain relative path inside the project, at most
+# LOCKFILE_REGEN_MAX_LOCAL_FOLDERS, the project path plus the folder path
+# within MAX_NESTED_NODE_DEPTH parts). .npmrc, .yarnrc*, source, link:,
+# portal:, ../, absolute, tarball and Yarn/pnpm file: specs never are. Every
+# report line is built here from fixed tokens; no container text is ever echoed.
 
 LOCKFILE_REGEN_MODES = {"package-lock.json": "npm", "yarn.lock": "yarn", "pnpm-lock.yaml": "pnpm"}
 LOCKFILE_REGEN_DEP_FIELDS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions")
@@ -1486,6 +1495,14 @@ LOCKFILE_REGEN_PART_RE = re.compile(r"[A-Za-z0-9._@+-]+")
 LOCKFILE_REGEN_PNPM_PIN_RE = re.compile(r"pnpm@([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})(?:\+[A-Za-z0-9.:-]{1,200})?")
 LOCKFILE_REGEN_SRI_RE = re.compile(r"sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2}(?: sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2})*")
 LOCKFILE_REGEN_PNPM_VERSION_RE = re.compile(rb"^lockfileVersion:[ \t]*['\"]?([0-9][0-9.]*)['\"]?[ \t]*$", re.M)
+# In-project `file:` folders one npm project may stage (issue #12515).
+LOCKFILE_REGEN_MAX_LOCAL_FOLDERS = 16
+# Names a staged folder's first path part may not use: the stage writes these
+# next to the project's package.json.
+LOCKFILE_REGEN_STAGE_RESERVED = frozenset(("mode", "pm-version", "resolve.log", "status", "error-code", "package.json",
+	"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "node_modules"))
+# Parts of a package-lock.json `packages` key a link entry may have.
+LOCKFILE_REGEN_MAX_LINK_PARTS = 64
 
 
 def lockfile_regen_log_path(path):
@@ -1522,6 +1539,83 @@ def lockfile_regen_local_spec(value, depth=0):
 	if isinstance(value, list):
 		return any(lockfile_regen_local_spec(item, depth + 1) for item in value)
 	return False
+
+
+def lockfile_regen_local_strings(value, depth=0):
+	"""Every local-path spec string in a dependency field (as written), or None when nested too deep.
+
+	Walks VALUE the way lockfile_regen_local_spec does; None means the
+	caller skips the project, as lockfile_regen_local_spec's True does.
+	"""
+	if depth > LOCKFILE_REGEN_MAX_NESTING:
+		return None
+	if isinstance(value, str):
+		return [value] if lockfile_regen_local_spec(value, depth) else []
+	if isinstance(value, (dict, list)):
+		found = []
+		for item in value.values() if isinstance(value, dict) else value:
+			nested = lockfile_regen_local_strings(item, depth + 1)
+			if nested is None:
+				return None
+			found.extend(nested)
+		return found
+	return []
+
+
+def lockfile_regen_folder_shape_ok(folder):
+	"""A plain relative folder path: no empty, `.` or `..` part, names LOCKFILE_REGEN_PART_RE allows."""
+	if not isinstance(folder, str) or not folder or "\\" in folder:
+		return False
+	parts = folder.split("/")
+	return (not any(part in ("", ".", "..") or not LOCKFILE_REGEN_PART_RE.fullmatch(part) for part in parts)
+		and parts[0].lower() not in LOCKFILE_REGEN_STAGE_RESERVED)
+
+
+def lockfile_regen_local_folder(work, project, spec, prep_roots):
+	"""The folder an npm `file:` spec names, relative to PROJECT, or None (issue #12515).
+
+	Accepted only for `file:` (lower case, as written) followed by a plain
+	relative path to a real directory inside the project: no `..`, absolute
+	or home path, no symlink in any part (walk_no_follow lstats every parent),
+	no hidden, node_modules, credential-named or stage-reserved part, not
+	under a prep root, and a regular, valid package.json (bounded no-follow
+	read) without workspaces or local specs of its own. A tarball
+	(`file:x.tgz`) is not a directory and is refused.
+	"""
+	if not isinstance(spec, str) or not spec.startswith("file:"):
+		return None
+	folder = spec[len("file:"):]
+	if not lockfile_regen_folder_shape_ok(folder):
+		return None
+	full = lockfile_regen_rel(project, folder)
+	if not lockfile_regen_project_ok(full) or under_prep_root(full, prep_roots):
+		return None
+	try:
+		if not stat.S_ISDIR(walk_no_follow(work, full).lstat().st_mode):
+			return None
+	except (OSError, Rejected):
+		return None
+	parsed = lockfile_regen_parse(deps_manifest(work, lockfile_regen_rel(full, "package.json")))
+	if parsed is None or "workspaces" in parsed:
+		return None
+	if any(lockfile_regen_local_spec(parsed.get(field)) for field in LOCKFILE_REGEN_DEP_FIELDS):
+		return None
+	return folder
+
+
+def lockfile_regen_link_key_ok(key):
+	"""A safe `node_modules/...` key of a package-lock.json `packages` table."""
+	if not isinstance(key, str):
+		return False
+	parts = key.split("/")
+	return (2 <= len(parts) <= LOCKFILE_REGEN_MAX_LINK_PARTS and parts[0] == "node_modules" and parts[-1] != "node_modules"
+		and not any(part in ("", ".", "..") or not LOCKFILE_REGEN_PART_RE.fullmatch(part) for part in parts))
+
+
+def lockfile_regen_link_entry(key, value, folders):
+	"""True for a `packages` link entry to one of the staged FOLDERS (needs no integrity hash)."""
+	return (bool(folders) and isinstance(value, dict) and value.get("link") is True
+		and isinstance(value.get("resolved"), str) and value["resolved"] in folders and lockfile_regen_link_key_ok(key))
 
 
 def lockfile_regen_project_ok(path):
@@ -1684,7 +1778,11 @@ def lockfile_regen_plan(work, manifest, out, host=None):
 	line, for the host-side grant check; that includes projects skipped here
 	(workspaces, file_dependency, yarn_berry_unsupported, manifest_invalid),
 	so a granted one is reported failed instead of skipped. Reads file names
-	and manifests only. HOST (optional) is the run's snapshot source: a
+	and manifests only. An npm project whose local specs all name in-project
+	`file:` folders (lockfile_regen_local_folder, at most
+	LOCKFILE_REGEN_MAX_LOCAL_FOLDERS) is kept with "local_folders", the
+	sorted folder paths relative to the project (issue #12515); any other
+	local spec, or one in a Yarn or pnpm project, stays file_dependency. HOST (optional) is the run's snapshot source: a
 	skipped project whose dependency fields and pnpm-workspace.yaml match the
 	pre-run package.json there gets "deps_unchanged": true (its lockfile is
 	still correct, so the hand-off reports it skipped even when granted).
@@ -1764,9 +1862,27 @@ def lockfile_regen_plan(work, manifest, out, host=None):
 		if "workspaces" in parsed or pnpm_workspace in entries or lockfile_regen_present(work, pnpm_workspace):
 			item["skip"] = "workspaces"
 			continue
-		if any(lockfile_regen_local_spec(parsed.get(field)) for field in LOCKFILE_REGEN_DEP_FIELDS):
-			item["skip"] = "file_dependency"
-			continue
+		local_specs = []
+		for field in LOCKFILE_REGEN_DEP_FIELDS:
+			found = lockfile_regen_local_strings(parsed.get(field))
+			if found is None:
+				local_specs = None
+				break
+			local_specs.extend(found)
+		if local_specs is None or local_specs:
+			folders = None
+			if local_specs is not None and item["mode"] == "npm":
+				folders = set()
+				for spec in local_specs:
+					folder = lockfile_regen_local_folder(work, path, spec, prep_roots)
+					if folder is None:
+						folders = None
+						break
+					folders.add(folder)
+			if folders is None or len(folders) > LOCKFILE_REGEN_MAX_LOCAL_FOLDERS:
+				item["skip"] = "file_dependency"
+				continue
+			item["local_folders"] = sorted(folders)
 		if item["mode"] == "yarn" and b"__metadata:" in lock_data:
 			item["skip"] = "yarn_berry_unsupported"
 			continue
@@ -1790,6 +1906,11 @@ def lockfile_regen_load_plan(plan):
 	for item in entries:
 		if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("path", "lock", "mode", "skip")):
 			raise Rejected("malformed lockfile plan entry")
+		if "local_folders" in item:
+			folders = item["local_folders"]
+			if (not isinstance(folders, list) or len(folders) > LOCKFILE_REGEN_MAX_LOCAL_FOLDERS
+				or not all(lockfile_regen_folder_shape_ok(folder) for folder in folders)):
+				raise Rejected("malformed lockfile plan entry")
 		checked.append(item)
 	return checked
 
@@ -1803,7 +1924,10 @@ def lockfile_regen_stage(work, plan, granted, stage):
 	project the plan already skipped keeps its reason and records the verdict
 	as `grant`, so a granted one is reported failed. PLAN
 	(host-side, outside STAGE) is updated in place with each staged index and
-	is the only list the hand-off trusts. Prints the number staged.
+	is the only list the hand-off trusts. Prints the number staged. For an
+	npm project with "local_folders" (issue #12515) each folder is checked
+	again and only its package.json is staged at `<n>/<folder>/package.json`;
+	when any folder fails, the project stages nothing (stage_failed).
 	"""
 	entries = lockfile_regen_load_plan(plan)
 	verdicts = {}
@@ -1837,6 +1961,21 @@ def lockfile_regen_stage(work, plan, granted, stage):
 		if package is None or lock_data is None:
 			item["skip"] = "stage_failed"
 			continue
+		folder_files = []
+		for folder in item.get("local_folders", []):
+			# The plan already checked each folder against the manifest's prep
+			# roots, which do not change before the hand-off; re-check the rest
+			# (a folder replaced by a symlink after planning is refused).
+			folder_package = None
+			if item["mode"] == "npm" and lockfile_regen_local_folder(work, item["path"], "file:" + folder, ()) == folder:
+				folder_package = lockfile_regen_unfence(deps_manifest(work, lockfile_regen_rel(lockfile_regen_rel(item["path"], folder), "package.json")))
+			if folder_package is None:
+				folder_files = None
+				break
+			folder_files.append((folder, folder_package))
+		if folder_files is None:
+			item["skip"] = "stage_failed"
+			continue
 		pnpm_pin = None
 		if item["mode"] == "pnpm":
 			try:
@@ -1851,6 +1990,9 @@ def lockfile_regen_stage(work, plan, granted, stage):
 		(target / "mode").write_text(item["mode"] + "\n", encoding="ascii")
 		if pnpm_pin:
 			(target / "pm-version").write_text(pnpm_pin.group(1) + "\n", encoding="ascii")
+		for folder, folder_package in folder_files:
+			(target / folder).mkdir(parents=True, exist_ok=True)
+			(target / folder / "package.json").write_bytes(folder_package)
 		item["index"] = staged
 		staged += 1
 	Path(plan).write_text(json.dumps(entries), encoding="utf-8")
@@ -1869,8 +2011,16 @@ def lockfile_regen_read_token(stage, name, pattern):
 	return value if pattern.fullmatch(value) else ""
 
 
-def lockfile_regen_valid_lock(mode, data):
-	"""Return "" for a usable regenerated lockfile, else the failure reason."""
+def lockfile_regen_valid_lock(mode, data, local_folders=()):
+	"""Return "" for a usable regenerated lockfile, else the failure reason.
+
+	LOCAL_FOLDERS (issue #12515) are the project's staged `file:` folders,
+	from the host-side plan: a `packages` link entry to one of them
+	(`link: true`, `resolved` equal to the folder, a safe node_modules key)
+	needs no integrity hash. A folder entry (key equal to the folder) without
+	`resolved` already needs none. Every other entry keeps the hash rule.
+	"""
+	folders = frozenset(local_folders)
 	try:
 		text = data.decode("utf-8")
 	except UnicodeError:
@@ -1891,16 +2041,18 @@ def lockfile_regen_valid_lock(mode, data):
 	if not isinstance(parsed, dict) or type(parsed.get("lockfileVersion")) is not int:
 		return "lockfile_invalid"
 
-	def entries_ok(table, depth=0):
+	def entries_ok(table, depth=0, keyed=False):
 		if depth > LOCKFILE_REGEN_MAX_NESTING:
 			return False
 		if not isinstance(table, dict):
 			return True
-		for value in table.values():
+		for key, value in table.items():
 			if not isinstance(value, dict):
 				continue
 			integrity = value.get("integrity")
-			if "resolved" in value and not (isinstance(integrity, str) and LOCKFILE_REGEN_SRI_RE.fullmatch(integrity)):
+			# Only the top-level `packages` table holds link entries.
+			exempt = keyed and lockfile_regen_link_entry(key, value, folders)
+			if not exempt and "resolved" in value and not (isinstance(integrity, str) and LOCKFILE_REGEN_SRI_RE.fullmatch(integrity)):
 				return False
 			if not entries_ok(value.get("dependencies"), depth + 1):
 				return False
@@ -1909,7 +2061,7 @@ def lockfile_regen_valid_lock(mode, data):
 	packages = parsed.get("packages")
 	if (packages is not None or parsed["lockfileVersion"] >= 2) and not isinstance(packages, dict):
 		return "lockfile_invalid"
-	if not entries_ok(packages) or (parsed["lockfileVersion"] == 1 and not entries_ok(parsed.get("dependencies"))):
+	if not entries_ok(packages, keyed=True) or (parsed["lockfileVersion"] == 1 and not entries_ok(parsed.get("dependencies"))):
 		return "integrity_missing"
 	return ""
 
@@ -1932,16 +2084,25 @@ def lockfile_regen_write(work, rel, data):
 		raise
 
 
-def lockfile_regen_refresh(stage, work, index, path, prep_roots):
-	"""Move the stage's node_modules into WORK as a prep root; returns the refresh token."""
+def lockfile_regen_refresh(stage, work, index, path, prep_roots, folder=""):
+	"""Move the stage's node_modules into WORK as a prep root; returns the refresh token.
+
+	FOLDER (issue #12515) names a staged `file:` folder of the project: its
+	own node_modules, when the stage has one, moves to
+	`<path>/<folder>/node_modules` under the same rules; a missing one returns
+	"none" (the normal case: npm hoists to the project's node_modules).
+	"""
+	inner = f"{folder}/node_modules" if folder else "node_modules"
 	try:
-		source = walk_no_follow(stage, f".codex-lock/{index}/node_modules")
+		source = walk_no_follow(stage, f".codex-lock/{index}/{inner}")
 		source_info = source.lstat()
-	except (FileNotFoundError, NotADirectoryError, Rejected, OSError):
+	except FileNotFoundError:
+		return "none" if folder else "failed"
+	except (NotADirectoryError, Rejected, OSError):
 		return "failed"
 	if not stat.S_ISDIR(source_info.st_mode):
 		return "failed"
-	name = lockfile_regen_rel(path, "node_modules")
+	name = lockfile_regen_rel(path, inner)
 	try:
 		target = walk_no_follow(work, name)
 		try:
@@ -1960,6 +2121,60 @@ def lockfile_regen_refresh(stage, work, index, path, prep_roots):
 		return "failed"
 	if not under_prep_root(name, prep_roots):
 		prep_roots.append(name)
+	return "ok"
+
+
+def lockfile_regen_relink(work, path, lock_data, local_folders):
+	"""Point every validated `file:` folder link of the moved-in node_modules at the WORK folder.
+
+	The refresh ran in the stage, where the folders hold only a package.json,
+	so a link (or an install-links copy of that stub) is replaced by a
+	relative symlink to the folder of the work copy (issue #12515). Only the
+	link entries lockfile_regen_link_entry accepts are touched, all under the
+	project's node_modules prep root, through no-follow parents; the work-copy
+	folders are never written. Returns "ok" or "failed".
+	"""
+	folders = frozenset(local_folders)
+	try:
+		packages = json.loads(lock_data.decode("utf-8")).get("packages")
+	except (ValueError, UnicodeError, AttributeError):
+		return "failed"
+	if not isinstance(packages, dict):
+		return "ok"
+	try:
+		for key, value in packages.items():
+			if not lockfile_regen_link_entry(key, value, folders):
+				continue
+			target = posixpath.relpath(value["resolved"], posixpath.dirname(key))
+			# The project's node_modules (the prep root just moved in) must be a
+			# real directory; missing parents below it are created, and an
+			# existing one must be a real directory too (never followed).
+			node = walk_no_follow(work, lockfile_regen_rel(path, "node_modules"))
+			if not stat.S_ISDIR(node.lstat().st_mode):
+				raise Rejected("node_modules is not a directory")
+			parts = key.split("/")
+			for part in parts[1:-1]:
+				node = node / part
+				try:
+					if not stat.S_ISDIR(node.lstat().st_mode):
+						raise Rejected("non-directory link parent")
+				except FileNotFoundError:
+					node.mkdir()
+			node = node / parts[-1]
+			try:
+				info = node.lstat()
+			except FileNotFoundError:
+				info = None
+			if info is not None:
+				if stat.S_ISLNK(info.st_mode) and os.readlink(node) == target:
+					continue
+				if stat.S_ISDIR(info.st_mode):
+					shutil.rmtree(node)
+				else:
+					node.unlink()
+			os.symlink(target, node)
+	except (OSError, Rejected):
+		return "failed"
 	return "ok"
 
 
@@ -2055,7 +2270,8 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container, granted=None)
 				lockfile_regen_report(path, "failed", "handoff_rejected")
 				continue
 			lock_data = deps_manifest(stage, f".codex-lock/{index}/{lock_name}")
-			reason = "lockfile_invalid" if lock_data is None else lockfile_regen_valid_lock(item["mode"], lock_data)
+			local_folders = item.get("local_folders", []) if item["mode"] == "npm" else []
+			reason = "lockfile_invalid" if lock_data is None else lockfile_regen_valid_lock(item["mode"], lock_data, local_folders)
 			if not reason and item["mode"] == "pnpm":
 				# Never rewrite a pnpm lockfile to a format the project's pnpm cannot read.
 				before = deps_manifest(work, item["lock"]) or b""
@@ -2073,6 +2289,14 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container, granted=None)
 				continue
 			handed_back.append(item["lock"])
 			refresh = lockfile_regen_refresh(stage, work, index, path, prep_roots)
+			if local_folders:
+				# Issue #12515: links at the work-copy folders, then each
+				# folder's own node_modules (when npm did not hoist it).
+				if refresh == "ok" and lockfile_regen_relink(work, path, lock_data, local_folders) != "ok":
+					refresh = "failed"
+				for folder in local_folders:
+					if lockfile_regen_refresh(stage, work, index, path, prep_roots, folder) == "failed":
+						refresh = "failed"
 			lockfile_regen_report(path, "ok", "resolved", refresh=refresh)
 	finally:
 		# Record a moved-in node_modules as a prep root even if a later

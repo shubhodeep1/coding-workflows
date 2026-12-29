@@ -351,9 +351,15 @@ hashes and install scripts off, when the lockfile is in the issue's
 `files_touched` scope (or, when the issue has no `files_touched` list,
 in the approved plan's file list), and a following attempt sees the new
 lockfile and `node_modules`. Do not stop with `BLOCKED` only because the
-sandbox has no registry access. When the lockfile is outside that
-scope, or the project uses `file:`/`link:` dependencies,
-workspaces or a Yarn Berry lockfile, the sandbox cannot regenerate it:
+sandbox has no registry access. An npm project whose `file:`
+dependencies or overrides name folders inside the project (a plain
+relative path such as `file:packages/x`, whose own `package.json` has no
+local specs or workspaces, at most 16 folders) is regenerated too, so edit
+its manifest and do not report `BLOCKED` for it. When the lockfile is
+outside that scope, or the project uses `link:`/`portal:` dependencies,
+`file:` paths outside the project (`../`, absolute or home paths,
+tarballs), `file:` in a Yarn or pnpm project, workspaces or a Yarn Berry
+lockfile, the sandbox cannot regenerate it:
 leave that project's dependency versions unchanged and stop with a
 `BLOCKED` line naming lockfile regeneration (a changed manifest is
 committed even when you report `BLOCKED`). If regeneration fails, the
