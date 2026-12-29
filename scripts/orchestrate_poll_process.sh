@@ -16720,7 +16720,10 @@ Resolver guidance: ${isa_guidance}
     return 1
   fi
   isa_remove_args=()
-  [ "${isa_pending_label_present}" != "true" ] || isa_remove_args+=(--remove-label "ai:supersede-pending")
+  # The pending record is gone after this tick, so no later tick removes
+  # ai:supersede-pending; on an unconfirmed labels read ([] fallback) the
+  # label may still be there, so ask for its removal anyway.
+  [ "${isa_pending_label_present}" != "true" ] && [ "${isa_labels_known}" = "true" ] || isa_remove_args+=(--remove-label "ai:supersede-pending")
   [ "${isa_label_present}" != "true" ] || isa_remove_args+=(--remove-label "ai:supersede-approved")
   if [ "${#isa_remove_args[@]}" -gt 0 ]; then
     if gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" "${isa_remove_args[@]}" >/dev/null 2>&1; then
@@ -16732,9 +16735,19 @@ Resolver guidance: ${isa_guidance}
       else
         rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
       fi
+    else
+      echo "::warning::Could not remove ai:supersede-pending from tracking issue #${TRACKING_NUM} after the approved supersede; the label grants nothing." >&2
     fi
   fi
-  _dispatch_review_for_conflicts "${final_pr}" "${integration_branch}" || isa_dispatch_rc=$?
+  # The approval runs before the caller's lifetime-cap check, so keep the
+  # cap a hard bound here: at the cap, dispatch nothing and let the next
+  # tick's cap check park the project (the approval is already recorded).
+  if [ "$(jq -r '.integration_conflict_total_dispatches // 0' "${STATE_FILE}" 2>/dev/null || echo 0)" -ge "${INTEGRATION_CONFLICT_LIFETIME_MAX:-10}" ] 2>/dev/null; then
+    echo "::warning::Lifetime dispatch cap (${INTEGRATION_CONFLICT_LIFETIME_MAX:-10}) reached; the resolver is not dispatched after the approved supersede for PR #${final_pr}." >&2
+    isa_dispatch_rc=3
+  else
+    _dispatch_review_for_conflicts "${final_pr}" "${integration_branch}" || isa_dispatch_rc=$?
+  fi
   isa_now_ts="$(date -u +%s)"
   if [ "${isa_dispatch_rc}" -eq 0 ]; then
     jq --argjson now "${isa_now_ts}" '.integration_conflict_dispatch_ts = $now
@@ -16743,7 +16756,7 @@ Resolver guidance: ${isa_guidance}
   elif [ "${isa_dispatch_rc}" -eq 2 ]; then
     jq --argjson now "${isa_now_ts}" '.integration_conflict_dispatch_ts = $now' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" || rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
-  else
+  elif [ "${isa_dispatch_rc}" -ne 3 ]; then
     echo "::warning::Resolver dispatch after the approved supersede failed for PR #${final_pr}; the normal conflict dispatch retries on a later tick." >&2
   fi
   post_state_comment || true

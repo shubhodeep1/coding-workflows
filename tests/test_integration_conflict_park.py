@@ -618,3 +618,32 @@ def test_supersede_stale_head_void_with_unknown_labels_marks_flag() -> None:
 	)
 	assert "RC1" in result.stdout, result.stderr
 	assert "integration_supersede_approved_label_stale" not in new_state
+
+
+def test_supersede_approval_unconfirmed_labels_still_removes_pending_label() -> None:
+	# A failed labels read ([] fallback) hides ai:supersede-pending; the record
+	# is deleted on approval, so its removal is requested anyway.
+	comments = [_approval_comment(101, "alice", "OWNER")]
+	result, new_state, log, _posted = _run_approval(_supersede_state(), labels=[], comments=comments)
+	assert "RC0" in result.stdout, result.stderr
+	assert "outcome=approved via=comment" in result.stderr
+	assert "gh_retry gh issue edit 3928 --repo o/r --remove-label ai:supersede-pending" in log
+	assert "integration_judge_supersede_pending" not in new_state
+	# A confirmed read without the label requests no removal.
+	result, _new_state, log, _posted = _run_approval(
+		_supersede_state(), labels=["ai:orchestrator-tracking"], comments=comments
+	)
+	assert "RC0" in result.stdout, result.stderr
+	assert "--remove-label" not in log
+
+
+def test_supersede_approval_at_lifetime_cap_does_not_dispatch() -> None:
+	comments = [_approval_comment(101, "alice", "OWNER")]
+	state = _supersede_state(integration_conflict_total_dispatches=10)
+	result, new_state, log, _posted = _run_approval(state, comments=comments)
+	assert "RC0" in result.stdout, result.stderr
+	assert "outcome=approved via=comment" in result.stderr
+	assert "Lifetime dispatch cap (10) reached" in result.stderr
+	assert "dispatch 3933" not in log
+	assert new_state["integration_conflict_total_dispatches"] == 10
+	assert new_state["superseded_issue_fingerprints"]["10"]["approved_by"] == "alice"
