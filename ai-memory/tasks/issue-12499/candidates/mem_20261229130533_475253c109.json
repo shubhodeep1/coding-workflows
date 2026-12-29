@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12499,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12499\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12506\",\"pr_number\":12506,\"branch\":\"ai/issue-12499\",\"run_id\":\"52522982573\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52522982573\",\"changed_files\":[\"changelog.d/12499-detect-merge-conflicts-missing-base.md\",\"scripts/review_autofix_step_detect_merge_conflicts.sh\",\"tests/test_review_autofix_merge_precheck.py\"]}",
+  "fingerprint": "856927b1da584da74bc4bbd7f25f51c2a733d7fbb640cc3f5099ea891665c62e",
+  "lineage": {
+    "issue_number": 12499,
+    "parent_ids": [],
+    "pr_number": 12506,
+    "run_id": "52522982573",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52522982573",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12506"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261229130533_475253c109",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12499,
+    "level": "run",
+    "pr_number": 12506,
+    "run_id": "52522982573"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12499: https://github.com/shubhodeep1/coding-workflows/pull/12506",
+  "timestamps": {
+    "created_at": "2026-12-29T13:05:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
