@@ -466,3 +466,10 @@
 - symptom (exact error line): `Runner scaler: droplet create failed for shubhodeep1/tele-funtoken-msg-scoring (HTTP 422: Size is not available in this region.).`
 - first seen / how many runs: 06:01Z, one alert so far. Follow-up to R48: this is DigitalOcean's own message for the refusal.
 - suspected cause (optional): the requested droplet size is sold out in NYC3 for now. A fallback size or a second region when DigitalOcean gives this message would keep jobs moving; your call.
+
+## 2026-12-29T10:01Z R50: release v1.51.0 is out (stable f0c2a32c745)
+- repo / run or PR link: https://github.com/shubhodeep1/coding-workflows/releases/tag/v1.51.0
+- symptom (exact error line): none, this is the release note you were waiting for before leaving hotfix/runner-scaler-live.
+- first seen / how many runs: released 2026-12-29 09:09Z.
+- In this release: #12042, #12095, #12203, #12212, #12245, #12282, #12301, #12305.
+- Not in it, only on main: #12327, #12333, #12357, #12391, #12400, #12404, #12435, #12457, #12471. Check these before you point the scaler app at stable, or it would lose them.
