@@ -22,20 +22,6 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12485,
-      "head_branch": "ai/issue-12485",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52545117331",
-      "issue_status": "done",
-      "local_id": "p1-gh-read-app",
-      "phase": "ai:done",
-      "run_id": 52545117331,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T14:48:29Z",
-      "tracking_issue": 12405,
-      "wave": 4,
-      "workflow": "CI [pr:12492] [delta]"
-    },
-    {
       "github_issue": 12504,
       "head_branch": "ai/issue-12504",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52546714442",
@@ -48,72 +34,17 @@
       "tracking_issue": 12501,
       "wave": 1,
       "workflow": "CI [pr:12520] [delta]"
-    },
-    {
-      "github_issue": 12508,
-      "head_branch": "ai/issue-12508",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52544519912",
-      "issue_status": "done",
-      "local_id": "memory-read-clone-timeout",
-      "phase": "ai:done",
-      "run_id": 52544519912,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T14:45:12Z",
-      "substate": "Succeeded",
-      "tracking_issue": 12507,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12509,
-      "head_branch": "ai/issue-12509",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52544119148",
-      "issue_status": "done",
-      "local_id": "review-checkout-pr-closed-exit",
-      "phase": "ai:done",
-      "run_id": 52544119148,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T14:43:00Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 10,
-        "output": 3838,
-        "total": 3848
-      },
-      "tracking_issue": 12507,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12510,
-      "head_branch": "ai/issue-12510",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52545601660",
-      "issue_status": "done",
-      "local_id": "semble-python-fallback-cause",
-      "phase": "ai:done",
-      "run_id": 52545601660,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T14:52:47Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 1660,
-        "total": 1664
-      },
-      "tracking_issue": 12507,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T15:54:25Z",
+  "tick_at": "2026-12-29T16:05:50Z",
   "totals": {
     "deferred": 0,
-    "running": 6,
+    "running": 2,
     "tokens": {
-      "input": 18,
-      "output": 7254,
-      "total": 7272
+      "input": 4,
+      "output": 1756,
+      "total": 1760
     },
     "tracking_issues": 4
   },
