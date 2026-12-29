@@ -2583,58 +2583,14 @@ jobs:
 
       - name: Retrieve reviewer memory context (fail-open)
         run: |
-          set +e
-
-          _write_memory_fallback() {
-            printf 'AI MEMORY CONTEXT\nstatus: unavailable\n' > "${MEMORY_CONTEXT_FILE}"
-          }
-
-          _pr_body_file=""
-
-          if [ ! -s "${PR_META_FILE}" ]; then
-            echo "::warning::PR metadata missing; writing fallback reviewer memory context"
-            _write_memory_fallback
-          else
-            _pr_title="$(jq -r '((.title // "") | if test("\\S") then . else "" end)' "${PR_META_FILE}" 2>/dev/null || echo "")"
-            _pr_body_has_text="$(jq -r '((.body // "") | test("\\S"))' "${PR_META_FILE}" 2>/dev/null || echo false)"
-            if [ -z "${_pr_title}" ] && [ "${_pr_body_has_text}" != "true" ]; then
-              echo "::notice::Reviewer memory retrieval skipped: PR title/body are empty."
-              _write_memory_fallback
-            elif [ -f "${SUPPORT_SCRIPTS_DIR}/memory_helpers.sh" ]; then
-              _pr_body_file="$(mktemp)"
-              if ! jq -r '.body // ""' "${PR_META_FILE}" > "${_pr_body_file}" 2>/dev/null; then
-                : > "${_pr_body_file}"
-              fi
-              # shellcheck disable=SC1091
-              if source "${SUPPORT_SCRIPTS_DIR}/memory_helpers.sh"; then
-                if declare -F memory_bootstrap >/dev/null 2>&1; then
-                  memory_bootstrap --require memory_retrieve
-                fi
-                if declare -F memory_retrieve >/dev/null 2>&1; then
-                  memory_retrieve "${MEMORY_CONTEXT_FILE}" \
-                    --role reviewer \
-                    --pr-number "${PR_NUMBER}" \
-                    --issue-title "${_pr_title}" \
-                    --issue-body-file "${_pr_body_file}"
-                else
-                  echo "::warning::memory_retrieve helper unavailable; writing fallback reviewer memory context"
-                  _write_memory_fallback
-                fi
-              else
-                echo "::warning::failed to source memory helper script; writing fallback reviewer memory context"
-                _write_memory_fallback
-              fi
-            else
-              echo "::warning::memory helper script missing; writing fallback reviewer memory context"
-              _write_memory_fallback
-            fi
+          REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_reviewer_memory_context.sh"
+          [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_reviewer_memory_context.sh"
+          case "${REVIEW_AUTOFIX_STEP_SCRIPT}" in "${GITHUB_WORKSPACE}/.codex-workflow-src/"*) [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null)" = "${SCRIPT_REF}" ] || { echo "::warning::Refusing unverified .codex-workflow-src fallback (SCRIPT_REF=${SCRIPT_REF:-unset})."; REVIEW_AUTOFIX_STEP_SCRIPT=""; } ;; esac
+          if [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
+            echo "::error::review_autofix_step_reviewer_memory_context.sh not found in the staged support bundle or .codex-workflow-src/scripts (SCRIPT_REF=${SCRIPT_REF:-unknown}); cannot run step 'Retrieve reviewer memory context (fail-open)'."
+            exit 1
           fi
-
-          if [ -n "${_pr_body_file}" ]; then
-            rm -f "${_pr_body_file}"
-          fi
-
-          true
+          source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
 
       - name: Collect PR check-run failures (CI/lint autofix context)
         env:
@@ -2876,61 +2832,14 @@ jobs:
       - name: Collect local slop-scan findings
         continue-on-error: true
         run: |
-          set -euo pipefail
-
-          write_slop_scan_sentinel() {
-            local status="$1"
-            cat > "${SLOP_SCAN_FINDINGS_FILE}" <<EOF
-          {
-            "schema_version": 1,
-            "collection_status": "${status}",
-            "scanned_files": [],
-            "findings": [],
-            "suppressed_findings": []
-          }
-          EOF
-          }
-
-          mkdir -p "$(dirname "${SLOP_SCAN_FINDINGS_FILE}")"
-
-          case "$(printf '%s' "${SLOP_SCAN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
-            1|true|yes|on)
-              ;;
-            *)
-              write_slop_scan_sentinel "disabled"
-              exit 0
-              ;;
-          esac
-
-          slop_scan_script=""
-          for candidate in \
-            "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/slop_scan_local.py"
-          do
-            if [ -f "${candidate}" ]; then
-              slop_scan_script="${candidate}"
-              break
-            fi
-          done
-
-          if [ -z "${slop_scan_script}" ]; then
-            echo "::warning::slop_scan_local.py was not available in the workflow support checkout; continuing without slop-scan findings."
-            write_slop_scan_sentinel "scan_error"
-            exit 0
+          REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_slop_scan_findings.sh"
+          [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_slop_scan_findings.sh"
+          case "${REVIEW_AUTOFIX_STEP_SCRIPT}" in "${GITHUB_WORKSPACE}/.codex-workflow-src/"*) [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null)" = "${SCRIPT_REF}" ] || { echo "::warning::Refusing unverified .codex-workflow-src fallback (SCRIPT_REF=${SCRIPT_REF:-unset})."; REVIEW_AUTOFIX_STEP_SCRIPT=""; } ;; esac
+          if [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
+            echo "::error::review_autofix_step_slop_scan_findings.sh not found in the staged support bundle or .codex-workflow-src/scripts (SCRIPT_REF=${SCRIPT_REF:-unknown}); cannot run step 'Collect local slop-scan findings'."
+            exit 1
           fi
-
-          if ! PYTHONDONTWRITEBYTECODE=1 python3 "${slop_scan_script}" \
-            --changed-files "${PR_CHANGED_FILES_FILE}" \
-            --repo-root "${GITHUB_WORKSPACE}" \
-            --output "${SLOP_SCAN_FINDINGS_FILE}"; then
-            echo "::warning::slop_scan_local.py failed; continuing without blocking review."
-            write_slop_scan_sentinel "scan_error"
-            exit 0
-          fi
-
-          if [ ! -s "${SLOP_SCAN_FINDINGS_FILE}" ]; then
-            echo "::warning::slop_scan_local.py wrote no findings artifact; continuing without blocking review."
-            write_slop_scan_sentinel "scan_error"
-          fi
+          source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
 
       - name: Generate symbol-level diff summary
         run: |
@@ -3248,53 +3157,14 @@ jobs:
         if: failure() && steps.reviewers.outcome == 'failure'
         continue-on-error: true
         run: |
-          set -uo pipefail
-          sbx_diag_token="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
-          [[ "${sbx_diag_token}" =~ ^[0-9a-f]{32}$ ]] || sbx_diag_token=""
-          sbx_diag_files=()
-          if [ -n "${RUNTIME_DIR:-}" ] && [ -d "${RUNTIME_DIR}" ]; then sbx_diag_files+=("${RUNTIME_DIR}"/summariser_*.log); fi
-          if [ -n "${PREVIOUS_REVIEWS_DIR:-}" ] && [ -d "${PREVIOUS_REVIEWS_DIR}" ]; then sbx_diag_files+=("${PREVIOUS_REVIEWS_DIR}"/*.log); fi
-          sbx_diag_lines=""
-          sbx_diag_seen=0
-          # sbx_diag_cause: a shown line names a prepare cause (an ::error::Review /
-          # Invalid review line, a failed REVIEW_SANDBOX_BUILD, or a Docker daemon /
-          # disk error), not only the AI_ENGINE_FALLBACK / REVIEW_UTILITY_ISOLATION
-          # status lines. sbx_diag_sandbox: a scanned log records a sandbox prepare
-          # failure, so the silent-cause hint is only printed for those runs.
-          sbx_diag_cause=0
-          sbx_diag_sandbox=0
-          sbx_diag_docker_re='Cannot connect to the Docker daemon|permission denied while trying to connect to the Docker daemon|[Nn]o space left on device'
-          for sbx_diag_file in ${sbx_diag_files[@]+"${sbx_diag_files[@]}"}; do
-            { [ -f "${sbx_diag_file}" ] && [ -s "${sbx_diag_file}" ]; } || continue
-            sbx_diag_seen=$((sbx_diag_seen + 1))
-            [ "${sbx_diag_seen}" -le 40 ] || break
-            if grep -qaE 'sandbox_prepare_failed|sandbox_unavailable|review sandbox could not be prepared' "${sbx_diag_file}" 2>/dev/null; then sbx_diag_sandbox=1; fi
-            sbx_diag_name="$(basename "${sbx_diag_file}" | tr -cd 'A-Za-z0-9._-')"
-            sbx_diag_match="$({ grep -aE "::(error|warning)::|Review (isolation requires|isolation support missing|ephemeral workspace mismatch|workspace path rejected|Claude support missing|sandbox)|Invalid review|prepare-ephemeral|REVIEW_SANDBOX_BUILD|REVIEW_UTILITY_ISOLATION|AI_ENGINE_FALLBACK|${sbx_diag_docker_re}" "${sbx_diag_file}" 2>/dev/null || true; } | tail -n 20 | tr -d '\000-\010\013-\037\177' | cut -c1-500 | sed -e 's/##\[/##\\[/g' -e "s/^/${sbx_diag_name:-log}: /" || true)"
-            [ -n "${sbx_diag_match}" ] || continue
-            sbx_diag_lines+="${sbx_diag_match}"$'\n'
-            if grep -qaE "::error::(Review |Invalid review)|REVIEW_SANDBOX_BUILD .*outcome=fail|${sbx_diag_docker_re}" <<< "${sbx_diag_match}"; then sbx_diag_cause=1; fi
-          done
-          sbx_diag_hint="likely silent causes: a prepare timeout (the caller's timeout kills prepare-ephemeral before it logs a cause), a workspace snapshot failure, or Docker build/pull output without an error annotation (see the full per-reviewer logs artifact)."
-          # Sandbox attribution only when a scanned log records a sandbox prepare
-          # failure; otherwise the matched lines get a neutral group title.
-          sbx_diag_title="Reviewer side-log evidence (no review sandbox prepare failure recorded)"
-          [ "${sbx_diag_sandbox}" -eq 0 ] || sbx_diag_title="Review sandbox prepare-failure evidence"
-          if [ -n "${sbx_diag_lines}" ] && [ -n "${sbx_diag_token}" ]; then
-            echo "::group::${sbx_diag_title}"
-            echo "::stop-commands::${sbx_diag_token}"
-            printf '%s' "${sbx_diag_lines}"
-            echo "::${sbx_diag_token}::"
-            echo "::endgroup::"
-          elif [ -n "${sbx_diag_lines}" ]; then
-            echo "Reviewer side-log evidence lines were found but are not printed: no stop-commands token could be generated to neutralise them."
-          else
-            echo "No review sandbox prepare-failure cause was found in the reviewer or summariser logs."
+          REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_sandbox_prepare_evidence.sh"
+          [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_sandbox_prepare_evidence.sh"
+          case "${REVIEW_AUTOFIX_STEP_SCRIPT}" in "${GITHUB_WORKSPACE}/.codex-workflow-src/"*) [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null)" = "${SCRIPT_REF}" ] || { echo "::warning::Refusing unverified .codex-workflow-src fallback (SCRIPT_REF=${SCRIPT_REF:-unset})."; REVIEW_AUTOFIX_STEP_SCRIPT=""; } ;; esac
+          if [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
+            echo "::error::review_autofix_step_sandbox_prepare_evidence.sh not found in the staged support bundle or .codex-workflow-src/scripts (SCRIPT_REF=${SCRIPT_REF:-unknown}); cannot run step 'Show review sandbox prepare-failure evidence (failure only)'."
+            exit 1
           fi
-          if [ "${sbx_diag_cause}" -eq 0 ] && [ "${sbx_diag_sandbox}" -eq 1 ]; then
-            echo "The logs record a review sandbox prepare failure but no line names its cause; ${sbx_diag_hint}"
-          fi
-          exit 0
+          source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
 
       - name: Upload per-reviewer logs (always)
         if: always() && env.PREVIOUS_REVIEWS_DIR != '' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true'
@@ -3323,137 +3193,26 @@ jobs:
           # existing PAT-authored advisory stays on GH_TOKEN.
           MATERIALITY_COMMENT_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-
-          if [ ! -s "${AGENTS_MD_MATERIALITY_RESULT_FILE:-}" ]; then
-            echo "AGENTS_MD_MATERIALITY: no result file; skipping advisory comment."
+          REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_materiality_advisory.sh"
+          [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_materiality_advisory.sh"
+          case "${REVIEW_AUTOFIX_STEP_SCRIPT}" in "${GITHUB_WORKSPACE}/.codex-workflow-src/"*) [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null)" = "${SCRIPT_REF}" ] || { echo "::warning::Refusing unverified .codex-workflow-src fallback (SCRIPT_REF=${SCRIPT_REF:-unset})."; REVIEW_AUTOFIX_STEP_SCRIPT=""; } ;; esac
+          if [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
+            echo "::warning::review_autofix_step_materiality_advisory.sh not found in the staged support bundle or .codex-workflow-src/scripts (SCRIPT_REF=${SCRIPT_REF:-unknown}); skipping step 'Post AI Materiality Advisory comment' (fail open)."
             exit 0
           fi
-
-          advisory_required="$(jq -r '.advisory_required // false' "${AGENTS_MD_MATERIALITY_RESULT_FILE}" 2>/dev/null || echo false)"
-          if [ "${advisory_required}" != "true" ]; then
-            echo "AGENTS_MD_MATERIALITY: advisory not required."
-            exit 0
-          fi
-
-          if [ ! -s "${AGENTS_MD_MATERIALITY_COMMENT_FILE:-}" ]; then
-            echo "::warning::AGENTS.md materiality advisory requested but comment body file is missing/empty; skipping."
-            exit 0
-          fi
-
-          if [ ! -s "${PR_ISSUE_COMMENTS_FILE:-}" ]; then
-            echo "::warning::PR_ISSUE_COMMENTS_FILE missing/empty; skipping AI Materiality Advisory comment."
-            exit 0
-          fi
-
-          source "${SUPPORT_SCRIPTS_DIR}/gh_helpers.sh" 2>/dev/null || true
-          type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
-
-          comment_marker="$(jq -r '.comment_marker // "<!-- AI_MATERIALITY_ADVISORY_V1 -->"' "${AGENTS_MD_MATERIALITY_RESULT_FILE}" 2>/dev/null || echo '<!-- AI_MATERIALITY_ADVISORY_V1 -->')"
-          existing_comment_id="$(jq -r --arg marker "${comment_marker}" '([.[] | select(((.body // "") | contains($marker))) | {id: ((.id // 0) | tonumber), body: (.body // "")}] | sort_by(.id) | last | .id) // empty' "${PR_ISSUE_COMMENTS_FILE}" 2>/dev/null || echo "")"
-          existing_comment_body="$(jq -r --arg marker "${comment_marker}" '([.[] | select(((.body // "") | contains($marker))) | {id: ((.id // 0) | tonumber), body: (.body // "")}] | sort_by(.id) | last | .body) // ""' "${PR_ISSUE_COMMENTS_FILE}" 2>/dev/null || echo "")"
-          if [ -n "${existing_comment_id}" ] && [ "${existing_comment_body}" = "$(cat "${AGENTS_MD_MATERIALITY_COMMENT_FILE}")" ]; then
-            echo "AGENTS_MD_MATERIALITY: advisory comment already up to date (#${existing_comment_id})."
-            exit 0
-          fi
-
-          payload="$(mktemp)"
-          jq -n --rawfile body "${AGENTS_MD_MATERIALITY_COMMENT_FILE}" '{body: $body}' > "${payload}"
-
-          if [ -n "${existing_comment_id}" ] && [[ "${existing_comment_id}" =~ ^[0-9]+$ ]]; then
-            if gh_retry gh api -X PATCH "repos/${{ github.repository }}/issues/comments/${existing_comment_id}" --input "${payload}" >/dev/null 2>&1; then
-              echo "AGENTS_MD_MATERIALITY: refreshed advisory comment #${existing_comment_id}."
-              rm -f "${payload}"
-              exit 0
-            fi
-            echo "::warning::Failed to refresh AI Materiality Advisory comment #${existing_comment_id}; will try posting a new advisory."
-          fi
-
-          # Fall back to GH_TOKEN only when GitHub refuses the job token
-          # (401/403): a POST is sent once, and resending after a timeout or
-          # 5xx could duplicate the advisory.
-          materiality_post_via_pat=true
-          if [ -n "${MATERIALITY_COMMENT_TOKEN:-}" ]; then
-            materiality_post_err="$(mktemp)"
-            if GH_TOKEN="${MATERIALITY_COMMENT_TOKEN}" gh_retry gh api -X POST "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" --input "${payload}" >/dev/null 2>"${materiality_post_err}"; then
-              echo "AGENTS_MD_MATERIALITY: posted advisory comment (token=job)."
-              materiality_post_via_pat=false
-            elif ! grep -qiE 'HTTP 40[13]|Resource not accessible by integration|Bad credentials|Requires authentication' "${materiality_post_err}"; then
-              cat "${materiality_post_err}" >&2 || true
-              echo "::warning::Failed to post AI Materiality Advisory comment on PR #${PR_NUMBER} (job token, not resent)."
-              materiality_post_via_pat=false
-            fi
-            rm -f "${materiality_post_err}"
-          fi
-          if [ "${materiality_post_via_pat}" = "true" ]; then
-            if gh_retry gh api -X POST "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" --input "${payload}" >/dev/null 2>&1; then
-              echo "AGENTS_MD_MATERIALITY: posted advisory comment (token=pat)."
-            else
-              echo "::warning::Failed to post AI Materiality Advisory comment on PR #${PR_NUMBER}."
-            fi
-          fi
-          rm -f "${payload}"
+          source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
 
       - name: Record reviewer consensus candidate in memory (fail-open)
         if: steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true'
         run: |
-          set +e
-
-          if [ ! -f "${SUPPORT_SCRIPTS_DIR}/memory_helpers.sh" ]; then
-            echo "::warning::memory helper script missing; skipping consensus candidate record"
-            exit 0
+          REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_record_reviewer_consensus.sh"
+          [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_record_reviewer_consensus.sh"
+          case "${REVIEW_AUTOFIX_STEP_SCRIPT}" in "${GITHUB_WORKSPACE}/.codex-workflow-src/"*) [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null)" = "${SCRIPT_REF}" ] || { echo "::warning::Refusing unverified .codex-workflow-src fallback (SCRIPT_REF=${SCRIPT_REF:-unset})."; REVIEW_AUTOFIX_STEP_SCRIPT=""; } ;; esac
+          if [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
+            echo "::error::review_autofix_step_record_reviewer_consensus.sh not found in the staged support bundle or .codex-workflow-src/scripts (SCRIPT_REF=${SCRIPT_REF:-unknown}); cannot run step 'Record reviewer consensus candidate in memory (fail-open)'."
+            exit 1
           fi
-
-          if [ ! -s "${REVIEWER_CONSENSUS_FILE}" ]; then
-            echo "::warning::reviewer consensus file missing/empty; skipping consensus candidate record"
-            exit 0
-          fi
-
-          # shellcheck disable=SC1091
-          source "${SUPPORT_SCRIPTS_DIR}/memory_helpers.sh"
-
-          # REVIEWER_CONSENSUS_FILE is now a ledger produced by
-          # summarize_reviewer_consensus.sh. The CONSENSUS FINDINGS and
-          # CONSENSUS TASK GAPS blocks each list one entry per bullet starting
-          # "- "; each entry has a "flagged_by: [slug, slug, ...]" line.
-          # "Multi-reviewer" = >=2 slugs.
-          counts="$(awk '
-            BEGIN { in_consensus = 0; total = 0; multi = 0 }
-            /^=== CONSENSUS FINDINGS ===$/     { in_consensus = 1; next }
-            /^=== END CONSENSUS FINDINGS ===$/ { in_consensus = 0; next }
-            /^=== CONSENSUS TASK GAPS ===$/    { in_consensus = 1; next }
-            /^=== END CONSENSUS TASK GAPS ===$/ { in_consensus = 0; next }
-            in_consensus && /^- / { total++ }
-            in_consensus && /^[[:space:]]*flagged_by:/ {
-              n = gsub(/,/, ",", $0) + 1
-              if (index($0, "[]") > 0) { n = 0 }
-              if (n >= 2) { multi++ }
-            }
-            END { printf "%d %d\n", multi, total }
-          ' "${REVIEWER_CONSENSUS_FILE}")"
-          high_confidence_count="${counts%% *}"
-          total_consensus_count="${counts##* }"
-
-          if [ "${high_confidence_count}" -gt 0 ]; then
-            summary="Reviewer consensus flagged ${high_confidence_count} multi-reviewer item(s) across ${total_consensus_count} total consensus item(s)"
-          else
-            summary="Reviewer consensus produced ${total_consensus_count} consensus item(s); none flagged by multiple reviewers"
-          fi
-
-          details="$(head -c 12000 "${REVIEWER_CONSENSUS_FILE}")"
-
-          memory_record_candidate \
-            --category "patterns" \
-            --summary "${summary}" \
-            --details "${details}" \
-            --workflow "review_autofix" \
-            --run-id "${GITHUB_RUN_ID}" \
-            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
-            --actor "${GITHUB_ACTOR}" \
-            --pr-number "${PR_NUMBER}" \
-            --source-refs "reviewer_consensus.txt"
-
-          true
+          source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
 
       # No-PR claude-branch-review terminal step: post the reviewer-consensus
       # ledger as a commit comment for the head SHA via
@@ -3822,50 +3581,16 @@ jobs:
         continue-on-error: true
         env:
           REVIEW_INFRA_ROUND_FAILED: ${{ steps.infra_round.outputs.infra_failed }}
+          REVIEW_LEDGER_STAGE_OUT_WORKSPACE_PATH: ${{ steps.workspace_state.outputs.workspace_path }}
         run: |
-          set -euo pipefail
-          if [ -z "${RUNNER_TEMP:-}" ]; then
-            echo "::warning::RUNNER_TEMP is unset; skipping review-issue ledger cache stage-out."
+          REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_stage_ledger_cache_save.sh"
+          [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_stage_ledger_cache_save.sh"
+          case "${REVIEW_AUTOFIX_STEP_SCRIPT}" in "${GITHUB_WORKSPACE}/.codex-workflow-src/"*) [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null)" = "${SCRIPT_REF}" ] || { echo "::warning::Refusing unverified .codex-workflow-src fallback (SCRIPT_REF=${SCRIPT_REF:-unset})."; REVIEW_AUTOFIX_STEP_SCRIPT=""; } ;; esac
+          if [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
+            echo "::warning::review_autofix_step_stage_ledger_cache_save.sh not found in the staged support bundle or .codex-workflow-src/scripts (SCRIPT_REF=${SCRIPT_REF:-unknown}); skipping step 'Stage review-issue ledger for cache save' (fail open)."
             exit 0
           fi
-          ledger_cache_workspace_root="${{ steps.workspace_state.outputs.workspace_path }}"
-          if [ -z "${ledger_cache_workspace_root}" ]; then
-            echo "::warning::workspace_path is empty; skipping review-issue ledger cache stage-out."
-            exit 0
-          fi
-          ledger_cache_staging_root="${RUNNER_TEMP}/review-ledger-cache/${GITHUB_REPOSITORY}/pr-${PR_NUMBER}"
-          ledger_cache_ledger_rel="${REVIEW_LEDGER_PATH:-}"
-          rm -rf "${ledger_cache_staging_root}"
-          mkdir -p "${ledger_cache_staging_root}"
-          ledger_cache_staged_entries=0
-          for ledger_cache_rel in .ai/review_issue_ledger .ai/review_runtime; do
-            if [ -d "${ledger_cache_workspace_root}/${ledger_cache_rel}" ]; then
-              mkdir -p "${ledger_cache_staging_root}/${ledger_cache_rel}"
-              cp -a "${ledger_cache_workspace_root}/${ledger_cache_rel}/." "${ledger_cache_staging_root}/${ledger_cache_rel}/"
-              ledger_cache_staged_entries=$((ledger_cache_staged_entries + 1))
-            fi
-          done
-          if [ -n "${ledger_cache_ledger_rel}" ] && [ -f "${ledger_cache_workspace_root}/${ledger_cache_ledger_rel}" ]; then
-            mkdir -p "$(dirname "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}")"
-            cp -a "${ledger_cache_workspace_root}/${ledger_cache_ledger_rel}" "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}"
-            ledger_cache_staged_entries=$((ledger_cache_staged_entries + 1))
-          fi
-          # Issue #11528: an infra-failed round (steps.infra_round) reviewed
-          # nothing, so its same-head partial resume state must not be cached:
-          # the next dispatch on this head would restore a terminal
-          # no_progress round and finalize without a review. Drop every
-          # same-head partial_finalize.json from the staged copy only.
-          if [ "${REVIEW_INFRA_ROUND_FAILED:-false}" = "true" ] && [[ "${AUTOFIX_FAILURE_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ -d "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" ]; then
-            infra_resume_dropped=0
-            while IFS= read -r -d '' infra_resume_marker; do
-              if [ "$(jq -r '(.head_sha // "") | tostring | gsub("^\\s+|\\s+$"; "")' "${infra_resume_marker}" 2>/dev/null || true)" = "${AUTOFIX_FAILURE_HEAD_SHA}" ]; then
-                rm -f "${infra_resume_marker}"
-                infra_resume_dropped=$((infra_resume_dropped + 1))
-              fi
-            done < <(find "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" -path '*/round-*/partial_finalize.json' -type f -print0 2>/dev/null)
-            echo "REVIEW_RESUME_INFRA_DROPPED pr=${PR_NUMBER} head=${AUTOFIX_FAILURE_HEAD_SHA} dropped=${infra_resume_dropped}"
-          fi
-          echo "REVIEW_LEDGER_CACHE_STAGE_OUT staged_entries=${ledger_cache_staged_entries} staging_root=${ledger_cache_staging_root} workspace_root=${ledger_cache_workspace_root}"
+          source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
 
       - name: Save review-issue ledger
         if: always() && steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.AUTOFIX_PARTIAL_FINALIZE_REQUESTED != 'true'
@@ -4243,80 +3968,14 @@ jobs:
           PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}
           DEPENDENCY_PROXY_ALLOWED_HOSTS: ${{ vars.DEPENDENCY_PROXY_ALLOWED_HOSTS || '' }}
         run: |
-          set -euo pipefail
-          echo "RESOLVER_ACTUATION_REQUIRED=true" >> "$GITHUB_ENV"
-          if [ -f "${SUPPORT_SCRIPTS_DIR}/label_helpers.sh" ]; then
-            source "${SUPPORT_SCRIPTS_DIR}/label_helpers.sh" 2>/dev/null || true
-            ensure_label_exists "ai:resolver-escalated" "${{ github.repository }}" || true
+          REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_conflict_resolver_commit.sh"
+          [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_conflict_resolver_commit.sh"
+          case "${REVIEW_AUTOFIX_STEP_SCRIPT}" in "${GITHUB_WORKSPACE}/.codex-workflow-src/"*) [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null)" = "${SCRIPT_REF}" ] || { echo "::warning::Refusing unverified .codex-workflow-src fallback (SCRIPT_REF=${SCRIPT_REF:-unset})."; REVIEW_AUTOFIX_STEP_SCRIPT=""; } ;; esac
+          if [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
+            echo "::error::review_autofix_step_conflict_resolver_commit.sh not found in the staged support bundle or .codex-workflow-src/scripts (SCRIPT_REF=${SCRIPT_REF:-unknown}); cannot run step 'Run Codex resolver, validate, stage, commit'."
+            exit 1
           fi
-          # Parse guard for the staged resolver helper. Runtime support
-          # files now stage out of tree even on the workflow source
-          # repo, so merge-replay markers in the PR worktree no longer
-          # poison SUPPORT_SCRIPTS_DIR. Keep the fallback below as
-          # defence in depth in case the staged resolver copy is ever
-          # truncated or otherwise unparsable.
-          # The .codex-workflow-src/ checkout (pinned to SCRIPT_REF) is
-          # untouched by merge replay, so it remains a clean fallback
-          # source when the staged script fails `bash -n`.
-          RESOLVER_SCRIPT="${SUPPORT_SCRIPTS_DIR}/review_conflict_resolve.sh"
-          # Capture bash -n stderr (instead of redirecting to /dev/null)
-          # and surface a sanitized copy in every fallback annotation so
-          # operators debugging a workflow run can tell an unresolved-
-          # merge-marker failure apart from a truncated file, a missing
-          # dependency reference, or any other parse-time issue without
-          # having to re-run the job locally.  Multi-line stderr is
-          # preserved by URL-encoding newlines as `%0A` (the workflow-
-          # command-encoding spec for annotation messages) instead of
-          # collapsing to a single line, so a multi-line `bash -n`
-          # diagnostic — e.g. several syntax errors on different lines
-          # of the same script — renders with its original line breaks
-          # in the annotation body.  `%` and `\r` are still escaped to
-          # match the "Detect merge conflicts" step's sanitisation.
-          #
-          # Probe a candidate resolver path and echo one of:
-          #   ok | missing | parse_fail:<sanitized annotation-safe stderr>
-          # The state string is embedded verbatim in the
-          # warning/error annotation below so the triple-failure path
-          # (in-tree corrupted AND both fallbacks unavailable or
-          # unparseable) reports each fallback's distinct state +
-          # captured stderr — addresses #2466 review feedback that
-          # the prior implementation suppressed fallback stderr and
-          # conflated missing-file with parse-failure under a single
-          # "unavailable/unparseable" label.
-          _probe_resolver() {
-            local path="$1" err
-            if [ ! -f "${path}" ]; then
-              printf '%s\n' "missing"
-              return
-            fi
-            # `bash -n` writes diagnostics to stderr only; merge them
-            # into the command substitution with `2>&1` so the err= capture
-            # actually receives them.  Keep the probe to `2>&1` only:
-            # `bash -n` is stderr-only here, so extra stdout redirection is
-            # unnecessary and would only make the capture semantics harder
-            # to reason about.
-            if err="$(bash -n "${path}" 2>&1)"; then
-              printf '%s\n' "ok"
-            else
-              err="$(printf '%s' "${err}" | sed 's/%/%25/g; s/\r/%0D/g' | awk 'BEGIN{ORS=""} NR>1{print "%0A"} {print}')"
-              printf 'parse_fail:%s\n' "${err:-<no stderr captured>}"
-            fi
-          }
-          _primary_state="$(_probe_resolver "${RESOLVER_SCRIPT}")"
-          if [ "${_primary_state}" != "ok" ]; then
-            _fb1="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_conflict_resolve.sh"
-            _fb1_state="$(_probe_resolver "${_fb1}")"
-            if [ "${_fb1_state}" = "ok" ]; then
-              echo "::warning::Resolver entry-point check: ${RESOLVER_SCRIPT}=${_primary_state} (likely unresolved conflict markers from the merge replay); falling back to ${_fb1} (SCRIPT_REF=${SCRIPT_REF:-unknown})."
-              RESOLVER_SCRIPT="${_fb1}"
-            else
-              echo "::error::Resolver entry-point check: ${RESOLVER_SCRIPT}=${_primary_state}; ${_fb1}=${_fb1_state}. No clean trusted resolver entry-point available."
-              exit 2
-            fi
-          fi
-          # stderr is also kept for "Assemble failure evidence", so a resolver
-          # failure is fingerprinted and named in the failure comment.
-          bash "${RESOLVER_SCRIPT}" 2> >(tee -a "${RUNTIME_DIR}/resolver_stage_stderr.txt" >&2)
+          source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
 
       - name: Cache linked issues references
         # Claude-branch-review mode skips all the downstream label-mutating
@@ -4330,42 +3989,14 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
-          set +e
-          # Reuse LINKED_ISSUES_JSON from the early "Collect PR metadata" step
-          # which already fetched closingIssuesReferences via GraphQL (with
-          # title+body). Treat any set value (including "[]") as cached to
-          # avoid duplicate API calls in the common no-linked-issues case.
-          if [ -n "${LINKED_ISSUES_JSON+x}" ]; then
-            if [ -n "${LINKED_ISSUES_JSON:-}" ] && [ "${LINKED_ISSUES_JSON}" != "[]" ]; then
-              _linked_count="$(printf '%s' "${LINKED_ISSUES_JSON}" | jq -r 'length' 2>/dev/null || echo '0')"
-              _linked_numbers="$(printf '%s' "${LINKED_ISSUES_JSON}" | jq -r '[.[].number] | join(", ")' 2>/dev/null || true)"
-              if [ -n "${_linked_numbers}" ]; then
-                echo "Linked issues already cached from early fetch: count=${_linked_count}; numbers=${_linked_numbers}"
-              else
-                echo "Linked issues already cached from early fetch: count=${_linked_count}"
-              fi
-            else
-              echo "Linked issues already cached from early fetch."
-            fi
-          else
-            if [ -n "${SUPPORT_SCRIPTS_DIR:-}" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/gh_helpers.sh" ]; then
-              source "${SUPPORT_SCRIPTS_DIR}/gh_helpers.sh" 2>/dev/null || true
-            fi
-            type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
-            if LINKED_ISSUES_JSON="$(gh_retry gh api graphql \
-              -f owner="${REPOSITORY%/*}" \
-              -f name="${REPOSITORY#*/}" \
-              -F number="${PR_NUMBER}" \
-              -f query='query($owner:String!, $name:String!, $number:Int!) { repository(owner:$owner, name:$name) { pullRequest(number:$number) { closingIssuesReferences(first: 50) { nodes { number } } } } }' \
-              --jq '.data.repository.pullRequest.closingIssuesReferences.nodes // []')"; then
-              :
-            else
-              echo "::warning::Failed to refresh linked issues references; proceeding with empty linked issue list."
-              LINKED_ISSUES_JSON='[]'
-            fi
-            LINKED_ISSUES_JSON="$(printf '%s' "${LINKED_ISSUES_JSON}" | jq -c '.' 2>/dev/null || echo '[]')"
-            printf 'LINKED_ISSUES_JSON=%s\n' "${LINKED_ISSUES_JSON}" >> "$GITHUB_ENV"
+          REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_cache_linked_issues.sh"
+          [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_cache_linked_issues.sh"
+          case "${REVIEW_AUTOFIX_STEP_SCRIPT}" in "${GITHUB_WORKSPACE}/.codex-workflow-src/"*) [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null)" = "${SCRIPT_REF}" ] || { echo "::warning::Refusing unverified .codex-workflow-src fallback (SCRIPT_REF=${SCRIPT_REF:-unset})."; REVIEW_AUTOFIX_STEP_SCRIPT=""; } ;; esac
+          if [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
+            echo "::warning::review_autofix_step_cache_linked_issues.sh not found in the staged support bundle or .codex-workflow-src/scripts (SCRIPT_REF=${SCRIPT_REF:-unknown}); skipping step 'Cache linked issues references' (fail open)."
+            exit 0
           fi
+          source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
 
       - name: Telegram conflict resolution message
         if: success() && env.CONFLICT_RESOLVED == 'true' && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.AUTOFIX_PARTIAL_FINALIZE_REQUESTED != 'true'
@@ -4640,64 +4271,14 @@ jobs:
       - name: Detect review-blocked break-glass override
         if: success() && steps.retrigger_guard.outputs.max_iterations_reached == 'true' && steps.retrigger_guard.outputs.skip_judge != 'true' && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true'
         run: |
-          set -euo pipefail
-          echo "REVIEW_BREAK_GLASS=false" >> "$GITHUB_ENV"
-          echo "REVIEW_BREAK_GLASS_COMMENTER=" >> "$GITHUB_ENV"
-
-          case "$(printf '%s' "${REVIEW_BREAK_GLASS_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in
-            1|true|yes|on) ;;
-            *) exit 0 ;;
-          esac
-
-          if [ ! -s "${PR_ISSUE_COMMENTS_FILE:-}" ] && [ ! -s "${PR_REVIEWS_FILE:-}" ]; then
-            echo "Review-blocked break-glass scan inputs missing; continuing with override disabled."
-            exit 0
+          REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_detect_break_glass.sh"
+          [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_detect_break_glass.sh"
+          case "${REVIEW_AUTOFIX_STEP_SCRIPT}" in "${GITHUB_WORKSPACE}/.codex-workflow-src/"*) [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null)" = "${SCRIPT_REF}" ] || { echo "::warning::Refusing unverified .codex-workflow-src fallback (SCRIPT_REF=${SCRIPT_REF:-unset})."; REVIEW_AUTOFIX_STEP_SCRIPT=""; } ;; esac
+          if [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
+            echo "::error::review_autofix_step_detect_break_glass.sh not found in the staged support bundle or .codex-workflow-src/scripts (SCRIPT_REF=${SCRIPT_REF:-unknown}); cannot run step 'Detect review-blocked break-glass override'."
+            exit 1
           fi
-
-          PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY' >> "$GITHUB_ENV"
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          issue_comments_path = os.environ.get("PR_ISSUE_COMMENTS_FILE", "")
-          reviews_path = os.environ.get("PR_REVIEWS_FILE", "")
-          pattern = re.compile(r"^@codex break-glass\b")
-
-          def load(path_text: str):
-              if not path_text:
-                  return []
-              path = Path(path_text)
-              if not path.exists() or path.stat().st_size == 0:
-                  return []
-              try:
-                  data = json.loads(path.read_text(encoding="utf-8"))
-              except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-                  return []
-              if not isinstance(data, list):
-                  return []
-              return [item for item in data if isinstance(item, dict)]
-
-          matches = []
-          for entry in load(issue_comments_path) + load(reviews_path):
-              user = entry.get("user") or {}
-              if not isinstance(user, dict) or user.get("type") != "User":
-                  continue
-              body = entry.get("body")
-              if not isinstance(body, str) or not pattern.match(body):
-                  continue
-              sort_key = entry.get("created_at") or entry.get("submitted_at") or entry.get("updated_at") or ""
-              try:
-                  ident = int(entry.get("id") or 0)
-              except (TypeError, ValueError):
-                  ident = 0
-              matches.append((sort_key, ident, str(user.get("login") or "unknown")))
-
-          if matches:
-              matches.sort()
-              print("REVIEW_BREAK_GLASS=true")
-              print(f"REVIEW_BREAK_GLASS_COMMENTER={matches[-1][2]}")
-          PY
+          source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
 
       - name: Review-blocked judge decision
         id: rb_judge
@@ -4803,62 +4384,14 @@ jobs:
           SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES: ${{ vars.SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES || '30' }}
           SECURITY_PASS_AUTHOR_LOGIN_FALLBACK: ${{ secrets.GH_PAT == '' && 'github-actions[bot]' || '' }}
         run: |
-          set -euo pipefail
-          # Graceful-degradation wrapper.  The judge has two recognised
-          # failure modes:
-          #   exit 2 — transient bash syntax error from runner FS races;
-          #            retry once after a short pause.
-          #   exit !=0,!=2 — anything else (timeout, OpenRouter 5xx,
-          #            JSON schema reject).  Previously this propagated
-          #            and failed the whole job, leaving the linked
-          #            issue stranded with no terminal label.  Instead,
-          #            emit rb_judge_status=failed so the next step can
-          #            still apply ai:review-blocked (which the stall
-          #            poller's dispatch_rb_judge rung can recover from
-          #            on a later cycle).
-          _judge_exit=0
-          # Judge output is also kept so a failure is named an outage only
-          # on provider-error evidence plus a failing probe (issue #6633).
-          rb_judge_log="${RUNTIME_DIR:-/tmp}/rb_judge_output.log"
-          { bash "${SUPPORT_SCRIPTS_DIR}/review_rb_judge.sh" 2>&1 | { tee -a "${rb_judge_log}" || true; }; } || _judge_exit=$?
-          if [ "${_judge_exit}" -eq 2 ]; then
-            echo "::warning::review_rb_judge.sh exited 2 (syntax error) — retrying once after 5 s"
-            sleep 5
-            _judge_exit=0
-            { bash "${SUPPORT_SCRIPTS_DIR}/review_rb_judge.sh" 2>&1 | { tee -a "${rb_judge_log}" || true; }; } || _judge_exit=$?
-          fi
-          if [ "${_judge_exit}" -eq 42 ]; then
-            echo "::error::Security-pass extension marker was not published; refusing the deferred push of the judge fix."
+          REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_rb_judge_decision.sh"
+          [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_rb_judge_decision.sh"
+          case "${REVIEW_AUTOFIX_STEP_SCRIPT}" in "${GITHUB_WORKSPACE}/.codex-workflow-src/"*) [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null)" = "${SCRIPT_REF}" ] || { echo "::warning::Refusing unverified .codex-workflow-src fallback (SCRIPT_REF=${SCRIPT_REF:-unset})."; REVIEW_AUTOFIX_STEP_SCRIPT=""; } ;; esac
+          if [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
+            echo "::error::review_autofix_step_rb_judge_decision.sh not found in the staged support bundle or .codex-workflow-src/scripts (SCRIPT_REF=${SCRIPT_REF:-unknown}); cannot run step 'Review-blocked judge decision'."
             exit 1
           fi
-          # The judge also reports a failed model call as exit 0 with
-          # judge_skip_reason=llm_failed / json_parse_failed (issue #6633).
-          rb_judge_skip_reason=""
-          if [ "${_judge_exit}" -eq 0 ] && [ -f "${GITHUB_OUTPUT:-}" ]; then
-            rb_judge_skip_reason="$(grep -E '^judge_skip_reason=' "${GITHUB_OUTPUT}" | tail -n 1 | cut -d= -f2- || true)"
-          fi
-          if [ "${_judge_exit}" -ne 0 ]; then
-            echo "::warning::review_rb_judge.sh exited ${_judge_exit} — degrading to ai:review-blocked recovery path"
-            echo "rb_judge_status=failed" >> "$GITHUB_OUTPUT"
-            echo "rb_judge_exit_code=${_judge_exit}" >> "$GITHUB_OUTPUT"
-          else
-            echo "rb_judge_status=ok" >> "$GITHUB_OUTPUT"
-          fi
-          # Issue #6633: a failed judge during a provider outage still gets
-          # the label below, marked so the outage resume can remove it.
-          if { [ "${_judge_exit}" -ne 0 ] || [ "${rb_judge_skip_reason}" = "llm_failed" ] || [ "${rb_judge_skip_reason}" = "json_parse_failed" ]; } \
-            && [ -f "${SUPPORT_SCRIPTS_DIR}/provider_outage.py" ] && [ -f "${rb_judge_log}" ]; then
-            # Issue #12038: the pool step's reason file lets a Claude key
-            # broker outage (broker_unavailable_000/429/5xx) classify too.
-            rb_judge_outage_class="$(PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_SCRIPTS_DIR}/provider_outage.py" classify --probe-cache "${RUNTIME_DIR:-/tmp}/provider_outage_probe.json" --pool-reason-file "${CLAUDE_POOL_REASON_FILE:-${RUNNER_TEMP:-/tmp}/claude-pool-reason}" --log-file "${rb_judge_log}" 2>/dev/null | head -n 1 || true)"
-            if [[ "${rb_judge_outage_class}" == reason=provider_unavailable* ]]; then
-              # The status reaches the tracker alert (issue #6633).
-              rb_judge_outage_status="$(printf '%s\n' "${rb_judge_outage_class}" | sed -n 's/.* status=\([a-z0-9_]*\).*/\1/p' | head -n 1)"
-              rb_judge_outage_provider="$(printf '%s\n' "${rb_judge_outage_class}" | sed -n 's/.* provider=\([a-z0-9_-]*\).*/\1/p' | head -n 1)"
-              [[ "${rb_judge_outage_provider}" =~ ^[a-z0-9_-]{1,40}$ ]] || rb_judge_outage_provider="openrouter"
-              { echo "rb_judge_provider_unavailable=true"; echo "rb_judge_provider_status=${rb_judge_outage_status:-unknown}"; echo "rb_judge_provider=${rb_judge_outage_provider}"; } >> "$GITHUB_OUTPUT"
-            fi
-          fi
+          source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
       - name: Mark linked issues review-blocked (autofix exhaustion)
         id: mark_review_blocked_exhaustion
         if: "(success() || steps.rb_judge.outputs.rb_judge_status == 'failed') && steps.retrigger_guard.outputs.max_iterations_reached == 'true' && steps.retrigger_guard.outputs.skip_judge != 'true' && steps.rb_judge.outputs.judge_handled != 'true' && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true'"
@@ -4897,36 +4430,14 @@ jobs:
           REVIEW_BLOCKED_LABELLED_ISSUES: ${{ steps.mark_review_blocked_exhaustion.outputs.labelled_issue_numbers }}
           REVIEW_BLOCKED_LABELLED_RESOLVED: ${{ steps.mark_review_blocked_exhaustion.outputs.labelled_issue_numbers_resolved }}
         run: |
-          set -uo pipefail
-          helper="${SUPPORT_SCRIPTS_DIR:-}/provider_outage.py"
-          [ -f "${helper}" ] || { echo "PROVIDER_OUTAGE op=mark_label outcome=skip reason=helper_missing"; exit 0; }
-          outage_status="${RB_JUDGE_PROVIDER_STATUS:-unknown}"
-          [[ "${outage_status}" =~ ^[a-z0-9_]{1,20}$ ]] || outage_status="unknown"
-          outage_provider="${RB_JUDGE_PROVIDER:-openrouter}"
-          [[ "${outage_provider}" =~ ^[a-z0-9_-]{1,40}$ ]] || outage_provider="openrouter"
-          # Issue #12038: a broker outage alerts at WARNING; its 24 h cap escalates.
-          outage_level="CRITICAL"
-          [ "${outage_provider}" != "claude-broker" ] || outage_level="WARNING"
-          if [ "${REVIEW_BLOCKED_LABELLED_RESOLVED:-}" = "true" ]; then
-            # Issue #7099: mark exactly the issues the label step labelled.
-            items="$(printf '%s' "${REVIEW_BLOCKED_LABELLED_ISSUES:-}" | tr ',' '\n')"
-          else
-            echo "PROVIDER_OUTAGE op=mark_label outcome=fallback reason=labelled_set_unavailable"
-            items="$(printf '%s' "${LINKED_ISSUES_JSON:-[]}" | jq -r '.[].number' 2>/dev/null || true)"
-            [ -n "${items}" ] || items="$(printf '%s' "${LINKED_ISSUE_FALLBACK_NUMBERS_JSON:-[]}" | jq -r '.[]' 2>/dev/null || true)"
-            [ -n "${items}" ] || items="${PR_NUMBER}"
+          REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_mark_outage_review_blocked.sh"
+          [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_mark_outage_review_blocked.sh"
+          case "${REVIEW_AUTOFIX_STEP_SCRIPT}" in "${GITHUB_WORKSPACE}/.codex-workflow-src/"*) [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null)" = "${SCRIPT_REF}" ] || { echo "::warning::Refusing unverified .codex-workflow-src fallback (SCRIPT_REF=${SCRIPT_REF:-unset})."; REVIEW_AUTOFIX_STEP_SCRIPT=""; } ;; esac
+          if [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
+            echo "::error::review_autofix_step_mark_outage_review_blocked.sh not found in the staged support bundle or .codex-workflow-src/scripts (SCRIPT_REF=${SCRIPT_REF:-unknown}); cannot run step 'Mark outage-caused review-blocked labels (autofix exhaustion)'."
+            exit 1
           fi
-          while IFS= read -r item; do
-            [[ "${item}" =~ ^[0-9]+$ ]] || continue
-            PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" mark-label --repo "${REPOSITORY}" --item "${item}" --pr "${PR_NUMBER}" --head "${AUTOFIX_FAILURE_HEAD_SHA:-}" --run "${GITHUB_RUN_ID:-}" --provider "${outage_provider}" || true
-          done <<< "${items}"
-          alert_file="$(mktemp)"
-          PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" open --repo "${REPOSITORY}" --kind outage --provider "${outage_provider}" --status "${outage_status}" --alert-out "${alert_file}" || true
-          if [ -s "${alert_file}" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/tg_helpers.sh" ]; then
-            source "${SUPPORT_SCRIPTS_DIR}/tg_helpers.sh"
-            tg_send_msg "$(cat "${alert_file}")" "${outage_level}" >/dev/null || true
-          fi
-          rm -f -- "${alert_file}"
+          source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
       - name: Force orchestrate poll after review-blocked exhaustion
         # Best-effort re-poke of the orchestrator poll. Its failure must never
         # turn the AI Review check red — this is a notification/recovery hook,
@@ -5114,50 +4625,16 @@ jobs:
         continue-on-error: true
         env:
           REVIEW_INFRA_ROUND_FAILED: ${{ steps.infra_round.outputs.infra_failed }}
+          REVIEW_LEDGER_STAGE_OUT_WORKSPACE_PATH: ${{ steps.workspace_state.outputs.workspace_path }}
         run: |
-          set -euo pipefail
-          if [ -z "${RUNNER_TEMP:-}" ]; then
-            echo "::warning::RUNNER_TEMP is unset; skipping review-issue ledger cache stage-out."
+          REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_stage_ledger_partial_cache_save.sh"
+          [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_stage_ledger_partial_cache_save.sh"
+          case "${REVIEW_AUTOFIX_STEP_SCRIPT}" in "${GITHUB_WORKSPACE}/.codex-workflow-src/"*) [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null)" = "${SCRIPT_REF}" ] || { echo "::warning::Refusing unverified .codex-workflow-src fallback (SCRIPT_REF=${SCRIPT_REF:-unset})."; REVIEW_AUTOFIX_STEP_SCRIPT=""; } ;; esac
+          if [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
+            echo "::warning::review_autofix_step_stage_ledger_partial_cache_save.sh not found in the staged support bundle or .codex-workflow-src/scripts (SCRIPT_REF=${SCRIPT_REF:-unknown}); skipping step 'Stage review-issue ledger for partial finalize cache save' (fail open)."
             exit 0
           fi
-          ledger_cache_workspace_root="${{ steps.workspace_state.outputs.workspace_path }}"
-          if [ -z "${ledger_cache_workspace_root}" ]; then
-            echo "::warning::workspace_path is empty; skipping review-issue ledger cache stage-out."
-            exit 0
-          fi
-          ledger_cache_staging_root="${RUNNER_TEMP}/review-ledger-cache/${GITHUB_REPOSITORY}/pr-${PR_NUMBER}"
-          ledger_cache_ledger_rel="${REVIEW_LEDGER_PATH:-}"
-          rm -rf "${ledger_cache_staging_root}"
-          mkdir -p "${ledger_cache_staging_root}"
-          ledger_cache_staged_entries=0
-          for ledger_cache_rel in .ai/review_issue_ledger .ai/review_runtime; do
-            if [ -d "${ledger_cache_workspace_root}/${ledger_cache_rel}" ]; then
-              mkdir -p "${ledger_cache_staging_root}/${ledger_cache_rel}"
-              cp -a "${ledger_cache_workspace_root}/${ledger_cache_rel}/." "${ledger_cache_staging_root}/${ledger_cache_rel}/"
-              ledger_cache_staged_entries=$((ledger_cache_staged_entries + 1))
-            fi
-          done
-          if [ -n "${ledger_cache_ledger_rel}" ] && [ -f "${ledger_cache_workspace_root}/${ledger_cache_ledger_rel}" ]; then
-            mkdir -p "$(dirname "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}")"
-            cp -a "${ledger_cache_workspace_root}/${ledger_cache_ledger_rel}" "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}"
-            ledger_cache_staged_entries=$((ledger_cache_staged_entries + 1))
-          fi
-          # Issue #11528: an infra-failed round (steps.infra_round) reviewed
-          # nothing, so its same-head partial resume state must not be cached:
-          # the next dispatch on this head would restore a terminal
-          # no_progress round and finalize without a review. Drop every
-          # same-head partial_finalize.json from the staged copy only.
-          if [ "${REVIEW_INFRA_ROUND_FAILED:-false}" = "true" ] && [[ "${AUTOFIX_FAILURE_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ -d "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" ]; then
-            infra_resume_dropped=0
-            while IFS= read -r -d '' infra_resume_marker; do
-              if [ "$(jq -r '(.head_sha // "") | tostring | gsub("^\\s+|\\s+$"; "")' "${infra_resume_marker}" 2>/dev/null || true)" = "${AUTOFIX_FAILURE_HEAD_SHA}" ]; then
-                rm -f "${infra_resume_marker}"
-                infra_resume_dropped=$((infra_resume_dropped + 1))
-              fi
-            done < <(find "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" -path '*/round-*/partial_finalize.json' -type f -print0 2>/dev/null)
-            echo "REVIEW_RESUME_INFRA_DROPPED pr=${PR_NUMBER} head=${AUTOFIX_FAILURE_HEAD_SHA} dropped=${infra_resume_dropped}"
-          fi
-          echo "REVIEW_LEDGER_CACHE_STAGE_OUT staged_entries=${ledger_cache_staged_entries} staging_root=${ledger_cache_staging_root} workspace_root=${ledger_cache_workspace_root}"
+          source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
 
       - name: Save review-issue ledger after partial finalize
         if: always() && env.AUTOFIX_PARTIAL_FINALIZE_REQUESTED == 'true' && steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true'
@@ -5261,89 +4738,14 @@ jobs:
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
-          source "${SUPPORT_SCRIPTS_DIR}/tg_helpers.sh"
-          source "${SUPPORT_SCRIPTS_DIR}/gh_helpers.sh" 2>/dev/null || true
-          type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
-          PR_URL="${{ github.server_url }}/${{ github.repository }}/pull/${PR_NUMBER}"
-          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-
-          # review-autofix-failure:v1 marker for the gate's identical-failure
-          # fingerprint cap. Same evidence files and reason precedence as
-          # "Assemble failure evidence", so every failure comment of one run
-          # carries one fingerprint. Empty when the helper is unavailable.
-          AUTOFIX_FAILURE_MARKER_SUFFIX=""
-          if [ -n "${AUTOFIX_FAILURE_HEAL_PY:-}" ] && [ -f "${AUTOFIX_FAILURE_HEAL_PY}" ]; then
-            autofix_failure_marker_line="$(PYTHONDONTWRITEBYTECODE=1 python3 "${AUTOFIX_FAILURE_HEAL_PY}" autofix-failure-fingerprint \
-              --summary-line-file "${RUNTIME_DIR:-}/review_autofix_run_summary_line.txt" \
-              --evidence-file "${RUNTIME_DIR:-}/reviewers_failure_evidence.txt" \
-              --evidence-file "${RUNTIME_DIR:-}/sandbox_prepare_failure_evidence.txt" \
-              --evidence-file "${RUNTIME_DIR:-}/editor_stage_stderr.txt" \
-              --evidence-file "${RUNTIME_DIR:-}/collect_metadata_stderr.txt" \
-              --evidence-file "${RUNTIME_DIR:-}/review_autofix_run_summary_line.txt" \
-              --head-sha "${AUTOFIX_FAILURE_HEAD_SHA:-}" \
-              --support-sha "${REVIEW_SUPPORT_SHA:-}" \
-              --run-id "${GITHUB_RUN_ID:-}" 2>/dev/null | sed -n 's/^marker=//p' | head -n 1 || true)"
-            if [ -n "${autofix_failure_marker_line}" ]; then
-              AUTOFIX_FAILURE_MARKER_SUFFIX=$'\n\n'"${autofix_failure_marker_line}"
-            fi
+          REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_editor_changes_lost_warning.sh"
+          [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_editor_changes_lost_warning.sh"
+          case "${REVIEW_AUTOFIX_STEP_SCRIPT}" in "${GITHUB_WORKSPACE}/.codex-workflow-src/"*) [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null)" = "${SCRIPT_REF}" ] || { echo "::warning::Refusing unverified .codex-workflow-src fallback (SCRIPT_REF=${SCRIPT_REF:-unset})."; REVIEW_AUTOFIX_STEP_SCRIPT=""; } ;; esac
+          if [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
+            echo "::error::review_autofix_step_editor_changes_lost_warning.sh not found in the staged support bundle or .codex-workflow-src/scripts (SCRIPT_REF=${SCRIPT_REF:-unknown}); cannot run step 'Telegram editor-changes-lost warning'."
+            exit 1
           fi
-
-          if [ "${CHANGES_LOST_REDISPATCHED:-false}" = "true" ]; then
-            MSG="⚠️ Editor changes lost (retrying): #${PR_NUMBER}"
-            MSG+=$'\n'
-            MSG+="Editor tool calls failed to persist. Fresh review dispatched."
-            MSG+=$'\n'
-            MSG+="PR: ${PR_URL}"
-            MSG+=$'\n'
-            MSG+="Run: ${RUN_URL}"
-            tg_send_tracked "${PR_NUMBER}" "${MSG}" "DEBUG"
-          elif [ "${CHANGES_LOST_REDISPATCHED:-}" = "skipped_peer_inflight" ]; then
-            echo "Editor changes lost re-dispatch skipped; peer run already in flight."
-          else
-            if [ "${CAN_PUSH:-}" = "true" ]; then
-              MSG="⚠️ Editor changes lost (retry unavailable): #${PR_NUMBER}"
-              MSG+=$'\n'
-              MSG+="Automated retry could not continue safely. Auto-merge blocked."
-              MSG+=$'\n'
-              MSG+="PR: ${PR_URL}"
-              MSG+=$'\n'
-              MSG+="Run: ${RUN_URL}"
-              tg_send_tracked "${PR_NUMBER}" "${MSG}" "CRITICAL"
-
-              # Post a PR comment only when re-dispatch failed (human attention needed)
-              BODY="⚠️ **Editor changes lost** — the editor reported making changes but no commit was produced."
-              BODY+=$'\n\n'
-              BODY+="Auto-merge has been **blocked**. Automated retry could not continue safely because the retry budget is unavailable or exhausted."
-              # Name the editor-created paths the commit step dropped (with
-              # the policy reason) so the cause is visible on the PR instead
-              # of only deep in the run log.
-              if [ -s "${REVIEW_REMOVED_NEW_FILES_FILE:-}" ]; then
-                BODY+=$'\n\n'
-                BODY+="The commit step removed these newly created paths before staging (path — reason):"
-                BODY+=$'\n'
-                while IFS=$'\t' read -r removed_path removed_reason; do
-                  [ -n "${removed_path}" ] || continue
-                  BODY+="- \`${removed_path}\` — ${removed_reason:-removed}"
-                  BODY+=$'\n'
-                done < <(head -n 20 "${REVIEW_REMOVED_NEW_FILES_FILE}")
-              fi
-              BODY+=$'\n'
-              BODY+="**Next steps:** re-run the review workflow manually or apply the changes from the editor summary above."
-              BODY+=$'\n\n'
-              BODY+="Run: ${RUN_URL}"
-              BODY+="${AUTOFIX_FAILURE_MARKER_SUFFIX}"
-              gh_retry gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" -f body="${BODY}" >/dev/null 2>&1 || true
-            else
-              MSG="⚠️ Editor changes lost (push disabled): #${PR_NUMBER}"
-              MSG+=$'\n'
-              MSG+="Editor claimed changes but push is disabled (CAN_PUSH=${CAN_PUSH:-false}); changes cannot be committed to the PR."
-              MSG+=$'\n'
-              MSG+="PR: ${PR_URL}"
-              MSG+=$'\n'
-              MSG+="Run: ${RUN_URL}"
-              tg_send_tracked "${PR_NUMBER}" "${MSG}" "WARNING"
-            fi
-          fi
+          source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
 
       - name: Telegram editor-noop-suspicious warning
         if: "success() && env.EDITOR_NOOP_SUSPICIOUS == 'true' && steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true'"

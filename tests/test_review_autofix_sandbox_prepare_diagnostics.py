@@ -22,7 +22,11 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expanded_review_autofix_text  # noqa: E402
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -41,7 +45,8 @@ NO_TOKEN_TEXT = "evidence lines were found but are not printed"
 CAUSE_TEXT = "Review isolation requires Docker and Python"
 POOL_SKIP_LINE = "AI_ENGINE_FALLBACK role=PANEL_REVIEWER reason=sandbox_prepare_failed action=skip\n"
 
-_WORKFLOW_TEXT = WORKFLOW_PATH.read_text(encoding="utf-8")
+# The step body lives in scripts/ (#12447); read the workflow with it inlined.
+_WORKFLOW_TEXT = expanded_review_autofix_text()
 _CODEX_AGENT_TEXT = _WORKFLOW_TEXT.split("\n  codex-agent:\n", 1)[1]
 
 
@@ -129,6 +134,12 @@ def test_step_position_and_guards():
 	# Diagnostics only: the step must never write step outputs, env, or the
 	# reviewers stage stderr file that feeds the heal fingerprint (#9533).
 	run_body = _step_run(STEP_NAME)
+	# #12447: the body is a step script, whose contract requires a leading
+	# `set -euo pipefail`; the step shell is `bash -e` already, so the options
+	# match the inline step. Check the moved body after that line.
+	step_script_prefix = "set -euo pipefail\nset -uo pipefail\n"
+	assert run_body.startswith(step_script_prefix), run_body[:80]
+	run_body = run_body[len("set -euo pipefail\n"):]
 	for forbidden in ("GITHUB_ENV", "GITHUB_OUTPUT", "reviewers_stage_stderr", "set -e\n", "set -euo"):
 		assert forbidden not in run_body, forbidden
 
