@@ -44,21 +44,6 @@
     {
       "github_issue": 12436,
       "head_branch": "ai/issue-12436",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52399994314",
-      "issue_status": "done",
-      "local_id": "s2-slow-run-jobs-fetch",
-      "phase": "ai:done",
-      "run_id": 52399994314,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T22:33:15Z",
-      "substate": "StreamingTurn",
-      "tracking_issue": 12360,
-      "wave": 5,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12436,
-      "head_branch": "ai/issue-12436",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52404759854",
       "issue_status": "done",
       "local_id": "s2-slow-run-jobs-fetch",
@@ -69,17 +54,37 @@
       "tracking_issue": 12360,
       "wave": 5,
       "workflow": "CI [pr:12438] [delta]"
+    },
+    {
+      "github_issue": 12445,
+      "head_branch": "ai/issue-12445",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52410658827",
+      "issue_status": "done",
+      "local_id": "p1-broker-route",
+      "phase": "ai:done",
+      "run_id": 52410658827,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T23:43:16Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 18,
+        "output": 7272,
+        "total": 7290
+      },
+      "tracking_issue": 12405,
+      "wave": 2,
+      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T23:50:53Z",
+  "tick_at": "2026-12-29T00:06:40Z",
   "totals": {
     "deferred": 0,
     "running": 4,
     "tokens": {
-      "input": 12,
-      "output": 7257,
-      "total": 7269
+      "input": 30,
+      "output": 14529,
+      "total": 14559
     },
     "tracking_issues": 4
   },
@@ -152,9 +157,9 @@
       "integration_ahead_by": "3",
       "issue_counts": {
         "closed": 0,
-        "done": 0,
+        "done": 1,
         "implementation_failed": 0,
-        "in_progress": 1,
+        "in_progress": 0,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
