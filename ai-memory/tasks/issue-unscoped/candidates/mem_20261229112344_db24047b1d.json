@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Gate behavior changes usually span the hook template, the runner script and the shared test file. Plans for gate fixes should cover all three, and the template change reaches consumer repos through the workflow-templates sync.",
+  "fingerprint": "eb7ef3a77f01bdbe5d527022d86c095c187ad945c41450958a0292d95ab8d4c5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52509026363",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52509026363",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12238",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12431",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12462",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12464",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12469",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12285",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12459",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12472",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12473",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12474"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261229112344_db24047b1d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "The prepush affected-tests gate has a template hook (`workflow-templates/.claude/hooks/prepush_affected_tests.py`) and a runner (`scripts/prepush_test_gate_run.sh`). Fixes to hard-end, large-changed-file and no-exec handling must be tested in `tests/test_prepush_affected_tests.py`.",
+  "timestamps": {
+    "created_at": "2026-12-29T11:23:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
