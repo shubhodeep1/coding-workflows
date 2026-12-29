@@ -362,7 +362,8 @@ _gh_api_safe_job_token_read_run()
 #   ${RUNNER_TEMP:-/tmp}/gh-app-read) follows the rules of
 #   scripts/gh_app_read_token.sh; fewer than 300 s left runs its `refresh`
 #   (at most once per 300 s), forwarding only its `GH_APP_READ_TOKEN ` line
-#   and, when GITHUB_ACTIONS=true, its `::add-mask::` lines.
+#   to stderr; its `::add-mask::` lines go only to _GH_API_SAFE_APP_MASK_FD
+#   (see below), never to a stream a caller may capture.
 # - The App call carries GH_CALL_COUNTER_TOKEN_KIND=other. A primary rate
 #   limit reads the reset from one `gh api -i repos/<repo>` header probe made
 #   with the App token (bounded to an hour, else 300 s); a secondary limit
@@ -372,6 +373,18 @@ _gh_api_safe_job_token_read_run()
 # The helper folder is resolved once, when this file is sourced, so a later
 # `cd` in the caller cannot hide gh_app_read_token.sh from the refresh.
 _GH_API_SAFE_APP_HELPER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "scripts")"
+# Review of #12485: a copy of the step's stderr, taken once when this file is
+# sourced and only inside Actions with GH_APP_READ_ENABLED=true (any case),
+# carries the refreshed token's `::add-mask::` line to the runner, so a
+# caller that captures this helper's stderr never holds the token. Without
+# it (switch off at source time, outside Actions) the line is dropped.
+if [ -z "${_GH_API_SAFE_APP_MASK_FD:-}" ] && [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
+	_gh_api_safe_app_mask_switch="${GH_APP_READ_ENABLED:-false}"
+	if [ "${_gh_api_safe_app_mask_switch,,}" = "true" ] && : >&2; then
+		exec {_GH_API_SAFE_APP_MASK_FD}>&2 || _GH_API_SAFE_APP_MASK_FD=""
+	fi
+	unset _gh_api_safe_app_mask_switch
+fi
 _gh_api_safe_app_token_read_run()
 {
 	local app_endpoint="${1:-}" app_switch="${GH_APP_READ_ENABLED:-false}"
@@ -436,13 +449,12 @@ _gh_api_safe_app_token_read_run()
 		if [ -f "${app_helper}" ] && [ -r "${app_helper}" ] \
 			&& app_log="$(umask 077; mktemp "${TMPDIR:-/tmp}/gh_api_safe_app_refresh.XXXXXX" 2>/dev/null)"; then
 			GH_APP_READ_ENABLED=true GH_APP_READ_TOKEN_DIR="${app_dir}" bash "${app_helper}" refresh >"${app_log}" 2>&1 </dev/null || true
-			if [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
-				# The runner reads workflow commands on stderr too: forward the
-				# refreshed token's `::add-mask::` line so it is masked.
-				grep -a -E '^(::add-mask::|GH_APP_READ_TOKEN )' "${app_log}" >&2 2>/dev/null || true
-			else
-				grep -a '^GH_APP_READ_TOKEN ' "${app_log}" >&2 2>/dev/null || true
+			if [ "${GITHUB_ACTIONS:-false}" = "true" ] && [[ "${_GH_API_SAFE_APP_MASK_FD:-}" =~ ^[0-9]+$ ]]; then
+				# The mask line goes to the step's own stderr copy (before the
+				# log line), never to stderr, so the refreshed token is masked.
+				{ grep -a '^::add-mask::' "${app_log}" >&"${_GH_API_SAFE_APP_MASK_FD}"; } 2>/dev/null || true
 			fi
+			grep -a '^GH_APP_READ_TOKEN ' "${app_log}" >&2 2>/dev/null || true
 			rm -f -- "${app_log}" 2>/dev/null || true
 		fi
 	fi

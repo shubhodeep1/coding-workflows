@@ -1661,3 +1661,65 @@ def test_gh_retry_never_replays_a_foreign_mask_line(tmp_path: Path) -> None:
 	assert result.returncode == 0, result.stderr
 	assert result.stdout == "app-output"
 	assert "::add-mask::" not in result.stderr
+
+
+@pytest.mark.parametrize("twin", (False, True))
+def test_refreshed_token_never_reaches_a_captured_stderr(tmp_path: Path, twin: bool) -> None:
+	# Review of #12485: a routed gh_retry (or the twin) whose stderr a caller
+	# captures and prints again mid-line must not hold the refreshed token; the
+	# mask line goes to the step's stderr copy taken when the helper is sourced.
+	helper_dir = tmp_path / "fake-helper"
+	helper_dir.mkdir()
+	(helper_dir / "gh_app_read_token.sh").write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+	failure = "gh: Server Error (HTTP 502)"
+	env = _app_env(
+		tmp_path,
+		folder=False,
+		FAKE_APP_TOKEN=APP_REFRESHED_TOKEN,
+		FAKE_REFRESH_TOKEN=APP_REFRESHED_TOKEN,
+		FAKE_APP_STDERR=failure,
+		FAKE_APP_RC="1",
+		FAKE_JOB_STDERR=failure,
+		FAKE_JOB_RC="1",
+		FAKE_PAT_STDERR=failure,
+		FAKE_PAT_RC="1",
+		GITHUB_ACTIONS="true",
+		GH_RETRY_READ_ROUTING_ENABLED="true",
+		GH_RETRY_MAX_ATTEMPTS="1",
+	)
+	folder = _app_folder(tmp_path, expires_in=60, token=APP_OLD_TOKEN)
+	(folder / "last_attempt").write_text(str(int(time.time()) - 600), encoding="utf-8")
+	captured = tmp_path / "captured_err"
+	if twin:
+		call = f'gh_api_safe_quiet_print_read "repos/{REPO}/pulls/1"'
+		body = f"_GH_API_SAFE_APP_HELPER_DIR='{helper_dir}'\nrc=0\n{call} 2>'{captured}' || rc=$?\necho \"rc=$rc\""
+		helper = RELEASE_GH_API
+	else:
+		call = f'gh_retry gh_read --same-repo-only api "repos/{REPO}/pulls/1"'
+		body = f"_GH_READ_APP_HELPER_DIR='{helper_dir}'\nrc=0\n{call} 2>'{captured}' || rc=$?\necho \"rc=$rc\""
+		helper = GH_HELPERS
+	result = _run(tmp_path, body, env, helper, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert "rc=0" not in result.stdout
+	assert _tokens(env)[0] == APP_REFRESHED_TOKEN
+	captured_text = captured.read_text(encoding="utf-8")
+	assert "GH_APP_READ_TOKEN op=refresh outcome=granted reason=ok" in captured_text
+	assert APP_REFRESHED_TOKEN not in captured_text
+	assert "::add-mask::" not in captured_text
+	assert result.stderr.splitlines().count(f"::add-mask::{APP_REFRESHED_TOKEN}") == 1
+
+
+@pytest.mark.parametrize("helper_name", ("gh_helpers", "twin"))
+@pytest.mark.parametrize("switch", (None, "false"))
+def test_switch_off_opens_no_mask_fd(tmp_path: Path, helper_name: str, switch: str | None) -> None:
+	env = _app_env(tmp_path, GITHUB_ACTIONS="true")
+	if switch is None:
+		del env["GH_APP_READ_ENABLED"]
+	else:
+		env["GH_APP_READ_ENABLED"] = switch
+	var = "_GH_READ_APP_MASK_FD" if helper_name == "gh_helpers" else "_GH_API_SAFE_APP_MASK_FD"
+	helper = GH_HELPERS if helper_name == "gh_helpers" else RELEASE_GH_API
+	result = _run(tmp_path, f'echo "fd=${{{var}:-none}}"', env, helper, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "fd=none\n"
+	assert result.stderr == ""

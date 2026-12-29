@@ -1615,9 +1615,9 @@ gh_review_pr_state()
 	fi
 	if [ -z "${root}" ] || ! command -v flock >/dev/null 2>&1; then
 		# Only the contractual GH_READ_FALLBACK line (issue #9888) and the App
-		# refresh lines (#12485) survive the stderr filter; other gh/gh_retry
-		# noise stays dropped.
-		gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN |::add-mask::)' >&2 || true) | grep -xE 'open|closed|merged' || echo open
+		# refresh `GH_APP_READ_TOKEN ` line (#12485) survive the stderr filter;
+		# other gh/gh_retry noise stays dropped.
+		gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN )' >&2 || true) | grep -xE 'open|closed|merged' || echo open
 		return 0
 	fi
 	cache_file="${root}/review_pr_state_${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_${repo//\//_}_${number}"
@@ -1633,7 +1633,7 @@ gh_review_pr_state()
 				exit 0
 			fi
 		fi
-		state="$(gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN |::add-mask::)' >&2 || true))" || state=""
+		state="$(gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN )' >&2 || true))" || state=""
 		if [[ "${state}" =~ ^(open|closed|merged)$ ]]; then
 			if [ "${state}" = "open" ]; then
 				printf '%s %s %s %s\n' "${repo}" "${number}" "${state}" "$((now + 120))" > "${cache_file}.tmp" &&
@@ -1863,9 +1863,12 @@ _gh_read_caller()
 # - Fewer than 300 s left: `gh_app_read_token.sh refresh` runs (at most once
 #   per 300 s by last_attempt, under the helper's own lock, so parallel
 #   callers fetch once); only its `GH_APP_READ_TOKEN ` log line reaches
-#   stderr, plus, when GITHUB_ACTIONS=true, its `::add-mask::` lines so the
-#   runner masks the refreshed token (gh_retry replays such a line only for
-#   the token now in the file, see _gh_read_app_mask_replay). Outside Actions the `::add-mask::` line, which holds the token, is
+#   stderr. Its `::add-mask::` lines, which hold the token, never reach
+#   stderr or stdout (a caller or gh_retry may capture those and print them
+#   again mid-line, where the runner does not mask): inside Actions they go
+#   to _GH_READ_APP_MASK_FD, a copy of the step's stderr taken when this
+#   file is sourced, so the runner masks the refreshed token; without that
+#   copy (outside Actions, or the switch off at source time) they are
 #   dropped.
 # - GraphQL and writes (both refused earlier), `user`, `rate_limit`, secrets
 #   and variables never use the App token; --same-repo-only applies as well.
@@ -1875,6 +1878,18 @@ _gh_read_caller()
 #   empty. xtrace is off while the token is read or in use.
 # ---------------------------------------------------------------
 _GH_READ_APP_HELPER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "scripts")"
+# Review of #12485: the refreshed token's `::add-mask::` line goes only to
+# this copy of the step's stderr, taken once when the file is sourced and
+# only inside Actions with GH_APP_READ_ENABLED=true (any case), so no stream
+# a caller captures (gh_retry's stderr_file, a `2>file`) ever holds the token.
+# Switch off or outside Actions: no fd is opened and the line is dropped.
+if [ -z "${_GH_READ_APP_MASK_FD:-}" ] && [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
+	_gh_read_app_mask_switch="${GH_APP_READ_ENABLED:-false}"
+	if [ "${_gh_read_app_mask_switch,,}" = "true" ] && : >&2; then
+		exec {_GH_READ_APP_MASK_FD}>&2 || _GH_READ_APP_MASK_FD=""
+	fi
+	unset _gh_read_app_mask_switch
+fi
 
 _gh_read_app_refused_file()
 {
@@ -1968,51 +1983,14 @@ _gh_read_app_refresh_if_due()
 	fi
 	app_log="$(umask 077; mktemp "${TMPDIR:-/tmp}/gh_read_app_refresh.XXXXXX" 2>/dev/null)" || return 0
 	GH_APP_READ_ENABLED=true GH_APP_READ_TOKEN_DIR="${app_dir}" bash "${app_helper}" refresh >"${app_log}" 2>&1 </dev/null || true
-	if [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
-		# The runner reads workflow commands on stderr too, so the refreshed
-		# token's `::add-mask::` line is forwarded (in file order, before the
-		# log line) and the new token is masked for the rest of the job.
-		grep -a -E '^(::add-mask::|GH_APP_READ_TOKEN )' "${app_log}" >&2 2>/dev/null || true
-	else
-		# Outside Actions nothing would mask it, so the line is dropped.
-		grep -a '^GH_APP_READ_TOKEN ' "${app_log}" >&2 2>/dev/null || true
+	if [ "${GITHUB_ACTIONS:-false}" = "true" ] && [[ "${_GH_READ_APP_MASK_FD:-}" =~ ^[0-9]+$ ]]; then
+		# The mask line goes to the step's own stderr copy (before the log
+		# line), never to stderr, so the new token is masked for the rest of
+		# the job and no captured stream holds it.
+		{ grep -a '^::add-mask::' "${app_log}" >&"${_GH_READ_APP_MASK_FD}"; } 2>/dev/null || true
 	fi
+	grep -a '^GH_APP_READ_TOKEN ' "${app_log}" >&2 2>/dev/null || true
 	rm -f -- "${app_log}" 2>/dev/null || true
-	return 0
-}
-
-# _gh_read_app_mask_replay <stderr file>: for gh_retry, which drops a
-# captured read's stderr. Inside Actions only, prints `::add-mask::<token>`
-# to stderr when the file holds that exact line for the token now in the App
-# token file (written by _gh_read_app_refresh_if_due), so a refreshed token is
-# masked; any other `::add-mask::` line (gh or server text) is never replayed.
-# The token never reaches argv; xtrace is off while it is held. Returns 0.
-_gh_read_app_mask_replay()
-{
-	[ "${GITHUB_ACTIONS:-false}" = "true" ] || return 0
-	[ -f "${1:-}" ] || return 0
-	local mask_dir="" mask_tok="" mask_line="" mask_found=0 mask_xtrace=0
-	mask_dir="$(_gh_read_app_token_dir)"
-	[ -n "${mask_dir}" ] || return 0
-	_gh_read_app_token_file_ok "${mask_dir}/token" || return 0
-	case "$-" in
-		*x*) mask_xtrace=1 ;;
-	esac
-	{ set +x; } 2>/dev/null
-	IFS= read -r -d '' mask_tok < "${mask_dir}/token" || true
-	if [ -n "${mask_tok}" ]; then
-		while IFS= read -r mask_line || [ -n "${mask_line}" ]; do
-			if [ "${mask_line}" = "::add-mask::${mask_tok}" ]; then
-				mask_found=1
-				break
-			fi
-		done < "$1"
-		if [ "${mask_found}" = "1" ]; then
-			printf '::add-mask::%s\n' "${mask_tok}" >&2
-		fi
-	fi
-	unset mask_tok mask_line
-	[ "${mask_xtrace}" = "0" ] || set -x
 	return 0
 }
 
@@ -4282,10 +4260,8 @@ gh_retry()
 				exit 0
 			) < "${stdout_file}" || _gh_retry_replay_rc=$?
 			# A successful attempt's stderr is dropped, except the
-			# `GH_READ_FALLBACK` line gh_read logs (issue #9888), the App
-			# refresh `GH_APP_READ_TOKEN ` line and, only for the token now in
-			# the App token file, its `::add-mask::` line (#12485).
-			_gh_read_app_mask_replay "${stderr_file}"
+			# `GH_READ_FALLBACK` line gh_read logs (issue #9888) and the App
+			# refresh `GH_APP_READ_TOKEN ` line (#12485).
 			grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN )' "${stderr_file}" >&2 2>/dev/null || true
 			rm -f "${stderr_file}" "${stdout_file}"
 			return "${_gh_retry_replay_rc}"
@@ -4303,9 +4279,7 @@ gh_retry()
 		# on its own line too, before the next attempt overwrites stderr_file;
 		# the excerpts below escape it, so callers filtering on
 		# `^GH_READ_FALLBACK ` would otherwise lose it when the PAT also fails.
-		# The App refresh lines (#12485) go with it, and a refreshed token's
-		# `::add-mask::` reaches the runner before any excerpt below.
-		_gh_read_app_mask_replay "${stderr_file}"
+		# The App refresh `GH_APP_READ_TOKEN ` line (#12485) goes with it.
 		grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN )' "${stderr_file}" >&2 2>/dev/null || true
 
 		if _is_gh_permanent_failure "${stderr_content}"; then
