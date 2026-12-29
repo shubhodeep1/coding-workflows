@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1379-1395 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `classify_baseline`, a failed baseline re-run (`rc=None`) leaves `base_missing` false, so for a `tests_file_nodes` unit whose change-tree pytest exited 4 or 5, the ambiguity branch at line 1394 overwrites `baseline_status=\"tmp_unavailable\"` (set at 1379-1381) with `\"error\"`; per z-ai_glm-5_3-flash, the multi-node branch masks it the same way.\n  WHY: `run_gate` still keeps the unit unverified because both statuses are in the line 1762 filter, but the summary reports `baseline_error` instead of `baseline_tmp_unavailable` (line 1767), which hides the tmpfs-exhaustion cause; all three reviewers rated this NIT (mapped to low here), and the agents.d fragment documents the override as intentional.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:`classify_baseline`, lines 1379-1395 | severity=NIT | confidence=4\n  PROBLEM: A baseline re-run that failed on `mkdtemp` has `rc=None`, so `base_missing` is false. If the change-tree pytest exited 4 or 5 for a `tests_file_nodes` unit, `pr_missing and not base_missing` is true, and line 1394 replaces `tmp_unavailable` (set at 1379-1381) with `error`. The live copy `.claude/hooks/prepush_affected_tests.py` is byte-identical.\n  WHY: `run_gate` still treats the unit as unverified, because both `error` and `tmp_unavailable` are in `baseline_unfinished` (line 1762). Only the reported reason changes, from `baseline_tmp_unavailable` to `baseline_error`. The case is narrow, the override is documented as intentional, and nothing is misclassified as inherited or caused.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:classify_baseline, lines 1379-1394 | severity=NIT | confidence=5\n  PROBLEM: A baseline temp-directory failure is relabeled as `baseline_error` when a `tests_file_nodes` unit has a PR-side pytest exit code of 4 or 5. The temp failure sets `baseline_status` to `tmp_unavailable`, but `baseline_rcs` is `None`, so `base_missing` is false and the ambiguity branch overwrites that status with `error`.\n  WHY: The result is still unverified, but it reports `baseline_error` instead of `baseline_tmp_unavailable`, which hides the specific cause in this case.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:classify_baseline lines 1379-1394 (specifically 1379-1381 vs 1388-1394); run_gate line 1762-1767 | severity=NIT | confidence=5\n  PROBLEM: Lines 1379-1381 convert the re-run result to `baseline_status=\"tmp_unavailable\"`. For `tests_file_nodes` units, the condition at 1391-1393 (`pr_missing and not base_missing`, with `rc=None`) then overwrites it back to `\"error\"` at line 1394, and run_gate reports `baseline_error` (line 1767). The multi-node branch (`multi_node and (pr_missing or base_missing)`) masks it the same way.\n  WHY: The unit is still kept unverified (line 1762 filter), but the summary hides the tmpfs-exhaustion cause that this PR added the distinct reason to surface. The override is documented in the agents.d fragment, so the impact is on diagnostics only.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dfe83733490162b58af7d1c5e6f3be2f5d404be0cfaba5b6be26eef7cfe96bbe",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12479,
+    "run_id": "52479504973",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52479504973",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229083348_36e46e6207",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12479,
+    "run_id": "52479504973"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T08:33:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
