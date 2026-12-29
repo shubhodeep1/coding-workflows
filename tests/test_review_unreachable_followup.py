@@ -2850,6 +2850,15 @@ def test_followup_fenced_route_marker_does_not_suppress_patch(tmp_path: Path) ->
 	assert sum(1 for c in calls if c.startswith("api -X PATCH repos/o/r/issues/901")) == 1
 
 
+def test_followup_fenced_branch_line_does_not_suppress_patch(tmp_path: Path) -> None:
+	# A branch line quoted inside a fenced reviewer excerpt is not the
+	# follow-up's own branch line, so the route lines are still added.
+	body = f"Body\n\n```text\n- **Target branch:** `release/1`\nIntegration branch: orchestrator/project-7\n```\n\n{MF_FOLLOWUP}"
+	result, calls = _route_patch_run(tmp_path, body)
+	assert "ROUTE=pr_branch" in result.stdout
+	assert sum(1 for c in calls if c.startswith("api -X PATCH repos/o/r/issues/901")) == 1
+
+
 def test_followup_route_patch_failure_warns_and_keeps_route(tmp_path: Path) -> None:
 	result, _ = _route_patch_run(tmp_path, "Body", patch_fail=True)
 	assert "ROUTE=after_merge" in result.stdout

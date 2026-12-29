@@ -1267,15 +1267,14 @@ review_unreachable_followup_route_patch() {
   # quoted in a fenced reviewer excerpt cannot suppress the real one. Branch
   # lines use the poller's patterns (Integration branch: and Target branch:,
   # INTEGRATION_BRANCH_LINE_RE / TARGET_BRANCH_LINE_RE in
-  # scripts/dependency_wait_resume.py), so no second branch line is added.
+  # scripts/dependency_wait_resume.py), so no second branch line is added;
+  # they too count only outside code fences, so a branch line quoted in a
+  # fenced reviewer excerpt cannot suppress the route lines (fail-open).
   # A failed check keeps today's behaviour (no PATCH).
   rp_decision="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c '
 import re, sys
 body = open(sys.argv[1], encoding="utf-8", errors="replace").read()
-branch_re = re.compile(r"^\s*(?:-\s*)?(?:\*\*(?:Integration|Target) branch:\*\*|(?:Integration|Target) branch:)", re.MULTILINE | re.IGNORECASE)
-if branch_re.search(body):
-	print("skip")
-	sys.exit(0)
+branch_re = re.compile(r"^\s*(?:-\s*)?(?:\*\*(?:Integration|Target) branch:\*\*|(?:Integration|Target) branch:)", re.IGNORECASE)
 route_re = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=[0-9]{1,10} route=[a-z_]{1,32} blocking=[0-9]{1,7} -->")
 fence_re = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 fence = None
@@ -1285,7 +1284,7 @@ for raw in body.splitlines():
 		if match:
 			fence = match.group(1)
 			continue
-		if route_re.fullmatch(raw.strip()):
+		if route_re.fullmatch(raw.strip()) or branch_re.match(raw):
 			print("skip")
 			sys.exit(0)
 	elif match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and not match.group(2).strip():
