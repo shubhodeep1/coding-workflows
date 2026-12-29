@@ -361,13 +361,17 @@ _gh_api_safe_job_token_read_run()
 # - The token folder (GH_APP_READ_TOKEN_DIR, default
 #   ${RUNNER_TEMP:-/tmp}/gh-app-read) follows the rules of
 #   scripts/gh_app_read_token.sh; fewer than 300 s left runs its `refresh`
-#   (at most once per 300 s), forwarding only its `GH_APP_READ_TOKEN ` line.
+#   (at most once per 300 s), forwarding only its `GH_APP_READ_TOKEN ` line
+#   and, when GITHUB_ACTIONS=true, its `::add-mask::` lines.
 # - The App call carries GH_CALL_COUNTER_TOKEN_KIND=other. A primary rate
 #   limit reads the reset from one `gh api -i repos/<repo>` header probe made
 #   with the App token (bounded to an hour, else 300 s); a secondary limit
 #   latches 60 s. A 404 or any other error writes no latch.
 # - Every App failure logs `GH_READ_FALLBACK reason=<r> caller=<c> token=app`.
 # Returns 0 with the App output printed, or 10 for "use the next token".
+# The helper folder is resolved once, when this file is sourced, so a later
+# `cd` in the caller cannot hide gh_app_read_token.sh from the refresh.
+_GH_API_SAFE_APP_HELPER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "scripts")"
 _gh_api_safe_app_token_read_run()
 {
 	local app_endpoint="${1:-}" app_switch="${GH_APP_READ_ENABLED:-false}"
@@ -428,11 +432,17 @@ _gh_api_safe_app_token_read_run()
 	[[ "${app_last}" =~ ^[0-9]{1,15}$ ]] || app_last=""
 	if { [ -z "${app_expires}" ] || [ $(( 10#${app_expires} - app_now )) -lt 300 ]; } \
 		&& { [ -z "${app_last}" ] || [ $(( app_now - 10#${app_last} )) -ge 300 ]; }; then
-		app_helper="$(dirname "${BASH_SOURCE[0]}")/gh_app_read_token.sh"
+		app_helper="${_GH_API_SAFE_APP_HELPER_DIR:-scripts}/gh_app_read_token.sh"
 		if [ -f "${app_helper}" ] && [ -r "${app_helper}" ] \
 			&& app_log="$(umask 077; mktemp "${TMPDIR:-/tmp}/gh_api_safe_app_refresh.XXXXXX" 2>/dev/null)"; then
 			GH_APP_READ_ENABLED=true GH_APP_READ_TOKEN_DIR="${app_dir}" bash "${app_helper}" refresh >"${app_log}" 2>&1 </dev/null || true
-			grep -a '^GH_APP_READ_TOKEN ' "${app_log}" >&2 2>/dev/null || true
+			if [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
+				# The runner reads workflow commands on stderr too: forward the
+				# refreshed token's `::add-mask::` line so it is masked.
+				grep -a -E '^(::add-mask::|GH_APP_READ_TOKEN )' "${app_log}" >&2 2>/dev/null || true
+			else
+				grep -a '^GH_APP_READ_TOKEN ' "${app_log}" >&2 2>/dev/null || true
+			fi
 			rm -f -- "${app_log}" 2>/dev/null || true
 		fi
 	fi

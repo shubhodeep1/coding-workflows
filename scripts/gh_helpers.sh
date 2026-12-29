@@ -1614,9 +1614,10 @@ gh_review_pr_state()
 		return 0
 	fi
 	if [ -z "${root}" ] || ! command -v flock >/dev/null 2>&1; then
-		# Only the contractual GH_READ_FALLBACK line (issue #9888) survives
-		# the stderr filter; other gh/gh_retry noise stays dropped.
-		gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a '^GH_READ_FALLBACK ' >&2 || true) | grep -xE 'open|closed|merged' || echo open
+		# Only the contractual GH_READ_FALLBACK line (issue #9888) and the App
+		# refresh lines (#12485) survive the stderr filter; other gh/gh_retry
+		# noise stays dropped.
+		gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN |::add-mask::)' >&2 || true) | grep -xE 'open|closed|merged' || echo open
 		return 0
 	fi
 	cache_file="${root}/review_pr_state_${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_${repo//\//_}_${number}"
@@ -1632,7 +1633,7 @@ gh_review_pr_state()
 				exit 0
 			fi
 		fi
-		state="$(gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a '^GH_READ_FALLBACK ' >&2 || true))" || state=""
+		state="$(gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN |::add-mask::)' >&2 || true))" || state=""
 		if [[ "${state}" =~ ^(open|closed|merged)$ ]]; then
 			if [ "${state}" = "open" ]; then
 				printf '%s %s %s %s\n' "${repo}" "${number}" "${state}" "$((now + 120))" > "${cache_file}.tmp" &&
@@ -1862,8 +1863,10 @@ _gh_read_caller()
 # - Fewer than 300 s left: `gh_app_read_token.sh refresh` runs (at most once
 #   per 300 s by last_attempt, under the helper's own lock, so parallel
 #   callers fetch once); only its `GH_APP_READ_TOKEN ` log line reaches
-#   stderr. The `::add-mask::` line holds the token, so it is dropped and no
-#   stream a caller captures ever sees it.
+#   stderr, plus, when GITHUB_ACTIONS=true, its `::add-mask::` lines so the
+#   runner masks the refreshed token (gh_retry replays such a line only for
+#   the token now in the file, see _gh_read_app_mask_replay). Outside Actions the `::add-mask::` line, which holds the token, is
+#   dropped.
 # - GraphQL and writes (both refused earlier), `user`, `rate_limit`, secrets
 #   and variables never use the App token; --same-repo-only applies as well.
 # - The App call carries GH_CALL_COUNTER_TOKEN_KIND=other until the call
@@ -1965,8 +1968,51 @@ _gh_read_app_refresh_if_due()
 	fi
 	app_log="$(umask 077; mktemp "${TMPDIR:-/tmp}/gh_read_app_refresh.XXXXXX" 2>/dev/null)" || return 0
 	GH_APP_READ_ENABLED=true GH_APP_READ_TOKEN_DIR="${app_dir}" bash "${app_helper}" refresh >"${app_log}" 2>&1 </dev/null || true
-	grep -a '^GH_APP_READ_TOKEN ' "${app_log}" >&2 2>/dev/null || true
+	if [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
+		# The runner reads workflow commands on stderr too, so the refreshed
+		# token's `::add-mask::` line is forwarded (in file order, before the
+		# log line) and the new token is masked for the rest of the job.
+		grep -a -E '^(::add-mask::|GH_APP_READ_TOKEN )' "${app_log}" >&2 2>/dev/null || true
+	else
+		# Outside Actions nothing would mask it, so the line is dropped.
+		grep -a '^GH_APP_READ_TOKEN ' "${app_log}" >&2 2>/dev/null || true
+	fi
 	rm -f -- "${app_log}" 2>/dev/null || true
+	return 0
+}
+
+# _gh_read_app_mask_replay <stderr file>: for gh_retry, which drops a
+# captured read's stderr. Inside Actions only, prints `::add-mask::<token>`
+# to stderr when the file holds that exact line for the token now in the App
+# token file (written by _gh_read_app_refresh_if_due), so a refreshed token is
+# masked; any other `::add-mask::` line (gh or server text) is never replayed.
+# The token never reaches argv; xtrace is off while it is held. Returns 0.
+_gh_read_app_mask_replay()
+{
+	[ "${GITHUB_ACTIONS:-false}" = "true" ] || return 0
+	[ -f "${1:-}" ] || return 0
+	local mask_dir="" mask_tok="" mask_line="" mask_found=0 mask_xtrace=0
+	mask_dir="$(_gh_read_app_token_dir)"
+	[ -n "${mask_dir}" ] || return 0
+	_gh_read_app_token_file_ok "${mask_dir}/token" || return 0
+	case "$-" in
+		*x*) mask_xtrace=1 ;;
+	esac
+	{ set +x; } 2>/dev/null
+	IFS= read -r -d '' mask_tok < "${mask_dir}/token" || true
+	if [ -n "${mask_tok}" ]; then
+		while IFS= read -r mask_line || [ -n "${mask_line}" ]; do
+			if [ "${mask_line}" = "::add-mask::${mask_tok}" ]; then
+				mask_found=1
+				break
+			fi
+		done < "$1"
+		if [ "${mask_found}" = "1" ]; then
+			printf '::add-mask::%s\n' "${mask_tok}" >&2
+		fi
+	fi
+	unset mask_tok mask_line
+	[ "${mask_xtrace}" = "0" ] || set -x
 	return 0
 }
 
@@ -4236,8 +4282,11 @@ gh_retry()
 				exit 0
 			) < "${stdout_file}" || _gh_retry_replay_rc=$?
 			# A successful attempt's stderr is dropped, except the
-			# `GH_READ_FALLBACK` line gh_read logs (issue #9888).
-			grep -a '^GH_READ_FALLBACK ' "${stderr_file}" >&2 2>/dev/null || true
+			# `GH_READ_FALLBACK` line gh_read logs (issue #9888), the App
+			# refresh `GH_APP_READ_TOKEN ` line and, only for the token now in
+			# the App token file, its `::add-mask::` line (#12485).
+			_gh_read_app_mask_replay "${stderr_file}"
+			grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN )' "${stderr_file}" >&2 2>/dev/null || true
 			rm -f "${stderr_file}" "${stdout_file}"
 			return "${_gh_retry_replay_rc}"
 		fi
@@ -4254,7 +4303,10 @@ gh_retry()
 		# on its own line too, before the next attempt overwrites stderr_file;
 		# the excerpts below escape it, so callers filtering on
 		# `^GH_READ_FALLBACK ` would otherwise lose it when the PAT also fails.
-		grep -a '^GH_READ_FALLBACK ' "${stderr_file}" >&2 2>/dev/null || true
+		# The App refresh lines (#12485) go with it, and a refreshed token's
+		# `::add-mask::` reaches the runner before any excerpt below.
+		_gh_read_app_mask_replay "${stderr_file}"
+		grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN )' "${stderr_file}" >&2 2>/dev/null || true
 
 		if _is_gh_permanent_failure "${stderr_content}"; then
 			echo "::warning::gh command failed with non-retryable error (attempt ${attempt}/${max_attempts}); not retrying: $(_gh_cmd_log_summary "$@")" >&2

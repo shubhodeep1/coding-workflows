@@ -1593,3 +1593,71 @@ def test_twin_never_sends_a_write_through_the_app_token(tmp_path: Path, args: st
 	assert _calls(env) == []
 	_run(tmp_path, f"GH_API_SAFE_USE_READ_TOKEN=1 gh_api_safe_quiet_print {args}", env, RELEASE_GH_API)
 	assert _tokens(env) == [PAT]
+
+
+# --- a refreshed token is masked inside Actions (review of #12485) -------------
+
+APP_REFRESHED_TOKEN = "app-refreshed-token-12485"
+
+FAKE_REFRESH_HELPER = r"""#!/usr/bin/env bash
+[ "${1:-}" = "refresh" ] || exit 0
+printf '%s' "${FAKE_REFRESH_TOKEN}" > "${GH_APP_READ_TOKEN_DIR}/token"
+printf '%s' "$(( $(date +%s) + 3600 ))" > "${GH_APP_READ_TOKEN_DIR}/expires_epoch"
+printf '%s' "$(date +%s)" > "${GH_APP_READ_TOKEN_DIR}/last_attempt"
+echo "::add-mask::${FAKE_REFRESH_TOKEN}"
+echo "helper noise ${FAKE_REFRESH_TOKEN}"
+echo "GH_APP_READ_TOKEN op=refresh outcome=granted reason=ok" >&2
+exit 0
+"""
+
+
+@pytest.mark.parametrize("caller", ("gh_read", "gh_retry", "twin"))
+@pytest.mark.parametrize("in_actions", (True, False))
+def test_refreshed_token_mask_line_reaches_the_runner_only_in_actions(tmp_path: Path, caller: str, in_actions: bool) -> None:
+	helper_dir = tmp_path / "fake-helper"
+	helper_dir.mkdir()
+	(helper_dir / "gh_app_read_token.sh").write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+	env = _app_env(
+		tmp_path,
+		folder=False,
+		FAKE_APP_TOKEN=APP_REFRESHED_TOKEN,
+		FAKE_REFRESH_TOKEN=APP_REFRESHED_TOKEN,
+		GITHUB_ACTIONS="true" if in_actions else "false",
+		GH_RETRY_READ_ROUTING_ENABLED="true",
+	)
+	folder = _app_folder(tmp_path, expires_in=60, token=APP_OLD_TOKEN)
+	(folder / "last_attempt").write_text(str(int(time.time()) - 600), encoding="utf-8")
+	if caller == "twin":
+		body = f"_GH_API_SAFE_APP_HELPER_DIR='{helper_dir}'\ncd /\ngh_api_safe_quiet_print_read \"repos/{REPO}/pulls/1\""
+		helper = RELEASE_GH_API
+	else:
+		call = f'gh_read api "repos/{REPO}/pulls/1"' if caller == "gh_read" else f'gh_retry gh_read --same-repo-only api "repos/{REPO}/pulls/1"'
+		body = f"_GH_READ_APP_HELPER_DIR='{helper_dir}'\n{call}"
+		helper = GH_HELPERS
+	result = _run(tmp_path, body, env, helper, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "app-output"
+	assert _tokens(env) == [APP_REFRESHED_TOKEN]
+	lines = result.stderr.splitlines()
+	assert "GH_APP_READ_TOKEN op=refresh outcome=granted reason=ok" in lines
+	assert "helper noise" not in result.stderr
+	mask_line = f"::add-mask::{APP_REFRESHED_TOKEN}"
+	if in_actions:
+		# The mask line comes before the log line, as the helper printed them.
+		assert lines.index(mask_line) < lines.index("GH_APP_READ_TOKEN op=refresh outcome=granted reason=ok")
+		assert result.stderr.count(APP_REFRESHED_TOKEN) == 1
+	else:
+		assert APP_REFRESHED_TOKEN not in result.stdout + result.stderr
+
+
+def test_gh_retry_never_replays_a_foreign_mask_line(tmp_path: Path) -> None:
+	env = _app_env(
+		tmp_path,
+		FAKE_APP_STDERR=f"::add-mask::zzz\n::add-mask::{APP_TOKEN}x",
+		GITHUB_ACTIONS="true",
+		GH_RETRY_READ_ROUTING_ENABLED="true",
+	)
+	result = _run(tmp_path, f'gh_retry gh_read --same-repo-only api "repos/{REPO}/pulls/1"', env, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "app-output"
+	assert "::add-mask::" not in result.stderr
