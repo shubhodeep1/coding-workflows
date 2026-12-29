@@ -1305,9 +1305,11 @@ def test_wip_cap_check_triage_followup_of_open_pr_is_not_held() -> None:
 	result = _wip_helper(WIP_CHECK, pulls=pulls, env={"LABELS": TRIAGE_LABELS, "BODY": TRIAGE_BODY(11261)})
 	assert "rc=1 reason=followup_of_in_flight_pr in_flight=2 cap=2" in result.stdout, result.stdout
 	assert _wip_calls(result) == ["api repos/owner/repo/pulls?state=open&per_page=100"]
+	# The resolver fullmatches header lines 1-4 without stripping CR, so a CRLF
+	# triage body (refused there as marker_invalid) is held here too.
 	crlf = _wip_helper(WIP_CHECK, pulls=pulls,
 		env={"LABELS": TRIAGE_LABELS, "BODY": TRIAGE_BODY(11261).replace("\n", "\r\n")})
-	assert "rc=1 reason=followup_of_in_flight_pr" in crlf.stdout, crlf.stdout
+	assert "rc=0 reason=cap_reached" in crlf.stdout, crlf.stdout
 
 
 def test_wip_cap_inflight_followup_fails_closed() -> None:
@@ -1331,6 +1333,11 @@ def test_wip_cap_inflight_followup_fails_closed() -> None:
 		("triage_two_pr_markers", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261, extra_pr=11139), ""),
 		("triage_pr_not_open", pulls, TRIAGE_LABELS, TRIAGE_BODY(11262), ""),
 		("triage_base_keyed", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261, base="main"), ""),
+		("triage_bad_gen_line", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261).replace("gen=1 ", "gen=x "), ""),
+		("triage_bad_root_line", pulls, TRIAGE_LABELS,
+			TRIAGE_BODY(11261).replace("check-failure-triage:root=", "check-failure-triage:root=Z"), ""),
+		("triage_padded_pr_line", pulls, TRIAGE_LABELS,
+			TRIAGE_BODY(11261).replace("<!-- check-failure-triage:pr=", "  <!-- check-failure-triage:pr="), ""),
 		("triage_pr_marker_only_fenced", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261, fenced=True), ""),
 		("triage_issue_number_not_pr", pulls, TRIAGE_LABELS, TRIAGE_BODY(11135), ""),
 		("triage_cache_preset", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261), "PIPELINE_WIP_IN_FLIGHT_CACHE='[1,2,3]'; "),

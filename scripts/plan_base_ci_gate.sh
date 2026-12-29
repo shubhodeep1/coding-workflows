@@ -346,9 +346,12 @@ red_base_approval_hold_comment()
 # `<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=N route=pr_branch blocking=B -->` line
 # with B > 0, directly below the pipeline `- **Target branch:**` line, plus
 # exactly one `<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=N -->` line), or a
-# check-failure triage issue (label ai:check-triage, first body line
-# `<!-- check-failure-triage:fp=<64 hex> -->`, exactly one
-# `<!-- check-failure-triage:pr=N -->` line). N must be among the open
+# check-failure triage issue (label ai:check-triage, body lines 1-4 exactly
+# the fp=<64 hex>, gen=<digits>, root=<64 hex> and
+# `<!-- check-failure-triage:pr=N -->` header that
+# scripts/resolve_integration_ref.sh fullmatches (no padding, no CR), exactly
+# one `check-failure-triage:pr=` line, and no
+# `<!-- check-failure-triage:base=<ref> -->` line, #9674). N must be among the open
 # same-repository pull requests (PIPELINE_WIP_OPEN_PR_CACHE); anything else
 # fails closed. Reason token: followup_of_in_flight_pr.
 #
@@ -724,12 +727,16 @@ _pipeline_wip_cap_security_followup()
 #      write that pair), plus exactly one
 #      `<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=N -->` line for the same N.
 #      Labels are not checked (these issues carry only ai:clarification).
-#   B. a check-failure triage issue: label ai:check-triage, first body line
-#      `<!-- check-failure-triage:fp=<64 hex> -->`, and exactly one line
-#      containing `check-failure-triage:pr=`, which is
-#      `<!-- check-failure-triage:pr=N -->` (CHECK_TRIAGE_PR_MARKER_RE) at
-#      line 4, the canonical header position scripts/resolve_integration_ref.sh
-#      checks (so a lone marker quoted further down fails closed), and no
+#   B. a check-failure triage issue: label ai:check-triage, body lines 1-4
+#      exactly `<!-- check-failure-triage:fp=<64 hex> -->`,
+#      `<!-- check-failure-triage:gen=<digits> -->`,
+#      `<!-- check-failure-triage:root=<64 hex> -->` and
+#      `<!-- check-failure-triage:pr=N -->`, the header
+#      scripts/resolve_integration_ref.sh fullmatches (no padding and no CR on
+#      those lines, so a body the resolver refuses as marker_invalid fails
+#      closed here too), exactly one line containing
+#      `check-failure-triage:pr=` (so a lone marker quoted further down fails
+#      closed), and no
 #      `<!-- check-failure-triage:base=<ref> -->` line: a base-keyed triage
 #      issue (#9674) is resolved to the default branch, so its fix opens a new
 #      pull request instead of finishing PR N.
@@ -744,19 +751,30 @@ _pipeline_wip_cap_inflight_followup()
 	local wif_route_count=0 wif_route_pr="" wif_route_blocking=""
 	local wif_followup_count=0 wif_followup_pr=""
 	local wif_triage_first="false" wif_triage_count=0 wif_triage_pr="" wif_triage_base="false" wif_lineno=0
+	local wif_triage_hdr_ok="true"
 	local wif_route_re='^<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=([1-9][0-9]{0,9}) route=pr_branch blocking=([0-9]{1,6}) -->$'
 	# shellcheck disable=SC2016 # the backticks are literal Markdown, not command substitution.
 	local wif_target_re='^- \*\*Target branch:\*\* `[^`]+`$'
 	local wif_followup_re='^<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=([1-9][0-9]{0,9}) -->$'
 	local wif_triage_fp_re='^<!-- check-failure-triage:fp=[0-9a-f]{64} -->$'
-	local wif_triage_pr_re='^ {0,3}<!-- check-failure-triage:pr=([1-9][0-9]{0,9}) -->[[:space:]]*$'
+	local wif_triage_pr_re='^<!-- check-failure-triage:pr=([1-9][0-9]{0,9}) -->$'
+	local wif_triage_gen_re='^<!-- check-failure-triage:gen=[0-9]+ -->$'
+	local wif_triage_root_re='^<!-- check-failure-triage:root=[0-9a-f]{64} -->$'
 	[ -n "${PIPELINE_WIP_OPEN_PR_CACHE}" ] || return 1
 	while IFS= read -r wif_line || [ -n "${wif_line}" ]; do
-		wif_line="${wif_line%$'\r'}"
 		wif_lineno=$((wif_lineno + 1))
+		# The resolver does not strip CR from header lines 1-4 (marker_invalid).
+		if [ "${wif_lineno}" -le 4 ] && [[ "${wif_line}" == *$'\r' ]]; then
+			wif_triage_hdr_ok="false"
+		fi
+		wif_line="${wif_line%$'\r'}"
 		if [ "${wif_first}" = "true" ]; then
 			wif_first="false"
 			[[ "${wif_line}" =~ ${wif_triage_fp_re} ]] && wif_triage_first="true"
+		fi
+		if { [ "${wif_lineno}" -eq 2 ] && ! [[ "${wif_line}" =~ ${wif_triage_gen_re} ]]; } \
+			|| { [ "${wif_lineno}" -eq 3 ] && ! [[ "${wif_line}" =~ ${wif_triage_root_re} ]]; }; then
+			wif_triage_hdr_ok="false"
 		fi
 		if [[ "${wif_line}" == *"AI_REVIEW_UNREACHABLE_ROUTE"* ]]; then
 			wif_route_count=$((wif_route_count + 1))
@@ -786,7 +804,8 @@ _pipeline_wip_cap_inflight_followup()
 		&& [[ "${wif_route_blocking}" =~ ^[0-9]{1,6}$ ]] && [ "$((10#${wif_route_blocking}))" -gt 0 ] \
 		&& [ "${wif_followup_count}" -eq 1 ] && [ "${wif_followup_pr}" = "${wif_route_pr}" ]; then
 		wif_pr="${wif_route_pr}"
-	elif [ "${wif_triage_first}" = "true" ] && [ "${wif_triage_count}" -eq 1 ] && [ "${wif_triage_base}" = "false" ] \
+	elif [ "${wif_triage_first}" = "true" ] && [ "${wif_triage_hdr_ok}" = "true" ] \
+		&& [ "${wif_triage_count}" -eq 1 ] && [ "${wif_triage_base}" = "false" ] \
 		&& [[ "${wif_triage_pr}" =~ ^[1-9][0-9]{0,9}$ ]] \
 		&& printf '%s' "${wif_labels}" | jq -e 'type == "array" and any(.[]?; . == "ai:check-triage")' >/dev/null 2>&1; then
 		wif_pr="${wif_triage_pr}"
