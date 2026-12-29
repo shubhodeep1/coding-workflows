@@ -349,6 +349,22 @@ PREPUSH_RESOLVER_SCOPE_FALLBACK_LINE = re.compile(
     r"outcome=warning reason=(scope_selected_none|scope_inherited) fallback=unverified "
     r"status=(?:skipped|pass) inherited=[0-9]{1,6}$"
 )
+# Same-head prior-failure inputs of the resolver's combined gate
+# (scripts/review_conflict_resolve.sh _resolver_combined_resolution_gate,
+# `RESOLVER_PROVENANCE_COMBINED_PRIOR reason=<token|none> count=<int>`, printed
+# only when the gate reason is prepush_unverified; Refs #12502). Anchored at
+# both ends, ASCII-only and bounded; the optional prefix is the GitHub Actions
+# log timestamp, as in RESOLVER_TERMINAL_LINE. The run's last valid line is
+# stored as combined_prior_reason / combined_prior_count on its last
+# resolver_terminal entry. The count bound has its own constant because every
+# RESOLVER_TERMINAL_INT_BOUNDS key is required by the cache sanitizer.
+RESOLVER_COMBINED_PRIOR_PREFIX = "RESOLVER_PROVENANCE_COMBINED_PRIOR "
+RESOLVER_COMBINED_PRIOR_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?RESOLVER_PROVENANCE_COMBINED_PRIOR "
+    r"reason=([a-z][a-z0-9_]{0,80}) count=([0-9]{1,7})$"
+)
+RESOLVER_COMBINED_PRIOR_REASON_TOKEN = re.compile(r"[a-z][a-z0-9_]{0,80}")
+RESOLVER_COMBINED_PRIOR_COUNT_MAX = 10**7 - 1
 # Validation failure summary lines (scripts/validate_process.sh, the three
 # VALIDATION_FAILURE_SUMMARY emitters, Refs #11197). Used with .match, so it
 # is anchored at the start only: the fields up to `summary=` are matched in
@@ -752,6 +768,14 @@ def _sanitized_resolver_terminal_entry(entry: Any) -> dict[str, Any] | None:
     prepush_reasons = _sanitized_prepush_unverified_reasons(entry.get("prepush_unverified_reasons"))
     if prepush_reasons:
         ordered["prepush_unverified_reasons"] = prepush_reasons
+    # Refs #12502: each combined-prior key is kept on its own when valid; rows
+    # without the keys (older caches) pass through unchanged.
+    prior_reason_value = entry.get("combined_prior_reason")
+    if isinstance(prior_reason_value, str) and RESOLVER_COMBINED_PRIOR_REASON_TOKEN.fullmatch(prior_reason_value):
+        ordered["combined_prior_reason"] = prior_reason_value
+    prior_count_value = entry.get("combined_prior_count")
+    if type(prior_count_value) is int and 0 <= prior_count_value <= RESOLVER_COMBINED_PRIOR_COUNT_MAX:
+        ordered["combined_prior_count"] = prior_count_value
     return ordered
 
 
@@ -3560,6 +3584,37 @@ def _prepush_unverified_reasons_from_full_logs(full_logs: Any) -> list[str]:
         return []
 
 
+def _resolver_combined_prior_from_full_logs(full_logs: Any) -> tuple[str, int] | None:
+    """Return (reason, count) from the run's LAST valid
+    RESOLVER_PROVENANCE_COMBINED_PRIOR line, or None (Refs #12502). A line that
+    fails RESOLVER_COMBINED_PRIOR_LINE is ignored (an earlier valid line
+    stands); with several resolver attempts in one run only the last valid
+    line is kept. Fails open: any error yields None."""
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        last_prior: tuple[str, int] | None = None
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or RESOLVER_COMBINED_PRIOR_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                if RESOLVER_COMBINED_PRIOR_PREFIX not in line:
+                    continue
+                match = RESOLVER_COMBINED_PRIOR_LINE.fullmatch(line.rstrip())
+                if match is None:
+                    continue
+                prior_count = int(match.group(2))
+                if not 0 <= prior_count <= RESOLVER_COMBINED_PRIOR_COUNT_MAX:
+                    continue
+                last_prior = (match.group(1), prior_count)
+        return last_prior
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _apply_resolver_terminal_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
     """Set run["resolver_terminal"] for a trusted-origin run with lines; otherwise drop the key."""
     entries: list[dict[str, Any]] = []
@@ -3572,6 +3627,10 @@ def _apply_resolver_terminal_from_full_logs(run: dict[str, Any], full_logs: list
             prepush_reasons = _prepush_unverified_reasons_from_full_logs(full_logs)
             if prepush_reasons:
                 entries[-1]["prepush_unverified_reasons"] = prepush_reasons
+            combined_prior = _resolver_combined_prior_from_full_logs(full_logs)
+            if combined_prior is not None:
+                entries[-1]["combined_prior_reason"] = combined_prior[0]
+                entries[-1]["combined_prior_count"] = combined_prior[1]
     if entries:
         run["resolver_terminal"] = entries
     else:

@@ -7505,6 +7505,135 @@ def test_cached_resolver_terminal_prepush_unverified_reasons_sanitized():
 	assert legacy == base_entry
 
 
+# ---------- combined_prior_reason / combined_prior_count on resolver_terminal (Refs #12502) ----------
+
+
+def _combined_prior_line(reason: str, count: str, stamp: bool = False) -> str:
+	prefix = "2026-12-27T10:00:00.1234567Z " if stamp else ""
+	return f"{prefix}RESOLVER_PROVENANCE_COMBINED_PRIOR reason={reason} count={count}"
+
+
+def test_resolver_terminal_combined_prior_attached_to_last_entry():
+	content = "\n".join(
+		[
+			_PREPUSH_RT_LINE.format(run=1),
+			_combined_prior_line("conflict_resolver_combined_unverified", "2", stamp=True),
+			_PREPUSH_RT_LINE.format(run=2),
+		]
+	)
+	entries = _prepush_apply(content)["resolver_terminal"]
+	assert len(entries) == 2
+	assert "combined_prior_reason" not in entries[0]
+	assert "combined_prior_count" not in entries[0]
+	assert entries[-1]["combined_prior_reason"] == "conflict_resolver_combined_unverified"
+	assert entries[-1]["combined_prior_count"] == 2
+	plain = _prepush_apply(_combined_prior_line("none", "0") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert plain["resolver_terminal"][-1]["combined_prior_reason"] == "none"
+	assert plain["resolver_terminal"][-1]["combined_prior_count"] == 0
+	padded = _prepush_apply(_combined_prior_line("none", "007") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert padded["resolver_terminal"][-1]["combined_prior_count"] == 7
+
+
+def test_resolver_terminal_combined_prior_last_valid_line_wins():
+	content = "\n".join(
+		[
+			_combined_prior_line("first_reason", "1"),
+			_combined_prior_line("second_reason", "3"),
+			_PREPUSH_RT_LINE.format(run=1),
+		]
+	)
+	last = _prepush_apply(content)["resolver_terminal"][-1]
+	assert (last["combined_prior_reason"], last["combined_prior_count"]) == ("second_reason", 3)
+	multi = [
+		{"step_name": "a", "content": _combined_prior_line("step_one", "4")},
+		{"step_name": "b", "content": _combined_prior_line("step_two", "5") + "\n" + _PREPUSH_RT_LINE.format(run=1)},
+	]
+	assert collector._resolver_combined_prior_from_full_logs(multi) == ("step_two", 5)
+	kept = "\n".join(
+		[
+			_combined_prior_line("kept_reason", "6"),
+			_combined_prior_line("Bad", "1"),
+			_combined_prior_line("other", "x"),
+			_PREPUSH_RT_LINE.format(run=1),
+		]
+	)
+	last = _prepush_apply(kept)["resolver_terminal"][-1]
+	assert (last["combined_prior_reason"], last["combined_prior_count"]) == ("kept_reason", 6)
+
+
+def test_resolver_terminal_combined_prior_malformed_dropped():
+	malformed = [
+		_combined_prior_line("Upper", "1"),
+		_combined_prior_line("9starts_digit", "1"),
+		_combined_prior_line("a" * 82, "1"),
+		_combined_prior_line("ok", "-1"),
+		_combined_prior_line("ok", "abc"),
+		_combined_prior_line("ok", "12345678"),
+		_combined_prior_line("ok", ""),
+		_combined_prior_line("ok", "1") + " extra=1",
+		"+ echo " + _combined_prior_line("ok", "1"),
+		"::error::" + _combined_prior_line("ok", "1"),
+		"RESOLVER_PROVENANCE_COMBINED_PRIOR reason=ok",
+		"RESOLVER_PROVENANCE_COMBINED_PRIOR count=1 reason=ok",
+	]
+	for bad_line in malformed:
+		run = _prepush_apply(bad_line + "\n" + _PREPUSH_RT_LINE.format(run=1) + "\n")
+		last = run["resolver_terminal"][-1]
+		assert "combined_prior_reason" not in last, bad_line
+		assert "combined_prior_count" not in last, bad_line
+	at_cap = _prepush_apply(_combined_prior_line("a" * 81, "9999999") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert at_cap["resolver_terminal"][-1]["combined_prior_reason"] == "a" * 81
+	assert at_cap["resolver_terminal"][-1]["combined_prior_count"] == 9999999
+	assert collector._resolver_combined_prior_from_full_logs(None) is None
+	assert collector._resolver_combined_prior_from_full_logs([None, {"content": 5}, "x"]) is None
+	assert collector._resolver_combined_prior_from_full_logs([]) is None
+
+
+def test_resolver_terminal_combined_prior_absent_without_line():
+	run = _prepush_apply(_PREPUSH_RT_LINE.format(run=1))
+	assert "combined_prior_reason" not in run["resolver_terminal"][-1]
+	assert "combined_prior_count" not in run["resolver_terminal"][-1]
+	no_terminal = _prepush_apply(_combined_prior_line("none", "1"))
+	assert "resolver_terminal" not in no_terminal
+	content = _combined_prior_line("forged", "1") + "\n" + _PREPUSH_RT_LINE.format(run=1)
+	untrusted = _prepush_apply(content, {"origin_trust": "untrusted"})
+	assert "resolver_terminal" not in untrusted
+	excluded = _prepush_apply(content, {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"})
+	assert "resolver_terminal" not in excluded
+
+
+def test_cached_resolver_terminal_combined_prior_sanitized():
+	content = "\n".join(
+		[
+			_prepush_detail_line("gate_dir"),
+			_combined_prior_line("conflict_resolver_combined_unverified", "2"),
+			_PREPUSH_RT_LINE.format(run=1),
+		]
+	)
+	run = _prepush_apply(content)
+	cached = collector._cached_resolver_terminal({"resolver_terminal": run["resolver_terminal"]})
+	assert cached == run["resolver_terminal"]
+	assert list(cached[-1]) == list(run["resolver_terminal"][-1])
+	assert list(cached[-1])[-3:] == ["prepush_unverified_reasons", "combined_prior_reason", "combined_prior_count"]
+	base_entry = {"pr": 12, "attempts": 1, "exit_class": "provenance", "rc": 1, "fp_violations": 0, "markers": 0}
+	for bad_reason in ("Bad", "a" * 82, 5, None, "", "x y", "x\n::error::y"):
+		sanitized = collector._sanitized_resolver_terminal_entry(
+			dict(base_entry, combined_prior_reason=bad_reason, combined_prior_count=3)
+		)
+		assert sanitized is not None, bad_reason
+		assert "combined_prior_reason" not in sanitized, bad_reason
+		assert sanitized["combined_prior_count"] == 3, bad_reason
+	for bad_count in (-1, True, 1.0, "3", 10**7, None):
+		sanitized = collector._sanitized_resolver_terminal_entry(
+			dict(base_entry, combined_prior_reason="none", combined_prior_count=bad_count)
+		)
+		assert sanitized is not None, bad_count
+		assert "combined_prior_count" not in sanitized, bad_count
+		assert sanitized["combined_prior_reason"] == "none", bad_count
+	legacy = collector._sanitized_resolver_terminal_entry(dict(base_entry))
+	assert legacy == base_entry
+
+
 # ---------- Updater verify root failure (workflow-optimization-2026-12-28 R2) ----------
 
 
