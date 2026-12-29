@@ -2346,6 +2346,7 @@ _resolver_test_repair_gh()
 _resolver_test_repair_context()
 {
   local tracking="$1" ti_json login comments_raw state_payload state_json="" fingerprints="{}" v2_helper="" cand
+  local superseded_map="{}" fingerprints_without_superseded=""
   _test_repair_title="" _test_repair_body="" _test_repair_merged_list="" _test_repair_merged_count="0"
   ti_json="$(_resolver_test_repair_gh gh api -H 'Accept: application/vnd.github+json' \
     "repos/${GITHUB_REPOSITORY}/issues/${tracking}" 2>/dev/null || echo '{}')"
@@ -2395,6 +2396,29 @@ _resolver_test_repair_context()
       ' 2>/dev/null || echo "")"
       _test_repair_merged_count="$(printf '%s' "${state_json}" | jq -r '[.waves[]?.issues[]? | select(.status == "merged")] | length' 2>/dev/null || echo "0")"
       fingerprints="$(printf '%s' "${state_json}" | jq -c '.merged_issue_fingerprints // {}' 2>/dev/null || echo "{}")"
+      # Refs #11872 plan D2: drop sub-issues an approved supersede_with_base
+      # verdict replaced (superseded_issue_fingerprints), revalidated with the
+      # poller's rules as in review_conflict_prepare.sh. A malformed field or a
+      # jq error supersedes nothing, so fingerprints are never dropped on a
+      # parse error.
+      superseded_map="$(printf '%s' "${state_json}" | jq -c '
+        (.superseded_issue_fingerprints // {}) as $s
+        | if ($s | type) != "object" then {} else
+            ($s | with_entries(
+              select((.key | test("\\A[1-9][0-9]*\\z"))
+                and ((.value | type) == "object")
+                and ((.value.by | type) == "string")
+                and (.value.by | test("\\A(?:[0-9a-f]{40}|#[0-9]+)\\z")))
+              | .value = {by: .value.by}))
+          end
+      ' 2>/dev/null || echo "{}")"
+      if [ -n "${superseded_map}" ] && [ "${superseded_map}" != "{}" ]; then
+        if fingerprints_without_superseded="$(printf '%s' "${fingerprints}" | jq -c --argjson s "${superseded_map}" '
+          if type == "object" then with_entries(select(.key as $k | ($s | has($k)) | not)) else error("fingerprints not an object") end
+        ' 2>/dev/null)" && [ -n "${fingerprints_without_superseded}" ]; then
+          fingerprints="${fingerprints_without_superseded}"
+        fi
+      fi
     fi
   fi
   rm -f -- "${comments_raw}"
