@@ -167,7 +167,7 @@ ESCALATION (required for any ESCALATE decision):
 Q<N>:
   missing: <what data is needed>
   why_not_derivable: <why rungs 1-3 all fail>
-  suggested_scope_change: <what acceptance criterion to relax>
+  suggested_scope_change: <what acceptance criterion to relax, or the files to add to files_touched>
 
 SETUP REQUIRED (only when a decision relies on a placeholder):
 - PLACEHOLDER_NAME (secret | variable | account | resource): <what an operator provisions>; until set: <what the code does>
