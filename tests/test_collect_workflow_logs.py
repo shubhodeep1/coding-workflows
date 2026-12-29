@@ -7462,7 +7462,8 @@ def test_resolver_terminal_prepush_unverified_reasons_from_scope_recheck_fallbac
 		)
 		# The fallback line is later than an earlier attempt's detail line, so it wins.
 		content = "\n".join([_prepush_detail_line("stale_reason"), warn, _PREPUSH_RT_LINE.format(run=1)])
-		assert _prepush_apply(content)["resolver_terminal"][-1]["prepush_unverified_reasons"] == [reason]
+		# The line is printed only on a step-budget shortfall, so step_budget follows the scope token.
+		assert _prepush_apply(content)["resolver_terminal"][-1]["prepush_unverified_reasons"] == [reason, "step_budget"]
 	# The full_selection fallback runs the gate again (its detail line decides), and bad shapes give nothing.
 	for line in (
 		"PREPUSH_TEST_GATE phase=resolver outcome=warning reason=scope_inherited fallback=full_selection status=pass inherited=2",

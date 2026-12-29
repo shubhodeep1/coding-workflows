@@ -341,8 +341,9 @@ PREPUSH_RESOLVER_UNVERIFIED_SKIP_LINE = re.compile(
 )
 # The scoped re-check's budget fallback (_resolver_prepush_gate_scope_recheck)
 # also records `unverified` and removes result.json, so no resolver_detail line
-# follows; its warning line counts as a one-reason detail line (the matched
-# scope_selected_none or scope_inherited token), like the skipped lines above.
+# follows; its warning line counts as a detail line with the matched
+# scope_selected_none or scope_inherited token plus step_budget (the line is
+# printed only when the step budget cannot fit the re-run).
 PREPUSH_RESOLVER_SCOPE_FALLBACK_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?PREPUSH_TEST_GATE phase=resolver "
     r"outcome=warning reason=(scope_selected_none|scope_inherited) fallback=unverified "
@@ -3522,9 +3523,9 @@ def _prepush_unverified_reasons_from_full_logs(full_logs: Any) -> list[str]:
     """Return the sanitized unverified_reasons of the run's LAST valid
     PREPUSH_TEST_GATE phase=resolver_detail line, or []. An early-exit
     `phase=resolver outcome=skipped reason=step_budget|gate_dir` line counts
-    as a detail line whose only reason is that token, and so does the scoped
+    as a detail line whose only reason is that token, and the scoped
     re-check's `outcome=warning reason=<scope reason> fallback=unverified`
-    line. A line that fails every pattern is ignored (an earlier valid line
+    line counts as a detail line with `<scope reason>,step_budget`. A line that fails every pattern is ignored (an earlier valid line
     stands).
     Fails open: any error yields []."""
     try:
@@ -3545,6 +3546,11 @@ def _prepush_unverified_reasons_from_full_logs(full_logs: Any) -> list[str]:
                     match = PREPUSH_RESOLVER_UNVERIFIED_SKIP_LINE.fullmatch(line.rstrip())
                 if match is None:
                     match = PREPUSH_RESOLVER_SCOPE_FALLBACK_LINE.fullmatch(line.rstrip())
+                    if match is not None:
+                        # fallback=unverified is printed only when the step budget
+                        # cannot fit the re-run, so record that cause after the scope token.
+                        last_reasons = match.group(1) + ",step_budget"
+                        continue
                 if match is not None:
                     last_reasons = match.group(1) or ""
         if last_reasons is None:
