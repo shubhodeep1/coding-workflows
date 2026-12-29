@@ -268,10 +268,20 @@ jobs:
           source "${GH_API_RETRY_HELPERS:-/dev/null}" 2>/dev/null || true
           type gh_api_retry >/dev/null 2>&1 || gh_api_retry() { while [ "${1:-}" = --idempotent ] || [ "${1:-}" = --optional ]; do shift; done; gh api "$@"; }
           audit_branch="${AUDIT_TARGET_REF_INPUT:-${AUDIT_DEFAULT_BRANCH}}"
-          if [ -z "${AUDIT_DEFAULT_BRANCH}" ] ||
-             ! git check-ref-format --branch "${AUDIT_DEFAULT_BRANCH}" >/dev/null 2>&1 ||
-             ! git check-ref-format --branch "${audit_branch}" >/dev/null 2>&1 ||
-             [ -e "${GITHUB_WORKSPACE}/audit-data" ] || [ -L "${GITHUB_WORKSPACE}/audit-data" ]; then
+          # Checks run one at a time so the log names the first failure with a
+          # fixed token. Never print the branch or ref: inputs.ref is caller input.
+          audit_target_invalid_reason=""
+          if [ -z "${AUDIT_DEFAULT_BRANCH}" ]; then
+            audit_target_invalid_reason="default_branch_missing"
+          elif ! git check-ref-format --branch "${AUDIT_DEFAULT_BRANCH}" >/dev/null 2>&1; then
+            audit_target_invalid_reason="default_branch_invalid"
+          elif ! git check-ref-format --branch "${audit_branch}" >/dev/null 2>&1; then
+            audit_target_invalid_reason="ref_invalid"
+          elif [ -e "${GITHUB_WORKSPACE}/audit-data" ] || [ -L "${GITHUB_WORKSPACE}/audit-data" ]; then
+            audit_target_invalid_reason="checkout_path_exists"
+          fi
+          if [ -n "${audit_target_invalid_reason}" ]; then
+            echo "SECURITY_AUDIT_TARGET outcome=invalid reason=${audit_target_invalid_reason}"
             echo "::error::Security audit branch or checkout path is invalid."
             exit 1
           fi

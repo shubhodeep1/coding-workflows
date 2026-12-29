@@ -692,6 +692,61 @@ def test_security_audit_target_resolution_requires_exact_branch_commit() -> None
 	assert f"AUDIT_DATA_SHA={sha}\n" in variables
 
 
+def test_security_audit_target_resolution_logs_invalid_reason() -> None:
+	"""Each invalid target condition names itself with one fixed token (R4)."""
+	error_line = "::error::Security audit branch or checkout path is invalid."
+
+	def assert_invalid(env_overrides: dict, token: str) -> subprocess.CompletedProcess[str]:
+		proc, _, variables = _run_audit_workflow_resolution(
+			"Resolve audit target", {}, env_overrides=env_overrides
+		)
+		assert proc.returncode != 0
+		assert not variables
+		lines = proc.stdout.splitlines()
+		reason_indexes = [
+			index for index, line in enumerate(lines)
+			if line.startswith("SECURITY_AUDIT_TARGET outcome=invalid")
+		]
+		assert len(reason_indexes) == 1, proc.stdout
+		index = reason_indexes[0]
+		assert lines[index] == f"SECURITY_AUDIT_TARGET outcome=invalid reason={token}"
+		assert lines[index + 1] == error_line
+		return proc
+
+	assert_invalid({"AUDIT_DEFAULT_BRANCH": ""}, "default_branch_missing")
+	assert_invalid({"AUDIT_DEFAULT_BRANCH": "bad..branch"}, "default_branch_invalid")
+	proc = assert_invalid({"AUDIT_TARGET_REF_INPUT": "../escape-ZZREFMARKER"}, "ref_invalid")
+	assert "ZZREFMARKER" not in proc.stdout
+	assert "ZZREFMARKER" not in proc.stderr
+
+	with tempfile.TemporaryDirectory(prefix="security-audit-target-dir-") as td:
+		workspace = Path(td)
+		(workspace / "audit-data").mkdir()
+		assert_invalid({"GITHUB_WORKSPACE": str(workspace)}, "checkout_path_exists")
+		# Ordering: the first failing check wins, in the documented order.
+		assert_invalid(
+			{
+				"GITHUB_WORKSPACE": str(workspace),
+				"AUDIT_DEFAULT_BRANCH": "",
+				"AUDIT_TARGET_REF_INPUT": "../escape",
+			},
+			"default_branch_missing",
+		)
+	with tempfile.TemporaryDirectory(prefix="security-audit-target-link-") as td:
+		workspace = Path(td)
+		(workspace / "audit-data").symlink_to(workspace / "missing-target")
+		assert_invalid({"GITHUB_WORKSPACE": str(workspace)}, "checkout_path_exists")
+
+	sha = "d" * 40
+	proc, _, variables = _run_audit_workflow_resolution(
+		"Resolve audit target",
+		{"repos/owner/consumer/git/ref/heads/main": {"ref": "refs/heads/main", "object": {"type": "commit", "sha": sha}}},
+	)
+	assert proc.returncode == 0, proc.stderr
+	assert "outcome=invalid" not in proc.stdout
+	assert "AUDIT_BRANCH=main\n" in variables
+
+
 def _run_audit_exclusions_resolution(
 	workspace: Path, configured: str, *, enabled: str = "true"
 ) -> tuple[subprocess.CompletedProcess[str], str]:
