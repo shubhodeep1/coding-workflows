@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:6427 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: README.md:6427 (`RUNNER_SCALER_FALLBACK_REGION` row) and agents.d/runner-vanished-droplets.md:2,5 still say every 4xx except 429 is a fallback refusal and only a 429 or 5xx keeps the fallback. The code at tools/runner_scaler/runner_scaler/reconcile.py:1744 (`isinstance(exc, RateLimited) or exc.status == 429 or exc.status >= 500`) also keeps the fallback credit for a rate-limited 403.\n  WHY: Nothing breaks at runtime, but the documented `RUNNER_SCALER` log contract is wrong. A rate-limited 403 logs no `region_fallback_refused` and makes no same-pass main-region create, so the docs mislead operators. All four reviewers rated it a NIT.\n- agents.d/runner-vanished-droplets.md:2,5 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The same stale doc text as the README finding: \"any other 4xx except 429\" and \"a 429 or 5xx keeps the fallback\" omit the rate-limited 403 that reconcile.py:1744 now keeps.\n  WHY: Operators following the doc expect `region_fallback_refused status=403` for any 403. All four reviewers rated it a NIT.\n- tools/runner_scaler/runner_scaler/reconcile.py:1721-1725 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The function docstring (\"Any other error, a transport failure included, is raised\") was not updated for the new `RateLimited` handling. The adjacent comment edit at 1740-1743 did not touch it.\n  WHY: The docstring is stale next to the code. It was part of the glm finding, rated NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/runner-vanished-droplets.md:2,5 and README.md:6427 | severity=low | confidence=4\n  PROBLEM: The last run added a rate-limited 403 to the errors that keep the fallback credit (reconcile.py line 1744), but the docs still say every 4xx except 429 is logged as `region_fallback_refused` and sent to the main region in the same pass.\n  WHY: The documented `RUNNER_SCALER` log contract is wrong for a rate-limited 403. Nothing breaks in the scaler. Source severity: NIT.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:6427 and agents.d/runner-vanished-droplets.md:2,5 | severity=low | confidence=4\n  PROBLEM: The docs list only 429 and 5xx as keeping the fallback. They treat a 403 as a definite refusal, though reconcile.py line 1744 now keeps the credit for a rate-limited 403.\n  WHY: The documented log contract is contradicted. Nothing breaks at runtime. Source severity: NIT.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:6427; agents.d/runner-vanished-droplets.md:2,5; tools/runner_scaler/runner_scaler/reconcile.py:1740-1746 | severity=low | confidence=4\n  PROBLEM: The docs say only a 429 or 5xx keeps the fallback and treat other 4xx responses as fallback refusals. The code also preserves the credit and re-raises for a rate-limited 403.\n  WHY: Scaler behavior is unaffected. Operators will expect a `region_fallback_refused` entry and a same-pass main-region attempt that never happen. Source severity: NIT.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:6427; agents.d/runner-vanished-droplets.md:2,5; tools/runner_scaler/runner_scaler/reconcile.py:1740-1749 | severity=low | confidence=4\n  PROBLEM: reconcile.py:1744 now keeps the credit and re-raises for a rate-limited 403 without logging `region_fallback_refused`, but the docs still say \"HTTP 422 or another 4xx except 429\" and \"a 429 or 5xx\" keeps the fallback. The function docstring at reconcile.py:1721-1725 (\"Any other error, a transport failure included, is raised\") is stale in the same way. The new test at tests/test_runner_scaler_reconcile.py:3724-3738 asserts the undocumented behavior.\n  WHY: This is a documented-log-contract mismatch, not a runtime failure. Operators expect `region_fallback_refused status=403` plus a same-pass main-region create, and the code produces neither. Source severity: NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "13492fab59996fc6e60c802784500bb21549197e0b6a6284c6a7de9778dede8c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12494,
+    "run_id": "52527848539",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52527848539",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229133653_354f8d5237",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12494,
+    "run_id": "52527848539"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T13:36:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
