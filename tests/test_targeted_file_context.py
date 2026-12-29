@@ -1030,6 +1030,10 @@ def test_clamp_text_to_byte_budget_prefers_whole_lines() -> None:
 _SEMBLE_CAUSE_ENV_KEYS = (
 	"BASH_ENV",
 	"ENV",
+	"GITHUB_RUN_ATTEMPT",
+	"GITHUB_RUN_ID",
+	"RUNNER_TEMP",
+	"RUNTIME_DIR",
 	"SEMBLE_AVAILABLE",
 	"SEMBLE_BIN",
 	"SEMBLE_ENABLED",
@@ -1046,6 +1050,8 @@ def _shell_semble_fallback_cause(case_env: dict[str, str], cwd: Path) -> str:
 	for key in _SEMBLE_CAUSE_ENV_KEYS:
 		shell_env.pop(key, None)
 	shell_env["HOME"] = str(cwd)
+	# Point the default state path of semble_helpers.sh line 13 into the temp root.
+	shell_env["RUNTIME_DIR"] = str(cwd)
 	shell_env["PYTHONDONTWRITEBYTECODE"] = "1"
 	shell_env.update(case_env)
 	helpers = REPO_ROOT / "scripts" / "semble_helpers.sh"
@@ -1084,6 +1090,7 @@ def test_semble_fallback_cause_token_matches_shell_helper() -> None:
 			state_path.write_bytes(content)
 			paths[name] = str(state_path)
 		(root / "state-dir").mkdir()
+		(root / "semble_bootstrap-4242-3.state").write_bytes(b"state=failed\n")
 		lazy = {"SEMBLE_ENABLED": "true", "SEMBLE_BOOTSTRAP_MODE": "lazy"}
 		cases: list[tuple[dict[str, str], str]] = [
 			({}, "disabled"),
@@ -1108,6 +1115,9 @@ def test_semble_fallback_cause_token_matches_shell_helper() -> None:
 			({**lazy, "SEMBLE_BOOTSTRAP_STATE_FILE": str(root / "missing.state")}, "unknown"),
 			({**lazy, "SEMBLE_BOOTSTRAP_STATE_FILE": str(root / "state-dir")}, "unknown"),
 			({**lazy, "SEMBLE_BOOTSTRAP_STATE_FILE": ""}, "unknown"),
+			# Default state path derived from RUNTIME_DIR + GITHUB_RUN_ID + GITHUB_RUN_ATTEMPT.
+			({**lazy, "RUNTIME_DIR": str(root), "GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "3"}, "prior_bootstrap_failed"),
+			({**lazy, "RUNTIME_DIR": str(root), "GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "1"}, "unknown"),
 		]
 		seen_tokens: set[str] = set()
 		for case_env, expected in cases:

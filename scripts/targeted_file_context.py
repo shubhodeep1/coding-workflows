@@ -196,6 +196,12 @@ def _semble_fallback_cause_token(environ: "dict[str, str] | None" = None) -> str
 	if not (mode.isascii() and mode.lower() == "lazy"):
 		return "eager_not_ready"
 	state_path = env.get("SEMBLE_BOOTSTRAP_STATE_FILE") or ""
+	run_id = env.get("GITHUB_RUN_ID") or ""
+	if not state_path and run_id.isascii() and run_id.isdecimal():
+		# Same default as scripts/semble_helpers.sh line 13 when the caller never
+		# sourced it; the shell $BASHPID fallback has no Python twin (stays unknown).
+		runtime_dir = env.get("RUNTIME_DIR") or env.get("RUNNER_TEMP") or "/tmp"
+		state_path = f"{runtime_dir}/semble_bootstrap-{run_id}-{env.get('GITHUB_RUN_ATTEMPT') or '1'}.state"
 	try:
 		if state_path and os.path.isfile(state_path) and os.access(state_path, os.R_OK):
 			with open(state_path, "rb") as state_handle:
