@@ -248,6 +248,25 @@ def test_draft_and_skip_ai_keep_priority(tmp_path):
 	assert result["calls"] == []
 
 
+def test_close_linked_pr_projection_carries_head_and_holds(tmp_path):
+	# close_linked_pr is the close backstop; its `pulls/<n>` --jq projection
+	# must carry the head so the hold check can match the per-head marker.
+	func = _extract_function("close_linked_pr")
+	match = re.search(r"pulls/\$\{pr_num\}\" \\\n\s+--jq '([^']*)'", func)
+	assert match, "close_linked_pr pulls/<n> --jq projection not found"
+	projected = subprocess.run(
+		["jq", "-c", match.group(1)],
+		input=json.dumps(_rest_pr()),
+		capture_output=True,
+		text=True,
+		check=True,
+	).stdout.strip()
+	payload = json.loads(projected)
+	assert payload["head_sha"] == HEAD
+	result = _run_helper(tmp_path, [payload], [_trusted_comment()])
+	assert result["outs"] == [TOKEN]
+
+
 def test_linked_pr_graphql_selects_and_projects_head():
 	func = _extract_function("_fetch_linked_pr_status_graphql")
 	assert re.search(r"number state merged isDraft title\n\s+labels\(first: 100\) \{ nodes \{ name \} \}\n\s+baseRefName\n\s+headRefOid\n", func)
