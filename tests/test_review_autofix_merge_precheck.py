@@ -824,6 +824,12 @@ def _run_detect_step_script(checkout: Path, tmp: Path, base_branch: str) -> tupl
     github_env = tmp / "detect.env"
     github_env.write_text("", encoding="utf-8")
     env = _missing_base_git_env()
+    # A sleep that only records its argument, so the retry backoffs cost no wall time.
+    fake_bin = tmp / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    (fake_bin / "sleep").write_text(f'#!/usr/bin/env bash\necho "$1" >> "{tmp}/sleeps"\n', encoding="utf-8")
+    (fake_bin / "sleep").chmod(0o755)
+    env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}"
     env.update(
         {
             "GITHUB_ENV": str(github_env),
@@ -879,4 +885,6 @@ def test_detect_step_still_fails_on_other_base_fetch_errors():
         assert proc.returncode != 0, out
         assert "reason=base_branch_missing" not in proc.stdout, out
         assert "::error::git fetch of origin/main failed" in proc.stdout, out
+        assert "::error::git fetch of the base branch failed 3 times" in proc.stdout, out
+        assert (tmp / "sleeps").read_text(encoding="utf-8").split() == ["10", "20"], out
         assert "MERGE_CONFLICT=true" not in env_lines, env_lines
