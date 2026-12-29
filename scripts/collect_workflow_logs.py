@@ -330,6 +330,16 @@ PREPUSH_RESOLVER_DETAIL_LINE = re.compile(
 )
 PREPUSH_UNVERIFIED_REASON_TOKEN = re.compile(r"[a-z_]{1,64}")
 PREPUSH_UNVERIFIED_REASONS_MAX = 5
+# The resolver gate's two early exits that record `unverified` without running
+# the gate (scripts/review_conflict_resolve.sh _resolver_prepush_test_gate,
+# reason=step_budget and reason=gate_dir) print no resolver_detail line. Their
+# skipped line counts as a one-reason detail line, so those parks carry
+# prepush_unverified_reasons too; the run's last line of either kind wins.
+PREPUSH_RESOLVER_GATE_LINE_MARKER = "PREPUSH_TEST_GATE phase=resolver"
+PREPUSH_RESOLVER_UNVERIFIED_SKIP_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?PREPUSH_TEST_GATE phase=resolver "
+    r"outcome=skipped reason=(step_budget|gate_dir)$"
+)
 # Validation failure summary lines (scripts/validate_process.sh, the three
 # VALIDATION_FAILURE_SUMMARY emitters, Refs #11197). Used with .match, so it
 # is anchored at the start only: the fields up to `summary=` are matched in
@@ -2518,7 +2528,12 @@ def _fetch_jobs_for_slow_successful_runs(
             continue
         candidates.append(row)
     counts["candidates"] = len(candidates)
-    candidates.sort(key=_slow_run_selection_sort_key, reverse=True)
+    # Never-tried rows rank ahead of rows a previous collection left at
+    # "failure", so a persistently failing run cannot hold a slot over them.
+    candidates.sort(
+        key=lambda row: (row.get("jobs_fetch_status") != "failure", _slow_run_selection_sort_key(row)),
+        reverse=True,
+    )
 
     chosen: list[dict[str, Any]] = []
     chosen_identities: set[tuple[str, int]] = set()
@@ -3497,8 +3512,10 @@ def _resolver_terminal_from_full_logs(full_logs: Any) -> list[dict[str, Any]]:
 
 def _prepush_unverified_reasons_from_full_logs(full_logs: Any) -> list[str]:
     """Return the sanitized unverified_reasons of the run's LAST valid
-    PREPUSH_TEST_GATE phase=resolver_detail line, or []. A line that fails
-    PREPUSH_RESOLVER_DETAIL_LINE is ignored (an earlier valid line stands).
+    PREPUSH_TEST_GATE phase=resolver_detail line, or []. An early-exit
+    `phase=resolver outcome=skipped reason=step_budget|gate_dir` line counts
+    as a detail line whose only reason is that token. A line that fails both
+    patterns is ignored (an earlier valid line stands).
     Fails open: any error yields []."""
     try:
         if not isinstance(full_logs, list):
@@ -3508,12 +3525,14 @@ def _prepush_unverified_reasons_from_full_logs(full_logs: Any) -> list[str]:
             if not isinstance(step, dict):
                 continue
             content = step.get("content")
-            if not isinstance(content, str) or PREPUSH_RESOLVER_DETAIL_MARKER not in content:
+            if not isinstance(content, str) or PREPUSH_RESOLVER_GATE_LINE_MARKER not in content:
                 continue
             for line in content.splitlines():
-                if PREPUSH_RESOLVER_DETAIL_MARKER not in line:
+                if PREPUSH_RESOLVER_GATE_LINE_MARKER not in line:
                     continue
                 match = PREPUSH_RESOLVER_DETAIL_LINE.fullmatch(line.rstrip())
+                if match is None:
+                    match = PREPUSH_RESOLVER_UNVERIFIED_SKIP_LINE.fullmatch(line.rstrip())
                 if match is not None:
                     last_reasons = match.group(1) or ""
         if last_reasons is None:

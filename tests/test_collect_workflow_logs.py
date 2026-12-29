@@ -5223,6 +5223,15 @@ def test_ai_memory_retrieve_select_duration_ms_max():
 		cleaned = collector._cached_ai_memory({"ai_memory": poisoned})
 		assert cleaned["retrieve_select_duration_ms_max"] == 0
 		assert cleaned["retrieve_duration_ms_max"] == 116000
+	# A cached value exactly at the per-line bound is kept for both maxima.
+	at_cap = dict(
+		summary,
+		retrieve_duration_ms_max=collector.AI_MEMORY_TELEMETRY_MAX_INT,
+		retrieve_select_duration_ms_max=collector.AI_MEMORY_TELEMETRY_MAX_INT,
+	)
+	cleaned = collector._cached_ai_memory({"ai_memory": at_cap})
+	assert cleaned["retrieve_duration_ms_max"] == collector.AI_MEMORY_TELEMETRY_MAX_INT
+	assert cleaned["retrieve_select_duration_ms_max"] == collector.AI_MEMORY_TELEMETRY_MAX_INT
 	legacy = {key: value for key, value in summary.items() if key != "retrieve_select_duration_ms_max"}
 	assert collector._cached_ai_memory({"ai_memory": legacy})["retrieve_select_duration_ms_max"] == 0
 
@@ -7419,6 +7428,30 @@ def test_resolver_terminal_prepush_unverified_reasons_token_filter_and_cap():
 	assert "prepush_unverified_reasons" not in run["resolver_terminal"][-1]
 
 
+def test_resolver_terminal_prepush_unverified_reasons_from_early_exit_lines():
+	# The step_budget and gate_dir exits print no resolver_detail line; their
+	# skipped line is the reason (review_conflict_resolve.sh _resolver_prepush_test_gate).
+	for reason in ("step_budget", "gate_dir"):
+		skip = f"2026-12-28T10:00:00.1234567Z PREPUSH_TEST_GATE phase=resolver outcome=skipped reason={reason}"
+		run = _prepush_apply(skip + "\n" + _PREPUSH_RT_LINE.format(run=1) + "\n")
+		assert run["resolver_terminal"][-1]["prepush_unverified_reasons"] == [reason]
+	# Other skipped reasons record `skipped`, not `unverified`, and give nothing.
+	for line in (
+		"PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=mode_off",
+		"PREPUSH_TEST_GATE phase=resolver outcome=repair_skipped reason=step_budget",
+		"PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=gate_dir extra",
+		"echo PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=gate_dir",
+	):
+		run = _prepush_apply(line + "\n" + _PREPUSH_RT_LINE.format(run=1) + "\n")
+		assert "prepush_unverified_reasons" not in run["resolver_terminal"][-1], line
+	# The last line of either kind wins.
+	skip = "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=step_budget"
+	later_skip = "\n".join([_prepush_detail_line("test_reason"), skip, _PREPUSH_RT_LINE.format(run=1)])
+	assert _prepush_apply(later_skip)["resolver_terminal"][-1]["prepush_unverified_reasons"] == ["step_budget"]
+	later_detail = "\n".join([skip, _prepush_detail_line("test_reason"), _PREPUSH_RT_LINE.format(run=1)])
+	assert _prepush_apply(later_detail)["resolver_terminal"][-1]["prepush_unverified_reasons"] == ["test_reason"]
+
+
 def test_cached_resolver_terminal_prepush_unverified_reasons_sanitized():
 	run = _prepush_apply(_prepush_detail_line("gate_dir,step_budget") + "\n" + _PREPUSH_RT_LINE.format(run=1))
 	cached = collector._cached_resolver_terminal({"resolver_terminal": run["resolver_terminal"]})
@@ -7864,6 +7897,31 @@ def test_slow_jobs_fetch_skips_non_success_conclusions():
 	by_id = {row["run_id"]: row for row in rows}
 	assert by_id[31]["jobs_fetch_status"] == "not_required"
 	assert by_id[32]["jobs_fetch_status"] == "not_required"
+
+
+def test_slow_jobs_fetch_prefers_never_tried_rows_over_failed_rows():
+	rows, live = _slow_jobs_rows_and_live(
+		[_slow_jobs_live_run(51, 9000), _slow_jobs_live_run(52, 500), _slow_jobs_live_run(53, 300)],
+		r51={"jobs_fetch_status": "failure"},
+	)
+	called: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		called.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	counts, errors = _slow_jobs_call(rows, live, 2, fake_list_jobs)
+	assert called == [52, 53]
+	assert counts == {"fetched": 2, "failed": 0, "candidates": 3}
+	assert errors == []
+	# With spare slots the failed row is still retried, after the untried ones.
+	rows, live = _slow_jobs_rows_and_live(
+		[_slow_jobs_live_run(61, 9000), _slow_jobs_live_run(62, 500)],
+		r61={"jobs_fetch_status": "failure"},
+	)
+	called.clear()
+	_slow_jobs_call(rows, live, 5, fake_list_jobs)
+	assert called == [62, 61]
 
 
 def test_slow_jobs_fetch_marks_full_first_page():
