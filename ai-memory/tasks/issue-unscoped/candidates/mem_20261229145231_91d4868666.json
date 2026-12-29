@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (the reviewer says this is not a defect): scripts/issue_pr_audit.py, waste_signals, the generated_chore check (line 1241)\n  PROBLEM: The duplicate_title skip by head ref, now widened to ai/plan-autopilot-*, does not check who wrote the PR. Anyone can name a branch to match and lose one advisory duplicate_title flag.\n  WHY: The existing auto/* refs work the same way, and the issue said to leave the trusted-author checks as they are. Suggested minimal fix: for the ai/plan-autopilot- part only, also require is_trusted_author(item author, association, pipeline_login) before the skip applies (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "76e7eac1c18dbb54ab11cf235aec5d370d5d0525605fa8e7d9e7c5d82ff9059c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12477,
+    "run_id": "52541109694",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52541109694",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229145231_91d4868666",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12477,
+    "run_id": "52541109694"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-29T14:52:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
