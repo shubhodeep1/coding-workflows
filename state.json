@@ -11,24 +11,15 @@
       "run_id": 52543492552,
       "run_status": "in_progress",
       "started_at": "2026-12-29T14:39:34Z",
-      "substate": "BuildingPrompt",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 12,
+        "output": 4231,
+        "total": 4243
+      },
       "tracking_issue": 11872,
       "wave": 6,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12500,
-      "head_branch": "ai/issue-12500",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52543492553",
-      "issue_status": "done",
-      "local_id": "icdf-d2d-supersede-completeness-docs",
-      "phase": "ai:done",
-      "run_id": 52543492553,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T14:39:34Z",
-      "tracking_issue": 11872,
-      "wave": 6,
-      "workflow": "CI quick"
     },
     {
       "github_issue": 12485,
@@ -51,18 +42,32 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
+      "github_issue": 12485,
+      "head_branch": "ai/issue-12485",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52545117331",
+      "issue_status": "done",
+      "local_id": "p1-gh-read-app",
+      "phase": "ai:done",
+      "run_id": 52545117331,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T14:48:29Z",
+      "tracking_issue": 12405,
+      "wave": 4,
+      "workflow": "CI [pr:12492] [delta]"
+    },
+    {
       "github_issue": 12502,
       "head_branch": "ai/issue-12502",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52534737400",
-      "issue_status": "done",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52547303833",
+      "issue_status": "merged",
       "local_id": "wfopt1227-r1a-collector-prior",
-      "phase": "ai:done",
-      "run_id": 52534737400,
+      "phase": "ai:merged",
+      "run_id": 52547303833,
       "run_status": "in_progress",
-      "started_at": "2026-12-29T13:51:12Z",
+      "started_at": "2026-12-29T15:00:32Z",
       "tracking_issue": 12501,
       "wave": 1,
-      "workflow": "CI [pr:12511] [delta]"
+      "workflow": "Internal: AI Review & Autofix"
     },
     {
       "github_issue": 12503,
@@ -136,20 +141,6 @@
     {
       "github_issue": 12508,
       "head_branch": "ai/issue-12508",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52544519812",
-      "issue_status": "done",
-      "local_id": "memory-read-clone-timeout",
-      "phase": "ai:done",
-      "run_id": 52544519812,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T14:45:12Z",
-      "tracking_issue": 12507,
-      "wave": 1,
-      "workflow": "CI quick"
-    },
-    {
-      "github_issue": 12508,
-      "head_branch": "ai/issue-12508",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52544519912",
       "issue_status": "done",
       "local_id": "memory-read-clone-timeout",
@@ -157,7 +148,7 @@
       "run_id": 52544519912,
       "run_status": "in_progress",
       "started_at": "2026-12-29T14:45:12Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
       "tracking_issue": 12507,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
@@ -178,29 +169,30 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12509,
-      "head_branch": "ai/issue-12509",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52544119296",
+      "github_issue": 12510,
+      "head_branch": "ai/issue-12510",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52545601660",
       "issue_status": "done",
-      "local_id": "review-checkout-pr-closed-exit",
+      "local_id": "semble-python-fallback-cause",
       "phase": "ai:done",
-      "run_id": 52544119296,
+      "run_id": 52545601660,
       "run_status": "in_progress",
-      "started_at": "2026-12-29T14:43:00Z",
+      "started_at": "2026-12-29T14:52:47Z",
+      "substate": "Succeeded",
       "tracking_issue": 12507,
       "wave": 1,
-      "workflow": "CI quick"
+      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T14:58:34Z",
+  "tick_at": "2026-12-29T15:10:05Z",
   "totals": {
     "deferred": 0,
-    "running": 12,
+    "running": 11,
     "tokens": {
-      "input": 16,
-      "output": 6303,
-      "total": 6319
+      "input": 28,
+      "output": 10534,
+      "total": 10562
     },
     "tracking_issues": 4
   },
@@ -249,13 +241,13 @@
     },
     {
       "current_wave": 1,
-      "integration_ahead_by": "0",
+      "integration_ahead_by": "1",
       "issue_counts": {
         "closed": 0,
-        "done": 4,
+        "done": 3,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 0,
+        "merged": 1,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
