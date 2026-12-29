@@ -56,20 +56,6 @@
       "workflow": "CI [pr:12492] [delta]"
     },
     {
-      "github_issue": 12502,
-      "head_branch": "ai/issue-12502",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52547303833",
-      "issue_status": "merged",
-      "local_id": "wfopt1227-r1a-collector-prior",
-      "phase": "ai:merged",
-      "run_id": 52547303833,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T15:00:32Z",
-      "tracking_issue": 12501,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
       "github_issue": 12503,
       "head_branch": "ai/issue-12503",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52536065333",
@@ -110,19 +96,18 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12505,
-      "head_branch": "ai/issue-12505",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52535009426",
+      "github_issue": 12504,
+      "head_branch": "ai/issue-12504",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52546714442",
       "issue_status": "done",
-      "local_id": "wfopt1227-g1-sweep-api-calls",
+      "local_id": "wfopt1227-r4-audit-target-reason",
       "phase": "ai:done",
-      "run_id": 52535009426,
+      "run_id": 52546714442,
       "run_status": "in_progress",
-      "started_at": "2026-12-29T13:52:46Z",
-      "substate": "BuildingPrompt",
+      "started_at": "2026-12-29T14:57:18Z",
       "tracking_issue": 12501,
       "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
+      "workflow": "CI [pr:12520] [delta]"
     },
     {
       "github_issue": 12505,
@@ -164,6 +149,11 @@
       "run_status": "in_progress",
       "started_at": "2026-12-29T14:43:00Z",
       "substate": "Succeeded",
+      "tokens": {
+        "input": 10,
+        "output": 3838,
+        "total": 3848
+      },
       "tracking_issue": 12507,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
@@ -179,20 +169,25 @@
       "run_status": "in_progress",
       "started_at": "2026-12-29T14:52:47Z",
       "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1660,
+        "total": 1664
+      },
       "tracking_issue": 12507,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T15:10:05Z",
+  "tick_at": "2026-12-29T15:17:25Z",
   "totals": {
     "deferred": 0,
-    "running": 11,
+    "running": 10,
     "tokens": {
-      "input": 28,
-      "output": 10534,
-      "total": 10562
+      "input": 42,
+      "output": 16032,
+      "total": 16074
     },
     "tracking_issues": 4
   },
