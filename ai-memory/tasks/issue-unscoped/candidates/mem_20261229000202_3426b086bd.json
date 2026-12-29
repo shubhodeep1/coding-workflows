@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/claude-pool-broker/src/index.ts:1705-1762 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In handleGithubRead, `scope` starts as \"own\" and is set from the body by `readGithubReadScope` only after `verify` and `authorize` succeed, so a `{\"scope\":\"fleet\"}` request refused earlier (bad_audience, missing_token, wrong_owner, repo_not_allowed, workflow_not_allowed, workflow_sha_unverified, registry_unavailable, jwks_unavailable) or rejected with invalid_scope is logged as `scope=own`.\n  WHY: The issue requires one log line per request carrying `scope=<own|fleet>`, so refused fleet attempts cannot be told apart from own-scope refusals, and neither the header comment nor the agents.d fragment documents the default; all reviewers rated this NIT (mapped to low), and the suggested fix keeps the auth-first order and documents the default in the header comment and the fragment (about 2 lines).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/claude-pool-broker/src/index.ts:handleGithubRead: `let scope: \"own\" | \"fleet\" = \"own\";` is set at the top of the function, and `scope = await readGithubReadScope(request);` runs only after `verify(bearerToken(request), GITHUB_READ_AUDIENCE)` and `authorize(claims, env, GITHUB_READ_WORKFLOW_FILES)` have succeeded. | severity=NIT | confidence=4\n  PROBLEM: Requests refused before the body is parsed are logged as `scope=own` even when the body is `{\"scope\":\"fleet\"}`. This covers bad_audience, missing_token, wrong_owner, repo_not_allowed, workflow_not_allowed, workflow_sha_unverified, registry_unavailable and jwks_unavailable. `{\"scope\":\"all\"}` is also logged as `scope=own` with reason=invalid_scope. The agents fragment (agents.d/github-app-read-broker-route.md) and the index.ts header comment do not document this default.\n  WHY: A refused fleet request is logged as `CLAUDE_POOL broker github_read_token repository=unknown scope=own outcome=refused reason=workflow_not_allowed`, so operators miss refused fleet attempts. Only `fleet_not_allowed` is logged correctly. The suggested fix keeps the auth-first order and documents the default.\n- HARDENING: tools/claude-pool-broker/src/index.ts, readGithubReadScope, the `await request.text()` call and the byte-length check after it: a chunked body without Content-Length is read fully into memory before the 1024-byte check. Suggested fix: read with `getReader()`, then `reader.cancel()` and throw `Refusal(400, \"invalid_body\")` once the total exceeds GITHUB_READ_MAX_BODY_BYTES (about 10 lines).\n- HARDENING: tools/claude-pool-broker/src/index.ts and agents.d/github-app-read-broker-route.md, the header comment and the \"Stable log prefixes (contractual)\" fragment block: add one sentence saying `scope` is `own` until the body is parsed (about 2 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/claude-pool-broker/src/index.ts:`handleGithubRead`, `let scope: \"own\" | \"fleet\" = \"own\"` and the order `verify` \u2192 `authorize` \u2192 `readGithubReadScope`. | severity=NIT | confidence=4\n  PROBLEM: Any refusal before the body is parsed is logged as `scope=own`, even for `{\"scope\":\"fleet\"}`. This covers `bad_audience`, `workflow_not_allowed`, `repo_not_allowed`, `workflow_sha_unverified` and `registry_unavailable`. A 400 `invalid_scope` is also logged as `scope=own`.\n  WHY: The log line cannot tell a refused fleet attempt from a refused own-scope request, and neither the header comment nor the `agents.d` fragment documents the default. The fix is to keep the auth-first order and document the default (about 2 lines).\n- HARDENING: tools/claude-pool-broker/src/index.ts, `readGithubReadScope`: the 1024-byte cap is enforced only after `request.text()` buffers a chunked body. Suggested fix: use a stream reader and cancel with `Refusal(400, \"invalid_body\")` once the total exceeds the cap (8-10 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/claude-pool-broker/src/index.ts:handleGithubRead, lines 1705, 1714-1720, 1762 | severity=NIT | confidence=4\n  PROBLEM: `scope` defaults to `own` and is updated only after verification, authorization and body parsing, so a `{\"scope\":\"fleet\"}` request refused before line 1720 is logged as `scope=own`.\n  WHY: Fleet requests refused for reasons such as `bad_audience` or `workflow_not_allowed` cannot be distinguished from own-scope requests in the broker log, even though the log contract reports the request scope.\n- HARDENING: tools/claude-pool-broker/src/index.ts, `readGithubReadScope`, lines 1657-1668: when `Content-Length` is absent, the whole body is buffered by `request.text()` before the 1024-byte check. Suggested fix: read the stream incrementally and cancel once the total exceeds `GITHUB_READ_MAX_BODY_BYTES` (10 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/claude-pool-broker/src/index.ts:handleGithubRead, line 1705 (`let scope: \"own\" | \"fleet\" = \"own\"`) and line 1720 (`scope = await readGithubReadScope(request)` runs only after `verify` (line 1714) and `authorize` (line 1715) succeed) | severity=NIT | confidence=4\n  PROBLEM: Requests refused before the body is parsed (bad_audience, missing_token, wrong_owner, repo_not_allowed, workflow_not_allowed, workflow_sha_unverified, registry_unavailable) are logged as `scope=own` even when the caller sent `{\"scope\":\"fleet\"}`, so refused fleet attempts look the same as own-scope refusals in the contractual `CLAUDE_POOL broker github_read_token` log stream.\n  WHY: A fleet request refused at the audience check logs `CLAUDE_POOL broker github_read_token repository=unknown scope=own outcome=refused reason=bad_audience`, which the test at test/github_read_route.test.ts \"refuses a wrong audience\" pins, so log analysis cannot count refused fleet attempts.\n- HARDENING: tools/claude-pool-broker/src/index.ts, readGithubReadScope, lines 1655-1670: a chunked request with no Content-Length is read fully into memory before the 1024-byte check. Exposure is limited to callers that passed verify/authorize. Suggested fix: use a reader, then cancel and throw `Refusal(400, \"invalid_body\")` once the total exceeds GITHUB_READ_MAX_BODY_BYTES (8-10 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f55ef54b2e73acff10461bec2627173d1e05864b3ab98265032eda5c9d4d2078",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12446,
+    "run_id": "52410658827",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52410658827",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229000202_3426b086bd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12446,
+    "run_id": "52410658827"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T00:02:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
