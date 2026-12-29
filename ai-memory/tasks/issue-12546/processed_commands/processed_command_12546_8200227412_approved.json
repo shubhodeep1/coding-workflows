@@ -5,13 +5,24 @@
   "entry_id": "processed_command_12546_8200227412_approved",
   "issue_number": 12546,
   "metadata": {
+    "branch": "ai/issue-12546",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-27-collector-preflight-root-failure.md",
+      "scripts/collect_workflow_logs.py",
+      "tests/test_collect_workflow_logs.py"
+    ],
+    "issue_number": 12546,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12546",
+    "pr_number": 12548,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12548",
+    "run_attempt": "1",
+    "run_id": "52616176140",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52616176140"
   },
   "run_attempt": 1,
   "run_id": "52616176140",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-29T21:22:45Z",
+  "status": "completed",
+  "timestamp": "2026-12-29T21:28:57Z",
   "workflow": "implement"
 }
