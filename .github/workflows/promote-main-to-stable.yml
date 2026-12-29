@@ -544,7 +544,7 @@ jobs:
                   && git merge-base --is-ancestor "${target_p1}" origin/main && git merge-base --is-ancestor "${target_p2}" origin/main; then
                 target_rebuilt_tree=""
                 if target_rebuilt_tree="$(git merge-tree --write-tree "${target_p1}" "${target_p2}" 2>/dev/null)"; then
-                  target_rebuilt_tree="$(printf '%s\n' "${target_rebuilt_tree}" | head -n 1)"
+                  target_rebuilt_tree="$(head -n 1 <<<"${target_rebuilt_tree}")"
                   target_own_tree="$(git rev-parse "${TARGET_SHA_INPUT}^{tree}" 2>/dev/null || true)"
                   if [[ "${target_rebuilt_tree}" =~ ^[0-9a-f]{40}$ ]] && [ "${target_rebuilt_tree}" = "${target_own_tree}" ]; then
                     target_merge_ok="true"
