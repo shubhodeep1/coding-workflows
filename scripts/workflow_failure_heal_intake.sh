@@ -7262,7 +7262,7 @@ _open_issue()
 		return 1
 	fi
 	NEW_ISSUE_URL="${issue_url}"
-	if [ "${HEAL_PRIORITY}" = "default_branch_ci" ] && printf '%s\n' "${label_args[@]}" | grep -Fxq -- "${HEAL_PRIORITY_LABEL}"; then
+	if [ "${HEAL_PRIORITY}" = "default_branch_ci" ] && grep -Fxq -- "${HEAL_PRIORITY_LABEL}" <<<"$(printf '%s\n' "${label_args[@]}")"; then
 		log "heal_priority_label outcome=applied_at_create priority=${HEAL_PRIORITY} repo=${repo} issue_url=${issue_url}"
 	fi
 	if [ "${HEAL_SCOPE_RECOVERY_ACTIVE}" = "true" ]; then

@@ -923,7 +923,11 @@ def _mirror_prelude(tmp_path: Path, rc: int, reason: str) -> str:
 
 
 def test_mirror_latch_is_released_on_the_same_head_after_a_person_releases_it(tmp_path: Path) -> None:
-	for reason, via in (("mirror_released_command", "`/release-claude-live`"), ("mirror_released_review", "approving review")):
+	for reason, via in (
+		("mirror_released_command", "`/release-claude-live`"), ("mirror_released_review", "approving review"),
+		# Issue #12257: the signed pre-merge check's release, worded as automatic.
+		("mirror_released_auto_check", "automatic pre-merge"),
+	):
 		case = tmp_path / reason
 		case.mkdir()
 		result = _run(case, comments=[_claude_mirror_hold_comment()], prelude=_mirror_prelude(case, 0, reason))
@@ -932,6 +936,7 @@ def test_mirror_latch_is_released_on_the_same_head_after_a_person_releases_it(tm
 		body = result["posted"][0]["body"]
 		assert f"<!-- ai:needs-human-auto-release reason=claude_live_copy_premerge_cleared pr=5 head={NEW_HEAD} -->" in body
 		assert via in body and "review-mirror" in body
+		assert ("A person released" in body) == (reason != "mirror_released_auto_check")
 		assert f"NEEDS_HUMAN_HEAD_LATCH pr=5 outcome=released latch=claude_live_copy_premerge_cleared from={NEW_HEAD[:12]} head={NEW_HEAD[:12]}" in result["stdout"]
 		# One hold check (no second one before the events read).
 		assert (case / "fake" / "hold.log").read_text(encoding="utf-8").splitlines() == [f"hold_check check 5 {NEW_HEAD}"]

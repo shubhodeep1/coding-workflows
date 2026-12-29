@@ -444,7 +444,8 @@ review_run_checked_out_bait() {
       if [ "$coverage_run_completed" -eq 0 ] && ! live_log_fetch_allowed; then
         coverage_failed=1
         coverage_cooldown=1
-      elif ! gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/jobs/${coverage_job_id}/logs" > "$coverage_log"; then
+      # Job logs carry ANSI colour codes; gh refuses such a body without --allow-escape-sequences.
+      elif ! gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/jobs/${coverage_job_id}/logs" --allow-escape-sequences > "$coverage_log"; then
         coverage_failed=1
         live_log_fetch_record fail
       else
@@ -906,7 +907,7 @@ while true; do
           # like a failed fetch, but the skip is not a failure.
           if ! live_log_fetch_allowed; then
             : > "$LOG_FILE"
-          elif gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/jobs/${JOB_ID}/logs" > "$LOG_FILE"; then
+          elif gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/jobs/${JOB_ID}/logs" --allow-escape-sequences > "$LOG_FILE"; then
             live_log_fetch_record ok
           else
             : > "$LOG_FILE"
@@ -1084,7 +1085,7 @@ while true; do
         --jq '([.jobs[] | select(.name | test("(^| / )codex-agent( \\([^)]*\\))?$"))] | last | .id) // ([.jobs[] | select(.status == "in_progress")] | last | .id) // .jobs[0].id // empty' || echo "")
     fi
     if [ -n "$JOB_ID_FOR_SIZE" ] && live_log_fetch_allowed; then
-      if LOG_SIZE=$(gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/jobs/${JOB_ID_FOR_SIZE}/logs" \
+      if LOG_SIZE=$(gh_api_safe_quiet_print "repos/${TEST_REPO}/actions/jobs/${JOB_ID_FOR_SIZE}/logs" --allow-escape-sequences \
         | wc -c); then
         live_log_fetch_record ok
       else
