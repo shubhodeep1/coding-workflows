@@ -182,7 +182,7 @@ def test_unregistered_droplet_is_destroyed_after_the_register_timeout() -> None:
 
 
 def test_own_droplet_that_never_registers_is_replaced_after_the_shorter_boot_timeout() -> None:
-	h = Harness(boot_spare_seconds=900)
+	h = Harness(boot_spare_seconds=900, full_scan_seconds=86400)
 	h.queue(1)
 	h.scaler.reconcile()
 	first = h.do.names()[0]
@@ -2995,7 +2995,7 @@ def test_a_slow_ci_boots_timeout_does_not_reroute_while_its_replacement_boots() 
 def test_a_spares_own_spare_does_not_hold_the_reroute_again() -> None:
 	# Every boot is slow: A is held once by its spare B, but B's failure reroutes
 	# even though a third droplet C was started beside B while it was slow.
-	h = _ci_harness()
+	h = _ci_harness(full_scan_seconds=86400)
 	_ci_queue(h, 1)
 	h.scaler.reconcile()
 	h.clock.advance(h.config.boot_spare_seconds + 1)
@@ -3013,7 +3013,7 @@ def test_a_spares_own_spare_does_not_hold_the_reroute_again() -> None:
 
 
 def test_a_boot_spare_at_or_above_the_boot_timeout_keeps_unlisted_droplets_as_supply() -> None:
-	h = Harness(boot_spare_seconds=480)
+	h = Harness(boot_spare_seconds=840)
 	h.queue(1)
 	h.scaler.reconcile()
 	first = h.do.names()[0]
@@ -3021,7 +3021,7 @@ def test_a_boot_spare_at_or_above_the_boot_timeout_keeps_unlisted_droplets_as_su
 
 
 def test_an_unlisted_droplet_past_an_inert_spare_age_still_counts_as_supply() -> None:
-	h = Harness(boot_spare_seconds=480)
+	h = Harness(boot_spare_seconds=840)
 	h.queue(1)
 	h.scaler.reconcile()
 	h.do.droplets.pop(h.do.by_name(h.do.names()[0])["id"])  # the listing lags the create
@@ -3034,9 +3034,9 @@ def test_a_boot_spare_at_or_above_the_boot_timeout_logs_config_invalid() -> None
 	from runner_scaler.config import from_env
 
 	lines: list[tuple[str, dict]] = []
-	config = from_env({"RUNNER_SCALER_BOOT_SPARE_SECONDS": "480"}, log=lambda outcome, **fields: lines.append((outcome, fields)))
-	assert config.boot_spare_seconds == 480
-	assert ("config_invalid", {"key": "RUNNER_SCALER_BOOT_SPARE_SECONDS", "reason": "not_below_boot_timeout", "using": 480}) in lines
+	config = from_env({"RUNNER_SCALER_BOOT_SPARE_SECONDS": "840"}, log=lambda outcome, **fields: lines.append((outcome, fields)))
+	assert config.boot_spare_seconds == 840
+	assert ("config_invalid", {"key": "RUNNER_SCALER_BOOT_SPARE_SECONDS", "reason": "not_below_boot_timeout", "using": 840}) in lines
 	lines.clear()
 	assert from_env({}, log=lambda outcome, **fields: lines.append((outcome, fields))).boot_spare_seconds == 240
 	assert not [fields for outcome, fields in lines if fields.get("key") == "RUNNER_SCALER_BOOT_SPARE_SECONDS"]
