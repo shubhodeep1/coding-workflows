@@ -16132,7 +16132,7 @@ invoke_judge_for_integration_conflict() {
         integration_judge_supersede_reject="supersede_disabled"
         echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${integration_judge_supersede_log_head} outcome=disabled reason=supersede_disabled" >&2
       elif ! integration_judge_supersede_normalized="$(_integration_judge_validate_supersede "${integration_judge_verdict}" "${default_branch}")"; then
-        integration_judge_supersede_reject="$(printf '%s' "${integration_judge_supersede_normalized}" | head -n 1 | tr -cd 'A-Za-z0-9_')"
+        integration_judge_supersede_reject="$(head -n 1 <<<"${integration_judge_supersede_normalized}" | tr -cd 'A-Za-z0-9_')"
         [ -n "${integration_judge_supersede_reject}" ] || integration_judge_supersede_reject="supersede_invalid"
         integration_judge_supersede_normalized=""
         echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${integration_judge_supersede_log_head} outcome=invalid reason=${integration_judge_supersede_reject}" >&2
