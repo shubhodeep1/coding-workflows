@@ -790,9 +790,12 @@ plan_scope_paths_rerun_once()
 # plan_scope_in_scope_retry <paths_file> <issue_log> (issue #12481)
 # Re-runs the planner once with a trusted note that the listed paths are in the
 # current files_touched list. Only router-checked paths reach the prompt (re-
-# checked here); nothing from the planner output is quoted. A reply is used only
-# when, closed fences stripped, it has a STATUS: CLEAR line and no BLOCKED:,
-# WAITING:, SCOPE_MISSING: or EVIDENCE_REQUEST: line. Logs exactly one
+# checked here with the router's clean() character rules); nothing from the
+# planner output is quoted. A reply is used only when, closed fences stripped,
+# it has a STATUS: CLEAR line and nothing parse_plan (plan.yml) still treats as
+# blocked or needing clarification: no BLOCKED:, WAITING:, SCOPE_MISSING:,
+# EVIDENCE_REQUEST: or PLAN_SELF_CHECK: BLOCKER: line, no NEEDS_CLARIFICATION
+# status and no Q-ID block with Choices: or (RECOMMENDED). Logs exactly one
 # PLAN_SCOPE_BLOCK op=already_in_scope_retry line; always returns 0.
 plan_scope_in_scope_retry()
 {
@@ -801,7 +804,10 @@ plan_scope_in_scope_retry()
   local in_scope_output="${RUNTIME_DIR}/plan_output_in_scope_retry.txt"
   local in_scope_before="${RUNTIME_DIR}/plan_output_before_in_scope_retry.txt"
   local in_scope_line="" in_scope_rc=0 in_scope_count=0
-  local in_scope_path_re='^[A-Za-z0-9._/+@=,-]+$'
+  # Printable ASCII without the characters the router's clean() refuses
+  # (*?[]{} backtick, quotes, $ and backslash), so no router-approved path is
+  # dropped here.
+  local in_scope_path_re='^[A-Za-z0-9!#%&()+,./:;<=>@^_|~-]+$'
   local -a in_scope_paths=()
   if [ -f "${paths_file}" ] && [ ! -L "${paths_file}" ]; then
     while IFS= read -r in_scope_line || [ -n "${in_scope_line}" ]; do
@@ -840,7 +846,15 @@ plan_scope_in_scope_retry()
   if ! perl -0777 -e '
     $_ = do { local $/; <> } // "";
     s{(^|\n)([ \t]*((?:```|~~~))[^\n]*\n.*?\n[ \t]*\3[ \t]*(?=\n|$))}{$1}gms;
-    exit 1 if /^[ \t]*(?:BLOCKED|WAITING|SCOPE_MISSING|EVIDENCE_REQUEST):/mi;
+    exit 1 if /^[ \t]*(?:(?:BLOCKED|WAITING|SCOPE_MISSING|EVIDENCE_REQUEST):|PLAN_SELF_CHECK:[ \t]*BLOCKER:)/mi;
+    exit 1 if /STATUS:.*NEEDS_CLARIFICATION/i;
+    my ($q_line, $n) = (undef, 0);
+    for my $l (split /\n/) {
+      $n++;
+      if ($l =~ /^\s*(?:>\s*)*(?:\*\*)?Q[0-9]+(?:\*\*)?:(?:\*\*)?\s+/i) { $q_line = $n; next; }
+      next unless defined $q_line && $n - $q_line <= 20;
+      exit 1 if $l =~ /^\s*(?:>\s*)*Choices:\s*$/i || $l =~ /\(RECOMMENDED\)/i;
+    }
     exit(/^[ \t]*STATUS:[ \t]*CLEAR[ \t\r]*$/m ? 0 : 1);
   ' "${in_scope_output}"; then
     echo "PLAN_SCOPE_BLOCK op=already_in_scope_retry issue=${issue_log} outcome=still_blocked"
@@ -897,7 +911,14 @@ plan_scope_paths_retry_round()
     SUPPORT_SCRIPTS_DIR="${RUN_PLAN_CODEX_SUPPORT_DIR}" timeout 60 bash "${route_script}" >/dev/null 2>&1 || true
   probe_reason="$(sed -n 's/^scope_reason=//p' "${probe_file}" 2>/dev/null | tail -n 1)" || probe_reason=""
   rm -f -- "${probe_file}"
-  if [ "${probe_reason}" = "already_in_scope" ]; then
+  # Issue #12481: re-plan only for a scope block, i.e. a closed-fence-stripped
+  # BLOCKED: line whose reason carries the router's SCOPE_HINT_RE hint; a stray
+  # SCOPE_MISSING: line next to another block (or a clear plan) never re-plans.
+  if [ "${probe_reason}" = "already_in_scope" ] && perl -0777 -e '
+    $_ = do { local $/; <> } // "";
+    s{(^|\n)([ \t]*((?:```|~~~))[^\n]*\n.*?\n[ \t]*\3[ \t]*(?=\n|$))}{$1}gms;
+    exit((/^[ \t]*BLOCKED:[ \t]*(.*\S)[ \t\r]*$/mi && $1 =~ /files[_ ]touched|outside|scope/i) ? 0 : 1);
+  ' "${CODEX_OUTPUT_FILE}"; then
     plan_scope_in_scope_retry "${in_scope_file}" "${issue_log}" || true
     rm -f -- "${in_scope_file}"
     return 0

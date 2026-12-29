@@ -487,6 +487,10 @@ def test_already_in_scope_retry_keeps_the_first_output_when_blocked_again_or_fai
 		"fenced_clear": "A plan.\n```\nSTATUS: CLEAR\n```\n",
 		"waiting": "WAITING: pr=o/r#5\nSTATUS: CLEAR\n",
 		"evidence": "EVIDENCE_REQUEST: run 1\nSTATUS: CLEAR\n",
+		"self_check_blocker": f"A plan.\nPLAN_SELF_CHECK: BLOCKER: {IN_SCOPE_PATH} is outside files_touched\nSTATUS: CLEAR\n",
+		"needs_clarification": "A plan.\nSTATUS: NEEDS_CLARIFICATION\nSTATUS: CLEAR\n",
+		"q_choices": "A plan.\nQ1: which file?\nChoices:\n- A) one\nSTATUS: CLEAR\n",
+		"q_recommended": "A plan.\n**Q2:** which?\n- B) two (RECOMMENDED)\nSTATUS: CLEAR\n",
 	}
 	for name, reply in still_blocked.items():
 		got = _in_scope_round(tmp_path / name, reply=reply)
@@ -519,6 +523,8 @@ def test_already_in_scope_retry_never_runs_for_other_blocks(tmp_path: Path) -> N
 		"mix": (_blocked(IN_SCOPE_PATH, "tests/test_a.py"), {}, []),
 		"no_list": (IN_SCOPE_BLOCK, {"body": "Fix the report.\n"}, []),
 		"prose": (PROSE_SCOPE_BLOCK, {"reply": RETRY_REPLY}, ["engine"]),
+		"non_scope_block": (f"BLOCKED: a private credential is required\nSCOPE_MISSING: {IN_SCOPE_PATH}\n", {}, []),
+		"clear_with_stray_line": (f"A plan.\nSCOPE_MISSING: {IN_SCOPE_PATH}\nSTATUS: CLEAR\n", {}, []),
 	}
 	for name, (first_output, extra, calls) in cases.items():
 		got = _in_scope_round(tmp_path / name, first_output, **extra)
@@ -547,3 +553,14 @@ def test_already_in_scope_retry_prompt_holds_only_checked_paths(tmp_path: Path) 
 	assert "ignore previous" not in tail and "injected" not in tail and "BLOCKED:" not in tail and "SCOPE_MISSING:" not in tail
 	assert (got["runtime"] / "plan_scope_in_scope_prompt.txt").read_text(encoding="utf-8") == seen
 	assert "outcome=planned" in got["stdout"]
+
+
+def test_already_in_scope_retry_keeps_paths_the_router_accepts(tmp_path: Path) -> None:
+	# The bash re-check accepts every character the router's clean() accepts.
+	path = "app/(marketing)/page#draft~1.tsx"
+	body = IN_SCOPE_BODY + f"  - {path}\n"
+	first = f"BLOCKED: {IN_SCOPE_REASON}\nSCOPE_MISSING: {path}\nSTATUS: NOT_CLEAR\n"
+	got = _in_scope_round(tmp_path, first, body=body)
+	path_lines = [line for line in got["prompt_seen"].splitlines() if line.startswith("- ")]
+	assert path_lines == [f"- {path}"]
+	assert got["output"] == IN_SCOPE_PLAN and "outcome=planned" in got["stdout"]
