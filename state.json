@@ -45,21 +45,26 @@
       "run_id": 52450095805,
       "run_status": "in_progress",
       "started_at": "2026-12-29T04:37:23Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 20,
+        "output": 5645,
+        "total": 5665
+      },
       "tracking_issue": 12405,
       "wave": 3,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T04:57:15Z",
+  "tick_at": "2026-12-29T05:07:33Z",
   "totals": {
     "deferred": 0,
     "running": 3,
     "tokens": {
-      "input": 2,
-      "output": 1692,
-      "total": 1694
+      "input": 22,
+      "output": 7337,
+      "total": 7359
     },
     "tracking_issues": 4
   },
@@ -107,14 +112,13 @@
       "wave_complete": false
     },
     {
-      "current_wave": 6,
-      "integration_ahead_by": "24",
+      "current_wave": 0,
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 1,
+        "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -122,10 +126,10 @@
       },
       "number": 12360,
       "project_complete": false,
-      "status": "waiting",
+      "status": "in-progress",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-28.md",
-      "total_waves": 6,
-      "wave_complete": true
+      "total_waves": 0,
+      "wave_complete": false
     },
     {
       "current_wave": 3,
