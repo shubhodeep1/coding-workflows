@@ -1388,7 +1388,9 @@ def classify_baseline(
 			pr_missing = pr_rcs.get(unit["id"]) in (4, 5)
 			base_missing = baseline_rcs.get(unit["id"]) in (4, 5)
 			multi_node = sum(1 for arg in unit.get("argv", []) if "::" in arg) > 1
-			if unit.get("tests_file_nodes") and (
+			# A re-run that never started (tmp_unavailable) has nothing to
+			# disambiguate; keep the specific reason (issue #12460).
+			if unit.get("tests_file_nodes") and unit["baseline_status"] != "tmp_unavailable" and (
 				(multi_node and (pr_missing or base_missing)) or (pr_missing and not base_missing)
 			):
 				unit["baseline_status"] = "error"

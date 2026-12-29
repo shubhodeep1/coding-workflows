@@ -526,6 +526,25 @@ def test_run_gate_names_tmp_unavailable_on_the_baseline(tmp_path, monkeypatch):
 	assert not any(entry.get("reason") == "baseline_names_unreadable" for entry in result["unverified"])
 
 
+@pytest.mark.parametrize("argv_nodes", [["tests/test_a.py::test_x"], ["tests/test_a.py::test_x", "tests/test_a.py::test_y"]])
+def test_classify_baseline_keeps_tmp_unavailable_over_named_node_ambiguity(tmp_path, monkeypatch, argv_nodes):
+	# A named-node unit whose change-tree pytest exited 4 must keep the
+	# baseline's tmp_unavailable status, not the ambiguity rule's `error`.
+	baseline = tmp_path / "baseline"
+	(baseline / "tests").mkdir(parents=True)
+	(baseline / "tests/test_a.py").write_text("", encoding="utf-8")
+	unit = {"id": "tests/test_a.py", "file": "tests/test_a.py", "kind": "test", "tests_file_nodes": True,
+		"argv": [sys.executable, "-m", "pytest", *argv_nodes], "status": "fail", "rc": 4, "tail": ""}
+
+	def fake_run_units(units, cwd, deadline, shards):
+		return [{**u, "status": "error", "rc": None, "tail": "", "reason": "tmp_unavailable"} for u in units]
+
+	monkeypatch.setattr(gate, "run_units", fake_run_units)
+	pr_caused, inherited = gate.classify_baseline([unit], baseline, time.monotonic() + 30, 1)
+	assert inherited == [] and pr_caused == [unit]
+	assert unit["baseline_status"] == "tmp_unavailable"
+
+
 def test_run_gate_inherited_only_passes(tmp_path):
 	root = _repo(tmp_path, {"tests/test_old.py": FAILING})
 	baseline = _repo(tmp_path, {"tests/test_old.py": FAILING}, name="baseline")
