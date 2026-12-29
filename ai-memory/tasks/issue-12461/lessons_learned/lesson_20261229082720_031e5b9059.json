@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-29T08:27:20Z",
+  "issue_number": 12461,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=scripts/orchestrate_poll_process.sh:27545; cited_path=prompts/_templates/mode-judge-stall-recovery.txt; files_touched=agents.d/12461-stall-claude-live-copy-hold.md, changelog.d/12461-stall-claude-live-copy-hold.md, scripts/orchestrate_poll_process.sh, tests/test_stall_claude_live_copy_hold.py.",
+  "phase": "review_autofix",
+  "pr_number": 12482,
+  "record_id": "lesson_20261229082720_031e5b9059",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "prompts/_templates/mode-judge-stall-recovery.txt",
+    "scripts/orchestrate_poll_process.sh",
+    "agents.d/12461-stall-claude-live-copy-hold.md",
+    "changelog.d/12461-stall-claude-live-copy-hold.md",
+    "tests/test_stall_claude_live_copy_hold.py"
+  ]
+}
