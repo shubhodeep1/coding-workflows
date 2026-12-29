@@ -753,9 +753,11 @@ class Scaler:
 		# those missing for UNLISTED_SECONDS.
 		self.unlisted_since: dict[str, float] = {}
 		self.vanished: set[str] = set()
-		# Per size, (when, droplet) of each droplet that vanished from the main region
-		# without a replacement yet.
-		self.vanished_credits: dict[str, list[tuple[float, str]]] = {}
+		# Per size, (when, droplet, reason) of each main-region droplet that vanished or
+		# is slow to boot, without a replacement yet.
+		self.vanished_credits: dict[str, list[tuple[float, str, str]]] = {}
+		# Droplets whose slow boot already gave a credit (_credit_slow_boot).
+		self.slow_credited: set[str] = set()
 		# Region of the create_droplet call last made ("" is the main region), so an
 		# ambiguous create records where it was sent.
 		self.last_create_region = ""
@@ -1114,6 +1116,8 @@ class Scaler:
 				# replacement starts beside it; it is still used if it comes online.
 				if not self._slow_boot(name, now):
 					booting[pool] += 1
+				else:
+					self._credit_slow_boot(name, now)
 				alive_names.add(name)
 				# A CI droplet's boot never resolves the consumer trial (issue #11568).
 				if name in self.created and self.breaker.state == HALF_OPEN and self._ci_boot_run(name) is None:
@@ -1121,6 +1125,9 @@ class Scaler:
 				continue
 			if name in self.created:
 				self._boot_outcome(name, True, "registered", droplet=droplet)
+				if name in self.slow_credited:
+					self._drop_credit({name})
+					self.slow_credited.discard(name)
 			elif self._ci_droplet_run(name) is not None:
 				# Inherited from before a restart: no boot verdict, but its run has a
 				# booted droplet, so a later CI boot failure must not reroute the run.
@@ -1219,7 +1226,7 @@ class Scaler:
 		# A vanished droplet listed again needs no replacement: drop its unused credit.
 		returned = {name for name in self.vanished if name in listed_names}
 		if returned:
-			self.vanished_credits = {size: [credit for credit in entries if credit[1] not in returned] for size, entries in self.vanished_credits.items()}
+			self._drop_credit(returned)
 		self.vanished &= missing
 		for name, since in self.unlisted_since.items():
 			if name in self.vanished or now - since < UNLISTED_SECONDS:
@@ -1228,7 +1235,24 @@ class Scaler:
 			size, region = self.created_in.get(name, ("", ""))
 			self.log("droplet_vanished", droplet=name, repo=self._pool_repo(self.created[name][1]), size=size or None, region=region or None)
 			if size and not region and self._fallback_region():
-				self.vanished_credits.setdefault(size, []).append((now, name))
+				self.vanished_credits.setdefault(size, []).append((now, name, "vanished"))
+
+	def _credit_slow_boot(self, name: str, now: float) -> None:
+		"""Send the replacement of a slow main-region droplet to the fallback region, once.
+
+		Slow boots come in batches when the main region's hosts are overloaded, so a
+		replacement there is likely to be slow too.
+		"""
+		self.slow_credited &= set(self.created)
+		size, region = self.created_in.get(name, ("", ""))
+		if name in self.slow_credited or not size or region or not self._fallback_region():
+			return
+		self.slow_credited.add(name)
+		self.vanished_credits.setdefault(size, []).append((now, name, "slow_boot"))
+
+	def _drop_credit(self, names: set[str]) -> None:
+		"""These droplets need no replacement after all: drop their unused credits."""
+		self.vanished_credits = {size: [credit for credit in entries if credit[1] not in names] for size, entries in self.vanished_credits.items()}
 
 	def _fallback_region(self) -> str:
 		"""The usable fallback region, or "" when there is none."""
@@ -1720,9 +1744,9 @@ class Scaler:
 
 		The fallback region is used after a refusal because the size is sold out,
 		and once for each droplet of this size that vanished from the main region
-		(_track_vanished). Any other error, a transport failure included, is raised:
-		DigitalOcean may have accepted that create, and a second one would be a
-		duplicate.
+		(_track_vanished) or is slow to boot there (_credit_slow_boot).
+		Any other error, a transport failure included, is raised: DigitalOcean may
+		have accepted that create, and a second one would be a duplicate.
 		"""
 		spec = {"name": name, "size": size, "image": self.config.image, "tags": tags, "user_data": user_data, "ssh_keys": self.config.ssh_keys}
 		fallback = self._fallback_region()
@@ -1731,7 +1755,7 @@ class Scaler:
 		if credits and fallback:
 			self.vanished_credits[size] = credits[1:]
 			# No refused=: the main region refused nothing here.
-			self.log("region_fallback", reason="vanished", repo=repo, droplet=name, size=size, region=fallback)
+			self.log("region_fallback", reason=credits[0][2], repo=repo, droplet=name, size=size, region=fallback)
 			try:
 				self.last_create_region = fallback
 				self.do.create_droplet(region=fallback, vpc_uuid=self.config.fallback_vpc_uuid, **spec)
@@ -1746,7 +1770,7 @@ class Scaler:
 					raise
 				if not exc.status:
 					raise
-				self.log("region_fallback_refused", reason="vanished", repo=repo, droplet=name, size=size, region=fallback, status=exc.status)
+				self.log("region_fallback_refused", reason=credits[0][2], repo=repo, droplet=name, size=size, region=fallback, status=exc.status)
 				# Refused there: the main region gets its normal try, without the fallback.
 				fallback = ""
 		try:

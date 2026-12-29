@@ -3559,6 +3559,48 @@ def test_a_vanished_droplet_is_replaced_in_the_fallback_region_after_a_minute() 
 	assert len(h.do.names()) == 1
 
 
+def test_a_slow_boot_is_replaced_once_in_the_fallback_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC, full_scan_seconds=86400)
+	h.queue(1)
+	h.scaler.reconcile()
+	h.clock.advance(h.config.boot_spare_seconds - 1)
+	h.scaler.reconcile()
+	assert _create_regions(h) == [("nyc3", VPC)]
+	h.clock.advance(2)
+	h.scaler.reconcile()
+	assert _create_regions(h) == [("nyc3", VPC), ("nyc1", FALLBACK_VPC)]
+	assert [line["reason"] for line in h.outcomes("region_fallback")] == ["slow_boot"]
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert len(_create_regions(h)) == 2
+	# The replacement is slow too: its own replacement goes back to the main region.
+	h.clock.advance(h.config.boot_spare_seconds)
+	h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1", "nyc3"]
+
+
+def test_a_slow_ci_boot_is_replaced_in_the_fallback_region() -> None:
+	h = _ci_harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.clock.advance(h.config.boot_spare_seconds + 1)
+	h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1"]
+
+
+def test_a_slow_droplet_that_registers_drops_its_unused_credit() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	h.scaler._credit_slow_boot(name, h.clock())
+	assert [credit[1:] for entries in h.scaler.vanished_credits.values() for credit in entries] == [(name, "slow_boot")]
+	h.github.runners[REPO][name]["status"] = "online"
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert not any(h.scaler.vanished_credits.values()) and not h.scaler.slow_credited
+
+
 def test_a_vanished_droplet_without_a_fallback_is_replaced_in_the_main_region() -> None:
 	h = Harness()
 	h.queue(1)
