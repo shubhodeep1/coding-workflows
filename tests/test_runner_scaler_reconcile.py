@@ -3531,3 +3531,78 @@ def test_a_refusal_in_both_regions_is_a_failed_create() -> None:
 	assert [region for region, _vpc in _create_regions(h)][:2] == ["nyc3", "nyc1"]
 	assert not h.do.names() and h.outcomes("create_failed")[0]["reason"] == "droplet_create_failed"
 	assert not h.github.runners.get(REPO)
+
+
+def _vanish(h: Harness, name: str) -> None:
+	del h.do.droplets[h.do.by_name(name)["id"]]
+
+
+def test_a_vanished_droplet_is_replaced_in_the_fallback_region_after_a_minute() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	_vanish(h, first)
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	h.clock.advance(59)
+	h.scaler.reconcile()
+	assert not h.do.names() and not h.outcomes("droplet_vanished")
+	h.clock.advance(1)
+	h.scaler.reconcile()
+	assert _create_regions(h) == [("nyc3", VPC), ("nyc1", FALLBACK_VPC)]
+	assert [line["droplet"] for line in h.outcomes("droplet_vanished")] == [first]
+	assert h.outcomes("region_fallback")[0]["reason"] == "vanished"
+	# One replacement only.
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 1
+
+
+def test_a_vanished_droplet_without_a_fallback_is_replaced_in_the_main_region() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc3"] and not h.outcomes("region_fallback")
+
+
+def test_a_droplet_listed_late_counts_as_supply_again() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	late = h.do.by_name(name)
+	_vanish(h, name)
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	h.do.droplets[late["id"]] = late
+	h.clock.advance(60)
+	h.scaler.reconcile()
+	assert h.do.names() == [name] and not h.outcomes("droplet_vanished")
+
+
+def test_a_vanished_ci_droplet_is_replaced_in_the_fallback_region() -> None:
+	h = _ci_harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1"] and len(h.do.names()) == 1
+
+
+def test_a_replacement_refused_in_the_fallback_region_goes_to_the_main_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = SOLD_OUT
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1", "nyc3"] and len(h.do.names()) == 1
