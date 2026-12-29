@@ -3632,6 +3632,21 @@ def test_a_slow_droplet_destroyed_without_a_boot_failure_drops_its_unused_credit
 	assert not any(h.scaler.vanished_credits.values()) and name not in h.scaler.slow_credited
 
 
+def test_a_slow_droplet_powered_off_while_the_runner_list_fails_keeps_its_credit() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	h.scaler._credit_slow_boot(name, h.clock())
+	h.do.by_name(name)["status"] = "off"
+	h.github.fail["runners"] = ApiError(500, "boom")
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	del h.github.fail["runners"]
+	assert [line["reason"] for line in h.outcomes("destroyed")] == ["powered_off"]
+	assert [credit[1:] for entries in h.scaler.vanished_credits.values() for credit in entries] == [(name, "slow_boot")]
+
+
 def test_a_vanished_droplet_without_a_fallback_is_replaced_in_the_main_region() -> None:
 	h = Harness()
 	h.queue(1)

@@ -1085,8 +1085,10 @@ class Scaler:
 					self._destroy(droplet, "boot_failed", summary, alive_names)
 				else:
 					# The runner is gone (GitHub removes an ephemeral runner after its
-					# job), or the droplet is not ours: no boot verdict.
-					self._destroy(droplet, "powered_off", summary, alive_names)
+					# job), or the droplet is not ours: no boot verdict. With its runner
+					# list unread, a droplet of ours that never ran may have failed its
+					# boot, so it keeps an unused fallback credit for its replacement.
+					self._destroy(droplet, "powered_off", summary, alive_names, keep_credit=name in self.created and runners is None)
 				continue
 			if age > self.config.max_lifetime_minutes * 60:
 				self._destroy(droplet, "max_lifetime", summary, alive_names)
@@ -1224,6 +1226,7 @@ class Scaler:
 		missing = {name for name in self.created if name not in listed_names}
 		self.unlisted_since = {name: self.unlisted_since.get(name, now) for name in missing}
 		self.created_in = {name: where for name, where in self.created_in.items() if name in self.created}
+		self.slow_credited &= set(self.created)
 		# A vanished droplet listed again needs no replacement: drop its unused credit.
 		returned = {name for name in self.vanished if name in listed_names}
 		if returned:
@@ -1371,7 +1374,7 @@ class Scaler:
 		self._destroy(droplet, reason, summary, alive_names)
 		return True
 
-	def _destroy(self, droplet: dict[str, Any], reason: str, summary: dict[str, int], alive_names: set[str]) -> None:
+	def _destroy(self, droplet: dict[str, Any], reason: str, summary: dict[str, int], alive_names: set[str], *, keep_credit: bool = False) -> None:
 		droplet_id = int(droplet.get("id") or 0)
 		name = str(droplet.get("name") or "")
 		if self.config.dry_run:
@@ -1388,7 +1391,7 @@ class Scaler:
 				self.alerter.alert("destroy_failed", f"droplet delete failed (HTTP {exc.status}); it is retried every pass and counts against the cap.")
 				return
 		self.deleted[droplet_id] = self.clock()
-		if name in self.slow_credited and reason in ("job_completed", "job_done_powered_off", "powered_off"):
+		if name in self.slow_credited and not keep_credit and reason in ("job_completed", "job_done_powered_off", "powered_off"):
 			# It ran or is gone without a boot failure: its unused credit replaces nothing.
 			# A boot failure or timeout keeps it for the replacement.
 			self._drop_credit({name})
