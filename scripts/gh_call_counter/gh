@@ -22,6 +22,17 @@
 # (the request count only; never a URL, argument or value).
 # The target is found on every call and skips counter dirs, so the shim can
 # never exec itself and never bypasses the comment-signing shim.
+# Issue #12529: a fourth kind, `app`, marks a call made with the read-only
+# GitHub App token. An explicit GH_CALL_COUNTER_TOKEN_KIND of pat,
+# github_token or app wins. Otherwise, only when GH_APP_READ_ENABLED is true
+# (any case, default false), the token gh uses (GH_TOKEN, else GITHUB_TOKEN)
+# is compared with ${GH_APP_READ_TOKEN_DIR:-${RUNNER_TEMP:-/tmp}/gh-app-read}/token
+# (absolute folder path without control characters, folder and file not
+# symlinks, a regular non-empty file of at most 4096 characters, read like
+# _gh_read_app_call in scripts/gh_helpers.sh, xtrace off); equal gives `app`,
+# also over an explicit `other` tag. Then an explicit `other`, then the
+# variable-name rule above. The token copies are unset right after the
+# comparison; only the kind word is ever written.
 _gcc_self_dir="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 _gcc_target=""
 _gcc_oldifs="${IFS}"
@@ -56,9 +67,35 @@ for _gcc_arg in "$@"; do
 	fi
 done
 case "${GH_CALL_COUNTER_TOKEN_KIND:-}" in
-	pat|github_token|other) _gcc_token="${GH_CALL_COUNTER_TOKEN_KIND}" ;;
+	pat|github_token|app) _gcc_token="${GH_CALL_COUNTER_TOKEN_KIND}" ;;
 	*)
-		if [ -n "${GH_TOKEN:-}" ]; then
+		_gcc_token=""
+		_gcc_app_on="${GH_APP_READ_ENABLED:-false}"
+		if [ "${_gcc_app_on,,}" = "true" ]; then
+			{ set +x; } 2>/dev/null
+			_gcc_app_root="${RUNNER_TEMP:-/tmp}"
+			_gcc_app_dir="${GH_APP_READ_TOKEN_DIR:-${_gcc_app_root%/}/gh-app-read}"
+			_gcc_app_given="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+			_gcc_app_tok=""
+			case "${_gcc_app_dir}" in
+				/*)
+					if [[ ! "${_gcc_app_dir}" =~ [[:cntrl:]] ]] && [ -d "${_gcc_app_dir}" ] && [ ! -L "${_gcc_app_dir}" ] \
+						&& [ -f "${_gcc_app_dir}/token" ] && [ ! -L "${_gcc_app_dir}/token" ] && [ -s "${_gcc_app_dir}/token" ]; then
+						IFS= read -r -d '' -n 4097 _gcc_app_tok 2>/dev/null < "${_gcc_app_dir}/token" || true
+					fi
+					;;
+			esac
+			if [ -n "${_gcc_app_given}" ] && [ -n "${_gcc_app_tok}" ] && [ "${#_gcc_app_tok}" -le 4096 ] \
+				&& [ "${_gcc_app_given}" = "${_gcc_app_tok}" ]; then
+				_gcc_token="app"
+			fi
+			unset _gcc_app_given _gcc_app_tok
+		fi
+		if [ -n "${_gcc_token}" ]; then
+			:
+		elif [ "${GH_CALL_COUNTER_TOKEN_KIND:-}" = "other" ]; then
+			_gcc_token="other"
+		elif [ -n "${GH_TOKEN:-}" ]; then
 			_gcc_token="pat"
 		elif [ -n "${GITHUB_TOKEN:-}" ]; then
 			_gcc_token="github_token"

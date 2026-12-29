@@ -984,8 +984,8 @@ AI_COMMENT_SIGNER_PY
 # --paginate bit, token kind by variable name; never an argument or value)
 # to ${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP}/gh_call_counter.log} and execs the
 # next gh on PATH. gh_pat_budget end appends the summary keys
-#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n>
-# after used_in_job=, plus paginated_pages=<n> (issue #11106: pages fetched
+#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n>,app:<n>
+# (app: read-only GitHub App token calls, issue #12529) after used_in_job=, plus paginated_pages=<n> (issue #11106: pages fetched
 # by paginated api calls, counted from gh's own debug request lines; kill
 # switch GH_CALL_COUNTER_PAGES_ENABLED=false). Canonical copies of the embedded scripts live in
 # scripts/gh_call_counter/ (kept byte-identical by tests/test_gh_call_counter.py).
@@ -1020,6 +1020,17 @@ _gh_call_counter_write_shim()
 # (the request count only; never a URL, argument or value).
 # The target is found on every call and skips counter dirs, so the shim can
 # never exec itself and never bypasses the comment-signing shim.
+# Issue #12529: a fourth kind, `app`, marks a call made with the read-only
+# GitHub App token. An explicit GH_CALL_COUNTER_TOKEN_KIND of pat,
+# github_token or app wins. Otherwise, only when GH_APP_READ_ENABLED is true
+# (any case, default false), the token gh uses (GH_TOKEN, else GITHUB_TOKEN)
+# is compared with ${GH_APP_READ_TOKEN_DIR:-${RUNNER_TEMP:-/tmp}/gh-app-read}/token
+# (absolute folder path without control characters, folder and file not
+# symlinks, a regular non-empty file of at most 4096 characters, read like
+# _gh_read_app_call in scripts/gh_helpers.sh, xtrace off); equal gives `app`,
+# also over an explicit `other` tag. Then an explicit `other`, then the
+# variable-name rule above. The token copies are unset right after the
+# comparison; only the kind word is ever written.
 _gcc_self_dir="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 _gcc_target=""
 _gcc_oldifs="${IFS}"
@@ -1054,9 +1065,35 @@ for _gcc_arg in "$@"; do
 	fi
 done
 case "${GH_CALL_COUNTER_TOKEN_KIND:-}" in
-	pat|github_token|other) _gcc_token="${GH_CALL_COUNTER_TOKEN_KIND}" ;;
+	pat|github_token|app) _gcc_token="${GH_CALL_COUNTER_TOKEN_KIND}" ;;
 	*)
-		if [ -n "${GH_TOKEN:-}" ]; then
+		_gcc_token=""
+		_gcc_app_on="${GH_APP_READ_ENABLED:-false}"
+		if [ "${_gcc_app_on,,}" = "true" ]; then
+			{ set +x; } 2>/dev/null
+			_gcc_app_root="${RUNNER_TEMP:-/tmp}"
+			_gcc_app_dir="${GH_APP_READ_TOKEN_DIR:-${_gcc_app_root%/}/gh-app-read}"
+			_gcc_app_given="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+			_gcc_app_tok=""
+			case "${_gcc_app_dir}" in
+				/*)
+					if [[ ! "${_gcc_app_dir}" =~ [[:cntrl:]] ]] && [ -d "${_gcc_app_dir}" ] && [ ! -L "${_gcc_app_dir}" ] \
+						&& [ -f "${_gcc_app_dir}/token" ] && [ ! -L "${_gcc_app_dir}/token" ] && [ -s "${_gcc_app_dir}/token" ]; then
+						IFS= read -r -d '' -n 4097 _gcc_app_tok 2>/dev/null < "${_gcc_app_dir}/token" || true
+					fi
+					;;
+			esac
+			if [ -n "${_gcc_app_given}" ] && [ -n "${_gcc_app_tok}" ] && [ "${#_gcc_app_tok}" -le 4096 ] \
+				&& [ "${_gcc_app_given}" = "${_gcc_app_tok}" ]; then
+				_gcc_token="app"
+			fi
+			unset _gcc_app_given _gcc_app_tok
+		fi
+		if [ -n "${_gcc_token}" ]; then
+			:
+		elif [ "${GH_CALL_COUNTER_TOKEN_KIND:-}" = "other" ]; then
+			_gcc_token="other"
+		elif [ -n "${GH_TOKEN:-}" ]; then
 			_gcc_token="pat"
 		elif [ -n "${GITHUB_TOKEN:-}" ]; then
 			_gcc_token="github_token"
@@ -1098,7 +1135,9 @@ _gh_call_counter_write_summary()
 # scripts/gh_helpers.sh (gh_call_counter_install) writes next to the gh
 # shim; kept byte-identical by tests/test_gh_call_counter.py.
 # Prints one line of GH_PAT_BUDGET end-line keys from the job's counter log:
-#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n> paginated_pages=<n>
+#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n>,app:<n> paginated_pages=<n>
+# app:<n> (issue #12529: calls made with the read-only GitHub App token) is
+# always printed, last, so readers of the first three kinds keep working.
 # Lines that do not match the shim's exact format are skipped; lines with or
 # without the trailing step=<id> field (issue #10567) both count. A missing or
 # unreadable log prints the four keys as `unknown`. Always exits 0.
@@ -1125,7 +1164,7 @@ if [ "${1:-}" = "--steps" ]; then
 		exit 0
 	fi
 	_gcc_top="$(awk '
-		/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)( step=[A-Za-z0-9_-]+)?$/ {
+		/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other|app)( step=[A-Za-z0-9_-]+)?$/ {
 			s = "unknown"
 			if (NF >= 5) {
 				s = $5
@@ -1164,7 +1203,7 @@ if [ ! -f "${_gcc_log}" ] || [ ! -r "${_gcc_log}" ]; then
 	exit 0
 fi
 _gcc_out="$(awk '
-	/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)( step=[A-Za-z0-9_-]+)?$/ {
+	/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other|app)( step=[A-Za-z0-9_-]+)?$/ {
 		calls++
 		if ($3 == "paginate=1") paginated++
 		sub(/^token=/, "", $4)
@@ -1178,8 +1217,8 @@ _gcc_out="$(awk '
 	END {
 		extra = paginated - page_lines
 		if (extra < 0) extra = 0
-		printf "calls_in_job=%d paginated_in_job=%d calls_by_token=pat:%d,github_token:%d,other:%d paginated_pages=%d\n", \
-			calls, paginated, tokens["pat"], tokens["github_token"], tokens["other"], pages + extra
+		printf "calls_in_job=%d paginated_in_job=%d calls_by_token=pat:%d,github_token:%d,other:%d,app:%d paginated_pages=%d\n", \
+			calls, paginated, tokens["pat"], tokens["github_token"], tokens["other"], tokens["app"], pages + extra
 	}' "${_gcc_log}" 2>/dev/null)" || _gcc_out=""
 case "${_gcc_out}" in
 	calls_in_job=[0-9]*) printf '%s\n' "${_gcc_out}" ;;
@@ -1875,8 +1914,8 @@ _gh_read_caller()
 #   is ever fetched.
 # - GraphQL and writes (both refused earlier), `user`, `rate_limit`, secrets
 #   and variables never use the App token; --same-repo-only applies as well.
-# - The App call carries GH_CALL_COUNTER_TOKEN_KIND=other until the call
-#   counter learns an `app` kind (Phase 1 step 6).
+# - The App call carries GH_CALL_COUNTER_TOKEN_KIND=app, so the call counter
+#   counts it as `app` (issue #12529, Phase 1 step 6).
 # - The token's length and format are never checked, only that it is not
 #   empty. xtrace is off while the token is read or in use.
 # ---------------------------------------------------------------
@@ -2090,7 +2129,7 @@ _gh_read_app_call()
 		rm -f -- "${app_out}"
 		return 10
 	fi
-	GH_CALL_COUNTER_TOKEN_KIND=other GH_TOKEN="${app_tok}" GITHUB_TOKEN="${app_tok}" gh "$@" >"${app_out}" 2>"${app_err}" || app_rc=$?
+	GH_CALL_COUNTER_TOKEN_KIND=app GH_TOKEN="${app_tok}" GITHUB_TOKEN="${app_tok}" gh "$@" >"${app_out}" 2>"${app_err}" || app_rc=$?
 	if [ "${app_rc}" -eq 0 ]; then
 		unset app_tok
 		local app_replay_rc=0
@@ -2113,7 +2152,7 @@ _gh_read_app_call()
 			# token's, so one header read made with the App token is the only
 			# reset source. A refused call uses up nothing; one call per App
 			# rate limit, and none while the latch below holds.
-			app_budget="$(GH_CALL_COUNTER_TOKEN_KIND=other GH_TOKEN="${app_tok}" GITHUB_TOKEN="${app_tok}" gh_core_budget_from_headers 2>/dev/null || true)"
+			app_budget="$(GH_CALL_COUNTER_TOKEN_KIND=app GH_TOKEN="${app_tok}" GITHUB_TOKEN="${app_tok}" gh_core_budget_from_headers 2>/dev/null || true)"
 			app_reset="${app_budget%% *}"
 			if [[ "${app_reset}" =~ ^[0-9]{1,12}$ ]] && [ $(( 10#${app_reset} )) -gt "${app_now}" ] && [ $(( 10#${app_reset} )) -le $(( app_now + 3600 )) ]; then
 				app_reset=$(( 10#${app_reset} ))

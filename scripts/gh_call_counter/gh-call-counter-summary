@@ -3,7 +3,9 @@
 # scripts/gh_helpers.sh (gh_call_counter_install) writes next to the gh
 # shim; kept byte-identical by tests/test_gh_call_counter.py.
 # Prints one line of GH_PAT_BUDGET end-line keys from the job's counter log:
-#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n> paginated_pages=<n>
+#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n>,app:<n> paginated_pages=<n>
+# app:<n> (issue #12529: calls made with the read-only GitHub App token) is
+# always printed, last, so readers of the first three kinds keep working.
 # Lines that do not match the shim's exact format are skipped; lines with or
 # without the trailing step=<id> field (issue #10567) both count. A missing or
 # unreadable log prints the four keys as `unknown`. Always exits 0.
@@ -30,7 +32,7 @@ if [ "${1:-}" = "--steps" ]; then
 		exit 0
 	fi
 	_gcc_top="$(awk '
-		/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)( step=[A-Za-z0-9_-]+)?$/ {
+		/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other|app)( step=[A-Za-z0-9_-]+)?$/ {
 			s = "unknown"
 			if (NF >= 5) {
 				s = $5
@@ -69,7 +71,7 @@ if [ ! -f "${_gcc_log}" ] || [ ! -r "${_gcc_log}" ]; then
 	exit 0
 fi
 _gcc_out="$(awk '
-	/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)( step=[A-Za-z0-9_-]+)?$/ {
+	/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other|app)( step=[A-Za-z0-9_-]+)?$/ {
 		calls++
 		if ($3 == "paginate=1") paginated++
 		sub(/^token=/, "", $4)
@@ -83,8 +85,8 @@ _gcc_out="$(awk '
 	END {
 		extra = paginated - page_lines
 		if (extra < 0) extra = 0
-		printf "calls_in_job=%d paginated_in_job=%d calls_by_token=pat:%d,github_token:%d,other:%d paginated_pages=%d\n", \
-			calls, paginated, tokens["pat"], tokens["github_token"], tokens["other"], pages + extra
+		printf "calls_in_job=%d paginated_in_job=%d calls_by_token=pat:%d,github_token:%d,other:%d,app:%d paginated_pages=%d\n", \
+			calls, paginated, tokens["pat"], tokens["github_token"], tokens["other"], tokens["app"], pages + extra
 	}' "${_gcc_log}" 2>/dev/null)" || _gcc_out=""
 case "${_gcc_out}" in
 	calls_in_job=[0-9]*) printf '%s\n' "${_gcc_out}" ;;
