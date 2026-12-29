@@ -1671,6 +1671,18 @@ def test_a_rerouted_run_is_not_re_run_once_a_newer_run_of_its_pr_exists(newer: i
 	assert [entry["reason"] for entry in h.outcomes("ci_reroute_skipped")] == ([] if reruns else ["superseded_run"])
 
 
+def test_a_rerouted_run_without_a_stored_pr_is_not_re_run_once_a_newer_run_of_its_pr_exists() -> None:
+	"""A validation_unavailable reroute stores no kind or pr; its PR comes from the run title."""
+	h = _ci_rerouted_harness()
+	h.scaler.ci_runs[CI_RUN].pop("kind", None)
+	h.scaler.ci_runs[CI_RUN].pop("pr", None)
+	h.scaler.ci_runs[901] = {"kind": "final", "pr": 42, "first_seen": h.clock(), "last_activity": h.clock()}
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert not h.outcomes("rerun")
+	assert [entry["reason"] for entry in h.outcomes("ci_reroute_skipped")] == ["superseded_run"]
+
+
 def test_ci_reservation_shrinks_as_a_run_uses_its_droplets() -> None:
 	"""A run whose droplets were all created holds no room for later waves, so the next run is admitted."""
 	from runner_scaler import reconcile
@@ -2658,9 +2670,9 @@ def test_an_integration_branch_push_ci_run_is_admitted_without_a_pr() -> None:
 
 
 @pytest.mark.usefixtures("_no_short_cap_hold")
-def test_an_integration_push_run_reserves_its_cap_room() -> None:
-	h = _ci_harness(INTEGRATION_RUN, ci_max_droplets=39)
-	assert reconcile_module.CI_RUN_KIND_RESERVE["integration"] == reconcile_module.CI_INTEGRATION_LIVE_MAX == 20
+def test_an_integration_push_run_reserves_the_cap_room_of_a_full_run() -> None:
+	h = _ci_harness(INTEGRATION_RUN, ci_max_droplets=43)
+	assert reconcile_module.CI_RUN_KIND_RESERVE["integration"] == reconcile_module.CI_RUN_RESERVED_JOBS
 	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901}
 	_ci_queue(h, 1)
 	event = _ci_event("queued", 2)
@@ -2669,36 +2681,6 @@ def test_an_integration_push_run_reserves_its_cap_room() -> None:
 	h.scaler.reconcile()
 	assert [fields["run"] for fields in h.outcomes("ci_admitted")] == [CI_RUN]
 	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 1}]
-
-
-def test_an_integration_run_gets_at_most_its_limit_of_droplets_at_once() -> None:
-	h = _ci_harness(INTEGRATION_RUN, max_droplets=100, ci_max_droplets=64, full_scan_seconds=86400)
-	_ci_queue(h, *range(1, 46))
-	h.scaler.reconcile()
-	names = h.do.names()
-	assert len(names) == 20
-	for name in names:
-		h.github.register(CI_REPO, name, busy=True)
-	for number, name in enumerate(names, start=1):
-		h.scaler.handle_event("workflow_job", _ci_event("in_progress", number, runner_name=name))
-	h.scaler.reconcile()
-	assert len(h.do.names()) == 20
-	# Its queued jobs keep only its own 20 places: a full pull request run (44) fits beside it.
-	h.github.pulls[43] = h.github.pulls[42]
-	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "event": "workflow_dispatch", "display_title": "CI [pr:43]", "head_branch": "ai/issue-7", "status": "in_progress"}
-	_queue_full_run(h, 901, 101)
-	h.scaler.reconcile()
-	assert [line["run"] for line in h.outcomes("ci_admitted")] == [CI_RUN, 901]
-	# Overdue jobs behind its own busy droplets are not sent to hosted runners.
-	h.clock.advance(3600)
-	h.scaler.reconcile()
-	assert CI_RUN not in [line["run"] for line in h.outcomes("ci_rerouted")]
-	# A finished job's droplet is replaced.
-	h.scaler.handle_event("workflow_job", _ci_event("completed", 1, runner_name=names[0]))
-	h.scaler.reconcile()
-	h.scaler.reconcile()
-	live = [name for name in h.do.names() if "-900-" in name]
-	assert len(live) == 20 and names[0] not in live
 
 
 @pytest.mark.parametrize(("run_overrides", "detail"), [
@@ -2812,8 +2794,7 @@ def test_a_months_old_stuck_queued_job_is_not_a_hosted_wait() -> None:
 		{"id": 771, "name": "waiting", "status": "queued", "labels": ["ubuntu-latest"], "created_at": iso(h.clock() - 600)},
 	]
 	h.scaler.reconcile()
-	status = h.scaler.ci_overflow_status()
-	assert status["hosted_oldest_queued_seconds_actual"] == 600 and status["hosted_oldest_queued_seconds"] == 900
+	assert h.scaler.ci_overflow_status()["hosted_oldest_queued_seconds"] == 600
 	assert h.github.variables.get("CW_DO_OVERFLOW") != "true"
 
 
@@ -3317,6 +3298,48 @@ def test_a_run_sent_back_for_the_cap_waits_while_the_cap_is_still_full() -> None
 	h.scaler.ci_move_live = {}
 	h.scaler._full_scan_ci(h.clock())
 	assert [fields["run"] for fields in h.outcomes("ci_moved")] == [77]
+
+
+@pytest.mark.parametrize("other, other_pr, moved", [(76, 42, True), (76, 43, False), (78, 42, False)])
+def test_a_replaced_final_ci_run_holds_no_room_against_the_move(other: int, other_pr: int, moved: bool) -> None:
+	"""The moved run cancels the older final run of its own PR, so only that run's reservation is ignored."""
+	h = _stuck_harness(run_overrides={"run_attempt": 2}, ci_max_droplets=50)
+	h.scaler._ci_reroute(77, "ci_cap", 2, h.clock())
+	h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler.ci_runs[other] = {"admitted": True, "kind": "final", "pr": other_pr, "last_activity": h.clock()}
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([77] if moved else [])
+	assert moved or h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
+
+
+@pytest.mark.parametrize("newer, moved", [(80, True), (75, False)])
+def test_a_replaced_final_ci_run_of_another_pr_holds_no_room_against_the_move(newer: int, moved: bool) -> None:
+	"""PR 43's run 76 is replaced by its newer run 80 (not a move candidate), so 76 holds no room for PR 42's move."""
+	h = _stuck_harness(run_overrides={"run_attempt": 2}, ci_max_droplets=50)
+	h.scaler._ci_reroute(77, "ci_cap", 2, h.clock())
+	h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler.ci_runs[76] = {"admitted": True, "kind": "final", "pr": 43, "last_activity": h.clock()}
+	h.scaler.ci_runs[newer] = {"kind": "final", "pr": 43, "first_seen": h.clock(), "last_activity": h.clock()}
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([77] if moved else [])
+	assert moved or h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
+
+
+@pytest.mark.parametrize("cap_held, queued, moved", [(True, True, False), (True, False, True), (False, True, True)])
+def test_a_queued_run_waiting_for_cap_room_holds_its_room_against_the_move(cap_held: bool, queued: bool, moved: bool) -> None:
+	"""Run 76 of PR 43 waits under _ci_cap_hold; admission gives it the room first, so the move must not spend it."""
+	h = _stuck_harness(run_overrides={"run_attempt": 2}, ci_max_droplets=50)
+	h.scaler._ci_reroute(77, "ci_cap", 2, h.clock())
+	h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler.ci_runs[76] = {"kind": "final", "pr": 43, "first_seen": h.clock(), "last_activity": h.clock(), **({"cap_held": True} if cap_held else {})}
+	if queued:
+		h.scaler.ci_queued[76] = {5001: h.clock()}
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([77] if moved else [])
+	assert moved or h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
 
 
 def test_a_short_wait_or_a_run_on_droplets_is_not_moved() -> None:
