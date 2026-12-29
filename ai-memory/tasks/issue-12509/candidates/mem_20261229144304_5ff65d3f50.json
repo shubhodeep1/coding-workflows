@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12509,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12509\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12522\",\"pr_number\":12522,\"branch\":\"ai/issue-12509\",\"run_id\":\"52532535621\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52532535621\",\"changed_files\":[\".github/workflows/review_autofix.yml\",\"agents.d/wfopt-2026-12-29-review-checkout-pr-closed.md\",\"changelog.d/wfopt-2026-12-29-review-checkout-pr-closed.md\",\"scripts/review_autofix_step_checkout_pr_head_branch.sh\",\"tests/test_review_checkout_head_diagnostics.py\"]}",
+  "fingerprint": "b871d638f26fa54aee763c56942fede2db16a96d65a294c14d73880302d15492",
+  "lineage": {
+    "issue_number": 12509,
+    "parent_ids": [],
+    "pr_number": 12522,
+    "run_id": "52532535621",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52532535621",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12522"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261229144304_5ff65d3f50",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12509,
+    "level": "run",
+    "pr_number": 12522,
+    "run_id": "52532535621"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12509: https://github.com/shubhodeep1/coding-workflows/pull/12522",
+  "timestamps": {
+    "created_at": "2026-12-29T14:43:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
