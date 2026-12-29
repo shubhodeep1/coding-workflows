@@ -564,3 +564,14 @@ def test_already_in_scope_retry_keeps_paths_the_router_accepts(tmp_path: Path) -
 	path_lines = [line for line in got["prompt_seen"].splitlines() if line.startswith("- ")]
 	assert path_lines == [f"- {path}"]
 	assert got["output"] == IN_SCOPE_PLAN and "outcome=planned" in got["stdout"]
+
+
+def test_already_in_scope_retry_keeps_a_double_dot_inside_a_file_name(tmp_path: Path) -> None:
+	# clean() refuses `..` only as a whole path segment, so the re-check keeps foo..bar.py.
+	path = "src/foo..bar.py"
+	body = IN_SCOPE_BODY + f"  - {path}\n"
+	first = f"BLOCKED: {IN_SCOPE_REASON}\nSCOPE_MISSING: {path}\nSTATUS: NOT_CLEAR\n"
+	got = _in_scope_round(tmp_path, first, body=body)
+	path_lines = [line for line in got["prompt_seen"].splitlines() if line.startswith("- ")]
+	assert path_lines == [f"- {path}"]
+	assert got["output"] == IN_SCOPE_PLAN and "outcome=planned" in got["stdout"]

@@ -813,7 +813,10 @@ plan_scope_in_scope_retry()
     while IFS= read -r in_scope_line || [ -n "${in_scope_line}" ]; do
       [ "${in_scope_count}" -lt 20 ] || break
       in_scope_count=$((in_scope_count + 1))
-      if [[ "${in_scope_line}" =~ ${in_scope_path_re} ]] && [[ "${in_scope_line}" != /* ]] && [[ "${in_scope_line}" != *..* ]]; then
+      # Like clean(): refuse an empty, `.` or `..` path segment only, so a
+      # file name such as foo..bar.py is kept.
+      if [[ "${in_scope_line}" =~ ${in_scope_path_re} ]] && [[ "${in_scope_line}" != /* ]] \
+        && [[ "/${in_scope_line}/" != *//* ]] && [[ "/${in_scope_line}/" != */./* ]] && [[ "/${in_scope_line}/" != */../* ]]; then
         in_scope_paths+=("${in_scope_line}")
       fi
     done < "${paths_file}"
