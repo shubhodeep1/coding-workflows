@@ -2,34 +2,6 @@
   "deferred": [],
   "running": [
     {
-      "github_issue": 12500,
-      "head_branch": "ai/issue-12500",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52557139276",
-      "issue_status": "done",
-      "local_id": "icdf-d2d-supersede-completeness-docs",
-      "phase": "ai:done",
-      "run_id": 52557139276,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T15:52:39Z",
-      "tracking_issue": 11872,
-      "wave": 6,
-      "workflow": "CI [pr:12519] [delta]"
-    },
-    {
-      "github_issue": 12508,
-      "head_branch": "ai/issue-12508",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52567483035",
-      "issue_status": "merged",
-      "local_id": "memory-read-clone-timeout",
-      "phase": "ai:merged",
-      "run_id": 52567483035,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T16:47:43Z",
-      "tracking_issue": 12507,
-      "wave": 1,
-      "workflow": "Internal: Issue-PR Status Sync"
-    },
-    {
       "github_issue": 12509,
       "head_branch": "ai/issue-12509",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52558624029",
@@ -51,10 +23,10 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T16:56:35Z",
+  "tick_at": "2026-12-29T17:08:19Z",
   "totals": {
     "deferred": 0,
-    "running": 3,
+    "running": 1,
     "tokens": {
       "input": 4,
       "output": 1787,
