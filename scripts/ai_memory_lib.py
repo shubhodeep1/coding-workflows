@@ -3651,6 +3651,10 @@ _MEMORY_READ_RETRY_TRANSIENT_REASONS = frozenset({"rate_limited", "network"})
 # AI_MEMORY_READ_CLONE_TIMEOUT_SECS very high.
 _MEMORY_GIT_TIMEOUT_RETURNCODE = 124
 _MEMORY_READ_CLONE_TIMEOUT_DEFAULT_SECS = 120.0
+# Upper cap: subprocess polls with an int millisecond timeout, so a value above
+# ~2,147,483 s raises OverflowError (not TimeoutExpired) and would escape the
+# fail-open read path. A "very high" rollback value is clamped to one day.
+_MEMORY_READ_CLONE_TIMEOUT_MAX_SECS = 86400.0
 
 
 def _read_clone_timeout_secs() -> float:
@@ -3660,6 +3664,7 @@ def _read_clone_timeout_secs() -> float:
     NaN, infinite or <= 0 value falls back to the default silently (no new
     log keys, issue #12508). NaN and inf are rejected because either would
     disable the bound.
+    A finite value above _MEMORY_READ_CLONE_TIMEOUT_MAX_SECS is clamped to it.
     """
     raw_value = os.environ.get("AI_MEMORY_READ_CLONE_TIMEOUT_SECS")
     if raw_value is None:
@@ -3670,7 +3675,7 @@ def _read_clone_timeout_secs() -> float:
         return _MEMORY_READ_CLONE_TIMEOUT_DEFAULT_SECS
     if not math.isfinite(parsed_value) or parsed_value <= 0:
         return _MEMORY_READ_CLONE_TIMEOUT_DEFAULT_SECS
-    return parsed_value
+    return min(parsed_value, _MEMORY_READ_CLONE_TIMEOUT_MAX_SECS)
 
 
 # One budget per step: when the write clone ("write-clone") has just used all
