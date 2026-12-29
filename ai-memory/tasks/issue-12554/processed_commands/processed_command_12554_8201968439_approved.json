@@ -5,13 +5,24 @@
   "entry_id": "processed_command_12554_8201968439_approved",
   "issue_number": 12554,
   "metadata": {
+    "branch": "ai/issue-12554",
+    "changed_files": [
+      ".github/workflows/orchestrate_poll.yml",
+      "changelog.d/github-app-read-poller.md",
+      "tests/test_gh_app_read_workflow_poller.py"
+    ],
+    "issue_number": 12554,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12554",
+    "pr_number": 12559,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12559",
+    "run_attempt": "1",
+    "run_id": "52627687986",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52627687986"
   },
   "run_attempt": 1,
   "run_id": "52627687986",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-29T22:32:25Z",
+  "status": "completed",
+  "timestamp": "2026-12-29T23:24:08Z",
   "workflow": "implement"
 }
