@@ -38,6 +38,8 @@ ARCHIVAL_GROUP_STEP_IDS = {"plan_archival_added_files", "plan_archival_body_file
 READINESS_GROUP_STEP_IDS = {"pr_labels_file"}
 # Issue #9929: CLAUDE.md §15 loop-call lint, warning only.
 GH_LOOP_LINT_GROUP_STEP_IDS = {"gh_loop_call_lint"}
+# Issue #12392: duplicate keys / parse errors of workflow files in the merged tree.
+WORKFLOW_YAML_GROUP_STEP_IDS = {"workflow_yaml_keys"}
 EXPECTED_STEP_NAMES = [
 	"Checkout repository",
 	"Write PR title and body to file",
@@ -49,13 +51,16 @@ EXPECTED_STEP_NAMES = [
 	"Write PR labels to file",
 	"Check integration PR readiness and post status",
 	"Lint new GitHub API calls inside loops (CLAUDE.md §15, warning only)",
+	"Check changed workflow files for duplicate keys in the merged tree",
 ]
 LINT_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[1:4]
 ARCHIVAL_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[4:7]
 READINESS_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[7:9]
 GH_LOOP_LINT_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[9:10]
+WORKFLOW_YAML_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[10:11]
 ALL_GROUP_STEP_IDS = (
 	LINT_GROUP_STEP_IDS | ARCHIVAL_GROUP_STEP_IDS | READINESS_GROUP_STEP_IDS | GH_LOOP_LINT_GROUP_STEP_IDS
+	| WORKFLOW_YAML_GROUP_STEP_IDS
 )
 ARCHIVAL_SCRATCH_DIR = "/tmp/plan-archival-lint"
 
@@ -160,6 +165,7 @@ def test_step_groups_do_not_depend_on_each_other() -> None:
 		(ARCHIVAL_GROUP_STEP_NAMES, ARCHIVAL_GROUP_STEP_IDS),
 		(READINESS_GROUP_STEP_NAMES, READINESS_GROUP_STEP_IDS),
 		(GH_LOOP_LINT_GROUP_STEP_NAMES, GH_LOOP_LINT_GROUP_STEP_IDS),
+		(WORKFLOW_YAML_GROUP_STEP_NAMES, WORKFLOW_YAML_GROUP_STEP_IDS),
 	):
 		foreign_ids = ALL_GROUP_STEP_IDS - own_ids
 		for name in names:
@@ -185,7 +191,9 @@ def test_only_the_lint_can_fail_the_job() -> None:
 	by_name = {step["name"]: step for step in _folded_job()["steps"]}
 	for name in [*READINESS_GROUP_STEP_NAMES, *GH_LOOP_LINT_GROUP_STEP_NAMES]:
 		assert by_name[name].get("continue-on-error") is True, name
-	for name in ["Checkout repository", *LINT_GROUP_STEP_NAMES, *ARCHIVAL_GROUP_STEP_NAMES]:
+	for name in [
+		"Checkout repository", *LINT_GROUP_STEP_NAMES, *ARCHIVAL_GROUP_STEP_NAMES, *WORKFLOW_YAML_GROUP_STEP_NAMES,
+	]:
 		assert "continue-on-error" not in by_name[name], name
 
 
@@ -503,6 +511,27 @@ def test_gh_loop_call_lint_step_is_warning_only_and_makes_no_api_call() -> None:
 	# test_checkout_depth_is_the_merge_commit_and_its_parents); the lint's
 	# own deepening is then a no-op and still harmless.
 	assert checkout["with"]["fetch-depth"] == 2
+
+
+def test_workflow_yaml_keys_step_is_the_job_verdict_and_makes_no_api_call() -> None:
+	"""Issue #12392: a duplicate key or parse error of a workflow file in the
+	merged tree fails `pr-body-lint`. The step reads the local checkout only,
+	is bounded by its own timeout and runs on every event of this workflow."""
+	(step,) = [s for s in _folded_job()["steps"] if s["name"] in WORKFLOW_YAML_GROUP_STEP_NAMES]
+	assert step["id"] == "workflow_yaml_keys"
+	assert _expression_body(step["if"]) == "!cancelled() && steps.checkout.outcome == 'success'"
+	assert "continue-on-error" not in step
+	assert step["timeout-minutes"] == 5
+	# The only env key is the event's head SHA for the stale-merge-commit
+	# guard: no GH_TOKEN, no secret, the check makes no GitHub API call.
+	assert step["env"] == {"WORKFLOW_YAML_HEAD_SHA": "${{ github.event.pull_request.head.sha }}"}
+	assert "secrets." not in str(step["env"])
+	run = step["run"]
+	assert "python3 scripts/check_workflow_yaml_keys.py -- " in run
+	assert "GH_TOKEN" not in run
+	assert not re.search(r"(?<![\w-])gh\s", run), "no gh CLI call in the check step"
+	assert "curl" not in run
+	assert "::error title=Workflow YAML check (not the PR-body lint)::" in run
 
 
 def test_run_bodies_carry_no_expressions() -> None:

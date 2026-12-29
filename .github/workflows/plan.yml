@@ -4408,6 +4408,7 @@ jobs:
           # Work-in-progress cap (scripts/plan_base_ci_gate.sh). Empty = the helper's
           # default (PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT) in shubhodeep1/coding-workflows, 0 (off) elsewhere.
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED: ${{ vars.STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           PLAN_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           # Red-base hold tracks the refctx-resolved base (integration branch for

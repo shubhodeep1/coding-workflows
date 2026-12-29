@@ -18,9 +18,14 @@ closed: any read, decode or diff error is `unparseable`. The first hit wins;
 path rules come first, then line rules in this order: network, process,
 credential_env, env_dump, file_write, new_import, obfuscation.
 
-Public API (also meant for the pre-merge drift hold, issue #10612):
+Public API, also used before the merge (issue #12257): the review step
+`scripts/review_autofix_step_claude_live_premerge_check.sh` runs the same
+tripwires (through `sync_claude_live_copies.py premerge-auto-check`, which
+compares a PR's merge-base live copy with its mirrored head content) and the
+same `review` subcommand on a head held as review_mirror_commit:
 `evaluate_path`, `evaluate_paths`, `build_review_prompt`, `parse_review_reply`,
-`run_review`, `log_decision`.
+`run_review`, `log_decision`. `docs/` is eligible for existing regular `.md`
+files only (issue #12257); every line tripwire applies to them.
 
 Subcommand:
   review --dir DIR   Build the prompt from DIR/bundle, run the reviewer, write
@@ -62,8 +67,19 @@ GATE_PATHS = (
 	"scripts/write_codex_config.sh",
 	"scripts/codex_model_catalog.json",
 	".github/actions/install-codex/action.yml",
+	# Issue #12257: the pre-merge check, the hold library it releases through
+	# and the record signer.
+	"scripts/review_autofix_step_claude_live_premerge_check.sh",
+	"scripts/pr_checks_lib.sh",
+	"scripts/comment_signature.py",
+	# The workflow that runs the pre-merge step (its if:, env and secrets) and
+	# the script that stages the helpers it runs.
+	".github/workflows/review_autofix.yml",
+	"scripts/stage_workflow_support.sh",
 )
-ELIGIBLE_PREFIXES = ("hooks/", "commands/")
+ELIGIBLE_PREFIXES = ("hooks/", "commands/", "docs/")
+# Issue #12257: under docs/ only Markdown files are eligible.
+DOCS_PREFIX = "docs/"
 PROTECTED_FILES = ("settings.json", "settings.local.json")
 PROTECTED_NAME_PARTS = ("permission", "allowlist", "allow_list", "allow-list")
 MAX_ADDED_LINES = 400
@@ -73,8 +89,12 @@ MODEL_RE = re.compile(r"[A-Za-z0-9/_.:-]+")
 DEFAULT_REVIEW_TIMEOUT_SECS = 600
 MIN_REVIEW_TIMEOUT_SECS = 60
 MAX_REVIEW_TIMEOUT_SECS = 1200
-REVIEW_SECRET_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "GH_PAT", "TG_BOT_SECRET", "AI_COMMENT_SIGNING_SECRET")
-REVIEW_SECRET_ENV_PREFIXES = ("ACTIONS_ID_TOKEN_REQUEST_",)
+REVIEW_SECRET_ENV = (
+	"GH_TOKEN", "GITHUB_TOKEN", "GH_PAT", "TG_BOT_SECRET", "AI_COMMENT_SIGNING_SECRET",
+	# Issue #12257: the review job's step env carries more token names.
+	"AI_COMMENT_JOB_TOKEN", "GH_READ_TOKEN", "TG_ADMIN_CHAT_ID",
+)
+REVIEW_SECRET_ENV_PREFIXES = ("ACTIONS_ID_TOKEN_REQUEST_", "TG_")
 FENCE_BEGIN = "=== BEGIN UNTRUSTED DIFF ==="
 FENCE_END = "=== END UNTRUSTED DIFF ==="
 
@@ -396,6 +416,8 @@ def _evaluate(root: Path, relative: str, template_prefix: str, live_prefix: str)
 	if _protected(relative):
 		return TripwireResult("protected_path")
 	if not relative.startswith(ELIGIBLE_PREFIXES):
+		return TripwireResult("path_not_eligible")
+	if relative.startswith(DOCS_PREFIX) and not relative.endswith(".md"):
 		return TripwireResult("path_not_eligible")
 	if _symlink_in(root, template_prefix, relative) or _symlink_in(root, live_prefix, relative):
 		return TripwireResult("symlink")

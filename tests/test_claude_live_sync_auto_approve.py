@@ -362,8 +362,60 @@ def test_gate_changed_holds_every_path(tmp_path: Path) -> None:
 		# The reviewer harness that produces the verdict.
 		"scripts/codex_isolated_exec.sh", "scripts/codex_isolated_workspace.py", "scripts/clarify_openrouter_broker.py",
 		"scripts/write_codex_config.sh", "scripts/codex_model_catalog.json", ".github/actions/install-codex/action.yml",
+		# Issue #12257: the pre-merge check, the hold library and the record signer.
+		"scripts/review_autofix_step_claude_live_premerge_check.sh", "scripts/pr_checks_lib.sh", "scripts/comment_signature.py",
+		# The workflow that runs the pre-merge step and the script that stages its helpers.
+		".github/workflows/review_autofix.yml", "scripts/stage_workflow_support.sh",
 	}
 	assert all((REPO_ROOT / path).is_file() for path in helper.GATE_PATHS)
+
+
+# --- issue #12257: docs/*.md is eligible, before and after the merge ---
+
+DOC_BEFORE = "# Guide\n\nRun the checks before you push.\n"
+
+
+def test_docs_markdown_edit_passes(tmp_path: Path) -> None:
+	root = _pair(tmp_path, "docs/guide.md", DOC_BEFORE, DOC_BEFORE + "\nKeep each change small.\n")
+	result = helper.evaluate_path(root, "docs/guide.md")
+	assert result.rule is None and result.added == 2
+
+
+@pytest.mark.parametrize(
+	("relative", "live", "template", "rule"),
+	[
+		("docs/new.md", None, DOC_BEFORE, "file_added"),
+		("docs/gone.md", DOC_BEFORE, None, "file_removed"),
+		("docs/notes.txt", "a\n", "b\n", "path_not_eligible"),
+		("docs/run.sh", "echo a\n", "echo b\n", "path_not_eligible"),
+		("docs/guide.md", DOC_BEFORE, DOC_BEFORE + "See https://example.com/x for more.\n", "network"),
+		("docs/guide.md", DOC_BEFORE, DOC_BEFORE + "Read ${GH_TOKEN} first.\n", "credential_env"),
+		("settings.json", "{}\n", "{\"a\": 1}\n", "protected_path"),
+	],
+)
+def test_docs_rules(tmp_path: Path, relative: str, live, template, rule: str) -> None:
+	root = _pair(tmp_path, relative, live, template)
+	assert helper.evaluate_path(root, relative).rule == rule
+
+
+def test_docs_mode_change_and_symlink_are_held(tmp_path: Path) -> None:
+	root = _pair(tmp_path, "docs/guide.md", DOC_BEFORE, DOC_BEFORE + "More.\n")
+	(root / helper.TEMPLATE_PREFIX / "docs/guide.md").chmod(0o755)
+	assert helper.evaluate_path(root, "docs/guide.md").rule == "mode_change"
+	root = _pair(tmp_path / "b", "docs/real.md", DOC_BEFORE, DOC_BEFORE + "More.\n")
+	(root / helper.TEMPLATE_PREFIX / "docs/link.md").symlink_to(root / helper.TEMPLATE_PREFIX / "docs/real.md")
+	(root / helper.LIVE_PREFIX / "docs/link.md").write_text(DOC_BEFORE, encoding="utf-8")
+	assert helper.evaluate_path(root, "docs/link.md").rule == "symlink"
+
+
+def test_review_env_strips_the_review_job_tokens(monkeypatch) -> None:
+	for name in ("AI_COMMENT_JOB_TOKEN", "GH_READ_TOKEN", "TG_ADMIN_CHAT_ID", "TG_GROUP_POOL", "GH_TOKEN", "AI_COMMENT_SIGNING_SECRET"):
+		monkeypatch.setenv(name, "secret-value")
+	monkeypatch.setenv("OPENROUTER_API_KEY", "broker-key")
+	env = helper._review_env()
+	assert "secret-value" not in env.values()
+	assert not any(key.startswith("TG_") for key in env)
+	assert env["OPENROUTER_API_KEY"] == "broker-key"
 
 
 def test_prompt_injection_is_data_for_tripwires_and_prompt(tmp_path: Path) -> None:

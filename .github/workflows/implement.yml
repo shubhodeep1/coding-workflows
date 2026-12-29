@@ -2480,7 +2480,9 @@ jobs:
           # The issue snapshot above already includes author and body. The
           # later bulk-delete override identity read runs only conditionally;
           # it cannot supply this grant's pipeline identity before the editor.
-          pipeline_login="$(gh api user --jq .login 2>/dev/null || true)"
+          # #12370: gh_retry rides out a transient read failure, which would
+          # otherwise grant no automation paths (reason=identity_unavailable).
+          pipeline_login="$(gh_retry gh api user --jq .login 2>/dev/null || true)"
           # #8956: the files_touched guards reuse this login (no extra API
           # call) for the auto-heal companion rule. Exported only after the
           # login shape check, so no value can inject into GITHUB_ENV; unset
