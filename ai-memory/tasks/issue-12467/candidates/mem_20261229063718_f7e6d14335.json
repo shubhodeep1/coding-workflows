@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The #11851 routing case and the matched-word logging are already merged. Should anything more be built?\nChoices:\nA) Build nothing; close this issue as not planned. Already delivered by #12397 for the cited #11851 case, and the matched word is already shown on the decision issue. (RECOMMENDED)\nB) Build the strong/ambiguous word split and the per-repository list as the audit plan describes. Q2 and Q3 then decide how.\nC) Make only small exceptions for other words, like the \"routing\" one (for example plain \"budget\" or \"size\" in CI or workflow wording). Keep a single guard pattern and do not add a repository list.\nQ2: (Only if Q1 = B.) Which repositories keep today's full strictness?\nChoices:\nA) Strict by default. The variable lists the repositories where the split applies, starting with this repository only (coding-workflows) and adding others later. (RECOMMENDED)\nB) Use `PLAN_AUTOPILOT_MONEY_REPOS` as the audit plan names it, and the same change lists tele-funtoken-msg-scoring, fun-token-multi-chain, binance-blessings and bitsafe.io.\nC) Use `PLAN_AUTOPILOT_MONEY_REPOS` with an empty default, as written. **Note:** this makes the guard less strict in money and trading consumers until someone sets the variable by hand.\nQ3: (Only if Q1 = B.) Where do the words the guard holds today but the audit plan does not place go: keys, accounts, seed, hedge, venue, ladder, stake, spread, margin?\nChoices:\nA) All of them are strong words, so they hold a question on their own everywhere. This keeps \"position sizing for the BTC ladder\" held through \"ladder\". (RECOMMENDED)\nB) Keys, accounts and seed are ambiguous; hedge, venue, ladder, stake, spread and margin are strong.\nC) Use the audit plan's two lists exactly and drop the other words. **Note:** this breaks the audit's own test that \"position sizing for the BTC ladder\" stays human-only, so planning would come back here.",
+  "fingerprint": "846f9668fa7ed263352a74a0f503cf4e0d6bd077e8163870fce86304640218bf",
+  "lineage": {
+    "issue_number": 12467,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52465233413",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52465233413",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261229063718_f7e6d14335",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12467,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52465233413"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12467 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-29T06:37:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
