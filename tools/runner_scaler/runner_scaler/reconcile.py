@@ -1737,11 +1737,11 @@ class Scaler:
 				self.do.create_droplet(region=fallback, vpc_uuid=self.config.fallback_vpc_uuid, **spec)
 				return fallback
 			except ApiError as exc:
-				# A transient error (429, 5xx) keeps the credit for the next try. A
-				# transport failure (status 0) uses it up: the fallback may have
-				# accepted that create. Any other status (422, other 4xx) is a definite
-				# refusal: the main region is tried at once, with no duplicate risk.
-				if exc.status == 429 or exc.status >= 500:
+				# A transient error (429, a 403 RateLimited, 5xx) keeps the credit for
+				# the next try. A transport failure (status 0) uses it up: the fallback
+				# may have accepted that create. Any other status (422, other 4xx) is a
+				# definite refusal: the main region is tried at once, with no duplicate risk.
+				if isinstance(exc, RateLimited) or exc.status == 429 or exc.status >= 500:
 					self.vanished_credits.setdefault(size, []).insert(0, credits[0])
 					raise
 				if not exc.status:

@@ -3720,3 +3720,19 @@ def test_an_ambiguous_fallback_create_records_the_fallback_region() -> None:
 		h.scaler.reconcile()
 	vanished = {line["droplet"]: line.get("region") for line in h.outcomes("droplet_vanished")}
 	assert vanished.get(ambiguous) == "nyc1"
+
+
+def test_a_rate_limited_403_in_the_fallback_region_keeps_the_vanished_replacement_there() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = RateLimited(403, "rate limit")
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert not h.outcomes("region_fallback_refused")
+	del h.do.fail["create:nyc1"]
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1", "nyc1"] and len(h.do.names()) == 1
