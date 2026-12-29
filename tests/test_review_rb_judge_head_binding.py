@@ -1551,7 +1551,8 @@ def test_every_rb_judge_issue_comment_goes_through_the_helper() -> None:
 
 
 def test_materiality_advisory_posts_with_the_job_token_and_refreshes_with_gh_token() -> None:
-	workflow = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	# #12447: the step body lives in scripts/; read it inlined again.
+	workflow = expanded_review_autofix_text()
 	start = workflow.index("      - name: Post AI Materiality Advisory comment")
 	step = workflow[start: workflow.index("      - name: ", start + 10)]
 	assert "MATERIALITY_COMMENT_TOKEN: ${{ github.token }}" in step
@@ -1560,7 +1561,7 @@ def test_materiality_advisory_posts_with_the_job_token_and_refreshes_with_gh_tok
 	assert "Resource not accessible by integration" in step
 	assert "(job token, not resent)." in step
 	# The in-place refresh of an existing PAT-authored advisory keeps GH_TOKEN.
-	assert 'if gh_retry gh api -X PATCH "repos/${{ github.repository }}/issues/comments/${existing_comment_id}"' in step
+	assert 'if gh_retry gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing_comment_id}"' in step
 
 
 # --- #9671: every judge merge site runs the security follow-up guard -------

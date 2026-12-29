@@ -54,7 +54,8 @@ WORKFLOW_CONTRACT = {
 	".github/workflows/review_autofix.yml": {
 		"must_contain": [
 			re.compile(r'(?m)^\s*(?:source|\.)\s+["\']?\$\{SUPPORT_SCRIPTS_DIR\}/label_helpers\.sh["\']?(?=[\s;#]|$)'),
-			'ensure_label_exists "ai:resolver-escalated" "${{ github.repository }}"',
+			# #12447: the resolver step body is a script that reads the runner's GITHUB_REPOSITORY.
+			'ensure_label_exists "ai:resolver-escalated" "${GITHUB_REPOSITORY}"',
 		],
 		"must_not_contain": [
 			re.compile(r"gh\s+label\s+create\s+['\"]?ai:resolver-escalated['\"]?"),
@@ -64,6 +65,10 @@ WORKFLOW_CONTRACT = {
 
 
 def _workflow_text(rel_path: str) -> str:
+	# review_autofix.yml sources some step bodies from scripts/ (#12447);
+	# read it with those bodies inlined again.
+	if rel_path == ".github/workflows/review_autofix.yml":
+		return expanded_review_autofix_text()
 	path = REPO_ROOT / rel_path
 	return path.read_text(encoding="utf-8")
 

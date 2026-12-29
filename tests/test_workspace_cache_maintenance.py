@@ -8,7 +8,12 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+import sys
+
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expand_review_autofix_step_scripts  # noqa: E402
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -160,9 +165,14 @@ def test_review_autofix_retargets_review_runtime_cache_into_workspace() -> None:
 			'${{ runner.temp }}/review-ledger-cache/${{ github.repository }}/pr-${{ env.PR_NUMBER }}/.ai/review_runtime/\n'
 			'${{ runner.temp }}/review-ledger-cache/${{ github.repository }}/pr-${{ env.PR_NUMBER }}/${{ env.REVIEW_LEDGER_PATH }}\n'
 		)
-	for step in (stage_in_step, stage_out_step):
-		run_text = str(step.get('run', ''))
-		assert 'ledger_cache_workspace_root="${{ steps.workspace_state.outputs.workspace_path }}"' in run_text
+	stage_in_run = str(stage_in_step.get('run', ''))
+	assert 'ledger_cache_workspace_root="${{ steps.workspace_state.outputs.workspace_path }}"' in stage_in_run
+	# #12447: the stage-out body lives in scripts/ and reads the same workspace
+	# path through the step's env: instead of an inline expression.
+	stage_out_run = expand_review_autofix_step_scripts(str(stage_out_step.get('run', '')))
+	assert 'ledger_cache_workspace_root="${REVIEW_LEDGER_STAGE_OUT_WORKSPACE_PATH:-}"' in stage_out_run
+	assert stage_out_step.get('env', {}).get('REVIEW_LEDGER_STAGE_OUT_WORKSPACE_PATH') == '${{ steps.workspace_state.outputs.workspace_path }}'
+	for run_text in (stage_in_run, stage_out_run):
 		assert 'ledger_cache_staging_root="${RUNNER_TEMP}/review-ledger-cache/${GITHUB_REPOSITORY}/pr-${PR_NUMBER}"' in run_text
 
 

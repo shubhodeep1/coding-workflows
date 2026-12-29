@@ -972,8 +972,13 @@ def test_allow_list_ignores_failing_files_outside_the_selection(tmp_path):
 def test_resolver_step_receives_the_gate_mode():
 	yaml = pytest.importorskip("yaml")
 	workflow = yaml.safe_load(REVIEW_YML.read_text(encoding="utf-8"))
+	# #12447: the resolver step body lives in scripts/; match on it inlined again.
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from review_autofix_step_scripts import expand_review_autofix_step_scripts
+
 	resolver_steps = [step for job in workflow["jobs"].values() for step in job.get("steps", [])
-		if "review_conflict_resolve.sh" in str(step.get("run", "")) and "RESOLVER_SCRIPT=" in str(step.get("run", ""))]
+		if "review_conflict_resolve.sh" in expand_review_autofix_step_scripts(str(step.get("run", "")))
+		and "RESOLVER_SCRIPT=" in expand_review_autofix_step_scripts(str(step.get("run", "")))]
 	assert resolver_steps
 	for step in resolver_steps:
 		assert step["env"]["PREPUSH_TEST_GATE_MODE"] == "${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}"

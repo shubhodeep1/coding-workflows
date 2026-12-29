@@ -114,6 +114,20 @@ REVIEW_AUTOFIX_STEP_SCRIPTS: dict[str, tuple[str, str]] = {
 	"Apply identical-failure cap outcome": ("review_autofix_step_fingerprint_cap_block.sh", "error"),
 	# #11460: moved to keep the workflow 50,000+ bytes under the 430,000-byte ceiling.
 	"Mark PR review-skipped, mark linked issues ready-to-merge, enable auto-merge": ("review_autofix_step_deterministic_skip_merge.sh", "error"),
+	# #12447: moved to keep the workflow 50,000+ bytes under the 430,000-byte ceiling.
+	"Telegram editor-changes-lost warning": ("review_autofix_step_editor_changes_lost_warning.sh", "error"),
+	"Run Codex resolver, validate, stage, commit": ("review_autofix_step_conflict_resolver_commit.sh", "error"),
+	"Post AI Materiality Advisory comment": ("review_autofix_step_materiality_advisory.sh", "warning"),
+	"Review-blocked judge decision": ("review_autofix_step_rb_judge_decision.sh", "error"),
+	"Show review sandbox prepare-failure evidence (failure only)": ("review_autofix_step_sandbox_prepare_evidence.sh", "error"),
+	"Record reviewer consensus candidate in memory (fail-open)": ("review_autofix_step_record_reviewer_consensus.sh", "error"),
+	"Detect review-blocked break-glass override": ("review_autofix_step_detect_break_glass.sh", "error"),
+	"Retrieve reviewer memory context (fail-open)": ("review_autofix_step_reviewer_memory_context.sh", "error"),
+	"Cache linked issues references": ("review_autofix_step_cache_linked_issues.sh", "warning"),
+	"Mark outage-caused review-blocked labels (autofix exhaustion)": ("review_autofix_step_mark_outage_review_blocked.sh", "error"),
+	"Collect local slop-scan findings": ("review_autofix_step_slop_scan_findings.sh", "error"),
+	"Stage review-issue ledger for cache save": ("review_autofix_step_stage_ledger_cache_save.sh", "warning"),
+	"Stage review-issue ledger for partial finalize cache save": ("review_autofix_step_stage_ledger_partial_cache_save.sh", "warning"),
 }
 
 # Gate-job step scripts -> the verified checkout directory their wrapper reads.
