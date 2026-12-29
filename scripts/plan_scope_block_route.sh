@@ -28,6 +28,11 @@
 #                             planner once for the missing SCOPE_MISSING: lines
 #                             (issue #11111); adds ` retry=1` to the log line
 #                             (default empty: log unchanged)
+#   PLAN_SCOPE_IN_SCOPE_PATHS_FILE  when non-empty and not a symlink, a
+#                             reason=already_in_scope run writes the checked
+#                             paths there, one per line (issue #12481)
+#                             (default empty: nothing written; set only by the
+#                             run_plan_codex.sh probe)
 #
 # Outputs ($GITHUB_OUTPUT): scope_routed=true|false, scope_marker=<line or
 # empty>, scope_paths_count=<n>, scope_reason=<not-routed reason, empty when
@@ -36,6 +41,8 @@
 # Issue #11111: a BLOCKED: line with no SCOPE_MISSING: lines whose reason names
 # files_touched / outside / scope reports reason=scope_block_without_paths
 # (any other block without scope lines keeps reason=no_scope_lines).
+# Issue #12481: reason=already_in_scope only when every named path is already
+# in files_touched; a mix routes only the paths outside the list.
 # Makes no GitHub API calls and always exits 0 (fail open: not routed).
 set -euo pipefail
 
@@ -209,17 +216,24 @@ entries = extract_files_touched(body if isinstance(body, str) else "")
 if entries is None:
 	reason("no_scope_block")
 allowlist = normalize_allowlist(entries)
-if any(entry_matches(entry, path) for path in cleaned for entry in allowlist):
-	reason("already_in_scope")
+# Issue #12481: already_in_scope only when every named path is covered; then
+# the checked paths follow the reason line for the run_plan_codex.sh probe.
+# A mix routes only the uncovered paths.
+missing = [path for path in cleaned if not any(entry_matches(entry, path) for entry in allowlist)]
+if not missing:
+	print("reason already_in_scope")
+	for path in cleaned:
+		print(path)
+	raise SystemExit(0)
 print("ok")
-for path in cleaned:
+for path in missing:
 	print(path)
 PY
 }
 
 psbr_main()
 {
-	local flag="" guard_dir="" selection="" first="" paths_lines="" count=0 paths_json="" paths_b64="" marker=""
+	local flag="" guard_dir="" selection="" first="" reason_token="" paths_lines="" count=0 paths_json="" paths_b64="" marker=""
 	local marker_re='^<!-- ai:guard-rejection:v1 item=[1-9][0-9]* guard=scope reason=out-of-scope run=[0-9]+ count=[1-9][0-9]* truncated=false paths=[A-Za-z0-9+/=]+ -->$'
 
 	flag="$(printf '%s' "${PLAN_SCOPE_BLOCK_ROUTING_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')" || flag="true"
@@ -246,7 +260,14 @@ psbr_main()
 	first="$(head -n 1 <<<"${selection}")"
 	case "${first}" in
 		"reason "*)
-			psbr_emit false 0 "" "$(printf '%s' "${first#reason }" | tr -cd 'a-z_')"
+			reason_token="$(printf '%s' "${first#reason }" | tr -cd 'a-z_')"
+			# Issue #12481: hand the checked in-scope paths to the
+			# run_plan_codex.sh probe only; best effort, never helper_failed.
+			if [ "${reason_token}" = "already_in_scope" ] && [ -n "${PLAN_SCOPE_IN_SCOPE_PATHS_FILE:-}" ] \
+				&& [ ! -L "${PLAN_SCOPE_IN_SCOPE_PATHS_FILE}" ]; then
+				printf '%s\n' "${selection}" | tail -n +2 > "${PLAN_SCOPE_IN_SCOPE_PATHS_FILE}" 2>/dev/null || true
+			fi
+			psbr_emit false 0 "" "${reason_token}"
 			return 0
 			;;
 		ok) ;;

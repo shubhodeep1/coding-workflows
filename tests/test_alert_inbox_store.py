@@ -68,6 +68,14 @@ def _payload(record: dict | None = None, **extra) -> dict:
 	return {"action": "alert-inbox", "client_payload": payload}
 
 
+def _assert_no_force_update(tmp_path: Path, call: dict) -> None:
+	# Arguments that name a file of this test are left out: mktemp picks a
+	# random folder name, and "tmp.yforce6pxB" once failed this check. The body
+	# is checked for the JSON key, which base64 file content cannot contain.
+	assert not [arg for arg in call["argv"] if "force" in arg and str(tmp_path) not in arg]
+	assert '"force"' not in (call["body"] or "")
+
+
 def _store(tmp_path: Path, event: dict | None, queues: dict | None = None, script: Path | None = None, **overrides):
 	env, state = _env(tmp_path, None, GH_TOKEN=None, **overrides)
 	(state / "queues.json").write_text(json.dumps(queues or {}), encoding="utf-8")
@@ -83,8 +91,15 @@ def _store(tmp_path: Path, event: dict | None, queues: dict | None = None, scrip
 		assert call["method"] in ("GET", "PUT", "POST")
 		assert all(GH_TOKEN_VALUE not in arg for arg in call["argv"])
 		assert call["auth_ok"] is True
-		assert "force" not in json.dumps(call["argv"]) + (call["body"] or "")
+		_assert_no_force_update(tmp_path, call)
 	return result, calls
+
+
+def test_force_check_ignores_temp_names_only(tmp_path: Path) -> None:
+	_assert_no_force_update(tmp_path, {"argv": ["-o", f"{tmp_path}/tmp.yforce6pxB/response"], "body": '{"content": "Zm9yforce"}'})
+	for call in ({"argv": ["--force"], "body": None}, {"argv": ["https://api.github.com/x?force=true"], "body": None}, {"argv": [], "body": '{"force": true}'}):
+		with pytest.raises(AssertionError):
+			_assert_no_force_update(tmp_path, call)
 
 
 def _seq(calls: list[dict]) -> list[str]:

@@ -469,7 +469,8 @@ def test_review_autofix_wires_escape_threshold_and_failure_comment_suppression()
 	assert "RESOLVER_ESCAPE_THRESHOLD_N:" in body
 	assert "vars.RESOLVER_ESCAPE_THRESHOLD_N || '5'" in body
 	assert "GH_TOKEN: ${{ secrets.GH_PAT }}" in body
-	assert 'ensure_label_exists "ai:resolver-escalated" "${{ github.repository }}"' in body
+	# #12447: the resolver step body moved to a script and reads the runner's GITHUB_REPOSITORY.
+	assert 'ensure_label_exists "ai:resolver-escalated" "${GITHUB_REPOSITORY}"' in body
 	assert body.count("env.RESOLVER_ESCALATED != 'true'") >= 2
 	assert "- name: Post partial finalize comment and persist runtime marker" in body
 	assert "<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->" in body

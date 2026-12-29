@@ -101,7 +101,11 @@ review_enable_auto_merge_open_guard()
 	# instead of waiting for a review run that may never come. Closed, merged,
 	# draft and moved heads are final answers and are never marked. Without
 	# the library there is no mark function: fail closed, no mark.
-	if [ "${PR_MERGE_OPEN_GUARD_REASON:-}" = "pr_state_unavailable" ] \
+	# Issue #12389: a PR the merge queue controller owns gets no pending mark;
+	# the controller retries the merge on its next tick.
+	if [ "${PR_MERGE_OPEN_GUARD_REASON:-}" = "pr_state_unavailable" ] && [ "${_mc_fast_owned:-false}" = "true" ]; then
+		echo "MERGE_CONTROLLER_STANDDOWN actor=auto_merge pr=${PR_NUMBER}"
+	elif [ "${PR_MERGE_OPEN_GUARD_REASON:-}" = "pr_state_unavailable" ] \
 		&& type _pr_final_ci_merge_pending_mark >/dev/null 2>&1; then
 		PR_FINAL_CI_MERGE_PENDING_OUTCOME=""
 		_pr_final_ci_merge_pending_mark "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" open_guard_unavailable || true
@@ -382,6 +386,23 @@ fi
 # Issue #10260: start check on the PR read above (no extra call), before the
 # merge lease is asked for or the branch is updated.
 _orch_pr_base_ref="$(printf '%s' "${_ORCH_PR_META_JSON}" | jq -r '.base.ref // ""' 2>/dev/null || echo "")"
+# Merge queue controller fast path (issue #12389; Refs #12239). Ownership is
+# computed once, from the PR read above and the head-gate success this step
+# posts for the reviewed head (no extra call outside mode `on`; in `on` one
+# controller record read). A ready PR still merges at once along the path
+# below with every guard in place. When this step would defer or refuse an
+# owned PR, it logs MERGE_CONTROLLER_STANDDOWN actor=auto_merge, writes no
+# merge-lease wait label (MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL, scoped to
+# the two freshness calls) and no pending mark, and leaves the next step to
+# the controller. AUTOFIX_AUTO_MERGE_HEAD_BOUND lines are unchanged.
+_mc_fast_owned="false"
+if type _mc_owns_enabled >/dev/null 2>&1 && _mc_owns_enabled \
+	&& PR_CHECKS_REPOSITORY="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY}}" _mc_owns "${_orch_pr_base_ref}" \
+		"$(printf '%s' "${_ORCH_PR_META_JSON}" | jq -r '.head.repo.full_name // "-"' 2>/dev/null || echo -)" success - "${PR_NUMBER}" "${INITIAL_HEAD_SHA}"; then
+	_mc_fast_owned="true"
+fi
+_mc_fast_skip_label=""
+[ "${_mc_fast_owned}" != "true" ] || _mc_fast_skip_label="true"
 review_enable_auto_merge_open_guard start "${_ORCH_PR_META_JSON}"
 
 # Superseded security follow-up guard (#9479): a PR whose base is a standalone
@@ -438,8 +459,10 @@ PR_CHECKS_HEAD_REF="${_orch_pr_head_ref}"
 # "updated, waiting" (the helper hands the PR to a review run).
 _orch_pr_base_ref="$(printf '%s' "${_ORCH_PR_META_JSON}" | jq -r '.base.ref // ""' 2>/dev/null || echo "")"
 if ! grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${_orch_pr_head_ref}" \
-	&& ! { PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && _pr_base_sync_inline_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${_orch_pr_base_ref}}" && INITIAL_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
+	&& ! { MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL="${_mc_fast_skip_label}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && _pr_base_sync_inline_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${_orch_pr_base_ref}}" && INITIAL_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA} action=defer reason=$(base_freshness_defer_reason)"
+	# Issue #12389: no stand-down line when this step updated the branch itself.
+	[ "${PR_BASE_FRESH_UPDATE_OUTCOME:-}" = "accepted" ] || [ "${_mc_fast_owned}" != "true" ] || echo "MERGE_CONTROLLER_STANDDOWN actor=auto_merge pr=${PR_NUMBER}"
 	if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ]; then
 		echo "Auto-merge not enabled for PR #${PR_NUMBER}: the base moved under files this PR touches since its checks ran. The branch update's synchronize run re-validates and re-enables auto-merge."
 	elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ]; then
@@ -467,6 +490,7 @@ fi
 if ! grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${_orch_pr_head_ref}" \
 	&& ! PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true _pr_wait_for_required_checks "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}"; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA} action=refuse reason=required_checks_${PR_CHECKS_WAIT_OUTCOME:-unknown}"
+	[ "${_mc_fast_owned}" != "true" ] || echo "MERGE_CONTROLLER_STANDDOWN actor=auto_merge pr=${PR_NUMBER}"
 	if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "blocked" ]; then
 		echo "::warning::Auto-merge not enabled for PR #${PR_NUMBER}: a check-run on ${INITIAL_HEAD_SHA:0:7} failed (${PR_CHECKS_LAST_OPTIONAL_FAILED_NAME:-unknown}) and the base requires no checks, so GitHub would merge it at once. Nothing merges until a later review round sees it green."
 	else
@@ -489,8 +513,10 @@ _auto_merge_open_guard_head="${INITIAL_HEAD_SHA}"
 # opts in too (call-scoped PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true).
 if [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null \
 	&& ! grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${_orch_pr_head_ref}" \
-	&& ! { PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true _pr_base_sync_inline_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${_orch_pr_base_ref}}" && INITIAL_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
+	&& ! { MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL="${_mc_fast_skip_label}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true _pr_base_sync_inline_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${_orch_pr_base_ref}}" && INITIAL_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA} action=defer reason=$(base_freshness_defer_reason)"
+	# Issue #12389: no stand-down line when this step updated the branch itself.
+	[ "${PR_BASE_FRESH_UPDATE_OUTCOME:-}" = "accepted" ] || [ "${_mc_fast_owned}" != "true" ] || echo "MERGE_CONTROLLER_STANDDOWN actor=auto_merge pr=${PR_NUMBER}"
 	if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ]; then
 		echo "Auto-merge not enabled for PR #${PR_NUMBER}: the base moved under files this PR touches while its checks ran. The branch update's synchronize run re-validates and re-enables auto-merge."
 	elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ]; then

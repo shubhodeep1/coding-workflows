@@ -261,6 +261,35 @@ def test_many_review_rounds_skips_trusted_orchestrator_integration_pr() -> None:
 	assert "many_review_rounds" not in signals
 
 
+def test_merged_checks_failing_signal() -> None:
+	"""AUD-003 (#12462; PR #12401): a merged PR whose last-commit check rollup is red reaches deep review."""
+	settings = _settings(pipeline_login="pipeline-bot")
+	merged = _item(number=12401, pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1))
+	for rollup in ("FAILURE", "ERROR"):
+		assert "merged_checks_failing" in ipa.waste_signals(merged, {"rollup": rollup}, [], settings), rollup
+	for detail in ({"rollup": "SUCCESS"}, {"rollup": "PENDING"}, {"rollup": "EXPECTED"}, {"rollup": ""}, {}, None):
+		assert "merged_checks_failing" not in ipa.waste_signals(merged, detail, [], settings), detail
+	unmerged = _item(number=12402, pr=True, state="closed", closed_at=_iso(1))
+	signals = ipa.waste_signals(unmerged, {"rollup": "FAILURE"}, [], settings)
+	assert "closed_unmerged_pr" in signals
+	assert "merged_checks_failing" not in signals
+	open_pr = _item(number=12403, pr=True)
+	assert "merged_checks_failing" not in ipa.waste_signals(open_pr, {"rollup": "FAILURE"}, [], settings)
+	issue = _item(number=12404, state="closed", state_reason="completed", closed_at=_iso(1))
+	assert "merged_checks_failing" not in ipa.waste_signals(issue, {"rollup": "FAILURE"}, [], settings)
+
+	def pr(head: str, author: str = "pipeline-bot", association: str = "NONE") -> dict:
+		return _item(number=10683, pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1), author=author,
+			association=association, head={"ref": head})
+
+	red = {"rollup": "FAILURE"}
+	assert "merged_checks_failing" not in ipa.waste_signals(pr("orchestrator/project-10679"), red, [], settings)
+	assert "merged_checks_failing" in ipa.waste_signals(pr("orchestrator/project-10679", author="mallory"), red, [], settings)
+	# Fails closed when the pipeline login could not be read.
+	assert "merged_checks_failing" in ipa.waste_signals(pr("orchestrator/project-10679"), red, [], _settings(pipeline_login=""))
+	assert "merged_checks_failing" in ipa.waste_signals(pr("ai/issue-10679"), red, [], settings)
+
+
 def test_automation_issue_noop_and_fast_close() -> None:
 	settings = _settings()
 	issue = _item(state="closed", state_reason="completed", created_at=_iso(2), closed_at=_iso(1.8), labels=["ai:workflow-heal"])
@@ -524,6 +553,93 @@ def test_duplicate_title_skips_generated_chore_refs() -> None:
 	signals = ipa.waste_signals(closed_chore, None, [closed_chore, second], settings)
 	assert "closed_unmerged_pr" in signals
 	assert "duplicate_title" not in signals
+
+
+PLAN_AUTOPILOT_TITLE = "Plan autopilot: refresh, archive and sweep plans"
+
+
+def test_duplicate_title_skips_plan_autopilot_refs() -> None:
+	settings = _settings()
+	first = _item(number=1, pr=True, title=PLAN_AUTOPILOT_TITLE, created_at=_iso(5), head={"ref": "ai/plan-autopilot-20261225-abcdef1"})
+	retry = _item(number=2, pr=True, title=PLAN_AUTOPILOT_TITLE, created_at=_iso(30), head={"ref": "ai/plan-autopilot-20261225-1234567-2"})
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, retry], settings)
+	assert "duplicate_title" not in ipa.waste_signals(retry, None, [retry, first], settings)
+	# The head ref may come only from the GraphQL detail.
+	bare = _item(number=3, pr=True, title=PLAN_AUTOPILOT_TITLE, created_at=_iso(5))
+	assert "duplicate_title" not in ipa.waste_signals(bare, {"head_ref": "ai/plan-autopilot-20261226-0a1b2c3-3"}, [bare, retry], settings)
+	for ref in ("ai/plan-autopilot-20261225-abcdef1-4", "ai/plan-autopilot-20261225-ABCDEF1", "ai/plan-autopilot-x", "ai/plan-autopilot-2026122-abcdef1"):
+		assert not ipa.GENERATED_CHORE_REF_RE.match(ref), ref
+	# Existing generated chore refs still match.
+	assert ipa.GENERATED_CHORE_REF_RE.match("auto/issue-pr-audit-report-1-1")
+	# Same-title human PRs are still flagged.
+	human_a = _item(number=4, pr=True, title=PLAN_AUTOPILOT_TITLE, created_at=_iso(5), head={"ref": "feature/x"})
+	human_b = _item(number=5, pr=True, title=PLAN_AUTOPILOT_TITLE, created_at=_iso(30), head={"ref": "feature/y"})
+	assert "duplicate_title" in ipa.waste_signals(human_a, None, [human_a, human_b], settings)
+	# Other signals still fire for an autopilot PR.
+	closed = _item(number=6, pr=True, title=PLAN_AUTOPILOT_TITLE, state="closed", closed_at=_iso(1), created_at=_iso(5), head={"ref": "ai/plan-autopilot-20261225-fedcba9"})
+	signals = ipa.waste_signals(closed, None, [closed, retry], settings)
+	assert "closed_unmerged_pr" in signals
+	assert "duplicate_title" not in signals
+
+
+def _plan_decision_body(*plans: str, filler: int = 0) -> str:
+	body = "The autopilot cannot refresh this plan without a decision.\n\n" + "x" * filler
+	for plan in plans:
+		body += f"\n<!-- ai:plan-decision:v1 plan={plan} -->"
+	return body
+
+
+def test_duplicate_title_plan_decision_compares_plan_marker() -> None:
+	settings = _settings()
+	labels = ["ai:plan-decision"]
+	first = _item(number=1, title="Plan decision needed: a-b-plan.md", created_at=_iso(5), labels=labels, body=_plan_decision_body("docs/plans/a-b-plan.md"))
+	other = _item(number=2, title="Plan decision needed: a_b-plan.md", created_at=_iso(30), labels=labels, body=_plan_decision_body("docs/plans/a_b-plan.md"))
+	assert ipa.normalize_title(first["title"]) == ipa.normalize_title(other["title"])
+	assert first["plan_decision_plan"] == "docs/plans/a-b-plan.md"
+	# Different plans whose titles normalize the same are not duplicates.
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, other], settings)
+	assert "duplicate_title" not in ipa.waste_signals(other, None, [other, first], settings)
+	# Two issues for the same plan are still flagged.
+	same = _item(number=3, title="Plan decision needed: a-b-plan.md", created_at=_iso(30), labels=labels, body=_plan_decision_body("docs/plans/a-b-plan.md"))
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, same], settings)
+	# The pipeline login is trusted only when configured.
+	bot = _item(number=4, title=other["title"], created_at=_iso(30), labels=labels, body=other["body"], author="pipeline-bot", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, bot], settings)
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, bot], _settings(pipeline_login="pipeline-bot"))
+	# Untrusted author, missing label, missing marker or conflicting markers: the title decides.
+	outsider = _item(number=5, title=other["title"], created_at=_iso(30), labels=labels, body=other["body"], author="mallory", association="NONE")
+	unlabelled = _item(number=6, title=other["title"], created_at=_iso(30), body=other["body"])
+	no_marker = _item(number=7, title=other["title"], created_at=_iso(30), labels=labels, body="no marker here")
+	conflicting = _item(number=8, title=other["title"], created_at=_iso(30), labels=labels, body=_plan_decision_body("docs/plans/a_b-plan.md", "docs/plans/c-plan.md"))
+	assert conflicting["plan_decision_plan"] == ""
+	quoted = _item(number=9, title=other["title"], created_at=_iso(30), labels=labels, body="> <!-- ai:plan-decision:v1 plan=docs/plans/a_b-plan.md -->")
+	assert quoted["plan_decision_plan"] == ""
+	for peer in (outsider, unlabelled, no_marker, conflicting, quoted):
+		assert "duplicate_title" in ipa.waste_signals(first, None, [first, peer], settings), peer["number"]
+		assert "duplicate_title" in ipa.waste_signals(peer, None, [peer, first], settings), peer["number"]
+	# A redacted repository's bodies are not read (D7).
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, other], _settings(redacted_repo=True))
+	# A marker past the BODY_MAX * 2 cut of body is still honoured.
+	long_body = _item(number=10, title=other["title"], created_at=_iso(30), labels=labels, body=_plan_decision_body("docs/plans/a_b-plan.md", filler=ipa.BODY_MAX * 3))
+	assert "plan-decision" not in long_body["body"]
+	assert long_body["plan_decision_plan"] == "docs/plans/a_b-plan.md"
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, long_body], settings)
+	# Entries without the normalized field fall back to matching the body.
+	raw_peer = {key: value for key, value in other.items() if key != "plan_decision_plan"}
+	assert ipa._plan_decision_identity(raw_peer, settings) == "docs/plans/a_b-plan.md"
+	# A state-hash peer with the same title still flags.
+	state_peer = {"created_at": _iso(30), "number": 90, "title_hash": ipa.title_hash(ipa.normalize_title(first["title"]))}
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, state_peer], settings)
+
+
+def test_duplicate_title_ci_budget_same_subject_still_flagged() -> None:
+	settings = _settings(pipeline_login="pipeline-bot")
+	title = "CI budget: .github/workflows/review_autofix.yml is near the size limit"
+	body = "<!-- ai:ci-budget:v1 kind=workflow_size subject=.github/workflows/review_autofix.yml -->\n\nBudget exceeded."
+	first = _item(number=1, title=title, created_at=_iso(5), labels=["ai:ci-budget"], body=body, author="pipeline-bot", association="NONE")
+	refile = _item(number=2, title=title, created_at=_iso(30), labels=["ai:ci-budget"], body=body, author="pipeline-bot", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, refile], settings)
+	assert "duplicate_title" in ipa.waste_signals(refile, None, [refile, first], settings)
 
 
 HEAL_TITLE = "Workflow heal: CI failed on main"
@@ -970,12 +1086,158 @@ def test_known_tracker_dropped_from_next_state_and_counted() -> None:
 	digest, next_state = ipa.classify(raw, state, _settings(), now=NOW, log=logs.append)
 	assert digest["blocked"] == [] and next_state["blocked"] == {}
 	repo_lines = [line for line in logs if line.startswith("ISSUE_PR_AUDIT_REPO ")]
-	assert any(line.endswith("outcome=ok trackers=1") for line in repo_lines)
+	assert any(line.endswith("outcome=ok trackers=1 queued=0") for line in repo_lines)
 	# Waiting on a dependency is not counted as a tracker.
 	logs.clear()
 	raw = _blocked_raw(["ai:operator-step", "ai:waiting-on-dependency"])
 	ipa.classify(raw, {}, _settings(), now=NOW, log=logs.append)
-	assert any(line.startswith("ISSUE_PR_AUDIT_REPO ") and line.endswith("outcome=ok trackers=0") for line in logs)
+	assert any(line.startswith("ISSUE_PR_AUDIT_REPO ") and line.endswith("outcome=ok trackers=0 queued=0") for line in logs)
+
+
+
+# --- WIP-cap queue latch (#12465) --------------------------------------------------
+
+WIP_HOLD_BODY = (
+	"The plan is ready. Each pull request in flight costs a reviewer panel, a security audit and a full CI run per head, "
+	"so no automatic `/approved` was posted while the cap is reached.\n\n" + ipa.AUDIT_WIP_CAP_HOLD_MARKER
+)
+WIP_PLAN_BODY = "Implementation Plan\n\nPlan for issue #9: do the thing."
+
+
+def _wip_comment(body: str, hours_ago: float, *, author: str = "owner", association: str = "OWNER", marker_tail: str = "", at: str | None = None) -> dict:
+	return {"author": author, "association": association, "at": _iso(hours_ago) if at is None else at, "body": body, "marker_tail": marker_tail}
+
+
+def _wip_detail(*comments: dict) -> dict:
+	return {"type": "Issue", "events": [], "comments": list(comments)}
+
+
+def _queued_item(hours_ago: float = 30, **fields) -> dict:
+	return _item(labels=fields.pop("labels", ["ai:awaiting-approval"]), updated_at=_iso(hours_ago), **fields)
+
+
+def test_wip_cap_hold_is_queued_not_blocked() -> None:
+	settings = _settings()
+	detail = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment(WIP_HOLD_BODY, 30))
+	assert ipa.blocked_latch(_queued_item(), detail, NOW, settings) == ipa.WIP_CAP_QUEUED_LATCH == "queued:wip_cap"
+	assert ipa.is_queued_latch(ipa.WIP_CAP_QUEUED_LATCH) and not ipa.is_queued_latch("stalled_pipeline:ai:x") and not ipa.is_queued_latch("")
+	# A long hold whose marker survived only in marker_tail (COMMENT_MAX cut).
+	tail_only = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment("The plan is ready. " + "x" * 50, 30, marker_tail=ipa.AUDIT_WIP_CAP_HOLD_MARKER))
+	assert ipa.blocked_latch(_queued_item(), tail_only, NOW, settings) == "queued:wip_cap"
+	# The pipeline login is trusted with association NONE.
+	by_pipeline = _wip_detail(
+		_wip_comment(WIP_PLAN_BODY, 40, author=PIPELINE_LOGIN, association="NONE"),
+		_wip_comment(WIP_HOLD_BODY, 30, author=PIPELINE_LOGIN, association="NONE"),
+	)
+	assert ipa.blocked_latch(_queued_item(), by_pipeline, NOW, {**settings, "pipeline_login": PIPELINE_LOGIN}) == "queued:wip_cap"
+	assert ipa.blocked_latch(_queued_item(), by_pipeline, NOW, settings) == "stalled_pipeline:ai:awaiting-approval"
+	# The hold body itself is not a plan comment.
+	assert not ipa.AUDIT_PLAN_COMMENT_RE.search(WIP_HOLD_BODY)
+	assert ipa.blocked_latch(_queued_item(), _wip_detail(_wip_comment(WIP_HOLD_BODY, 30)), NOW, settings) == "queued:wip_cap"
+	# Not stalled yet: no latch at all.
+	assert ipa.blocked_latch(_queued_item(1), _wip_detail(_wip_comment(WIP_HOLD_BODY, 1)), NOW, settings) == ""
+
+
+def test_wip_cap_hold_past_queued_max_is_blocked() -> None:
+	settings = _settings()
+	assert settings["queued_max_hours"] == 168
+	old_hold = _wip_detail(_wip_comment(WIP_PLAN_BODY, 210), _wip_comment(WIP_HOLD_BODY, 200))
+	assert ipa.blocked_latch(_queued_item(200), old_hold, NOW, settings) == ipa.WIP_CAP_STALLED_LATCH == "stalled_queue:wip_cap"
+	assert ipa.blocked_latch(_queued_item(200), old_hold, NOW, _settings(queued_max_hours=168)) == "stalled_queue:wip_cap"
+	fresh_hold = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment(WIP_HOLD_BODY, 30))
+	assert ipa.blocked_latch(_queued_item(), fresh_hold, NOW, _settings(queued_max_hours=0)) == "stalled_pipeline:ai:awaiting-approval"
+	off = ipa.load_settings({"ISSUE_PR_AUDIT_QUEUED_MAX_HOURS": "0"})
+	assert off["queued_max_hours"] == 0
+	assert ipa.blocked_latch(_queued_item(), fresh_hold, NOW, off) == "stalled_pipeline:ai:awaiting-approval"
+	assert ipa.load_settings({})["queued_max_hours"] == 168
+	assert ipa.load_settings({"ISSUE_PR_AUDIT_QUEUED_MAX_HOURS": "abc"})["queued_max_hours"] == 168
+	assert ipa.load_settings({"ISSUE_PR_AUDIT_QUEUED_MAX_HOURS": "24"})["queued_max_hours"] == 24
+	assert ipa.blocked_latch(_queued_item(), fresh_hold, NOW, _settings(queued_max_hours=24)) == "stalled_queue:wip_cap"
+
+
+def test_wip_cap_hold_fail_open_keeps_stalled_pipeline() -> None:
+	settings = _settings()
+	expected = "stalled_pipeline:ai:awaiting-approval"
+	assert ipa.blocked_latch(_queued_item(), None, NOW, settings) == expected
+	assert ipa.blocked_latch(_queued_item(), _wip_detail(), NOW, settings) == expected
+	assert ipa.blocked_latch(_queued_item(), {"type": "Issue"}, NOW, settings) == expected
+	# An untrusted author cannot hide a stuck item.
+	untrusted = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment(WIP_HOLD_BODY, 30, author="mallory", association="NONE"))
+	assert ipa.blocked_latch(_queued_item(), untrusted, NOW, settings) == expected
+	# A trusted /approved after the hold ends the queue wait.
+	approved = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment(WIP_HOLD_BODY, 35), _wip_comment("/approved", 30))
+	assert ipa.blocked_latch(_queued_item(), approved, NOW, settings) == expected
+	# An untrusted /approved does not.
+	untrusted_approval = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment(WIP_HOLD_BODY, 35), _wip_comment("/approved", 30, author="mallory", association="NONE"))
+	assert ipa.blocked_latch(_queued_item(), untrusted_approval, NOW, settings) == "queued:wip_cap"
+	# A newer trusted plan comment makes the hold stale.
+	replanned = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment(WIP_HOLD_BODY, 35), _wip_comment(WIP_PLAN_BODY, 30))
+	assert ipa.blocked_latch(_queued_item(), replanned, NOW, settings) == expected
+	# A timestamp that does not parse.
+	bad_time = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment(WIP_HOLD_BODY, 30, at="not-a-time"))
+	assert ipa.blocked_latch(_queued_item(), bad_time, NOW, settings) == expected
+	bad_plan_time = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40, at="not-a-time"), _wip_comment(WIP_HOLD_BODY, 30))
+	assert ipa.blocked_latch(_queued_item(), bad_plan_time, NOW, settings) == expected
+	# An unrelated trusted comment with a bad timestamp is skipped.
+	bad_other_time = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment(WIP_HOLD_BODY, 30), _wip_comment("thanks", 20, at="not-a-time"))
+	assert ipa.blocked_latch(_queued_item(), bad_other_time, NOW, settings) == "queued:wip_cap"
+	# Pull requests never get the queue latch.
+	pr = _item(pr=True, labels=["ai:awaiting-approval"], updated_at=_iso(30))
+	hold = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment(WIP_HOLD_BODY, 30))
+	assert ipa.blocked_latch(pr, hold, NOW, settings) == expected
+	# An item with no ai: label stays unlatched.
+	assert ipa.blocked_latch(_queued_item(labels=[]), hold, NOW, settings) == ""
+
+
+def test_wip_cap_hold_does_not_override_hard_or_listed_labels() -> None:
+	settings = _settings()
+	hold = _wip_detail(_wip_comment(WIP_PLAN_BODY, 40), _wip_comment(WIP_HOLD_BODY, 30))
+	assert ipa.blocked_latch(_queued_item(labels=["ai:awaiting-approval", "ai:needs-human"]), hold, NOW, settings) == "label:ai:needs-human"
+	assert ipa.blocked_latch(_queued_item(labels=["ai:plan-failed"]), hold, NOW, settings) == "stalled_label:ai:plan-failed"
+	assert ipa.blocked_latch(_queued_item(labels=["ai:plan-autopilot"]), hold, NOW, settings) == ""
+
+
+def test_classify_counts_queued_wip_cap_in_coverage() -> None:
+	key = f"{HOST}#9"
+	raw = _blocked_raw(["ai:awaiting-approval"])
+	raw["details"] = {key: _wip_detail(_wip_comment(WIP_PLAN_BODY, 55), _wip_comment(WIP_HOLD_BODY, 50))}
+	state = {"version": 1, "repos": {}, "blocked": {key: {"since": _iso(90), "fingerprint": "old", "diagnosed_run": 3}}}
+	logs: list[str] = []
+	digest, next_state = ipa.classify(raw, state, _settings(), now=NOW, log=logs.append)
+	assert digest["blocked"] == [] and next_state["blocked"] == {}
+	assert digest["coverage"][0]["queued"] == 1 and digest["coverage"][0]["blocked"] == 0
+	assert any(line.startswith("ISSUE_PR_AUDIT_REPO ") and line.endswith("outcome=ok trackers=0 queued=1") for line in logs)
+	assert "queued_wip_cap=1" in ipa.render_model_input(digest)
+	report = ipa.finalize_report("## Executive Summary\n- a\n", digest, {})
+	assert "- Queued behind the work-in-progress cap (not blocked): 1" in report
+	# A queued item in a repository whose open snapshot was cut is not carried over.
+	raw["repos"][0]["open_truncated"] = True
+	digest, next_state = ipa.classify(raw, state, _settings(), now=NOW, log=lambda _line: None)
+	assert key not in next_state["blocked"] and not any(entry.get("key") == key for entry in digest["blocked"])
+	assert not digest["coverage"][0].get("carried_blocked")
+	# With the latch off the item is blocked as before.
+	raw["repos"][0]["open_truncated"] = False
+	digest, next_state = ipa.classify(raw, {}, _settings(queued_max_hours=0), now=NOW, log=lambda _line: None)
+	assert [entry["latch"] for entry in digest["blocked"]] == ["stalled_pipeline:ai:awaiting-approval"]
+	assert "queued_wip_cap" not in ipa.render_model_input(digest)
+	assert "- Queued behind the work-in-progress cap (not blocked): 0" in ipa.finalize_report("## Executive Summary\n- a\n", digest, {})
+
+
+def test_wip_cap_hold_patterns_match_plan_gate() -> None:
+	import re as _re
+	gate = (REPO_ROOT / "scripts" / "plan_base_ci_gate.sh").read_text(encoding="utf-8")
+	marker = _re.search(r'^PIPELINE_WIP_CAP_HOLD_MARKER="([^"]*)"$', gate, _re.MULTILINE)
+	assert marker is not None and marker.group(1) == ipa.AUDIT_WIP_CAP_HOLD_MARKER
+	defs = gate.split("PIPELINE_WIP_TRUSTED_JQ_DEFS='", 1)[1].split("\n'", 1)[0]
+	plan = _re.search(r'def is_plan: \(\(\.body // ""\) \| test\("(.*?)"; "i"\)\);', defs)
+	approved = _re.search(r'def is_approved: \(\(\.body // ""\) \| test\("(.*?)"\)\);', defs)
+	assert plan is not None and approved is not None
+	# jq string escapes: "\\s" is the regex \s, "\n" a newline; jq's \z is Python's \Z.
+	plan_regex = plan.group(1).replace("\\\\", "\x00").replace("\\n", "\n").replace("\x00", "\\")
+	approved_regex = approved.group(1).replace("\\\\", "\\").replace("\\z", "\\Z")
+	assert plan_regex == ipa.AUDIT_PLAN_COMMENT_RE.pattern.replace("\\n", "\n")
+	assert ipa.AUDIT_PLAN_COMMENT_RE.flags & _re.IGNORECASE
+	assert approved_regex == ipa.AUDIT_APPROVED_COMMENT_RE.pattern
 
 
 def test_new_blocked_item_gets_a_log_tail_from_a_trusted_comment() -> None:
@@ -1390,6 +1652,38 @@ def test_failure_label_uses_the_labels_at_close() -> None:
 	added_later = _item(state="closed", closed_at=_iso(5), labels=["ai:plan-failed"])
 	events = [{"type": "LabeledEvent", "at": _iso(2), "label": "ai:plan-failed"}]
 	assert "failure_label_at_close" not in ipa.waste_signals(added_later, {"events": events}, [], settings)
+
+
+
+def test_merged_acceptance_unmet_signal() -> None:
+	settings = _settings()
+	labels = ["ai:acceptance-unmet", "ai:review-skipped"]
+	merged = _item(pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1), labels=labels)
+	signals = ipa.waste_signals(merged, None, [], settings)
+	assert "merged_acceptance_unmet" in signals
+	assert "failure_label_at_close" not in signals
+	unmerged = _item(pr=True, state="closed", closed_at=_iso(1), labels=labels)
+	signals = ipa.waste_signals(unmerged, None, [], settings)
+	assert "merged_acceptance_unmet" not in signals
+	assert "closed_unmerged_pr" in signals
+	issue = _item(state="closed", state_reason="completed", closed_at=_iso(1), labels=labels)
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(issue, None, [], settings)
+	open_pr = _item(pr=True, labels=labels)
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(open_pr, None, [], settings)
+
+
+def test_merged_acceptance_unmet_uses_the_labels_at_close() -> None:
+	settings = _settings()
+	label = "ai:acceptance-unmet"
+	removed_before = _item(pr=True, state="closed", closed_at=_iso(5), merged_at=_iso(5))
+	events = [{"type": "UnlabeledEvent", "at": _iso(10), "label": label}]
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(removed_before, {"events": events}, [], settings)
+	removed_later = _item(pr=True, state="closed", closed_at=_iso(5), merged_at=_iso(5))
+	events = [{"type": "UnlabeledEvent", "at": _iso(2), "label": label}]
+	assert "merged_acceptance_unmet" in ipa.waste_signals(removed_later, {"events": events}, [], settings)
+	added_later = _item(pr=True, state="closed", closed_at=_iso(5), merged_at=_iso(5), labels=[label])
+	events = [{"type": "LabeledEvent", "at": _iso(2), "label": label}]
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(added_later, {"events": events}, [], settings)
 
 
 def test_failure_label_skips_recovered_scheduled_validation_sink() -> None:

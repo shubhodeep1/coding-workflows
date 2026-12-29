@@ -1001,7 +1001,7 @@ def test_the_git_stall_watch_runs_during_the_job_and_stops_with_it() -> None:
 	start = main.index("watch_git_stalls > /dev/null 2>&1 &")
 	assert start < main.index("./run.sh --jitconfig") < main.index('pkill -P "${git_watch}"') < main.index('boot_report runner_exited "runner_exit_${rc}"')
 	watch = TEXT[TEXT.index("watch_git_stalls()\n{"):TEXT.index("wait_for_docker()\n{")]
-	assert "stalled_git_fetches /proc /tmp/git-stall.json 16 /tmp/git-stall.ss 2" in watch and "sleep 60" in watch
+	assert "stalled_git_fetches /proc /tmp/git-stall.json 8 /tmp/git-stall.ss 2" in watch and "sleep 60" in watch
 	assert watch.index("ss -tnpi > /tmp/git-stall.ss") < watch.index("stalled_git_fetches /proc")
 	# A hung ss is stopped, and a failed capture never ends the watch under errexit.
 	capture = next(item for item in watch.splitlines() if "ss -tnpi > /tmp/git-stall.ss" in item)
@@ -1353,3 +1353,16 @@ def test_bake_installs_security_updates_and_fails_without_them() -> None:
 	bake = TEXT[TEXT.index("bake()\n{"):TEXT.index("self_check()\n{")]
 	assert "retry install_security_updates || fail_boot security_updates_failed" in bake
 	assert bake.index("install_security_updates") < bake.index("cloud-init clean")
+
+
+def test_rebake_copies_the_verified_image_to_the_fallback_region_before_deploying() -> None:
+	main = (BOOT_SCRIPT.parent / "rebake.sh").read_text(encoding="utf-8").split("main()", 1)[1]
+	copy = 'if timeout "${TRANSFER_TIMEOUT_SECONDS}" doctl compute image-action transfer "${snapshot}" --region "${fallback_region}" --wait'
+	# The copy runs before the spec re-read, so the re-read, the image_changed
+	# check and the write-back stay back to back.
+	reread = main.index("doctl apps spec get", main.index("outcome=verified"))
+	assert main.index("outcome=verified") < main.index(copy) < reread < main.index("reason=image_changed") < main.index("doctl apps update")
+	assert '[ -n "${fallback_vpc}" ]' in main[main.index("outcome=verified"):main.index(copy)]
+	# A failed copy warns and the deploy goes on.
+	failed = main[main.index("outcome=transfer_failed"):reread]
+	assert "::warning::" in failed and "exit" not in failed and "return" not in failed
