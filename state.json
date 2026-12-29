@@ -4,23 +4,37 @@
     {
       "github_issue": 12510,
       "head_branch": "ai/issue-12510",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52549694469",
-      "issue_status": "done",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52577602953",
+      "issue_status": "merged",
       "local_id": "semble-python-fallback-cause",
-      "phase": "ai:done",
-      "run_id": 52549694469,
+      "phase": "ai:merged",
+      "run_id": 52577602953,
       "run_status": "in_progress",
-      "started_at": "2026-12-29T15:38:09Z",
+      "started_at": "2026-12-29T17:42:34Z",
       "tracking_issue": 12507,
       "wave": 1,
-      "workflow": "CI [pr:12516] [delta]"
+      "workflow": "Internal: Issue-PR Status Sync"
+    },
+    {
+      "github_issue": 12510,
+      "head_branch": "ai/issue-12510",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52577603017",
+      "issue_status": "merged",
+      "local_id": "semble-python-fallback-cause",
+      "phase": "ai:merged",
+      "run_id": 52577603017,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T17:42:34Z",
+      "tracking_issue": 12507,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T17:38:43Z",
+  "tick_at": "2026-12-29T17:49:22Z",
   "totals": {
     "deferred": 0,
-    "running": 1,
+    "running": 2,
     "tokens": {
       "input": 0,
       "output": 0,
@@ -94,13 +108,13 @@
     },
     {
       "current_wave": 1,
-      "integration_ahead_by": "1",
+      "integration_ahead_by": "2",
       "issue_counts": {
         "closed": 0,
-        "done": 2,
+        "done": 1,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 1,
+        "merged": 2,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
