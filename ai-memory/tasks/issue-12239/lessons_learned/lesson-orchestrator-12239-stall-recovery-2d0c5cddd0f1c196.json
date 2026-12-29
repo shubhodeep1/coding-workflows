@@ -1,0 +1,31 @@
+{
+  "discovered_at": "2026-12-29T11:06:13Z",
+  "issue_number": 12239,
+  "lesson_kind": "project_retrospective",
+  "lesson_text": "Orchestrator project \"Merge queue controller: one owner for every approved PR until it merges\" (#12239): issues stalled and needed automated recovery (2 time(s)). Causes: stuck in ai:awaiting-approval for 719m; recovery: auto_approve (#12275); stuck in ai:awaiting-approval for 295m; recovery: auto_approve (#12389). Similar work may need smaller, more explicit issues for these phases.",
+  "phase": "orchestrator_completion",
+  "pr_number": 12241,
+  "record_id": "lesson-orchestrator-12239-stall-recovery-2d0c5cddd0f1c196",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "source:stall_recovery",
+    "project:12239",
+    "file:scripts/review_final_ci_sweep.sh",
+    "file:scripts/review_merge_train.sh",
+    "file:scripts/pr_checks_lib.sh",
+    "file:tests/test_review_final_ci.py",
+    "file:tests/merge_lease_fake_gh.py",
+    "file:agents.md",
+    "file:agents.d/merge-controller-phase2-rule-gaps.md",
+    "file:changelog.d/merge-controller-phase2-rule-gaps.md",
+    "file:tests/test_agents_fragment_contract.py",
+    "file:tests/test_alert_self_fix_break_glass.py",
+    "file:scripts/merge_controller_act.sh",
+    "file:scripts/review_final_ci_failed.sh",
+    "file:scripts/review_enable_auto_merge.sh",
+    "file:scripts/orchestrate_poll_process.sh",
+    "file:scripts/stage_workflow_support.sh",
+    "file:.github/workflows/review_autofix.yml",
+    "file:.github/workflows/review_autofix_sweep.yml"
+  ]
+}
