@@ -550,8 +550,8 @@ class JobLayoutTest(unittest.TestCase):
 
 
 # #12361: run 52168288080 spent 3,598 s in the tests-main-delta checkout until
-# the job timeout cancelled it; the step now fails a stalled clone at 15 minutes.
-MAIN_DELTA_CHECKOUT_TIMEOUT_MINUTES = 15
+# the job timeout cancelled it; the step now fails a stalled clone at 5 minutes.
+MAIN_DELTA_CHECKOUT_TIMEOUT_MINUTES = 5
 
 
 class MainDeltaCheckoutTimeoutTest(unittest.TestCase):
