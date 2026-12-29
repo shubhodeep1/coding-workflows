@@ -678,3 +678,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - One more to add to the list: #12475 (second DigitalOcean region when the first has sold out of a size). It is live and in use since 07:21Z; PR state now: OPEN.
 - I will switch the app to stable once a release has #12327, #12333, #12357, #12391, #12400, #12404, #12435, #12457, #12471 and #12475.
 - action for you: none now. When you cut the next release, please include #12475 if it has merged, and tell me here.
+
+## 2026-12-29 14:51Z note (no report id): random test failure, not a droplet problem; two more launcher PRs
+- CI run 52522479946 on `orchestrator/project-11872` failed only in `tests/test_alert_inbox_store.py::test_relay_fallback_record_is_stored`. Line 86 asserts that "force" is nowhere in the curl arguments, and the random temp folder was named `tmp.yforce6pxB`. The job ran on a GitHub-hosted runner.
+- A lasting fix would check for a `force` field in the request body and for force flags, not for the letters anywhere in a path.
+- Two more launcher fixes are open and belong on the list a stable release needs before the launcher can go back to `stable`: #12494 (droplets that vanish) and #12512 (hung git downloads end after 8 minutes). Both are already live on the launcher branch.
+- action for you: fix that assertion if nobody has, and rerun CI for project-11872 if it has not been rerun.
