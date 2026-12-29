@@ -339,6 +339,23 @@ red_base_approval_hold_comment()
 # the in-flight read, so a failed or truncated read still passes as
 # in_flight_lookup_failed. Reason token: security_followup_of_in_flight_pr.
 #
+# Also never held (#12469), by the same stance and after the same read: a
+# follow-up that only finishes the work of an open same-repository pull
+# request N (_pipeline_wip_cap_inflight_followup). Either a review-unreachable
+# findings issue routed onto N's head branch (exactly one
+# `<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=N route=pr_branch blocking=B -->` line
+# with B > 0, directly below the pipeline `- **Target branch:**` line, plus
+# exactly one `<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=N -->` line), or a
+# check-failure triage issue (label ai:check-triage, body lines 1-4 exactly
+# the fp=<64 hex>, gen=<digits>, root=<64 hex> and
+# `<!-- check-failure-triage:pr=N -->` header that
+# scripts/resolve_integration_ref.sh fullmatches after CRLF normalisation (no
+# padding), exactly
+# one `check-failure-triage:pr=` line, and no
+# `<!-- check-failure-triage:base=<ref> -->` line, #9674). N must be among the open
+# same-repository pull requests (PIPELINE_WIP_OPEN_PR_CACHE); anything else
+# fails closed. Reason token: followup_of_in_flight_pr.
+#
 # Environment (each with a default here, as well as in the workflow env):
 #   PIPELINE_WIP_CAP                non-negative integer; 0 turns the cap off.
 #                                   Unset or empty: 5 in
@@ -392,8 +409,8 @@ red_base_approval_hold_comment()
 # read). The poller reads the in-flight set and the queue once per process
 # (PIPELINE_WIP_IN_FLIGHT_CACHE, PIPELINE_WIP_QUEUE_CACHE) and adds each issue
 # it approves, so one tick cannot hand the same free slot to several issues.
-# The security follow-up check (#11356) reuses the open-pulls read and adds
-# no call.
+# The security follow-up check (#11356) and the in-flight follow-up check
+# (#12469) reuse the open-pulls read and add no call.
 #
 # Log line (stable prefix PIPELINE_WIP_CAP):
 #   PIPELINE_WIP_CAP outcome=<held|pass|skipped> issue=<n> in_flight=<n|unknown>
@@ -401,7 +418,7 @@ red_base_approval_hold_comment()
 #   reasons: disabled, input_invalid, priority_exempt, in_flight_lookup_failed,
 #   already_in_flight, cap_reached, slot_free, queue_waiting (held),
 #   release_blocker_dependency (skipped), security_followup_of_in_flight_pr
-#   (pass).
+#   (pass), followup_of_in_flight_pr (pass, #12469).
 #
 # Log line (stable prefix PIPELINE_WIP_CAP_EXEMPT, #11447), printed once per
 # process by pipeline_wip_cap_hold_check after the disabled and input checks:
@@ -697,6 +714,104 @@ _pipeline_wip_cap_security_followup()
 	[ "${wsf_first}" = "false" ] || return 1
 	[[ "${wsf_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
 	printf '%s' "${PIPELINE_WIP_OPEN_PR_CACHE}" | jq -e --argjson n "${wsf_pr}" 'type == "array" and index($n) != null' >/dev/null 2>&1
+}
+
+# _pipeline_wip_cap_inflight_followup <labels_json> <issue_body>: returns 0
+# when the issue only finishes work on an open same-repository pull request
+# N (#12469), in one of two shapes:
+#   A. a review-unreachable findings issue routed onto PR N's head branch:
+#      exactly one body line containing AI_REVIEW_UNREACHABLE_ROUTE, which is
+#      `<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=N route=pr_branch blocking=B -->`
+#      (UNREACHABLE_ROUTE_MARKER_RE in scripts/dependency_wait_resume.py) with
+#      B > 0, directly below the pipeline `- **Target branch:** \`<head>\``
+#      line (both writers, scripts/review_apply_fixes.sh and _routed_body,
+#      write that pair), plus exactly one
+#      `<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=N -->` line for the same N.
+#      Labels are not checked (these issues carry only ai:clarification).
+#   B. a check-failure triage issue: label ai:check-triage, body lines 1-4
+#      exactly `<!-- check-failure-triage:fp=<64 hex> -->`,
+#      `<!-- check-failure-triage:gen=<digits> -->`,
+#      `<!-- check-failure-triage:root=<64 hex> -->` and
+#      `<!-- check-failure-triage:pr=N -->`, the header
+#      scripts/resolve_integration_ref.sh fullmatches after turning CRLF into
+#      LF (no padding on those lines, so a body the resolver refuses as
+#      marker_invalid fails closed here too), exactly one line containing
+#      `check-failure-triage:pr=` (so a lone marker quoted further down fails
+#      closed), and no
+#      `<!-- check-failure-triage:base=<ref> -->` line: a base-keyed triage
+#      issue (#9674) is resolved to the default branch, so its fix opens a new
+#      pull request instead of finishing PR N.
+# N must be in PIPELINE_WIP_OPEN_PR_CACHE. Returns 1 otherwise, including
+# when the open-PR set was never read (fails closed). Same trust stance as
+# _pipeline_wip_cap_security_followup: the body is untrusted and only
+# pattern-matched, N reaches jq through --argjson after an anchored regex,
+# and the "exactly one" counts make injected extra markers fail closed.
+_pipeline_wip_cap_inflight_followup()
+{
+	local wif_labels="${1-[]}" wif_body="${2-}" wif_line="" wif_prev="" wif_first="true" wif_pr=""
+	local wif_route_count=0 wif_route_pr="" wif_route_blocking=""
+	local wif_followup_count=0 wif_followup_pr=""
+	local wif_triage_first="false" wif_triage_count=0 wif_triage_pr="" wif_triage_base="false" wif_lineno=0
+	local wif_triage_hdr_ok="true"
+	local wif_route_re='^<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=([1-9][0-9]{0,9}) route=pr_branch blocking=([0-9]{1,6}) -->$'
+	# shellcheck disable=SC2016 # the backticks are literal Markdown, not command substitution.
+	local wif_target_re='^- \*\*Target branch:\*\* `[^`]+`$'
+	local wif_followup_re='^<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=([1-9][0-9]{0,9}) -->$'
+	local wif_triage_fp_re='^<!-- check-failure-triage:fp=[0-9a-f]{64} -->$'
+	local wif_triage_pr_re='^<!-- check-failure-triage:pr=([1-9][0-9]{0,9}) -->$'
+	local wif_triage_gen_re='^<!-- check-failure-triage:gen=[0-9]+ -->$'
+	local wif_triage_root_re='^<!-- check-failure-triage:root=[0-9a-f]{64} -->$'
+	[ -n "${PIPELINE_WIP_OPEN_PR_CACHE}" ] || return 1
+	while IFS= read -r wif_line || [ -n "${wif_line}" ]; do
+		wif_lineno=$((wif_lineno + 1))
+		# The resolver turns CRLF into LF before its header fullmatch, so strip one CR.
+		wif_line="${wif_line%$'\r'}"
+		if [ "${wif_first}" = "true" ]; then
+			wif_first="false"
+			[[ "${wif_line}" =~ ${wif_triage_fp_re} ]] && wif_triage_first="true"
+		fi
+		if { [ "${wif_lineno}" -eq 2 ] && ! [[ "${wif_line}" =~ ${wif_triage_gen_re} ]]; } \
+			|| { [ "${wif_lineno}" -eq 3 ] && ! [[ "${wif_line}" =~ ${wif_triage_root_re} ]]; }; then
+			wif_triage_hdr_ok="false"
+		fi
+		if [[ "${wif_line}" == *"AI_REVIEW_UNREACHABLE_ROUTE"* ]]; then
+			wif_route_count=$((wif_route_count + 1))
+			# Target-branch pair first, so BASH_REMATCH holds the route marker's groups.
+			if [[ "${wif_prev}" =~ ${wif_target_re} ]] && [[ "${wif_line}" =~ ${wif_route_re} ]]; then
+				wif_route_pr="${BASH_REMATCH[1]}"
+				wif_route_blocking="${BASH_REMATCH[2]}"
+			fi
+		fi
+		if [[ "${wif_line}" == *"AI_REVIEW_UNREACHABLE_FOLLOWUP pr="* ]]; then
+			wif_followup_count=$((wif_followup_count + 1))
+			if [[ "${wif_line}" =~ ${wif_followup_re} ]]; then
+				wif_followup_pr="${BASH_REMATCH[1]}"
+			fi
+		fi
+		if [[ "${wif_line}" == *"check-failure-triage:pr="* ]]; then
+			wif_triage_count=$((wif_triage_count + 1))
+			if [ "${wif_lineno}" -eq 4 ] && [[ "${wif_line}" =~ ${wif_triage_pr_re} ]]; then
+				wif_triage_pr="${BASH_REMATCH[1]}"
+			fi
+		fi
+		# #9674 base-keyed header: the fix goes to the default branch in a new PR.
+		[[ "${wif_line}" == *"check-failure-triage:base="* ]] && wif_triage_base="true"
+		wif_prev="${wif_line}"
+	done <<< "${wif_body}"
+	if [ "${wif_route_count}" -eq 1 ] && [[ "${wif_route_pr}" =~ ^[1-9][0-9]{0,9}$ ]] \
+		&& [[ "${wif_route_blocking}" =~ ^[0-9]{1,6}$ ]] && [ "$((10#${wif_route_blocking}))" -gt 0 ] \
+		&& [ "${wif_followup_count}" -eq 1 ] && [ "${wif_followup_pr}" = "${wif_route_pr}" ]; then
+		wif_pr="${wif_route_pr}"
+	elif [ "${wif_triage_first}" = "true" ] && [ "${wif_triage_hdr_ok}" = "true" ] \
+		&& [ "${wif_triage_count}" -eq 1 ] && [ "${wif_triage_base}" = "false" ] \
+		&& [[ "${wif_triage_pr}" =~ ^[1-9][0-9]{0,9}$ ]] \
+		&& printf '%s' "${wif_labels}" | jq -e 'type == "array" and any(.[]?; . == "ai:check-triage")' >/dev/null 2>&1; then
+		wif_pr="${wif_triage_pr}"
+	else
+		return 1
+	fi
+	[[ "${wif_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+	printf '%s' "${PIPELINE_WIP_OPEN_PR_CACHE}" | jq -e --argjson n "${wif_pr}" 'type == "array" and index($n) != null' >/dev/null 2>&1
 }
 
 # _pipeline_wip_cap_load_in_flight <repo> <cap>: fills
@@ -1123,6 +1238,15 @@ pipeline_wip_cap_hold_check()
 	# work; checked before the GraphQL read, so a pass costs no extra call.
 	if _pipeline_wip_cap_security_followup "${wip_labels}" "${wip_body}"; then
 		PIPELINE_WIP_HOLD_REASON="security_followup_of_in_flight_pr"
+		_pipeline_wip_cap_log pass "${wip_issue}"
+		return 1
+	fi
+	# #12469: a review-unreachable follow-up routed onto an open PR's branch,
+	# or a check-failure triage issue of an open PR, finishes in-flight work
+	# (a blocking follow-up held by the cap its own PR fills would deadlock);
+	# it reuses the open-pulls read, so a pass costs no extra call.
+	if _pipeline_wip_cap_inflight_followup "${wip_labels}" "${wip_body}"; then
+		PIPELINE_WIP_HOLD_REASON="followup_of_in_flight_pr"
 		_pipeline_wip_cap_log pass "${wip_issue}"
 		return 1
 	fi

@@ -4408,6 +4408,16 @@ _standalone_attempt_merge_required_checks()
 		STALL_MERGE_REFUSAL_REASON="bad_head_sha"
 		return 1
 	fi
+	# Merge queue controller Phase 3 (issue #12389): a PR the controller owns
+	# and has not put on hold is merged by the controller, never here (no
+	# write). The head repository is not in this caller's payload (`-`); the
+	# record's membership proves a same-repository head. Mode `on` only.
+	if declare -F _mc_owns_enabled >/dev/null 2>&1 && _mc_owns_enabled \
+		&& _mc_owns "${base_ref}" - - - "${pr}" "${head_sha}" && [ "${_MC_OWNS_HOLD:-}" != "true" ]; then
+		echo "MERGE_CONTROLLER_STANDDOWN actor=standalone_merge pr=${pr}"
+		STALL_MERGE_REFUSAL_REASON="merge_controller_owned"
+		return 1
+	fi
 	# The final-CI workflow the poller captured at startup (see the source
 	# block); a caller that never sourced the poller falls back to the env.
 	local stall_step_final_ci_wf="${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW-${REVIEW_FINAL_CI_WORKFLOW:-}}"
@@ -31889,6 +31899,13 @@ STALL_EOF
             _osm_reason="approved_green"
             STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_merge_requested"
             STALL_RECOVERY_SHOULD_INCREMENT="true"
+          elif [ "${STALL_MERGE_REFUSAL_REASON:-}" = "merge_controller_owned" ]; then
+            # Issue #12389: the merge queue controller owns this PR (mode
+            # `on`, not on hold) and takes the next step; not a failed
+            # attempt, so the recovery ladder does not advance.
+            _osm_outcome="skipped"
+            _osm_reason="merge_controller_owned"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_merge_controller_owned"
           elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ] && [ "${MERGE_LEASE_REASON:-}" = "source_issue_not_planned" ]; then
             # The lease gate unlabelled an orphan whose source issue is closed
             # as not planned: no grant will come, so the attempt counts and
@@ -34334,6 +34351,19 @@ invoke_stall_judge() {
     echo "STALL_SKIP issue=${issue_num} reason=pr_ai_hold pr=${target_pr} detail=${_sjp_hold_reason} phase=${phase} action=none source=judge_pick"
     STALL_RECOVERY_SHOULD_INCREMENT="false"
     STALL_RECOVERY_EFFECTIVE_ACTION="run_stall_judge_skipped_pr_ai_hold"
+    return 1
+  fi
+  # Merge queue controller Phase 3 (issue #12389; Refs #12239): an open
+  # implementation PR the controller owns and has not put on hold is left to
+  # it (no judge call, no attempt counted). Mode `on` only; off and shadow
+  # make no call. _mc_owns reads the controller record once per process.
+  if [ "${linked_pr_source}" = "implementation" ] && [ "${pr_state}" = "open" ] \
+    && declare -F _mc_owns_enabled >/dev/null 2>&1 && _mc_owns_enabled \
+    && _mc_owns "${base_ref}" "$(_jq_field "${linked_pr_json}" '.head.repo.full_name')" - - "${target_pr}" "${head_sha}" \
+    && [ "${_MC_OWNS_HOLD:-}" != "true" ]; then
+    echo "MERGE_CONTROLLER_STANDDOWN actor=stall_judge pr=${target_pr}"
+    STALL_RECOVERY_SHOULD_INCREMENT="false"
+    STALL_RECOVERY_EFFECTIVE_ACTION="run_stall_judge_skipped_merge_controller"
     return 1
   fi
 
@@ -44729,6 +44759,12 @@ STALL_EOF
           echo "  [standalone-stall] Issue #${issue_num}: PR #${merge_pr} waits for the release gate on its base; not counting a recovery attempt."
           echo "STANDALONE_STALL_MERGE issue=${issue_num} pr=${merge_pr} head=${_std_merge_log_head} outcome=release_gate_hold reason=release_gate_active"
           STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_release_gate_hold"
+        elif [ "${merge_required_checks_on}" = "true" ] && [ "${STALL_MERGE_REFUSAL_REASON:-}" = "merge_controller_owned" ]; then
+          # Issue #12389: the merge queue controller owns this PR (mode `on`,
+          # not on hold): no refusal notice, no recovery attempt, no action.
+          echo "  [standalone-stall] Issue #${issue_num}: PR #${merge_pr} is driven by the merge queue controller; not counting a recovery attempt."
+          echo "STANDALONE_STALL_MERGE issue=${issue_num} pr=${merge_pr} head=${_std_merge_log_head} outcome=skipped reason=merge_controller_owned"
+          STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_merge_controller_owned"
         elif [ "${merge_required_checks_on}" = "true" ] && [ -n "${STALL_MERGE_REFUSAL_REASON:-}" ]; then
           # Issue #9732: record the first refusal. A wait that timed out
           # because final CI is in flight is not a failed merge (the next

@@ -549,5 +549,21 @@ class JobLayoutTest(unittest.TestCase):
 		)
 
 
+# #12361: run 52168288080 spent 3,598 s in the tests-main-delta checkout until
+# the job timeout cancelled it; the step now fails a stalled clone at 5 minutes.
+MAIN_DELTA_CHECKOUT_TIMEOUT_MINUTES = 5
+
+
+class MainDeltaCheckoutTimeoutTest(unittest.TestCase):
+	def test_delta_checkout_has_a_step_timeout(self) -> None:
+		job = _ci_jobs()[MAIN_DELTA_JOB_ID]
+		step = job["steps"][0]
+		self.assertEqual(step["name"], "Checkout repository")
+		self.assertIs(type(step.get("timeout-minutes")), int)
+		self.assertEqual(step["timeout-minutes"], MAIN_DELTA_CHECKOUT_TIMEOUT_MINUTES)
+		# A step timeout at or above the job timeout does nothing on the hosted route.
+		self.assertLess(step["timeout-minutes"], hosted_timeout_minutes(job["timeout-minutes"]))
+
+
 if __name__ == "__main__":
 	unittest.main()

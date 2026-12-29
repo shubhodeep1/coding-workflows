@@ -161,6 +161,15 @@
 # `gate_not_success`. The two counters never count the same head in one tick.
 # Dispatch decisions are unaffected.
 #
+# Merge queue controller stand-down (issue #12389; Refs #12239). With
+# MERGE_CONTROLLER_MODE `on` only, a candidate (actor final_ci_sweep) or a
+# base-sync candidate (actor final_ci_sweep_base_sync) that _mc_owns
+# (scripts/pr_checks_lib.sh) says the controller owns logs
+# `MERGE_CONTROLLER_STANDDOWN actor=<name> pr=<n>` and is skipped before any
+# write, status read or per-tick cap slot. Base and head repository come from
+# the snapshot row; the controller record is read once per process. Off and
+# shadow make no extra call.
+#
 # Loop vital signs. After the base-sync pass, the tick prints one
 # `PIPELINE_LOOP_VITALS ...` line (scripts/pipeline_loop_vitals.py: pull
 # requests in flight against PIPELINE_WIP_CAP, issues waiting for a slot,
@@ -216,6 +225,23 @@
 set -uo pipefail
 
 FINAL_CI_SWEEP_SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+# `review_final_ci_sweep_mc_owned <pr> <head sha> <gate state|-> <actor>`
+# (issue #12389): 0 (and one MERGE_CONTROLLER_STANDDOWN line) when the merge
+# queue controller owns the head; 1 otherwise, always 1 outside mode `on`.
+review_final_ci_sweep_mc_owned()
+{
+	local fci_mc_row fci_mc_base fci_mc_repo fci_mc_gate="${3:--}"
+	declare -F _mc_owns_enabled >/dev/null 2>&1 && declare -F _mc_owns >/dev/null 2>&1 && _mc_owns_enabled || return 1
+	[[ "${1:-}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+	[ "${fci_mc_gate}" = "success" ] || fci_mc_gate="-"
+	fci_mc_row="$(jq -c --argjson n "$1" '[.[]? | select(type == "object" and .number == $n)][0] // {}' "${FINAL_CI_SWEEP_PR_SNAPSHOT:-/dev/null}" 2>/dev/null)" || return 1
+	fci_mc_base="$(jq -r '.base_ref // .base // ""' <<< "${fci_mc_row}" 2>/dev/null)" || return 1
+	fci_mc_repo="$(jq -r '.head_repo // "-" | if . == "" then "-" else . end' <<< "${fci_mc_row}" 2>/dev/null)" || return 1
+	_mc_owns "${fci_mc_base}" "${fci_mc_repo}" "${fci_mc_gate}" - "$1" "${2:-}" || return 1
+	echo "MERGE_CONTROLLER_STANDDOWN actor=${4:-final_ci_sweep} pr=$1"
+	return 0
+}
 
 review_final_ci_sweep_base_sync_log()
 {
@@ -375,6 +401,10 @@ review_final_ci_sweep_base_sync()
 	fi
 	if review_final_ci_sweep_active_review "${number}" "${ref}"; then
 		review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped review_in_flight "head_ref=${ref}"
+		return 2
+	fi
+	# Issue #12389: an owned head is left to the merge queue controller.
+	if review_final_ci_sweep_mc_owned "${number}" "${sha}" - final_ci_sweep_base_sync; then
 		return 2
 	fi
 	if ! _pr_base_sync_count "${number}" "${sha}" || ! [[ "${PR_BASE_SYNC_FINAL_CI_COUNT:-}" =~ ^[0-9]+$ ]] || [ -z "${PR_BASE_SYNC_LOGIN:-}" ]; then
@@ -588,16 +618,35 @@ review_final_ci_sweep_main()
 	# Candidates: snapshot heads with no run of the workflow in the listing
 	# (a run that is only cancelled / timed out / startup_failure does not
 	# count), outside orchestrator/project-*, matching HEAD_REF_FILTER.
+	# Issue #12275 (Refs #12239): a head counts as covered only when the
+	# shared rule (PR_FINAL_CI_JQ_DECISION_DEF, as _pr_ensure_final_ci reads
+	# it) answers `exists ...`, so a head whose only failed run is a
+	# `[delta]` or `[sync-quick]` run is a candidate and gets its full suite.
+	# The listing is this workflow's own, so a run with no `path` is given the
+	# workflow's path before the rule (which filters on it) is applied. A
+	# staged library without the def keeps the inline rule below.
+	local fci_covered_jq
+	if [ -n "${PR_FINAL_CI_JQ_DECISION_DEF:-}" ]; then
+		# jq program, not shell expansion.
+		# shellcheck disable=SC2016
+		fci_covered_jq='($listing[0] | .workflow_runs |= [.[]? | if type == "object" and ((.path // "") == "") then . + {path: $path} else . end]) as $l
+		| ([$l.workflow_runs[] | select(type == "object") | (.head_sha // "") | select(type == "string" and test("^[0-9a-f]{40}$"))] | unique
+			| map(select(. as $sha | ($l | '"${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision) | startswith("exists "))))'
+	else
+		# jq program, not shell expansion.
+		# shellcheck disable=SC2016
+		fci_covered_jq='([$listing[0].workflow_runs[]
+			| select((.status // "") != "completed" or ((.conclusion // "") | IN("success", "failure")))
+			| .head_sha] | unique)'
+	fi
 	# Rotation (issue #12216): the non-priority groups start at
 	# (slot * cap) mod n when larger than the cap. The first output line is
 	# `rotate_offset <k>`, removed below before the rows are counted.
 	candidates="$(jq -r --slurpfile listing <(printf '%s' "${listing}") --arg filter "${HEAD_REF_FILTER:-}" --argjson lane_on "${fci_lane_on}" \
-		--argjson rot_slot "${fci_rot_slot}" --argjson rot_max "${max}" '
+		--argjson rot_slot "${fci_rot_slot}" --argjson rot_max "${max}" --arg path ".github/workflows/${wf}" '
 		def fci_rotate_offset: if length > $rot_max then (($rot_slot * $rot_max) % length) else 0 end;
 		def fci_rotate: fci_rotate_offset as $o | .[$o:] + .[:$o];
-		([$listing[0].workflow_runs[]
-			| select((.status // "") != "completed" or ((.conclusion // "") | IN("success", "failure")))
-			| .head_sha] | unique) as $covered
+		'"${fci_covered_jq}"' as $covered
 		| [.[] | select(type == "object")
 			| select(((.number | tostring) | test("^[1-9][0-9]*$")) and ((.head_sha // "") | test("^[0-9a-f]{40}$")))
 			| select(((.head_ref // "") | startswith("orchestrator/project-")) | not)
@@ -655,6 +704,11 @@ review_final_ci_sweep_main()
 		# Known from the snapshot and not success: no read, no cap spent.
 		if [ "${known_state:-unknown}" != "unknown" ] && [ "${known_state}" != "success" ]; then
 			skipped_gate=$((skipped_gate + 1))
+			continue
+		fi
+		# Issue #12389: an owned head is left to the merge queue controller
+		# (no read, no cap spent, no dispatch).
+		if review_final_ci_sweep_mc_owned "${number}" "${sha}" "${known_state:-unknown}" final_ci_sweep; then
 			continue
 		fi
 		# Priority lane (issue #10048): a non-priority head (gate known as

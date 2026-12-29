@@ -25,7 +25,9 @@
 #      the baked image (marker, runner, Codex CLI, Docker image) and powers
 #      off only if everything passes; otherwise the snapshot is deleted and
 #      the run fails, leaving the scaler on its current image.
-#   5. Set RUNNER_SCALER_IMAGE to the new snapshot id (the app redeploys) and
+#   5. Copy the snapshot to RUNNER_SCALER_FALLBACK_REGION when the app sets one
+#      (never fatal: without the copy the scaler only loses its fallback).
+#   6. Set RUNNER_SCALER_IMAGE to the new snapshot id (the app redeploys) and
 #      delete runner-bake-* snapshots beyond the newest REBAKE_KEEP_SNAPSHOTS
 #      (the previous one stays, for rollback).
 # Bake and verify droplets are tagged runner-bake (never gh-runner, which the
@@ -49,6 +51,7 @@ FORCE="${REBAKE_FORCE:-false}"
 BAKE_TIMEOUT_SECONDS=3600
 SSH_READY_TIMEOUT_SECONDS=1800
 VERIFY_TIMEOUT_SECONDS=600
+TRANSFER_TIMEOUT_SECONDS=900
 BOOT_SCRIPT_PATH="tools/runner_scaler/bootstrap/runner-boot.sh"
 RENDER_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rebake_render.py"
 
@@ -294,6 +297,28 @@ main()
 	PENDING_SNAPSHOT=""
 	PENDING_SNAPSHOT_NAME=""
 	log "outcome=verified snapshot=${snapshot}"
+
+	# Copy before the spec re-read below, so the re-read, the image_changed check
+	# and the write-back stay back to back (the copy can take up to 15 minutes).
+	# The fallback settings come from the spec read at the start; the scaler uses
+	# the fallback only with both set, so the copy needs both too.
+	local fallback_region fallback_vpc transfer_rc
+	fallback_region="$(spec_field RUNNER_SCALER_FALLBACK_REGION)"
+	fallback_vpc="$(spec_field RUNNER_SCALER_FALLBACK_VPC_UUID)"
+	if [[ "${fallback_region}" =~ ^[a-z0-9-]{1,63}$ ]] && [ -n "${fallback_vpc}" ] && [ "${fallback_region}" != "${REGION}" ]; then
+		transfer_rc=0
+		if timeout "${TRANSFER_TIMEOUT_SECONDS}" doctl compute image-action transfer "${snapshot}" --region "${fallback_region}" --wait > /dev/null; then
+			log "outcome=transferred snapshot=${snapshot} region=${fallback_region}"
+		else
+			transfer_rc=$?
+			log "outcome=transfer_failed snapshot=${snapshot} region=${fallback_region} rc=${transfer_rc}"
+			if [ "${transfer_rc}" -eq 124 ]; then
+				echo "::warning::The runner image copy to ${fallback_region} did not finish within ${TRANSFER_TIMEOUT_SECONDS}s; the scaler cannot use that region until the copy completes."
+			else
+				echo "::warning::The runner image was not copied to ${fallback_region}; the scaler cannot use that region until it is (the token needs image update)."
+			fi
+		fi
+	fi
 
 	# Re-read the spec: the bake and verify took up to 40 minutes, and writing
 	# back the copy from the start would revert any change made meanwhile.
