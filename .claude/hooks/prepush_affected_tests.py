@@ -910,9 +910,16 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 # Running
 # ---------------------------------------------------------------------------
 
-def _child_env() -> dict[str, str]:
+def _child_env(tmpdir: str | None = None) -> dict[str, str]:
 	env = dict(os.environ)
 	env["PYTHONDONTWRITEBYTECODE"] = "1"
+	if tmpdir is not None:
+		# A per-unit temp directory (issue #12460): the gate container has one
+		# 512 MiB /tmp tmpfs for every unit and baseline re-run, so leftovers
+		# from earlier units must not starve later ones.
+		env["TMPDIR"] = tmpdir
+		env["TMP"] = tmpdir
+		env["TEMP"] = tmpdir
 	# PYTHONSAFEPATH is deliberately not set: script-style test files import
 	# their sibling helpers through the script directory, which safe-path would
 	# drop from sys.path (CI runs them without it as well).
@@ -925,60 +932,71 @@ def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 		# `not_started`: the budget was spent before this unit began (issue #11935).
 		return {"status": "timeout", "rc": None, "tail": "", "full_names": None, "full_unittest_names": None, "full_first_failure": None,
 			"full_fail_lines": None, "not_started": True}
-	start = time.monotonic()
+	# Each unit gets its own temp directory under the gate's TMPDIR, removed when
+	# the unit ends, timeouts included (issue #12460). A full tmpfs is reported
+	# as `tmp_unavailable`, not as unreadable failing names.
 	try:
-		proc = subprocess.Popen(
-			argv, cwd=cwd, env=_child_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-			stdin=subprocess.DEVNULL, start_new_session=True,
-		)
+		unit_tmp = tempfile.mkdtemp(prefix="prepush-unit-", dir=os.environ.get("TMPDIR") or None)
 	except OSError:
-		return {"status": "error", "rc": None, "tail": "", "reason": "command_unavailable",
+		return {"status": "error", "rc": None, "tail": "", "reason": "tmp_unavailable",
 			"full_names": None, "full_unittest_names": None, "full_first_failure": None, "full_fail_lines": None}
 	try:
-		output, _ = proc.communicate(timeout=remaining)
-	except subprocess.TimeoutExpired:
+		start = time.monotonic()
 		try:
-			os.killpg(proc.pid, signal.SIGKILL)
+			proc = subprocess.Popen(
+				argv, cwd=cwd, env=_child_env(unit_tmp), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+				stdin=subprocess.DEVNULL, start_new_session=True,
+			)
 		except OSError:
-			pass
+			return {"status": "error", "rc": None, "tail": "", "reason": "command_unavailable",
+				"full_names": None, "full_unittest_names": None, "full_first_failure": None, "full_fail_lines": None}
 		try:
-			output, _ = proc.communicate(timeout=KILL_DRAIN_SECS)
-		except subprocess.TimeoutExpired as drain_exc:
-			# A descendant outside the killed group still holds the pipe; stop
-			# draining so the gate can still write result.json (issue #11635).
-			# Keep what was read so far for the tail.
-			output = drain_exc.output or b""
+			output, _ = proc.communicate(timeout=remaining)
+		except subprocess.TimeoutExpired:
 			try:
-				if proc.stdout is not None:
-					proc.stdout.close()
+				os.killpg(proc.pid, signal.SIGKILL)
 			except OSError:
 				pass
 			try:
-				proc.wait(timeout=KILL_DRAIN_SECS)
-			except subprocess.TimeoutExpired:
-				pass
-		return {"status": "timeout", "rc": None, "tail": output[-TAIL_BYTES:].decode("utf-8", "replace"),
+				output, _ = proc.communicate(timeout=KILL_DRAIN_SECS)
+			except subprocess.TimeoutExpired as drain_exc:
+				# A descendant outside the killed group still holds the pipe; stop
+				# draining so the gate can still write result.json (issue #11635).
+				# Keep what was read so far for the tail.
+				output = drain_exc.output or b""
+				try:
+					if proc.stdout is not None:
+						proc.stdout.close()
+				except OSError:
+					pass
+				try:
+					proc.wait(timeout=KILL_DRAIN_SECS)
+				except subprocess.TimeoutExpired:
+					pass
+			return {"status": "timeout", "rc": None, "tail": output[-TAIL_BYTES:].decode("utf-8", "replace"),
+				"truncated": len(output) > TAIL_BYTES, "elapsed": round(time.monotonic() - start, 2),
+				"full_names": None, "full_unittest_names": None, "full_first_failure": None, "full_fail_lines": None}
+		tail = output[-TAIL_BYTES:].decode("utf-8", "replace")
+		# `truncated`: the output was longer than the kept tail (issue #10249).
+		# `full_names` / `full_unittest_names`: the failing names of the whole output
+		# when it was cut, so long tracebacks do not push earlier failure headers out
+		# of the tail. Always set (None when not cut): run_units merges a baseline
+		# result over the change's unit, which must not keep the change's lists.
+		# `full_first_failure`: baseline_first_failure() of the whole output, so the
+		# merge-base diagnostic is the first failure line, not one left in the tail.
+		# `full_fail_lines`: _fail_lines() of the whole output (issue #12199).
+		# `full_fail_line_seen`: _fail_line_seen() of the whole output, so a run
+		# whose `FAIL:` lines were all skipped still counts as readable.
+		full_text = output.decode("utf-8", "replace") if len(output) > TAIL_BYTES else None
+		return {"status": "pass" if proc.returncode == 0 else "fail", "rc": proc.returncode, "tail": tail,
 			"truncated": len(output) > TAIL_BYTES, "elapsed": round(time.monotonic() - start, 2),
-			"full_names": None, "full_unittest_names": None, "full_first_failure": None, "full_fail_lines": None}
-	tail = output[-TAIL_BYTES:].decode("utf-8", "replace")
-	# `truncated`: the output was longer than the kept tail (issue #10249).
-	# `full_names` / `full_unittest_names`: the failing names of the whole output
-	# when it was cut, so long tracebacks do not push earlier failure headers out
-	# of the tail. Always set (None when not cut): run_units merges a baseline
-	# result over the change's unit, which must not keep the change's lists.
-	# `full_first_failure`: baseline_first_failure() of the whole output, so the
-	# merge-base diagnostic is the first failure line, not one left in the tail.
-	# `full_fail_lines`: _fail_lines() of the whole output (issue #12199).
-	# `full_fail_line_seen`: _fail_line_seen() of the whole output, so a run
-	# whose `FAIL:` lines were all skipped still counts as readable.
-	full_text = output.decode("utf-8", "replace") if len(output) > TAIL_BYTES else None
-	return {"status": "pass" if proc.returncode == 0 else "fail", "rc": proc.returncode, "tail": tail,
-		"truncated": len(output) > TAIL_BYTES, "elapsed": round(time.monotonic() - start, 2),
-		"full_names": _output_failing_set(full_text) if full_text is not None else None,
-		"full_unittest_names": _unittest_qualified_names(full_text) if full_text is not None else None,
-		"full_first_failure": baseline_first_failure(full_text) if full_text is not None else None,
-		"full_fail_lines": _fail_lines(full_text) if full_text is not None else None,
-		"full_fail_line_seen": _fail_line_seen(full_text) if full_text is not None else None}
+			"full_names": _output_failing_set(full_text) if full_text is not None else None,
+			"full_unittest_names": _unittest_qualified_names(full_text) if full_text is not None else None,
+			"full_first_failure": baseline_first_failure(full_text) if full_text is not None else None,
+			"full_fail_lines": _fail_lines(full_text) if full_text is not None else None,
+			"full_fail_line_seen": _fail_line_seen(full_text) if full_text is not None else None}
+	finally:
+		shutil.rmtree(unit_tmp, ignore_errors=True)
 
 
 def run_units(units: list[dict], cwd: Path, deadline: float, shards: int) -> list[dict]:
@@ -988,6 +1006,10 @@ def run_units(units: list[dict], cwd: Path, deadline: float, shards: int) -> lis
 		for future in concurrent.futures.as_completed(futures):
 			index = futures[future]
 			results[index] = {**units[index], **future.result()}
+	# One line per call, not per thread (issue #12460).
+	tmp_exhausted = sum(1 for r in results if r.get("status") == "error" and r.get("reason") == "tmp_unavailable")
+	if tmp_exhausted:
+		log(phase="tmp", outcome="exhausted", units=tmp_exhausted)
 	return results
 
 
@@ -1323,7 +1345,8 @@ def classify_baseline(
 	Each re-run unit gets `baseline_status` (the re-run's status). A unit
 	whose re-run timed out or could not start stays in pr_caused here;
 	run_gate reports it as unverified, because nothing showed the change
-	caused it.
+	caused it. A re-run that could not create its temp directory gets
+	`baseline_status` "tmp_unavailable" (issue #12460) and is never inherited.
 
 	A test unit that fails on both trees is inherited only when every test
 	name failing (or erroring) on the change's tree also fails on the baseline
@@ -1349,9 +1372,13 @@ def classify_baseline(
 		reran = run_units(rerun, baseline, deadline, shards)
 		baseline_statuses = {unit["id"]: unit.get("status") for unit in reran}
 		baseline_rcs = {unit["id"]: unit.get("rc") for unit in reran}
+		baseline_reasons = {unit["id"]: unit.get("reason") for unit in reran}
 		ambiguous_ids: set[str] = set()
 		for unit in rerun:
 			unit["baseline_status"] = baseline_statuses.get(unit["id"])
+			if unit["baseline_status"] == "error" and baseline_reasons.get(unit["id"]) == "tmp_unavailable":
+				# The re-run could not get a temp directory (issue #12460).
+				unit["baseline_status"] = "tmp_unavailable"
 			# Named `--tests-only` nodes cannot be compared when a 4/5 exit hides
 			# results: in a merged multi-name unit a 4/5 on either tree means its
 			# other nodes never ran there, and a node missing on this change's tree
@@ -1732,7 +1759,7 @@ def run_gate(
 	# trigger a repair turn and a second full gate run (release v1.40.3).
 	# A unit whose failing names could not be compared (issue #10249) is
 	# unverified too, never inherited and never blamed on the change.
-	baseline_unfinished = [r for r in pr_caused if r.get("baseline_status") in ("timeout", "error", "names_unreadable")]
+	baseline_unfinished = [r for r in pr_caused if r.get("baseline_status") in ("timeout", "error", "names_unreadable", "tmp_unavailable")]
 	if baseline_unfinished:
 		pr_caused = [r for r in pr_caused if r not in baseline_unfinished]
 		for r in baseline_unfinished:

@@ -482,6 +482,7 @@ def test_run_one_removes_unit_tmpdir_after_a_deadline_kill(tmp_path, monkeypatch
 	# 3 s leaves a loaded runner time to start the child and record its directory.
 	result = gate.run_units([unit], tmp_path, time.monotonic() + 3.0, 1)[0]
 	assert result["status"] == "timeout"
+	assert record.is_file(), result["tail"]
 	unit_dir = Path(record.read_text())
 	assert unit_dir.parent == gate_tmp
 	assert not unit_dir.exists()
