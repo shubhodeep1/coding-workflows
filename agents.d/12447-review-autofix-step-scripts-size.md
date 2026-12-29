@@ -1,8 +1,8 @@
 <!-- agents: section="Workflow file size limit" -->
 - `review_autofix.yml` step scripts, #12447 batch (402,751 bytes before,
   376,150 after; 50,000+ under the 430,000-byte test ceiling). Thirteen
-  `codex-agent` step bodies moved into `scripts/review_autofix_step_<slug>.sh`
-  behind the standard resolving wrapper, with `REQUIRED_BOOTSTRAP_SCRIPTS`,
+  `codex-agent` step bodies moved into new `review_autofix_step_<slug>.sh`
+  files under `scripts/`, behind the standard resolving wrapper, with `REQUIRED_BOOTSTRAP_SCRIPTS`,
   `REVIEW_AUTOFIX_STEP_SCRIPTS` and `docs/INVENTORY.md` entries:
   - fail closed (`::error::`): "Telegram editor-changes-lost warning",
     "Run Codex resolver, validate, stage, commit", "Review-blocked judge
