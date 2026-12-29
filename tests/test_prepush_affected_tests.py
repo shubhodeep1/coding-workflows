@@ -434,6 +434,117 @@ def test_run_gate_unfinished_baseline_only_is_unverified_not_fail(tmp_path, monk
 	assert result["ran"] == ["tests/test_slow.py"]
 
 
+def _gate_tmpdir(tmp_path: Path, monkeypatch) -> Path:
+	# The gate process's own TMPDIR, under which each unit gets its directory.
+	gate_tmp = tmp_path / "gate-tmp"
+	gate_tmp.mkdir()
+	monkeypatch.setenv("TMPDIR", str(gate_tmp))
+	return gate_tmp
+
+
+def test_run_one_removes_unit_tmpdir_after_the_unit(tmp_path, monkeypatch):
+	# Issue #12460: files a unit leaves in its TMPDIR must not pile up in the
+	# shared 512 MiB /tmp tmpfs of the gate container.
+	gate_tmp = _gate_tmpdir(tmp_path, monkeypatch)
+	script = "import os, pathlib; d = os.environ['TMPDIR']; pathlib.Path(d, 'left.bin').write_bytes(b'x' * 1024); print(d)"
+	unit = {"id": "u", "file": None, "argv": [sys.executable, "-c", script], "kind": "test"}
+	result = gate.run_units([unit], tmp_path, time.monotonic() + 60, 1)[0]
+	assert result["status"] == "pass"
+	unit_dir = Path(result["tail"].strip())
+	assert unit_dir.parent == gate_tmp
+	assert unit_dir.name.startswith("prepush-unit-")
+	assert not unit_dir.exists()
+	assert list(gate_tmp.iterdir()) == []
+
+
+def test_run_one_gives_each_unit_its_own_tmpdir(tmp_path, monkeypatch):
+	_gate_tmpdir(tmp_path, monkeypatch)
+	script = "import os; print(os.environ['TMPDIR'], os.environ['TMP'], os.environ['TEMP'])"
+	units = [{"id": f"u{i}", "file": None, "argv": [sys.executable, "-c", script], "kind": "test"} for i in range(2)]
+	results = gate.run_units(units, tmp_path, time.monotonic() + 60, 2)
+	assert [r["status"] for r in results] == ["pass", "pass"]
+	seen = [r["tail"].split() for r in results]
+	for values in seen:
+		assert len(values) == 3 and len(set(values)) == 1
+	assert seen[0][0] != seen[1][0]
+	# The gate process's own environment is unchanged.
+	assert gate._child_env()["TMPDIR"] == os.environ["TMPDIR"]
+
+
+def test_run_one_removes_unit_tmpdir_after_a_deadline_kill(tmp_path, monkeypatch):
+	gate_tmp = _gate_tmpdir(tmp_path, monkeypatch)
+	record = tmp_path / "unit-dir.txt"
+	script = (
+		"import os, pathlib, time; d = os.environ['TMPDIR']; pathlib.Path(d, 'left.bin').write_bytes(b'x');"
+		f" pathlib.Path({str(record)!r}).write_text(d); time.sleep(30)"
+	)
+	unit = {"id": "slow", "file": None, "argv": [sys.executable, "-c", script], "kind": "test"}
+	# 3 s leaves a loaded runner time to start the child and record its directory.
+	result = gate.run_units([unit], tmp_path, time.monotonic() + 3.0, 1)[0]
+	assert result["status"] == "timeout"
+	assert record.is_file(), result["tail"]
+	unit_dir = Path(record.read_text())
+	assert unit_dir.parent == gate_tmp
+	assert not unit_dir.exists()
+	assert list(gate_tmp.iterdir()) == []
+
+
+def test_run_one_reports_tmp_unavailable_when_mkdtemp_fails(tmp_path, monkeypatch, capsys):
+	def full_tmpfs(*_args, **_kwargs):
+		raise OSError(28, "No space left on device")
+
+	monkeypatch.setattr(gate.tempfile, "mkdtemp", full_tmpfs)
+	units = [{"id": "u", "file": None, "argv": [sys.executable, "-c", "pass"], "kind": "test"}]
+	result = gate.run_units(units, tmp_path, time.monotonic() + 60, 1)[0]
+	assert result["status"] == "error"
+	assert result["reason"] == "tmp_unavailable"
+	assert result["rc"] is None
+	err_lines = [line for line in capsys.readouterr().err.splitlines() if "phase=tmp" in line]
+	assert err_lines == ["PREPUSH_TEST_GATE phase=tmp outcome=exhausted units=1"]
+
+
+def test_run_gate_names_tmp_unavailable_on_the_baseline(tmp_path, monkeypatch):
+	root = _repo(tmp_path, {"tests/test_slow.py": FAILING, "tests/test_tmp.py": ""})
+	baseline = _repo(tmp_path, {"tests/test_slow.py": FAILING}, name="baseline")
+
+	def fake_run_units(units, cwd, deadline, shards):
+		out = []
+		for u in units:
+			if Path(cwd).resolve() == baseline.resolve() or u["id"] == "tests/test_tmp.py":
+				out.append({**u, "status": "error", "rc": None, "tail": "", "reason": "tmp_unavailable"})
+			else:
+				out.append({**u, "status": "fail", "rc": 1, "tail": "FAIL: test_x (m.C)"})
+		return out
+
+	monkeypatch.setattr(gate, "run_units", fake_run_units)
+	selection = {"changed_files": [], "affected_tests": [{"path": p, "reasons": []} for p in ("tests/test_slow.py", "tests/test_tmp.py")]}
+	result = gate.run_gate(root, selection, baseline, timeout_minutes=1, shards=1)
+	assert result["status"] == "unverified"
+	assert result["failures"] == [] and result["inherited"] == []
+	assert {"item": "tests/test_slow.py", "reason": "baseline_tmp_unavailable", "names": ["test_x"]} in result["unverified"]
+	assert {"item": "tests/test_tmp.py", "reason": "tmp_unavailable"} in result["unverified"]
+	assert not any(entry.get("reason") == "baseline_names_unreadable" for entry in result["unverified"])
+
+
+@pytest.mark.parametrize("argv_nodes", [["tests/test_a.py::test_x"], ["tests/test_a.py::test_x", "tests/test_a.py::test_y"]])
+def test_classify_baseline_keeps_tmp_unavailable_over_named_node_ambiguity(tmp_path, monkeypatch, argv_nodes):
+	# A named-node unit whose change-tree pytest exited 4 must keep the
+	# baseline's tmp_unavailable status, not the ambiguity rule's `error`.
+	baseline = tmp_path / "baseline"
+	(baseline / "tests").mkdir(parents=True)
+	(baseline / "tests/test_a.py").write_text("", encoding="utf-8")
+	unit = {"id": "tests/test_a.py", "file": "tests/test_a.py", "kind": "test", "tests_file_nodes": True,
+		"argv": [sys.executable, "-m", "pytest", *argv_nodes], "status": "fail", "rc": 4, "tail": ""}
+
+	def fake_run_units(units, cwd, deadline, shards):
+		return [{**u, "status": "error", "rc": None, "tail": "", "reason": "tmp_unavailable"} for u in units]
+
+	monkeypatch.setattr(gate, "run_units", fake_run_units)
+	pr_caused, inherited = gate.classify_baseline([unit], baseline, time.monotonic() + 30, 1)
+	assert inherited == [] and pr_caused == [unit]
+	assert unit["baseline_status"] == "tmp_unavailable"
+
+
 def test_run_gate_inherited_only_passes(tmp_path):
 	root = _repo(tmp_path, {"tests/test_old.py": FAILING})
 	baseline = _repo(tmp_path, {"tests/test_old.py": FAILING}, name="baseline")
