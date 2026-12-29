@@ -112,7 +112,9 @@
  * format and length are not fixed. Exactly one log line per request:
  * `CLAUDE_POOL broker github_read_token repository=<repo|unknown>
  * scope=<own|fleet> outcome=<granted|refused|error> reason=<code>`; it never
- * holds a token, key or JWT.
+ * holds a token, key or JWT. The body is read only after verify and authorize
+ * pass, so `scope` stays `own` until it is parsed: a refusal before that, and
+ * an invalid_body or invalid_scope refusal, logs `scope=own` whatever was sent.
  */
 
 import { mintGithubReadToken, type GithubReadTokenResult } from "./github_read_token";
@@ -1658,9 +1660,26 @@ export function createHandler(deps: Deps)
 		if (Number.isFinite(declared) && declared > GITHUB_READ_MAX_BODY_BYTES) {
 			throw new Refusal(400, "invalid_body");
 		}
-		let text: string;
+		// Read the stream with a running byte count, so a body without
+		// Content-Length (chunked) is refused before it is buffered past the cap.
+		let text = "";
 		try {
-			text = await request.text();
+			const reader = request.body?.getReader();
+			const decoder = new TextDecoder();
+			let total = 0;
+			while (reader) {
+				const chunk = await reader.read();
+				if (chunk.done) {
+					break;
+				}
+				total += chunk.value.byteLength;
+				if (total > GITHUB_READ_MAX_BODY_BYTES) {
+					await reader.cancel();
+					throw new Refusal(400, "invalid_body");
+				}
+				text += decoder.decode(chunk.value, { stream: true });
+			}
+			text += decoder.decode();
 		} catch {
 			throw new Refusal(400, "invalid_body");
 		}
