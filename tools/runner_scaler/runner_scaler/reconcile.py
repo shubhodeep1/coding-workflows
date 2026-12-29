@@ -1043,6 +1043,9 @@ class Scaler:
 		warm_kept = {pool: 0 for pool in self.warm_pools}
 		trial_in_flight = False
 		listed_names = {str(droplet.get("name") or "") for droplet in droplets}
+		# Before the listed loop's _slow_boot, so a vanished droplet listed again
+		# counts as supply in this pass.
+		self._track_vanished(listed_names, now)
 		# A retired droplet that left the listing another way needs no retry.
 		for gone in [item for item in self.retired if item not in listed_names]:
 			self.retired.pop(gone, None)
@@ -1144,7 +1147,6 @@ class Scaler:
 		# Droplets this process created that the tag listing does not show yet
 		# (DigitalOcean's list can lag a create): booting supply, and their JIT
 		# runners are not orphans.
-		self._track_vanished(listed_names, now)
 		for name, (created_at, pool) in list(self.created.items()):
 			if name in listed_names:
 				continue
@@ -1719,13 +1721,20 @@ class Scaler:
 		credits = [at for at in self.vanished_credits.pop(size, []) if self.clock() - at < VANISHED_CREDIT_SECONDS]
 		if credits and fallback:
 			self.vanished_credits[size] = credits[1:]
-			self.log("region_fallback", reason="vanished", repo=repo, droplet=name, size=size, region=fallback, refused=self.config.region)
+			# No refused=: the main region refused nothing here.
+			self.log("region_fallback", reason="vanished", repo=repo, droplet=name, size=size, region=fallback)
 			try:
 				self.do.create_droplet(region=fallback, vpc_uuid=self.config.fallback_vpc_uuid, **spec)
 				return fallback
 			except ApiError as exc:
 				if exc.status != 422:
+					# A transient error (429, 5xx) keeps the credit for the next try. A
+					# transport failure (status 0) uses it up: the fallback may have
+					# accepted that create.
+					if exc.status:
+						self.vanished_credits.setdefault(size, []).insert(0, credits[0])
 					raise
+				self.log("region_fallback_refused", reason="vanished", repo=repo, droplet=name, size=size, region=fallback, status=exc.status)
 				# Refused there: the main region gets its normal try, without the fallback.
 				fallback = ""
 		try:
@@ -1785,6 +1794,9 @@ class Scaler:
 				# shows it, it is dropped as create_lost after the register timeout and
 				# its offline runner is then deleted as an orphan.
 				self.created[name] = (now, pool)
+				# The region is unknown: treated as the main region, so if the droplet
+				# never shows up its replacement may go to the fallback region.
+				self.created_in[name] = (size, "")
 				self.log("create_failed", reason="droplet_create_ambiguous", repo=repo, droplet=name, status=status)
 				self.alerter.alert("do_api_error", f"droplet create for {repo} got no response; counted as booting until it shows up or times out.")
 				return False

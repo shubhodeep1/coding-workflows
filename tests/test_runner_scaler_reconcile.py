@@ -3606,3 +3606,65 @@ def test_a_replacement_refused_in_the_fallback_region_goes_to_the_main_region() 
 		h.clock.advance(seconds)
 		h.scaler.reconcile()
 	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1", "nyc3"] and len(h.do.names()) == 1
+
+
+def test_a_droplet_listed_after_it_vanished_counts_as_supply_again() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	late = h.do.by_name(name)
+	_vanish(h, name)
+	# The replacement's create fails, so only the vanished droplet is left.
+	h.do.fail["create"] = ApiError(500, "boom")
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [line["droplet"] for line in h.outcomes("droplet_vanished")] == [name]
+	del h.do.fail["create"]
+	h.do.droplets[late["id"]] = late
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert h.do.names() == [name]
+
+
+def test_a_transient_fallback_error_keeps_the_vanished_replacement_in_the_fallback_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = ApiError(503, "unavailable")
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	del h.do.fail["create:nyc1"]
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1", "nyc1"] and len(h.do.names()) == 1
+
+
+def test_an_ambiguous_create_that_never_shows_up_is_replaced_in_the_fallback_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.do.fail["create"] = ApiError(0, "TimeoutError")
+	h.queue(1)
+	h.scaler.reconcile()
+	del h.do.fail["create"]
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert h.outcomes("droplet_vanished")[0]["size"]
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1"] and len(h.do.names()) == 1
+
+
+def test_a_fallback_refusal_of_a_vanished_replacement_is_logged() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = SOLD_OUT
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	refused = h.outcomes("region_fallback_refused")
+	assert [(line["region"], line["status"], line["reason"]) for line in refused] == [("nyc1", 422, "vanished")]
+	assert "refused" not in h.outcomes("region_fallback")[0]
