@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Plans should list the agents.d fragment and changelog.d entry as expected files_touched. Editing agents.md directly fails CI and risks conflicts between concurrent PRs.",
+  "fingerprint": "2aaf74a0c7713ed0db73f07cd57adbe9aebbef1b9c2c99f18ed28d0a5ce6723c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52509026363",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52509026363",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12238",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12431",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12462",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12464",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12469",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12285",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12459",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12472",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12473",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12474"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261229112227_01654f6106",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Changes to documented behavior go in `agents.d/<issue-or-slug>.md` fragments and `changelog.d/<slug>.md` entries, not directly in agents.md. Nearly every merged implementation PR follows this convention.",
+  "timestamps": {
+    "created_at": "2026-12-29T11:22:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
