@@ -5,13 +5,23 @@
   "entry_id": "processed_command_12431_8176406951_approved",
   "issue_number": 12431,
   "metadata": {
+    "branch": "ai/issue-12431",
+    "changed_files": [
+      "changelog.d/12431-prepush-hard-end-test-noexec.md",
+      "tests/test_prepush_affected_tests.py"
+    ],
+    "issue_number": 12431,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12431",
+    "pr_number": 12459,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12459",
+    "run_attempt": "1",
+    "run_id": "52462504425",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52462504425"
   },
   "run_attempt": 1,
   "run_id": "52462504425",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-29T06:15:18Z",
+  "status": "completed",
+  "timestamp": "2026-12-29T06:26:36Z",
   "workflow": "implement"
 }
