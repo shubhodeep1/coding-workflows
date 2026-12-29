@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_base_ci_gate.sh:768 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: `_pipeline_wip_cap_inflight_followup` strips a trailing CR from every line, while `scripts/resolve_integration_ref.sh` only normalizes CRLF pairs at line 248, so a triage body whose fourth header line ends in a lone CR passes the cap exemption but fails the resolver's header fullmatch at lines 323-325.\n  WHY: The helper's here-string appends a newline, so the lone CR is stripped as if it were CRLF, while the resolver keeps the CR and refuses to route, so the issue skips the cap without finishing work on the open PR. The source rated this SEVERITY: NIT, mapped here to low. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash raised the same mismatch only as a hardening suggestion with HARDENING_RISK_SCORE: 1 (benign) and did not report it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/plan_base_ci_gate.sh:`_pipeline_wip_cap_inflight_followup`, the per-line `wif_line=\"${wif_line%$'\\r'}\"` strip in the read loop\n  PROBLEM: A lone trailing CR is stripped on any line, including the last line of a body with no final newline, but the resolver only replaces `\\r\\n` pairs. A body ending at line 4 with a bare `\\r` passes the helper, and the resolver then refuses it as `marker_invalid`.\n  WHY: Harmless and contrived: the issue skips the cap, the resolver refuses it, and it stays put. Fix: `wif_body=\"${wif_body//$'\\r\\n'/$'\\n'}\"` before the loop, and drop the per-line strip (2-3 lines). HARDENING_RISK_SCORE: 1.\n- Verification notes: the CRLF change matches `scripts/resolve_integration_ref.sh` line 248 `body.replace(\"\\r\\n\", \"\\n\")`, the split on line 316 and the fullmatch on lines 317-325. The `crlf` test case now expects `rc=1 reason=followup_of_in_flight_pr`. Task item 3 (`scripts/orphan_fixup_close.py` `sweep-select`) is out of scope because #12092 already shipped it, and the file is not in `files_touched`.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/plan_base_ci_gate.sh:line loop in `_pipeline_wip_cap_inflight_followup`\n  PROBLEM: A lone trailing `\\r` on the last line, with no final newline, is stripped here but not by the resolver.\n  WHY: Contrived and benign (the issue skips the cap and is then refused downstream), so it was not reported as a finding. Fix: normalise `\\r\\n` once before the loop (`wif_body=\"${wif_body//$'\\r\\n'/$'\\n'}\"`) and drop the per-line strip (3 lines). HARDENING_RISK_SCORE: 1.\n- Verification notes: the helper's behaviour agrees with resolver line 248 and the fullmatch at lines 317-321. Item 3 (`scripts/orphan_fixup_close.py`) is not in the diff. The reviewer did not open that file to confirm the #12092 coverage claim, and it is outside `files_touched`, so it was not reported as a gap.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_base_ci_gate.sh:768 | severity=NIT | confidence=4\n  PROBLEM: `_pipeline_wip_cap_inflight_followup` strips a trailing CR from every line, while `scripts/resolve_integration_ref.sh` only normalizes CRLF pairs at line 248. A triage body ending with the fourth header line followed by a lone CR passes the cap exemption here, but fails the resolver's header fullmatch at lines 323-325.\n  WHY: The helper's here-string adds a newline after the body, so it reads and strips the lone CR as if it were CRLF. The resolver receives the original body, keeps the CR and refuses to route, so the issue skips the cap without finishing work on the open PR.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/plan_base_ci_gate.sh:768 (`_pipeline_wip_cap_inflight_followup`, per-line strip `wif_line=\"${wif_line%$'\\r'}\"`)\n  PROBLEM: The helper strips one trailing CR from every line unconditionally, while the resolver only rewrites \"\\r\\n\" pairs (resolve_integration_ref.sh:248). A body whose line 4 ends with a bare CR and no following LF passes the helper, but the resolver refuses it as marker_invalid.\n  WHY: Benign: the failure mode is the pre-fix hold behavior, not a cap bypass. Fix: `wif_body=\"${wif_body//$'\\r\\n'/$'\\n'}\"` before the loop, and drop the per-line strip (4 lines). HARDENING_RISK_SCORE: 1.\n- Verification notes: scripts/resolve_integration_ref.sh:248, the split at line 316 and the fullmatch at lines 317-325 match the strip at scripts/plan_base_ci_gate.sh:767-768. The `crlf` assertion at tests/test_plan_base_ci_gate.py:1306-1311 is correct, and `wif_triage_hdr_ok` is still needed for the gen/root checks. Item 3 is already shipped: scripts/orphan_fixup_close.py:267 lists `ai:awaiting-approval` in ROUTED_IDLE_LABELS, lines 232-234 and 638 hold the findings_routed_parent_merged/closed rules, and ROUTE_MARKER_RE is at line 243. The file is also outside `files_touched`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1b3b9337fc9114235ffb01ebb3ef762f56f0425d1998101ef1ffa461eabbdd34",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12472,
+    "run_id": "52492870352",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52492870352",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229095745_b1c05792ef",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12472,
+    "run_id": "52492870352"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-29T09:57:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
