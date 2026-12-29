@@ -762,3 +762,129 @@ def test_all_merge_probes_share_the_promisor_recovery():
         "probe + backfill retry, in each of the two merge-performing steps). A "
         "new probe must carry the promisor recovery too."
     )
+
+
+# ---------------------------------------------------------------------------
+# Fix 6: a base branch deleted mid-run must not fail a clean review (#12499)
+#
+# A stacked PR's base branch can disappear while the review runs (its own PR
+# merged and the head branch was auto-deleted). The bare base fetch in the
+# late detect step then died with exit 128 under `set -e`, turning a clean
+# review into a workflow failure (fun-token-multi-chain#1200). Only a base
+# that is provably missing on origin may skip detection; other fetch failures
+# keep failing the step.
+# ---------------------------------------------------------------------------
+
+DETECT_STEP_SCRIPT = REPO_ROOT / "scripts" / "review_autofix_step_detect_merge_conflicts.sh"
+
+
+def _missing_base_git_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "BASH_ENV"}
+    for key in ("TARGET_BRANCH", "HEAD_REF", "MERGE_CRISS_CROSS_CLEAN", "MERGE_CONFLICT", "CONFLICT_RESOLVED", "REVIEW_LEDGER_PATH"):
+        env.pop(key, None)
+    env.update(
+        {
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+    )
+    return env
+
+
+def _build_missing_base_checkout(tmp: Path) -> Path:
+    """Return a clone of `pr` whose bare `origin` holds only `main` and `pr`."""
+    env = _missing_base_git_env()
+
+    def git(cwd: Path, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
+
+    origin = tmp / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], env=env, check=True, capture_output=True)
+    work = tmp / "work"
+    work.mkdir()
+    git(work, "init", "-q", "-b", "main")
+    (work / "A").write_text("a\n", encoding="utf-8")
+    git(work, "add", ".")
+    git(work, "commit", "-qm", "base")
+    git(work, "checkout", "-qb", "pr")
+    (work / "C").write_text("only on the PR\n", encoding="utf-8")
+    git(work, "add", "C")
+    git(work, "commit", "-qm", "pr")
+    git(work, "push", "-q", str(origin), "main", "pr")
+    checkout = tmp / "checkout"
+    subprocess.run(["git", "clone", "-q", "-b", "pr", str(origin), str(checkout)], env=env, check=True, capture_output=True)
+    return checkout
+
+
+def _run_detect_step_script(checkout: Path, tmp: Path, base_branch: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    github_env = tmp / "detect.env"
+    github_env.write_text("", encoding="utf-8")
+    env = _missing_base_git_env()
+    # A sleep that only records its argument, so the retry backoffs cost no wall time.
+    fake_bin = tmp / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    (fake_bin / "sleep").write_text(f'#!/usr/bin/env bash\necho "$1" >> "{tmp}/sleeps"\n', encoding="utf-8")
+    (fake_bin / "sleep").chmod(0o755)
+    env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}"
+    env.update(
+        {
+            "GITHUB_ENV": str(github_env),
+            "BASE_BRANCH": base_branch,
+            "TARGET_BRANCH": "pr",
+            "PR_NUMBER": "42",
+            "SUPPORT_SCRIPTS_DIR": str(REPO_ROOT / "scripts"),
+            "GITHUB_WORKSPACE": str(checkout),
+        }
+    )
+    proc = subprocess.run(
+        ["bash", "-c", f'source "{DETECT_STEP_SCRIPT}"'],
+        cwd=checkout, env=env, text=True, capture_output=True, timeout=120, check=False,
+    )
+    return proc, github_env.read_text(encoding="utf-8").splitlines()
+
+
+def test_detect_step_skips_when_base_branch_missing_on_origin():
+    if shutil.which("git") is None or shutil.which("bash") is None:
+        pytest.skip("git and bash are required")
+    with tempfile.TemporaryDirectory(prefix="missing_base_") as td:
+        tmp = Path(td)
+        checkout = _build_missing_base_checkout(tmp)
+        (checkout / "scripts").mkdir()
+        (checkout / "scripts" / "keep_marker.sh").write_text("echo keep\n", encoding="utf-8")
+        (checkout / "prompts").mkdir()
+        (checkout / "prompts" / "keep_marker.txt").write_text("keep\n", encoding="utf-8")
+        proc, env_lines = _run_detect_step_script(checkout, tmp, "ai/issue-gone")
+        out = proc.stdout + proc.stderr
+        assert proc.returncode == 0, out
+        conflict_values = [ln.split("=", 1)[1] for ln in env_lines if ln.startswith("MERGE_CONFLICT=")]
+        assert conflict_values and conflict_values[-1] == "false", env_lines
+        assert "MERGE_CONFLICT=true" not in env_lines, env_lines
+        assert "AUTOFIX_MERGE_CONFLICT_SKIPPED pr=42 reason=base_branch_missing base_branch=ai/issue-gone" in proc.stdout, out
+        assert any(ln.startswith("::warning::") and "ai/issue-gone" in ln for ln in proc.stdout.splitlines()), out
+        # The staged dirs wiped by `git clean -ffdx` are restored for later steps.
+        assert (checkout / "scripts" / "keep_marker.sh").read_text(encoding="utf-8") == "echo keep\n"
+        assert (checkout / "prompts" / "keep_marker.txt").read_text(encoding="utf-8") == "keep\n"
+
+
+def test_detect_step_still_fails_on_other_base_fetch_errors():
+    if shutil.which("git") is None or shutil.which("bash") is None:
+        pytest.skip("git and bash are required")
+    with tempfile.TemporaryDirectory(prefix="broken_origin_") as td:
+        tmp = Path(td)
+        checkout = _build_missing_base_checkout(tmp)
+        subprocess.run(
+            ["git", "remote", "set-url", "origin", str(tmp / "does-not-exist.git")],
+            cwd=checkout, env=_missing_base_git_env(), check=True, capture_output=True,
+        )
+        proc, env_lines = _run_detect_step_script(checkout, tmp, "main")
+        out = proc.stdout + proc.stderr
+        assert proc.returncode != 0, out
+        assert "reason=base_branch_missing" not in proc.stdout, out
+        assert "::error::git fetch of origin/main failed" in proc.stdout, out
+        assert "::error::git fetch of the base branch failed 3 times" in proc.stdout, out
+        assert (tmp / "sleeps").read_text(encoding="utf-8").split() == ["10", "20"], out
+        assert "MERGE_CONFLICT=true" not in env_lines, env_lines

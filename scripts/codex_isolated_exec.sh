@@ -112,8 +112,12 @@
 #       lockfile phase before the write-back. For every Node project whose
 #       package.json the agent changed and whose existing lockfile the
 #       grant covers, only that package.json and lockfile (never .npmrc,
-#       .yarnrc*, source or file: packages) are staged into one
-#       --network none container that reaches the registry only through
+#       .yarnrc* or source) are staged into one
+#       --network none container (an in-project `file:` folder of an npm
+#       project, a plain relative path such as file:packages/x, at most 16,
+#       contributes only its package.json; the hand-off points the
+#       node_modules links at the work copy's folders, issue #12515) that
+#       reaches the registry only through
 #       dependency_registry_proxy.py and runs the package manager with
 #       --ignore-scripts (npm install --package-lock-only, then npm ci;
 #       pnpm --lockfile-only, then --frozen-lockfile; classic yarn install).
@@ -130,7 +134,8 @@
 #       CODEX_LOCKFILE_REGEN_TIMEOUT_SECS (default 600, clamped to 60-900).
 #       A granted project that could not be regenerated (resolver, frozen
 #       install, project_limit, timeout, interrupt, or a project the plan
-#       skips: workspaces, file:, Yarn Berry, path_unsupported, unless its
+#       skips: workspaces, link:, portal:, ../, absolute, tarball and
+#       Yarn/pnpm file: specs, Yarn Berry, path_unsupported, unless its
 #       dependency fields are unchanged) is reported failed; an invalid
 #       manifest stays skipped for syntax repair. An ungranted changed
 #       project (no_grant, not_in_grant) whose dependency fields changed is
