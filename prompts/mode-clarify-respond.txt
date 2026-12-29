@@ -121,10 +121,20 @@ Pipeline-capability rule:
   to it. The planner then holds the issue on the blocked path until that
   pull request merges, so add no steps that act on it.
 
+Protected-scope rule:
+- A decision cannot add files under `.github/`, `.claude/`, `scripts/`,
+  `prompts/`, `workflow-templates/` or `db/contracts/` to the issue's
+  files_touched list. When the issue has a files_touched list, the plan
+  gate holds any plan that needs such a file outside that list.
+- Prefer a lettered option whose files stay inside files_touched.
+- When only such an option can work, name those files in the rationale
+  and ESCALATE that question. The ESCALATION block's
+  suggested_scope_change names the files to add to files_touched.
+
 ESCALATE rule:
 - Use ESCALATE only when all 3 rungs are genuinely infeasible AND you can
   articulate exactly what is missing and why the repo cannot provide it,
-  or when the no-intent rule applies.
+  or when the no-intent rule or the protected-scope rule applies.
 - ESCALATE is a last resort, not a convenience exit. A missing credential
   or setup step is never a reason to ESCALATE (see the placeholder rule).
 

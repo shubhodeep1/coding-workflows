@@ -401,10 +401,74 @@ def test_auto_decisions_step_appends_decision_scope_grant_markers(tmp_path: Path
 	import base64
 	assert json.loads(base64.b64decode(match.group(1))) == ["ft.games/streaks_quests.py", "ft.games/profile.py"]
 	assert "PLAN_DECISION_SCOPE_GRANT outcome=recorded issue=6262 decision=AD-1 paths=2 source=clarify_respond" in result.stdout
+	# #12463: option C also names the protected `scripts/helper.sh`; no
+	# operator-step helper is staged here, so only the log line records it.
+	assert ("PLAN_DECISION_SCOPE_GRANT outcome=unsatisfiable issue=6262 paths=1 operator_step=helper_unavailable "
+		"source=clarify_respond") in result.stdout
 	# The next cycle keeps the grant line in place.
 	again = auto.render([{"id": 9, "body": body, "author_association": "OWNER", "user": {"login": "o"},
 		"created_at": "2026-11-30T11:00:00Z"}], auto.from_answers(GRANT_QUESTIONS, "Q2: B\n"), "next")
 	assert again["body"].count(grant_lines[0]) == 1
+
+
+def _run_protected_record(tmp_path: Path, helper_exit: int) -> tuple[list[list[str]], str, Path]:
+	_install_scripts(tmp_path, tmp_path / "sent.txt")
+	shutil.copy(ROOT / "scripts" / "files_touched_scope_guard.py", tmp_path / "scripts" / "files_touched_scope_guard.py")
+	helper_log = tmp_path / "operator_step.json"
+	(tmp_path / "scripts" / "operator_step_issue.py").write_text(
+		"import json, os, sys\n"
+		"args = sys.argv[1:]\n"
+		"steps = open(args[args.index('--steps-file') + 1], encoding='utf-8').read()\n"
+		f"json.dump({{'argv': args, 'env': sorted(os.environ), 'steps': steps}}, open({str(helper_log)!r}, 'w'))\n"
+		f"sys.exit({helper_exit})\n",
+		encoding="utf-8")
+	_stub_gh(tmp_path / "bin", tmp_path / "gh.log", {})
+	env = _env(tmp_path, CLARIFICATION_COMMENT_ID="7451475092", CLARIFY_RESPOND_FALLBACK_READY="false",
+		CLARIFY_RESPOND_CACHE_HIT="false", CLARIFY_RESPOND_ENGINE="claude",
+		AI_COMMENT_SIGNING_SECRET="do-not-pass", AI_COMMENT_JOB_TOKEN="do-not-pass")
+	runtime = tmp_path / "runtime"
+	(runtime / "clarification_comment.txt").write_text(GRANT_QUESTIONS, encoding="utf-8")
+	(runtime / "issue_all_comments.json").write_text("[]", encoding="utf-8")
+	(runtime / "issue_meta.json").write_text(json.dumps({"number": 6262, "created_at": "2026-11-30T10:00:00Z",
+		"body": "Fix it.\n\nfiles_touched:\n  - api/routes.py\n"}), encoding="utf-8")
+	Path(env["CODEX_OUTPUT_FILE"]).write_text("DECISIONS:\nQ1: A+C\nQ2: A\n", encoding="utf-8")
+	script = _substitute(_steps()["Record standalone auto-decisions"]["run"])
+	result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	calls = [json.loads(line) for line in (tmp_path / "gh.log").read_text(encoding="utf-8").splitlines()]
+	return calls, result.stdout, helper_log
+
+
+def test_auto_decisions_step_records_unsatisfiable_protected_decision(tmp_path: Path) -> None:
+	# #12463: a chosen option needing a protected file outside files_touched
+	# can never be granted, so the step logs it and upserts one operator step.
+	calls, stdout, helper_log = _run_protected_record(tmp_path, 0)
+	assert ("PLAN_DECISION_SCOPE_GRANT outcome=unsatisfiable issue=6262 paths=1 operator_step=written "
+		"source=clarify_respond") in stdout
+	record = json.loads(helper_log.read_text(encoding="utf-8"))
+	argv = record["argv"]
+	assert argv[0] == "upsert"
+	assert argv[argv.index("--key") + 1] == "decision-scope-6262"
+	assert argv[argv.index("--repo") + 1] == "owner/repo"
+	assert argv[argv.index("--source") + 1] == "Decision scope for #6262"
+	assert "AI_COMMENT_SIGNING_SECRET" not in record["env"] and "AI_COMMENT_JOB_TOKEN" not in record["env"]
+	steps = json.loads(record["steps"])
+	assert len(steps) == 1
+	assert steps[0]["title"] == "Issue #6262: a clarify decision needs protected files outside files_touched"
+	assert steps[0]["instructions"].startswith("`scripts/helper.sh`. A decision scope grant cannot add these files.")
+	# The auto-decisions comment, with the grant for the unprotected paths, is still posted.
+	assert len(calls) == 1 and calls[0][:2] == ["api", "repos/owner/repo/issues/6262/comments"]
+	body = _body(calls[0])
+	assert body.startswith(auto.MARKER + "\n")
+	assert "<!-- ai:decision-scope-grant:v1 issue=6262 decision=AD-1 paths=" in body
+	assert "scripts/helper.sh" not in body.split("<!-- ai:decision-scope-grant:v1", 1)[1]
+
+
+def test_auto_decisions_step_logs_failed_operator_step(tmp_path: Path) -> None:
+	calls, stdout, _ = _run_protected_record(tmp_path, 3)
+	assert ("PLAN_DECISION_SCOPE_GRANT outcome=unsatisfiable issue=6262 paths=1 operator_step=failed "
+		"source=clarify_respond") in stdout
+	assert len(calls) == 1
 
 
 def test_auto_decisions_step_with_the_switch_off_posts_no_grant(tmp_path: Path) -> None:
@@ -544,6 +608,22 @@ def test_worker_prompt_carries_placeholder_and_no_intent_rules(prompt: Path) -> 
 	# answered: its body is exactly the example the no-intent rule names.
 	assert "No-intent rule:" in text and '"Make it better."' in text
 	assert "ESCALATE every question that asks what the work should be" in text
+
+
+@pytest.mark.parametrize("prompt", RESPOND_PROMPTS, ids=lambda path: str(path.relative_to(ROOT)))
+def test_worker_prompt_carries_protected_scope_rule(prompt: Path) -> None:
+	# #12092 / #12463: the worker auto-picked an option that moved the fix into
+	# scripts/, which no decision scope grant can cover, and the plan gate
+	# held the issue on scope.
+	text = prompt.read_text(encoding="utf-8")
+	assert "Protected-scope rule:" in text
+	assert ("- A decision cannot add files under `.github/`, `.claude/`, `scripts/`,\n"
+		"  `prompts/`, `workflow-templates/` or `db/contracts/` to the issue's\n"
+		"  files_touched list.") in text
+	assert "- Prefer a lettered option whose files stay inside files_touched." in text
+	assert "and ESCALATE that question." in text
+	assert "or when the no-intent rule or the protected-scope rule applies." in text
+	assert text.index("Pipeline-capability rule:") < text.index("Protected-scope rule:") < text.index("ESCALATE rule:")
 
 
 @pytest.mark.parametrize("prompt", RESPOND_PROMPTS, ids=lambda path: str(path.relative_to(ROOT)))

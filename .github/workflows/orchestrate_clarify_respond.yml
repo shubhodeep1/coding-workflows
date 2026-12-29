@@ -1612,7 +1612,7 @@ jobs:
             AD_GRANTS="$(python3 -I -B "${AD_GUARD}" --decision-scope-grant-markers \
               --decisions-file "${AD_DECISIONS_FILE}" --render-file "${AD_RENDER_FILE}" \
               --issue-meta-file "${AD_META_FILE}" --issue-number "${ISSUE_NUMBER}" 2>/dev/null || true)"
-            if ! printf '%s' "${AD_GRANTS}" | jq -e '(.error // false) == false and (.markers | type) == "array"' >/dev/null 2>&1; then
+            if ! printf '%s' "${AD_GRANTS}" | jq -e '(.error // false) == false and (.markers | type) == "array" and ((.protected // []) | type) == "array"' >/dev/null 2>&1; then
               echo "PLAN_DECISION_SCOPE_GRANT outcome=skipped issue=${ISSUE_NUMBER} reason=helper_failed source=clarify_respond"
             else
               AD_NEW_MARKERS="$(jq -c --argjson grants "${AD_GRANTS}" '.body as $body | [$grants.markers[] | . as $m | select(($body | contains($m)) | not)]' "${AD_RENDER_FILE}" 2>/dev/null || echo '[]')"
@@ -1624,6 +1624,37 @@ jobs:
                 echo "PLAN_DECISION_SCOPE_GRANT outcome=recorded issue=${ISSUE_NUMBER} decision=$(printf '%s' "${AD_GRANTS}" | jq -r '[.grants[]?.decision] | unique | join(",")' | tr -cd 'A-Z0-9,-' | cut -c1-200) paths=$(printf '%s' "${AD_GRANTS}" | jq -r '[.grants[]?.paths[]?] | unique | length' | tr -cd '0-9') source=clarify_respond"
               fi
               rm -f "${AD_RENDER_FILE}.grants"
+              # #12463: a chosen option that needs protected files (.github/,
+              # .claude/, scripts/, prompts/, workflow-templates/, db/contracts/)
+              # outside files_touched can never be granted, so the plan gate
+              # will hold it. Log it and upsert one per-issue operator step
+              # asking for a files_touched edit or a different /answer. The
+              # /answer was posted by an earlier step and is kept (the prompt's
+              # protected-scope rule ESCALATEs such questions in the normal
+              # case; a held plan can still be approved by a person).
+              AD_PROTECTED_COUNT="$(printf '%s' "${AD_GRANTS}" | jq -r '[(.protected // [])[] | strings] | unique | length' 2>/dev/null | tr -cd '0-9')"
+              if [ "${AD_PROTECTED_COUNT:-0}" -gt 0 ] 2>/dev/null; then
+                AD_OP_STEP_STATE="failed"
+                AD_OP_STEPS_FILE="${RUNTIME_DIR}/decision_scope_operator_step.json"
+                AD_OP_HELPER="${SUPPORT_SCRIPTS_DIR:-scripts}/operator_step_issue.py"
+                if ! printf '%s' "${AD_GRANTS}" | jq -c --arg issue "${ISSUE_NUMBER}" \
+                  '[(.protected // [])[] | strings] | unique as $paths | [{
+                    title: ("Issue #" + $issue + ": a clarify decision needs protected files outside files_touched"),
+                    instructions: (($paths | map("`" + . + "`") | join(", ")) + ". A decision scope grant cannot add these files. Add them to the files_touched list of the issue, or post /answer with an option that stays inside files_touched. Until then, the plan for the current answer is held on scope.")
+                  }]' > "${AD_OP_STEPS_FILE}" 2>/dev/null || [ ! -s "${AD_OP_STEPS_FILE}" ]; then
+                  AD_OP_STEP_STATE="failed"
+                elif [ -L "${AD_OP_HELPER}" ] || [ ! -f "${AD_OP_HELPER}" ]; then
+                  AD_OP_STEP_STATE="helper_unavailable"
+                elif env -u AI_COMMENT_SIGNING_SECRET -u AI_COMMENT_JOB_TOKEN \
+                  timeout 240 python3 -I -B "${AD_OP_HELPER}" upsert \
+                  --repo "${{ github.repository }}" \
+                  --key "decision-scope-${ISSUE_NUMBER}" \
+                  --source "Decision scope for #${ISSUE_NUMBER}" \
+                  --steps-file "${AD_OP_STEPS_FILE}" >/dev/null 2>&1; then
+                  AD_OP_STEP_STATE="written"
+                fi
+                echo "PLAN_DECISION_SCOPE_GRANT outcome=unsatisfiable issue=${ISSUE_NUMBER} paths=${AD_PROTECTED_COUNT} operator_step=${AD_OP_STEP_STATE} source=clarify_respond"
+              fi
             fi
           fi
           AD_EXISTING_ID="$(jq -r '.comment_id // empty' "${AD_RENDER_FILE}")"
