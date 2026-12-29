@@ -315,6 +315,7 @@ jobs:
             local issue="$1"
             local marker="<!-- ai:partial-delivery:v1 issue=${issue} -->"
             local switch
+            local partial_delivery_body
             switch="$(printf '%s' "${PARTIAL_DELIVERY_TRACKING_ENABLED:-}" | tr '[:upper:]' '[:lower:]')"
             case "${switch}" in
               ""|true) ;;
@@ -324,7 +325,8 @@ jobs:
                 return 1
                 ;;
             esac
-            if ! printf '%s\n' "${PR_BODY:-}" | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -Fqx -- "${marker}"; then
+            partial_delivery_body="$(printf '%s\n' "${PR_BODY:-}" | tr -d '\r' | sed 's/[[:space:]]*$//')"
+            if ! grep -Fqx -- "${marker}" <<<"${partial_delivery_body}"; then
               # Issue #12100: a body that names the marker token but has no
               # exact marker line for this issue is logged, so a near miss no
               # longer closes the issue silently. Bodies without it log nothing.
@@ -369,9 +371,58 @@ jobs:
             status_json="$(python3 -I -B scripts/partial_delivery.py pr-body-status --body-file "${body_file}" --issue "${issue}" 2>/dev/null || echo '{}')"
             pd_status="$(printf '%s' "${status_json}" | python3 -I -B -c 'import json, sys; print(json.load(sys.stdin).get("status") or "")' 2>/dev/null || echo '')"
             if [ "${pd_status}" != "partial" ]; then
-              echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=skip reason=not_partial"
+              # Issue #12364: reached only after the exact marker line matched
+              # and every binding check passed, so a parse disagreement keeps
+              # the issue open (like helper_missing) instead of closing it and
+              # silently losing the deferred items. The reason token comes from
+              # the same helper output (no new call) and is allowlisted.
+              local pd_parse_reason
+              pd_parse_reason="$(printf '%s' "${status_json}" | python3 -I -B -c 'import json, sys; print(json.load(sys.stdin).get("reason") or "")' 2>/dev/null || echo '')"
+              if [[ ! "${pd_parse_reason}" =~ ^[a-z_]{1,40}$ ]]; then
+                pd_parse_reason="unknown"
+              fi
+              # An issue already closed (state from the prefetched
+              # ISSUE_CLOSE_META_JSON, no new call) goes through the same
+              # #12100/#12210 reopen guard as a parsed partial PR: an issue the
+              # pipeline closed within 600 s of the merge is reopened (the only
+              # added call, `gh issue reopen`) and then kept open below. Any
+              # other closed issue gets no phase label and is logged
+              # kept_closed with guard=<reason>; the reopen hint is left out
+              # for ai:workflow-heal, which stays closed by policy (#8808).
+              local pd_parse_close_state
+              pd_parse_close_state="$(printf '%s' "${ISSUE_CLOSE_META_JSON:-}" | jq -r --arg n "${issue}" '.[$n].state // ""' 2>/dev/null || echo '')"
+              if [ "${pd_parse_close_state}" = "CLOSED" ]; then
+                local pd_parse_close_at pd_parse_closer pd_parse_labels pd_parse_reopen_json pd_parse_verdict pd_parse_guard
+                pd_parse_close_at="$(printf '%s' "${ISSUE_CLOSE_META_JSON}" | jq -r --arg n "${issue}" '.[$n].closed_at // ""' 2>/dev/null || echo '')"
+                pd_parse_closer="$(printf '%s' "${ISSUE_CLOSE_META_JSON}" | jq -r --arg n "${issue}" '.[$n].closer // ""' 2>/dev/null || echo '')"
+                pd_parse_labels="$(printf '%s' "${ISSUE_TRIAGE_META_JSON:-}" | jq -c --arg n "${issue}" '.[$n].labels // null' 2>/dev/null || echo 'null')"
+                pd_parse_reopen_json="$(python3 -I -B scripts/partial_delivery.py reopen-decision --state CLOSED \
+                  "--closed-at=${pd_parse_close_at}" "--closer=${pd_parse_closer}" "--merged-at=${PR_MERGED_AT:-}" \
+                  "--pipeline-login=${UNMERGED_CLOSE_LOGIN}" --window-seconds 600 \
+                  "--labels-json=${pd_parse_labels}" 2>/dev/null || echo '{}')"
+                pd_parse_verdict="$(printf '%s' "${pd_parse_reopen_json}" | jq -r '.decision // ""' 2>/dev/null || echo '')"
+                pd_parse_guard="$(printf '%s' "${pd_parse_reopen_json}" | jq -r '.reason // ""' 2>/dev/null || echo '')"
+                if [ "${pd_parse_verdict}" = "reopen" ] && gh_retry gh issue reopen "${issue}" -R "${REPOSITORY}" >/dev/null 2>&1; then
+                  echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=reopened reason=parse_${pd_parse_reason}"
+                else
+                  if [ "${pd_parse_verdict}" = "reopen" ]; then
+                    pd_parse_guard="reopen_failed"
+                  elif [[ ! "${pd_parse_guard}" =~ ^[a-z_]{1,40}$ ]] || [ "${pd_parse_guard}" = "pipeline_close_in_window" ]; then
+                    pd_parse_guard="close_meta_unavailable"
+                  fi
+                  if [ "${pd_parse_guard}" != "workflow_heal" ]; then
+                    echo "::warning::PR #${PR_NUMBER} marks issue #${issue} as partially delivered but its deferred-scope section could not be read (${pd_parse_reason}) and the issue is closed. Reopen issue #${issue} and post /reclarify on it to restart clarification for the deferred items."
+                  fi
+                  echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=kept_closed reason=parse_${pd_parse_reason} guard=${pd_parse_guard}"
+                  rm -rf "${work}"
+                  return 0
+                fi
+              fi
+              set_issue_phase_label_resilient "${issue}" "ai:clarification" "${REPOSITORY}" || true
+              echo "::warning::PR #${PR_NUMBER} marks issue #${issue} as partially delivered but its deferred-scope section could not be read (${pd_parse_reason}); the issue stays open in ai:clarification without the remaining-items comment. Post /reclarify on it to restart clarification for the deferred items."
+              echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=kept_open reason=parse_${pd_parse_reason} label=${SET_ISSUE_PHASE_LABEL_RESILIENT_OUTCOME:-unknown}"
               rm -rf "${work}"
-              return 1
+              return 0
             fi
             # Issue #12100: every binding check passed and the PR is partial.
             # An issue already closed (by another path) is reopened only when
@@ -698,7 +749,7 @@ jobs:
           BRANCH_ISSUE_NUMBER="$(printf '%s\n' "${PR_HEAD_REF}" | sed -nE 's#^ai/issue-([0-9]+)([-/].*)?$#\1#p' | head -n1)"
           if [ -n "${BRANCH_ISSUE_NUMBER}" ]; then
             ISSUE_NUMBERS="$(merge_issue_number_list "${ISSUE_NUMBERS}" "${BRANCH_ISSUE_NUMBER}")"
-            if [ -z "${CLOSING_ISSUE_NUMBERS}" ] || ! printf '%s\n' "${CLOSING_ISSUE_NUMBERS}" | grep -qxF "${BRANCH_ISSUE_NUMBER}"; then
+            if [ -z "${CLOSING_ISSUE_NUMBERS}" ] || ! grep -qxF "${BRANCH_ISSUE_NUMBER}" <<<"${CLOSING_ISSUE_NUMBERS}"; then
               LOOKUP_ISSUE_NUMBERS="$(merge_issue_number_list "${LOOKUP_ISSUE_NUMBERS}" "${BRANCH_ISSUE_NUMBER}")"
             fi
             echo "Resolved linked issue from branch ${PR_HEAD_REF}: #${BRANCH_ISSUE_NUMBER}"
@@ -852,14 +903,14 @@ jobs:
             [ -n "${issue_number}" ] || continue
 
             is_managed_child=false
-            if [ -n "${MANAGED_ISSUES}" ] && printf '%s\n' "${MANAGED_ISSUES}" | grep -qxF "${issue_number}"; then
+            if [ -n "${MANAGED_ISSUES}" ] && grep -qxF "${issue_number}" <<<"${MANAGED_ISSUES}"; then
               is_managed_child=true
             fi
 
             # Tracking issues are skipped before the completion check so they
             # never enter LINEAGE_FINALIZE_ISSUE_NUMBERS: their label, close and
             # lineage are owned by orchestrate_poll_process.sh (#5619).
-            if [ -n "${TRACKING_ISSUES}" ] && printf '%s\n' "${TRACKING_ISSUES}" | grep -qxF "${issue_number}"; then
+            if [ -n "${TRACKING_ISSUES}" ] && grep -qxF "${issue_number}" <<<"${TRACKING_ISSUES}"; then
               echo "Skipping orchestrator-tracking issue #${issue_number} — terminal phase label, close and lineage are owned by orchestrate_poll_process.sh; PR-close path must not mutate it."
               continue
             fi
@@ -1078,7 +1129,7 @@ jobs:
           fi
           while IFS= read -r ppv_issue; do
             [[ "${ppv_issue}" =~ ^[1-9][0-9]*$ ]] || continue
-            if [ -n "${MANAGED_ISSUES:-}" ] && printf '%s\n' "${MANAGED_ISSUES}" | grep -qxF "${ppv_issue}"; then
+            if [ -n "${MANAGED_ISSUES:-}" ] && grep -qxF "${ppv_issue}" <<<"${MANAGED_ISSUES}"; then
               echo "PERSIST postmerge outcome=skipped reason=orchestrator_managed issue=${ppv_issue}"
               continue
             fi
@@ -1465,11 +1516,17 @@ jobs:
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          # Bound gh_api_retry (defaults: 5 attempts, 600 s rate-limit waits) so
-          # four sequential reads cannot use up the 40-minute job timeout; a
-          # timed-out job never reaches "Record unverified activation".
-          GH_RETRY_MAX_ATTEMPTS: "3"
-          GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "120"
+          # Bound gh_api_retry (default 5 attempts) so sequential reads cannot
+          # use up the 40-minute job timeout; a timed-out job never reaches
+          # "Record unverified activation". Issue #12271: the rate-limit wait
+          # is one budget for the whole step (900 s), shared by its reads; each
+          # read gets what is left of it, so a reset 293 s away is waited for.
+          # Two attempts: gh_api_retry checks each wait against the cap alone,
+          # so a third attempt could let one read sleep twice past the budget.
+          # The same cap limits transient retries, so the step re-runs a read
+          # once when it gave up on a transient failure (activation_support_read).
+          GH_RETRY_MAX_ATTEMPTS: "2"
+          GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "900"
         run: |
           set -euo pipefail
           # Issue #11311: every support read goes through gh_api_retry (from the
@@ -1478,7 +1535,42 @@ jobs:
           # still fails writes unverified_reason=<token> before the unchanged
           # fail-closed exit, and "Record unverified activation" records it.
           source "${GH_API_RETRY_HELPERS:-/dev/null}" 2>/dev/null || true
+          activation_support_helper=0
+          if type gh_api_retry >/dev/null 2>&1; then activation_support_helper=1; fi
           type gh_api_retry >/dev/null 2>&1 || gh_api_retry() { while [ "${1:-}" = --idempotent ] || [ "${1:-}" = --optional ]; do shift; done; gh api "$@"; }
+          # Issue #12271: one rate-limit budget for the whole step. Each read is
+          # given GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS = what is left of it, so a
+          # read that does not hit the limit never waits and the reads together
+          # wait at most about 900 s (two attempts: each read sleeps at most
+          # once). Failure path: ~900 s here plus at most 15 minutes in
+          # "Record unverified activation", inside the 40-minute job. Success
+          # path: the time spent here is taken off the verifier's model budget
+          # at the end of this step.
+          activation_support_budget="${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-900}"
+          [[ "${activation_support_budget}" =~ ^[0-9]{1,6}$ ]] || activation_support_budget=900
+          activation_support_started="$(date +%s)"
+          activation_support_deadline=$(( activation_support_started + activation_support_budget ))
+          activation_support_wait_left() {
+            local activation_support_left
+            activation_support_left=$(( activation_support_deadline - $(date +%s) ))
+            [ "${activation_support_left}" -gt 0 ] || activation_support_left=0
+            echo "${activation_support_left}"
+          }
+          # Runs one read ("$@" is the gh_api_retry call) with what is left of
+          # the budget. GH_RETRY_MAX_ATTEMPTS=2 leaves gh_api_retry one
+          # transient retry, so a read that gave up on a transient failure
+          # (rc 1, from the bootstrapped helper only) runs once more, again
+          # with what is left. A rate limit (75) or a permanent error (2) is
+          # not re-run, so no read sleeps on the rate limit past the budget.
+          activation_support_read() {
+            local activation_support_read_rc=0
+            GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="$(activation_support_wait_left)" "$@" || activation_support_read_rc=$?
+            if [ "${activation_support_read_rc}" -eq 1 ] && [ "${activation_support_helper}" = 1 ]; then
+              activation_support_read_rc=0
+              GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="$(activation_support_wait_left)" "$@" || activation_support_read_rc=$?
+            fi
+            return "${activation_support_read_rc}"
+          }
           activation_support_mark_unverified() {
             echo "unverified_reason=$1" >> "$GITHUB_OUTPUT"
             echo "ACTIVATION_VERIFY mode=pr item=${PR_NUMBER:-} outcome=unverified reason=$1"
@@ -1503,7 +1595,7 @@ jobs:
             support_sha=""
             if [[ "${support_workflow_ref}" =~ ^shubhodeep1/coding-workflows/\.github/workflows/issue_pr_status\.yml@refs/heads/promote-candidate$ ]]; then
               # One branches read, only on this path.
-              promote_candidate_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/promote-candidate 2>/dev/null || true)"
+              promote_candidate_json="$(activation_support_read gh_api_retry repos/shubhodeep1/coding-workflows/branches/promote-candidate 2>/dev/null || true)"
               promote_candidate_sha="$(jq -r 'if .protected == true then (.commit.sha // "") else "" end' <<< "${promote_candidate_json}" 2>/dev/null || true)"
               if [[ "${promote_candidate_sha}" =~ ^[0-9a-f]{40}$ ]]; then
                 support_sha="${promote_candidate_sha}"
@@ -1513,7 +1605,20 @@ jobs:
               fi
             fi
             if [ -z "${support_sha}" ]; then
-              if ! support_main_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)"; then
+              support_main_rc=0
+              support_main_json="$(activation_support_read gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)" || support_main_rc=$?
+              # Issue #12271: when the GH_PAT read is still rate limited (75),
+              # read main once more with the job token, which has its own
+              # allowance. Only here: in a consumer the job token cannot read
+              # this repository. The protection check below applies unchanged.
+              if [ "${support_main_rc}" -eq 75 ] && [ -n "${AI_COMMENT_JOB_TOKEN:-}" ]; then
+                support_main_rc=0
+                support_main_json="$(GH_TOKEN="${AI_COMMENT_JOB_TOKEN}" activation_support_read gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)" || support_main_rc=$?
+                # Logged only once the job-token read answered, like the
+                # promote_candidate source lines above.
+                [ "${support_main_rc}" -ne 0 ] || echo "SUPPORT_REF source=main_job_token"
+              fi
+              if [ "${support_main_rc}" -ne 0 ]; then
                 activation_support_mark_unverified main_read_failed
                 echo "::error::Activation support main branch is not confirmed protected."
                 exit 1
@@ -1528,7 +1633,7 @@ jobs:
           elif [[ "${support_workflow_ref}" =~ ${consumer_pin} ]]; then
             support_sha="${support_workflow_ref##*@}"
           else
-            if ! support_tag_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/git/ref/tags/stable)"; then
+            if ! support_tag_json="$(activation_support_read gh_api_retry repos/shubhodeep1/coding-workflows/git/ref/tags/stable)"; then
               activation_support_mark_unverified stable_tag_unavailable
               echo "::error::Activation support stable tag is unavailable."
               exit 1
@@ -1536,7 +1641,7 @@ jobs:
             support_tag_type="$(jq -r '.object.type // ""' <<< "${support_tag_json}")"
             support_sha="$(jq -r '.object.sha // ""' <<< "${support_tag_json}")"
             if [ "${support_tag_type}" = "tag" ] && [[ "${support_sha}" =~ ^[0-9a-f]{40}$ ]]; then
-              if ! support_tag_json="$(gh_api_retry "repos/shubhodeep1/coding-workflows/git/tags/${support_sha}")"; then
+              if ! support_tag_json="$(activation_support_read gh_api_retry "repos/shubhodeep1/coding-workflows/git/tags/${support_sha}")"; then
                 activation_support_mark_unverified annotated_tag_unavailable
                 echo "::error::Activation support annotated tag is unavailable."
                 exit 1
@@ -1553,6 +1658,21 @@ jobs:
             echo "::error::Activation support did not resolve to a commit SHA."
             exit 1
           fi
+          # Issue #12271: "Verify activation" gives its model passes 4/3 of
+          # ACTIVATION_VERIFY_TIMEOUT_SECS (default 1500 s: 2000 s), timed from
+          # their own start; the 40-minute job was sized for that alone. A
+          # rate-limit wait above takes 3/4 of its length off that timeout, so
+          # wait plus passes stay inside the same 2000 s. A run that did not
+          # wait (under 30 s here) leaves the timeout unchanged.
+          activation_support_spent=$(( $(date +%s) - activation_support_started ))
+          if [ "${activation_support_spent}" -ge 30 ]; then
+            activation_support_pass_secs="${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}"
+            [[ "${activation_support_pass_secs}" =~ ^[0-9]{1,6}$ ]] || activation_support_pass_secs=1500
+            activation_support_pass_secs=$(( activation_support_pass_secs - activation_support_spent * 3 / 4 ))
+            [ "${activation_support_pass_secs}" -ge 300 ] || activation_support_pass_secs=300
+            echo "ACTIVATION_VERIFY_TIMEOUT_SECS=${activation_support_pass_secs}" >> "${GITHUB_ENV:-/dev/null}"
+            echo "SUPPORT_REF op=verify_budget spent_secs=${activation_support_spent} timeout_secs=${activation_support_pass_secs}"
+          fi
           echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Record unverified activation
@@ -1563,9 +1683,12 @@ jobs:
         # `unverified` mode of scripts/activation_verify.sh taken from the
         # bootstrap clone (main here, stable or the pin in consumers; never the
         # PR head). Always exits 0; the resolve step itself stays failed.
+        # Issue #12271: this step runs when the allowance may still be used
+        # up, so the write waits for the core reset (up to 600 s, read by the
+        # unverified mode) and the step timeout leaves room for that wait.
         if: failure() && steps.resolve_support.outputs.unverified_reason != ''
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -1578,6 +1701,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
           ACTIVATION_UNVERIFIED_REASON: ${{ steps.resolve_support.outputs.unverified_reason }}
+          GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "600"
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -uo pipefail

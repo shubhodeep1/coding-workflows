@@ -3115,8 +3115,9 @@ def test_guard_handler_gh_retry_wiring_contract() -> None:
 	assert "::warning::implement_handle_guard_block: gh_helpers.sh not available beside the handler" in handler
 	assert handler.count("gh_retry gh issue view") == 3
 	# 6 latch writes plus 3 in the #11288 final-attempt hand-off (source label, ai:implementing removal,
-	# source label undo on close failure).
-	assert handler.count("guard_block_gh gh issue edit") == 9
+	# source label undo on close failure), plus 1 in the #12370 identity_unavailable requeue
+	# (ai:awaiting-approval restore).
+	assert handler.count("guard_block_gh gh issue edit") == 10
 	assert "gh_retry gh issue comment" not in handler
 	assert "guard_block_gh gh issue comment" not in handler
 

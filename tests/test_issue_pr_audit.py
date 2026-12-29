@@ -927,6 +927,7 @@ def test_tracker_labels_never_latch(label: str) -> None:
 	assert set(ipa.TRACKER_PARKING_LABELS) >= {
 		"ai:operator-step", "ai:retro", "ai:security-audit", "ai:auto-heal-source",
 		"ai:consumer-health", "ai:provider-outage", "ai:heal-intake-queue", "ai:scheduled-validation-failed",
+		"ai:plan-autopilot",
 	}
 	assert ipa.blocked_latch(_item(labels=[label, "ai:needs-human"]), None, NOW, settings) == ""
 	assert ipa.blocked_latch(_item(labels=[label], updated_at=_iso(300)), None, NOW, settings) == ""
@@ -948,6 +949,17 @@ def test_tracker_labels_none_restores_previous_latch() -> None:
 	custom = ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": "ai:a"})
 	assert ipa.blocked_latch(_item(labels=["ai:a", "ai:needs-human"]), None, NOW, custom) == ""
 	assert ipa.blocked_latch(_item(labels=["ai:retro", "ai:needs-human"]), None, NOW, custom) == "label:ai:needs-human"
+
+
+def test_plan_autopilot_status_issue_is_a_tracker() -> None:
+	# #12369: the plan-autopilot status issue stays open on purpose, so a 48-hour
+	# idle copy must not latch; ai:plan-decision issues wait on a person and still do.
+	stalled_status = _item(labels=["ai:plan-autopilot"], updated_at=_iso(48))
+	assert ipa.blocked_latch(stalled_status, None, NOW, _settings()) == ""
+	no_trackers = ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": "none"})
+	assert ipa.blocked_latch(stalled_status, None, NOW, no_trackers) == "stalled_pipeline:ai:plan-autopilot"
+	stalled_decision = _item(labels=["ai:plan-decision"], updated_at=_iso(48))
+	assert ipa.blocked_latch(stalled_decision, None, NOW, _settings()) == "stalled_pipeline:ai:plan-decision"
 
 
 def test_known_tracker_dropped_from_next_state_and_counted() -> None:
@@ -2711,3 +2723,19 @@ def test_telegram_split_needs_action_parts_are_marked() -> None:
 		assert part.startswith(f"Needs your action (59) ({index}/{len(leading)})\n")
 	assert all(len(part) <= ipa.TG_PART_LIMIT for part in parts)
 	assert leading[-1].endswith("Acted today: 0 issues filed, 0 items held, 0 resumed")
+
+
+def test_gh_raw_reads_allow_the_escape_codes_in_a_job_log(monkeypatch) -> None:
+	"""The runners' gh refuses a job log (ANSI codes) without the flag."""
+	seen: list[list[str]] = []
+
+	def fake_run(cmd, **_kwargs):
+		seen.append(cmd)
+		refused = "--allow-escape-sequences" not in cmd
+		return subprocess.CompletedProcess(cmd, 1 if refused else 0, stdout="" if refused else "the log", stderr="refused" if refused else "")
+
+	monkeypatch.setattr(ipa.subprocess, "run", fake_run)
+	transport = object.__new__(ipa.GhTransport)
+	transport.counts, transport.retries = {"rest": 0, "failed": 0}, 1
+	assert transport.raw("repos/o/r/actions/jobs/1/logs") == "the log"
+	assert seen[0][:3] == ["gh", "api", "repos/o/r/actions/jobs/1/logs"]

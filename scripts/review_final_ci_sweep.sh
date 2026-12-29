@@ -334,7 +334,7 @@ review_final_ci_sweep_stale_hand_back()
 	# unmarked from then on and waits for a push or stall recovery, as on the
 	# normal hand-back path; superseded means the PR head moved and the new
 	# head gets its own final run.
-	if printf '%s\n' "${hand_back_out}" | grep -Eq "^REVIEW_FINAL_CI_FAILED pr=$1 head=$2 outcome=(redispatched|already_reported)( |\$)"; then
+	if grep -Eq "^REVIEW_FINAL_CI_FAILED pr=$1 head=$2 outcome=(redispatched|already_reported)( |\$)" <<<"${hand_back_out}"; then
 		FINAL_CI_SWEEP_STALE_NOTE=" stale_workflow=handed_back"
 	else
 		FINAL_CI_SWEEP_STALE_NOTE=" stale_workflow=hand_back_failed"

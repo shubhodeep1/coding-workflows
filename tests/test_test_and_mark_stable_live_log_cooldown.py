@@ -93,6 +93,17 @@ def test_every_jobs_log_fetch_in_wait_step_is_gated() -> None:
 		assert "live_log_fetch_allowed" in window, lines[idx]
 
 
+def test_live_log_fetches_pass_escape_flag() -> None:
+	# Issue #12428: a raw job log carries ANSI colour codes, and the
+	# runners' gh refuses it without --allow-escape-sequences, so the
+	# read fails and the wait falls back to status polling.
+	lines = _step_text().splitlines()
+	fetch_lines = [line for line in lines if JOBS_LOG_FETCH_RE.search(line)]
+	assert len(fetch_lines) >= 3, fetch_lines
+	for line in fetch_lines:
+		assert "--allow-escape-sequences" in line, line
+
+
 def test_success_resets_and_failure_counts() -> None:
 	loop = _loop_text()
 	assert loop.count("live_log_fetch_record ok") == 2

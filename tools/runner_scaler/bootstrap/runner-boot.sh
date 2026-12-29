@@ -368,9 +368,35 @@ stalled_git_fetches()
 	# slow download that keeps up http.lowSpeedLimit moves far more than that; the
 	# helper of a `git push` waits idle while a pre-push hook runs, so it is never
 	# listed. A listed helper starts its count again, so it is reported once.
-	python3 - "$1" "$2" "$3" "$(id -u "${RUNNER_USER}")" << 'PY'
-import json, os, sys
+	# With [ss output file] [quick samples], a helper is also listed after that
+	# many idle passes in which its sockets received no byte at all, while it has
+	# passed under 100 kB on to git since it started. A server that is packing
+	# sends a keepalive every few seconds, so only a dead connection matches.
+	# A helper that ss lists with no socket (another network namespace, or no
+	# connection yet) gets no quick check: only the <samples> limit applies.
+	python3 - "$1" "$2" "$3" "$(id -u "${RUNNER_USER}")" "${4:-}" "${5:-0}" << 'PY'
+import json, os, re, sys
 proc, state_file, samples, uid = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+# Bytes received per pid from `ss -tnpi`; None (no quick check) without its header.
+received, quick = None, int(sys.argv[6])
+try:
+	with open(sys.argv[5], encoding="utf-8", errors="replace") as handle:
+		lines = handle.read().splitlines()
+except OSError:
+	lines = []
+if quick > 0 and lines and lines[0].startswith("State"):
+	received, owners = {}, []
+	for line in lines[1:]:
+		if line[:1].isspace():
+			match = re.search(r"\bbytes_received:(\d+)", line)
+			for owner in owners if match else []:
+				received[owner] = received.get(owner, 0) + int(match.group(1))
+		else:
+			owners = [int(pid) for pid in re.findall(r"\bpid=(\d+)", line)]
+			# A listed socket counts as 0 bytes until its info line says more
+			# (ss leaves out bytes_received while it is 0).
+			for owner in owners:
+				received.setdefault(owner, 0)
 procs = {}
 for entry in os.listdir(proc):
 	if not entry.isdigit():
@@ -406,19 +432,24 @@ for pid, p in procs.items():
 	key = f"{pid}:{p['start']}"
 	old = state.get(key)
 	# The state keeps the "rchar" key; its value is rchar + wchar.
-	rchar = 0
+	rchar, wchar = 0, None
 	try:
 		with open(f"{proc}/{pid}/io", encoding="utf-8", errors="replace") as handle:
-			rchar = sum(int(line.split()[1]) for line in handle if line.startswith(("rchar:", "wchar:")))
+			counters = {line.split()[0]: int(line.split()[1]) for line in handle if line.startswith(("rchar:", "wchar:"))}
+		rchar, wchar = sum(counters.values()), counters.get("wchar:")
 	except (OSError, ValueError, IndexError):
 		pass
 	# Exited git processes take their CPU out of the sum, so any drop resets too.
 	idle = old["idle"] + 1 if old and 0 <= cpu - old["cpu"] < 100 and 0 <= rchar - old.get("rchar", rchar) < 100000 else 0
-	new[key] = {"cpu": old["cpu"] if idle else cpu, "rchar": old.get("rchar", rchar) if idle else rchar, "idle": idle}
-	if idle >= samples:
+	got = None if received is None else received.get(pid)
+	silent = old.get("silent", 0) + 1 if idle and got is not None and got == old.get("got") and wchar is not None and wchar < 100000 else 0
+	new[key] = {"cpu": old["cpu"] if idle else cpu, "rchar": old.get("rchar", rchar) if idle else rchar, "idle": idle, "got": got, "silent": silent}
+	if idle >= samples or (quick > 0 and silent >= quick):
 		print(pid)
 		# Count again from here: a helper that outlives SIGTERM is not reported every pass.
-		new[key] = {"cpu": cpu, "rchar": rchar, "idle": 0}
+		# The quick count restarts below 0, so a silent survivor waits <samples>
+		# passes for its next listing too, not <quick>.
+		new[key] = {"cpu": cpu, "rchar": rchar, "idle": 0, "got": got, "silent": min(0, quick - samples)}
 with open(f"{state_file}.tmp", "w", encoding="utf-8") as handle:
 	json.dump(new, handle)
 os.replace(f"{state_file}.tmp", state_file)
@@ -434,6 +465,9 @@ watch_git_stalls()
 	# actions/checkout retries, and report what it was waiting on. A normal whole-history fetch downloads in
 	# about 40 s and then keeps the CPU busy. 16 passes stay behind the 900 s
 	# http.lowSpeedTime of configure_git_transport, so this only backs it up.
+	# A download that receives nothing at all ends after 2 idle passes (2 to 3
+	# min): a checkout step allows 5 min, a normal one takes under 20 s, and on
+	# 2026-12-28 one that never got a byte used up all 5.
 	# Mask tokens before the cut, as the process sampler in main does: a remote
 	# URL or http.extraHeader in git's arguments can carry the job's token, and
 	# the report reaches the scaler's logs.
@@ -441,7 +475,10 @@ watch_git_stalls()
 	# watch goes on: it is a backstop and never ends the job.
 	local pid pids watch_failed=0
 	while sleep 60; do
-		if ! pids="$(stalled_git_fetches /proc /tmp/git-stall.json 16 2> /dev/null)"; then
+		# A failed or hung capture leaves no ss data (only the 16-pass limit) and
+		# never ends the watch, which still runs under errexit.
+		{ timeout 20 ss -tnpi > /tmp/git-stall.ss || : > /tmp/git-stall.ss; } 2> /dev/null || true
+		if ! pids="$(stalled_git_fetches /proc /tmp/git-stall.json 16 /tmp/git-stall.ss 2 2> /dev/null)"; then
 			[ "${watch_failed}" = 1 ] || console "outcome=git_stall_watch_failed"
 			watch_failed=1
 		fi
