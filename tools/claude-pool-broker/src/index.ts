@@ -76,7 +76,48 @@
  * logs `workflow_sha_compare` with its HTTP status and x-ratelimit-remaining.
  * Both caches are keyed by the signed job_workflow_sha (for refs/tags/stable
  * possibly a tag object SHA), so a cache hit also skips the git/tags peel.
+ *
+ * Read-only GitHub App token (issue #12445, Refs #12405,
+ * docs/plans/github-app-read-allowance-plan.md Phase 1 steps 2-3):
+ * POST /v1/github-read-token with `Authorization: Bearer <Actions OIDC JWT>`
+ * whose audience is `coding-workflows-github-read` (GITHUB_READ_AUDIENCE; a
+ * pool-audience token is refused, and this audience is refused on /v1/pool
+ * and /v1/chatgpt). The token passes the same JWKS, owner, registry and
+ * workflow-commit checks as /v1/pool, but the workflow file must be on
+ * GITHUB_READ_WORKFLOW_FILES, a list kept separate from the pool list so a
+ * Claude pool grant never implies a GitHub grant, and the reverse.
+ * Optional JSON body `{"scope": "own" | "fleet"}`; an empty body or a missing
+ * scope means "own". Repositories in the token:
+ *   - own, consumer job: ["<consumer repo name>", "coding-workflows"];
+ *   - own, coding-workflows job: ["coding-workflows"];
+ *   - fleet: only coding-workflows jobs of GITHUB_READ_FLEET_WORKFLOW_FILES
+ *     (orchestrate_poll.yml, workflow-failure-heal-intake.yml,
+ *     workflow-log-analysis.yml); "coding-workflows" plus every registered
+ *     shubhodeep1/* consumer from the cached consumer_repos.json, sorted.
+ *     Any other caller asking for fleet gets 403 fleet_not_allowed.
+ * Settings: Worker vars GH_READ_APP_ID and GH_READ_APP_INSTALLATION_ID, Worker
+ * secret GH_READ_APP_PRIVATE_KEY (PKCS#8 PEM). The token is minted by
+ * src/github_read_token.ts with explicit repositories and read-only
+ * permissions; a GitHub answer granting anything but "read" is refused.
+ * Response contract (read by the job-side helper):
+ *   200 {"token": "<installation token>",
+ *        "expires_at": "<ISO-8601 UTC, as GitHub returned it>",
+ *        "repositories": ["<name>", ...]}
+ *   400 {"error": "invalid_body" | "invalid_scope"}
+ *   403 {"error": "<verify/authorize reason>" | "fleet_not_allowed"}
+ *   405 {"error": "method_not_allowed"}
+ *   503 {"error": "github_read_not_configured" | "github_read_write_permission"
+ *        | "github_read_unavailable" | "registry_unavailable" | "jwks_unavailable"}
+ * Clients treat any non-200 as "no App token" and fall back. The token's
+ * format and length are not fixed. Exactly one log line per request:
+ * `CLAUDE_POOL broker github_read_token repository=<repo|unknown>
+ * scope=<own|fleet> outcome=<granted|refused|error> reason=<code>`; it never
+ * holds a token, key or JWT. The body is read only after verify and authorize
+ * pass, so `scope` stays `own` until it is parsed: a refusal before that, and
+ * an invalid_body or invalid_scope refusal, logs `scope=own` whatever was sent.
  */
+
+import { mintGithubReadToken, type GithubReadTokenResult } from "./github_read_token";
 
 export interface Env {
 	CLAUDE_POOL_TOKENS?: string;
@@ -101,6 +142,12 @@ export interface Env {
 	CHATGPT_WRITER_WORKFLOW?: string;
 	/** Durable Object namespace of ChatgptAccount; missing means 503 chatgpt_store_unavailable. */
 	CHATGPT_ACCOUNTS?: ChatgptNamespace;
+	/** GitHub App ID for /v1/github-read-token; empty or invalid means 503 github_read_not_configured. */
+	GH_READ_APP_ID?: string;
+	/** GitHub App installation ID for /v1/github-read-token; empty or invalid means 503. */
+	GH_READ_APP_INSTALLATION_ID?: string;
+	/** Secret: the App's PKCS#8 PEM private key. Never logged; missing or PKCS#1 means 503. */
+	GH_READ_APP_PRIVATE_KEY?: string;
 }
 
 /** The part of a Durable Object stub the broker uses. */
@@ -173,6 +220,34 @@ export const ALLOWED_WORKFLOW_FILES: readonly string[] = Object.freeze([
 	"workflow-log-analysis.yml",
 ]);
 export const TRUSTED_BRANCH_REF = "refs/heads/main";
+/** Route of the read-only GitHub App token (issue #12445). */
+export const GITHUB_READ_ROUTE = "/v1/github-read-token";
+/** OIDC audience of /v1/github-read-token; distinct from the pool's AUDIENCE. */
+export const GITHUB_READ_AUDIENCE = "coding-workflows-github-read";
+/**
+ * Exact reusable workflow files that may receive a read-only GitHub App
+ * token. Kept separate from the pool list above: a Claude pool grant never
+ * implies a GitHub grant, and the reverse.
+ */
+export const GITHUB_READ_WORKFLOW_FILES: readonly string[] = Object.freeze([
+	"clarify.yml",
+	"implement.yml",
+	"issue_pr_status.yml",
+	"orchestrate_poll.yml",
+	"plan.yml",
+	"review_autofix.yml",
+	"security-audit.yml",
+	"validate.yml",
+	"workflow-failure-heal-intake.yml",
+	"workflow-log-analysis.yml",
+]);
+/** The only files whose coding-workflows jobs may ask for scope=fleet. */
+export const GITHUB_READ_FLEET_WORKFLOW_FILES: readonly string[] = Object.freeze([
+	"orchestrate_poll.yml",
+	"workflow-failure-heal-intake.yml",
+	"workflow-log-analysis.yml",
+]);
+export const GITHUB_READ_MAX_BODY_BYTES = 1024;
 /**
  * The branch coding-workflows' internal-*.yml wrappers call
  * (docs/plans/pin-promote-cycle-to-candidate-plan.md, Phase 2). Accepted only
@@ -358,6 +433,47 @@ export function parseWorkflowRef(value: unknown): { file: string; ref: string } 
 		return null;
 	}
 	return { file, ref };
+}
+
+export const SELF_REPO_NAME = SELF_REPO.split("/")[1];
+
+/**
+ * Repository names (no owner) for a read-only GitHub App token. A
+ * coding-workflows caller gets ["coding-workflows"]; a consumer gets its own
+ * name (as signed) plus "coding-workflows". fleet adds every registry entry of
+ * OWNER, owner stripped, sorted; entries of other owners are dropped because
+ * the installation lives on the owner account. Duplicates are removed
+ * case-insensitively, the first spelling kept.
+ */
+export function githubReadRepositoryNames(callerRepository: string, scope: "own" | "fleet", registry: Iterable<string>): string[]
+{
+	const names: string[] = [];
+	const seen = new Set<string>();
+	const add = (name: string): void => {
+		const key = name.toLowerCase();
+		if (name !== "" && !seen.has(key)) {
+			seen.add(key);
+			names.push(name);
+		}
+	};
+	if (callerRepository.toLowerCase() !== SELF_REPO.toLowerCase()) {
+		add(callerRepository.slice(callerRepository.indexOf("/") + 1));
+	}
+	add(SELF_REPO_NAME);
+	if (scope === "fleet") {
+		const ownerPrefix = `${OWNER}/`;
+		const extra: string[] = [];
+		for (const entry of registry) {
+			if (typeof entry === "string" && entry.toLowerCase().startsWith(ownerPrefix)) {
+				extra.push(entry.slice(ownerPrefix.length));
+			}
+		}
+		extra.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+		for (const name of extra) {
+			add(name);
+		}
+	}
+	return names;
 }
 
 export type ChatgptOutcome = "ok" | "timeout" | "auth_failed" | "quota_exhausted" | "run_failed";
@@ -1218,7 +1334,7 @@ export function createHandler(deps: Deps)
 		return claims;
 	}
 
-	async function authorize(claims: Record<string, unknown>, env: Env): Promise<string>
+	async function authorize(claims: Record<string, unknown>, env: Env, allowedFiles: readonly string[] = ALLOWED_WORKFLOW_FILES): Promise<string>
 	{
 		if (typeof claims.repository_owner !== "string" || claims.repository_owner.toLowerCase() !== OWNER) {
 			throw new Refusal(403, "wrong_owner");
@@ -1240,7 +1356,7 @@ export function createHandler(deps: Deps)
 		if (!workflow) {
 			throw new Refusal(403, "wrong_workflow");
 		}
-		if (!ALLOWED_WORKFLOW_FILES.includes(workflow.file)) {
+		if (!allowedFiles.includes(workflow.file)) {
 			throw new Refusal(403, "workflow_not_allowed");
 		}
 		if (workflow.ref === TRUSTED_BRANCH_REF) {
@@ -1537,9 +1653,141 @@ export function createHandler(deps: Deps)
 		}
 	}
 
+	/** The scope of a /v1/github-read-token body; empty or no scope is "own". */
+	async function readGithubReadScope(request: Request): Promise<"own" | "fleet">
+	{
+		const declared = Number(request.headers.get("content-length") ?? "0");
+		if (Number.isFinite(declared) && declared > GITHUB_READ_MAX_BODY_BYTES) {
+			throw new Refusal(400, "invalid_body");
+		}
+		// Read the stream with a running byte count, so a body without
+		// Content-Length (chunked) is refused before it is buffered past the cap.
+		let text = "";
+		try {
+			const reader = request.body?.getReader();
+			const decoder = new TextDecoder();
+			let total = 0;
+			while (reader) {
+				const chunk = await reader.read();
+				if (chunk.done) {
+					break;
+				}
+				total += chunk.value.byteLength;
+				if (total > GITHUB_READ_MAX_BODY_BYTES) {
+					await reader.cancel();
+					throw new Refusal(400, "invalid_body");
+				}
+				text += decoder.decode(chunk.value, { stream: true });
+			}
+			text += decoder.decode();
+		} catch {
+			throw new Refusal(400, "invalid_body");
+		}
+		if (new TextEncoder().encode(text).length > GITHUB_READ_MAX_BODY_BYTES) {
+			throw new Refusal(400, "invalid_body");
+		}
+		if (text.trim() === "") {
+			return "own";
+		}
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(text);
+		} catch {
+			throw new Refusal(400, "invalid_body");
+		}
+		if (!isPlainObject(parsed)) {
+			throw new Refusal(400, "invalid_body");
+		}
+		const scope = parsed.scope;
+		if (scope === undefined || scope === "own") {
+			return "own";
+		}
+		if (scope === "fleet") {
+			return "fleet";
+		}
+		throw new Refusal(400, "invalid_scope");
+	}
+
+	function githubReadSetting(value: unknown): string
+	{
+		return typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
+	}
+
+	/**
+	 * POST /v1/github-read-token (issue #12445). Exactly one github_read_token
+	 * log line per request, from the finally below; its fields are fixed codes
+	 * and an authorize-validated repository, never a token, key or JWT.
+	 */
+	async function handleGithubRead(request: Request, env: Env): Promise<Response>
+	{
+		let repository = "unknown";
+		let scope: "own" | "fleet" = "own";
+		let outcome: "granted" | "refused" | "error" = "error";
+		let reason = "internal";
+		try {
+			if (request.method !== "POST") {
+				outcome = "refused";
+				reason = "method_not_allowed";
+				return json(405, { error: "method_not_allowed" });
+			}
+			const claims = await verify(bearerToken(request), GITHUB_READ_AUDIENCE);
+			repository = await authorize(claims, env, GITHUB_READ_WORKFLOW_FILES);
+			const workflow = parseWorkflowRef(claims.job_workflow_ref);
+			if (!workflow) {
+				throw new Refusal(403, "wrong_workflow");
+			}
+			scope = await readGithubReadScope(request);
+			const selfCaller = repository.toLowerCase() === SELF_REPO.toLowerCase();
+			if (scope === "fleet" && (!selfCaller || !GITHUB_READ_FLEET_WORKFLOW_FILES.includes(workflow.file))) {
+				throw new Refusal(403, "fleet_not_allowed");
+			}
+			const registryRepos: Iterable<string> = scope === "fleet" ? await loadRegistry() : [];
+			const names = githubReadRepositoryNames(repository, scope, registryRepos);
+			const result: GithubReadTokenResult = await mintGithubReadToken(
+				{
+					appId: githubReadSetting(env.GH_READ_APP_ID),
+					installationId: githubReadSetting(env.GH_READ_APP_INSTALLATION_ID),
+					privateKeyPem: typeof env.GH_READ_APP_PRIVATE_KEY === "string" ? env.GH_READ_APP_PRIVATE_KEY : "",
+				},
+				names,
+				{ fetch: deps.fetch, now: deps.now },
+			);
+			if (result.ok) {
+				outcome = "granted";
+				reason = "ok";
+				return json(200, { token: result.token, expires_at: result.expires_at, repositories: names });
+			}
+			reason = result.reason;
+			if (result.kind === "not_configured") {
+				outcome = "error";
+				return json(503, { error: "github_read_not_configured" });
+			}
+			if (result.kind === "refused") {
+				outcome = "refused";
+				return json(503, { error: "github_read_write_permission" });
+			}
+			outcome = "error";
+			return json(503, { error: "github_read_unavailable" });
+		} catch (error) {
+			if (error instanceof Refusal) {
+				outcome = error.status < 500 ? "refused" : "error";
+				reason = error.reason;
+				return json(error.status, { error: error.reason });
+			}
+			outcome = "error";
+			reason = "internal";
+			return json(503, { error: "github_read_unavailable" });
+		} finally {
+			deps.log(`CLAUDE_POOL broker github_read_token repository=${repository} scope=${scope} outcome=${outcome} reason=${reason}`);
+		}
+	}
+
 	return async function handle(request: Request, env: Env): Promise<Response>
 	{
 		const url = new URL(request.url);
+		if (url.pathname === GITHUB_READ_ROUTE) {
+			return handleGithubRead(request, env);
+		}
 		if (url.pathname === "/v1/chatgpt" || url.pathname.startsWith("/v1/chatgpt/")) {
 			return handleChatgpt(request, env, url);
 		}

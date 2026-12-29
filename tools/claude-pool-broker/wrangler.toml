@@ -30,6 +30,13 @@ GATE = "0.9"
 CHATGPT_GATE = "0.9"
 CHATGPT_WRITER_REPOSITORY = "shubhodeep1/claude-workers"
 CHATGPT_WRITER_WORKFLOW = "chatgpt-pool-refresh.yml"
+# Read-only GitHub App token route POST /v1/github-read-token (issue #12445).
+# GH_READ_APP_PRIVATE_KEY is a Worker secret, set with `wrangler secret put`
+# only on the owner's go, never here. It must be PKCS#8: convert GitHub's
+# PKCS#1 key with `openssl pkcs8 -topk8 -nocrypt`. An empty value (any of the
+# three settings) makes the route answer 503 github_read_not_configured.
+GH_READ_APP_ID = ""
+GH_READ_APP_INSTALLATION_ID = ""
 
 [[durable_objects.bindings]]
 name = "CHATGPT_ACCOUNTS"
