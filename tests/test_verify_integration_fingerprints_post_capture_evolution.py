@@ -853,6 +853,17 @@ def test_working_tree_evolution_ref_missing_value_is_ignored():
 	assert mod._resolve_evolution_ref("--output=/tmp/x") is None
 
 
+def test_working_tree_evolution_ref_followed_by_option_keeps_that_option():
+	mod = _verifier_module()
+	with _sandbox_repo() as repo:
+		_clear_caches(mod)
+		_seed_false_positive_repo(repo)
+		fp_path = _write_fingerprints(repo, _fingerprint_state(_CAPTURED_AT))
+		rc, out, err = _run_verifier(mod, ["--evolution-ref", "--list-violated-files", str(fp_path)], repo)
+	assert rc == 0 and out.strip() == _TARGET_PATH, f"list mode must survive; rc={rc}, stdout={out!r}"
+	assert "--evolution-ref requires an argument" in err, err
+
+
 def _must_not_contain_state() -> dict:
 	return {
 		"3044": {
