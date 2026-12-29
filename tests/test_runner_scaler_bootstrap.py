@@ -1001,7 +1001,7 @@ def test_the_git_stall_watch_runs_during_the_job_and_stops_with_it() -> None:
 	start = main.index("watch_git_stalls > /dev/null 2>&1 &")
 	assert start < main.index("./run.sh --jitconfig") < main.index('pkill -P "${git_watch}"') < main.index('boot_report runner_exited "runner_exit_${rc}"')
 	watch = TEXT[TEXT.index("watch_git_stalls()\n{"):TEXT.index("wait_for_docker()\n{")]
-	assert "stalled_git_fetches /proc /tmp/git-stall.json 16 /tmp/git-stall.ss 2" in watch and "sleep 60" in watch
+	assert "stalled_git_fetches /proc /tmp/git-stall.json 8 /tmp/git-stall.ss 2" in watch and "sleep 60" in watch
 	assert watch.index("ss -tnpi > /tmp/git-stall.ss") < watch.index("stalled_git_fetches /proc")
 	# A hung ss is stopped, and a failed capture never ends the watch under errexit.
 	capture = next(item for item in watch.splitlines() if "ss -tnpi > /tmp/git-stall.ss" in item)

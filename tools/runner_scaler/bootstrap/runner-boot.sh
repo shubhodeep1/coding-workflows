@@ -486,10 +486,12 @@ watch_git_stalls()
 	# Two fetches hung for a full 60 min (2026-12-27 and 2026-12-28), the second one
 	# with http.lowSpeedTime at 900 s. Why is not known: in tests that limit ended a
 	# silent server, and curl ended a stalled TLS handshake after 300 s. End the
-	# helper after 16 idle minutes whatever the cause, so git fails and
+	# helper after 8 idle minutes whatever the cause, so git fails and
 	# actions/checkout retries, and report what it was waiting on. A normal whole-history fetch downloads in
-	# about 40 s and then keeps the CPU busy. 16 passes stay behind the 900 s
-	# http.lowSpeedTime of configure_git_transport, so this only backs it up.
+	# about 40 s and then keeps the CPU busy. On
+	# 2026-12-29 a history fetch that normally takes 1 min hung until its step's
+	# 15 min limit: 16 passes and the 900 s http.lowSpeedTime both came too late
+	# for its retry. 8 passes leave time for one.
 	# A download that receives nothing at all ends after 2 idle passes (2 to 3
 	# min): a checkout step allows 5 min, a normal one takes under 20 s, and on
 	# 2026-12-28 one that never got a byte used up all 5.
@@ -500,10 +502,10 @@ watch_git_stalls()
 	# watch goes on: it is a backstop and never ends the job.
 	local pid pids watch_failed=0
 	while sleep 60; do
-		# A failed or hung capture leaves no ss data (only the 16-pass limit) and
+		# A failed or hung capture leaves no ss data (only the 8-pass limit) and
 		# never ends the watch, which still runs under errexit.
 		{ timeout 20 ss -tnpi > /tmp/git-stall.ss || : > /tmp/git-stall.ss; } 2> /dev/null || true
-		if ! pids="$(stalled_git_fetches /proc /tmp/git-stall.json 16 /tmp/git-stall.ss 2 2> /dev/null)"; then
+		if ! pids="$(stalled_git_fetches /proc /tmp/git-stall.json 8 /tmp/git-stall.ss 2 2> /dev/null)"; then
 			[ "${watch_failed}" = 1 ] || console "outcome=git_stall_watch_failed"
 			watch_failed=1
 		fi
