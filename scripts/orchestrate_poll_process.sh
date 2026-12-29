@@ -34381,6 +34381,9 @@ invoke_stall_judge() {
   # --limit 100 (one API page) is applied before the review-name filter, so
   # newer CI runs on a busy branch cannot push a queued review out of view.
   local _sj_review_waiting_for_runner="false" _sj_review_waiting_run="" _sj_live_outcome="disabled" _sj_live_runs_total=0
+  # Issue #12366: a review run of the linked PR's current head that is in
+  # progress and inside the review-run time budget, from the same listing.
+  local _sj_review_running_for_head="false" _sj_review_running_run=""
   # Issue #10594: final-CI state of the linked PR's current head, read from
   # the same branch listing (no new API call). Present only when the listing
   # succeeded and the poller's final-CI workflow is configured.
@@ -34429,6 +34432,38 @@ invoke_stall_judge() {
           _sj_review_waiting_for_runner="true"
         else
           _sj_review_waiting_run=""
+        fi
+        # Issue #12366: a review run of the current head that is already in
+        # progress can still repair the PR, so it holds escalate_human and
+        # close_and_reissue like a queued one. Exact headSha match only (no
+        # branch-name fallback: an unknown head does not hold). The age limit
+        # is REVIEW_RUN_MAX_RUNTIME_MINUTES (the budget
+        # _direct_inflight_review_run_on_branch uses; the wedged-queued cutoff
+        # only ages out queued runs). A missing or unparseable start time does
+        # not hold, and a start time more than 300 s (clock-skew tolerance) in
+        # the future does not hold either, so the hold is always bounded. The
+        # exact headSha match stands in for "started after the last head push":
+        # a run of that SHA reviews the same tree. Any jq failure: no hold.
+        local _sj_running_budget_min="${REVIEW_RUN_MAX_RUNTIME_MINUTES:-250}" _sj_running_now
+        [[ "${_sj_running_budget_min}" =~ ^[0-9]+$ ]] || _sj_running_budget_min=250
+        _sj_running_now="$(date -u +%s 2>/dev/null || echo 0)"
+        [[ "${_sj_running_now}" =~ ^[0-9]+$ ]] || _sj_running_now=0
+        _sj_review_running_run="$(printf '%s' "${_sj_live_review_runs}" | jq -r \
+          --arg head_sha "${head_sha}" --argjson now "${_sj_running_now}" \
+          --argjson budget "$(( 10#${_sj_running_budget_min} * 60 ))" '
+          [.[]?
+            | select(type == "object")
+            | select($head_sha != "" and (.headSha // "") == $head_sha)
+            | select((.status // "") == "in_progress")
+            | ([.startedAt, .createdAt] | map(select(type == "string" and . != "")) | .[0]) as $ts
+            | select($ts != null)
+            | (try ($ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null) as $start
+            | select($start != null and ($now - $start) >= -300 and ($now - $start) < $budget)
+          ] | (.[0].databaseId // empty) | tostring' 2>/dev/null || echo "")"
+        if [[ "${_sj_review_running_run}" =~ ^[0-9]+$ ]] && [ "${_sj_running_now}" != "0" ]; then
+          _sj_review_running_for_head="true"
+        else
+          _sj_review_running_run=""
         fi
         _sj_merged_outcomes="$(jq -cn --argjson cached "${workflow_outcomes}" --argjson live "${_sj_live_review_runs}" '
           ([$live[]? | {id: .databaseId, workflow: (if (.name // "") != "" then .name else (.workflowName // "") end), conclusion: (.conclusion // ""), status: (.status // ""), head_branch: (.headBranch // ""), head_sha: (.headSha // ""), created_at: (.createdAt // "")}]
@@ -34501,7 +34536,7 @@ invoke_stall_judge() {
   fi
   local _sj_final_ci_log_state="absent"
   [ "${_sj_final_ci_present}" = "true" ] && _sj_final_ci_log_state="${_sj_final_ci_state}"
-  echo "STALL_JUDGE_LIVE_REVIEW_RUNS issue=${issue_num} pr=${target_pr:-none} outcome=${_sj_live_outcome} runs=${_sj_live_runs_total} waiting=${_sj_review_waiting_for_runner} final_ci=${_sj_final_ci_log_state} final_ci_run=${_sj_final_ci_run:-none}"
+  echo "STALL_JUDGE_LIVE_REVIEW_RUNS issue=${issue_num} pr=${target_pr:-none} outcome=${_sj_live_outcome} runs=${_sj_live_runs_total} waiting=${_sj_review_waiting_for_runner} final_ci=${_sj_final_ci_log_state} final_ci_run=${_sj_final_ci_run:-none} running=${_sj_review_running_for_head} running_run=${_sj_review_running_run:-none}"
 
   # Issue #11554: a failed final CI on a head behind its base's final-CI
   # workflow is a branch update, not a judge question; see
@@ -34697,8 +34732,10 @@ invoke_stall_judge() {
   # (switch off: unchanged).
   if [ "${_sj_live_enabled}" = "true" ]; then
     local _sj_waiting_diag
+    # Issue #12366: review_running_for_head rides along under the same switch.
     if _sj_waiting_diag="$(printf '%s' "${diagnostics}" | jq -c --argjson w "${_sj_review_waiting_for_runner}" \
-      '. + {review_waiting_for_runner: $w}' 2>/dev/null)" && [ -n "${_sj_waiting_diag}" ]; then
+      --argjson r "${_sj_review_running_for_head}" \
+      '. + {review_waiting_for_runner: $w, review_running_for_head: $r}' 2>/dev/null)" && [ -n "${_sj_waiting_diag}" ]; then
       diagnostics="${_sj_waiting_diag}"
     fi
     # Issue #10594: the PR labels (from the PR JSON already in hand; REST
@@ -34986,6 +35023,10 @@ invoke_stall_judge() {
   if [ "${_sj_review_waiting_for_runner}" = "true" ]; then
     case "${fallback_action}" in escalate_human|close_and_reissue) _sj_fallback_held="true" ;; esac
   fi
+  # Issue #12366: so does a review run of the head that is in progress.
+  if [ "${_sj_review_running_for_head}" = "true" ]; then
+    case "${fallback_action}" in escalate_human|close_and_reissue) _sj_fallback_held="true" ;; esac
+  fi
   # Issue #10594: a final CI run of the head still in flight (not wedged)
   # holds the same two fallback actions. When the review-runner hold also
   # applies, its log line and effective action are kept unchanged.
@@ -34999,6 +35040,9 @@ invoke_stall_judge() {
       if [ "${_sj_review_waiting_for_runner}" = "true" ]; then
         echo "STALL_RECOVERY issue=${issue_num} reason=review_waiting_for_runner held=${fallback_action} pr=${target_pr:-none} run=${_sj_review_waiting_run:-none} phase=${phase}"
         STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_review_waiting_for_runner"
+      elif [ "${_sj_review_running_for_head}" = "true" ]; then
+        echo "STALL_RECOVERY issue=${issue_num} reason=review_running_for_head held=${fallback_action} pr=${target_pr:-none} run=${_sj_review_running_run:-none} phase=${phase}"
+        STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_review_running_for_head"
       else
         echo "STALL_RECOVERY issue=${issue_num} reason=stall_final_ci_pending held=${fallback_action} pr=${target_pr:-none} run=${_sj_final_ci_run:-none} phase=${phase}"
         STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_stall_final_ci_pending"
@@ -35024,6 +35068,9 @@ invoke_stall_judge() {
       if [ "${_sj_review_waiting_for_runner}" = "true" ]; then
         echo "STALL_RECOVERY issue=${issue_num} reason=review_waiting_for_runner held=${fallback_action} pr=${target_pr:-none} run=${_sj_review_waiting_run:-none} phase=${phase}"
         STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_review_waiting_for_runner"
+      elif [ "${_sj_review_running_for_head}" = "true" ]; then
+        echo "STALL_RECOVERY issue=${issue_num} reason=review_running_for_head held=${fallback_action} pr=${target_pr:-none} run=${_sj_review_running_run:-none} phase=${phase}"
+        STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_review_running_for_head"
       else
         echo "STALL_RECOVERY issue=${issue_num} reason=stall_final_ci_pending held=${fallback_action} pr=${target_pr:-none} run=${_sj_final_ci_run:-none} phase=${phase}"
         STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_stall_final_ci_pending"
@@ -35065,11 +35112,12 @@ invoke_stall_judge() {
   local _judge_escalate_streak=0
   if [ "${_judge_state_file_ready}" = "true" ]; then
     if [ "${judge_action}" = "escalate_human" ] \
-      && { [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ] || [ "${_sj_review_waiting_for_runner}" = "true" ] || [ "${_sj_final_ci_hold}" = "true" ]; }; then
+      && { [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ] || [ "${_sj_review_waiting_for_runner}" = "true" ] || [ "${_sj_review_running_for_head}" = "true" ] || [ "${_sj_final_ci_hold}" = "true" ]; }; then
       # Issue #10149: a tick on which a review of the linked PR's head waits
       # for a runner is treated the same way (computed, not stored), so held
       # ticks do not push the streak toward MAX_JUDGE_REPLAY. Issue #10594:
       # so is a tick on which the head's final CI run is still in flight.
+      # Issue #12366: and one on which a review of the head is in progress.
       # Active set unverifiable this tick: compute the streak this verdict
       # would reach so the MAX_JUDGE_REPLAY backstop still yields
       # effective_action=escalate_human (then held by
@@ -35170,6 +35218,16 @@ invoke_stall_judge() {
     esac
     [ "${judge_action}" = "escalate_human" ] && _sj_review_runner_hold="true"
   fi
+  # Issue #12366: the same hold while a review run of the PR's current head
+  # is in progress and inside REVIEW_RUN_MAX_RUNTIME_MINUTES (which bounds
+  # it): the running review may still repair the PR.
+  local _sj_review_running_hold="false"
+  if [ "${_sj_review_running_for_head}" = "true" ]; then
+    case "${effective_action}" in
+      escalate_human|close_and_reissue) _sj_review_running_hold="true" ;;
+    esac
+    [ "${judge_action}" = "escalate_human" ] && _sj_review_running_hold="true"
+  fi
   # Issue #10594: the same hold while the final CI run of the PR's current
   # head is still in flight (queued, waiting, pending, requested or in
   # progress, and not past the wedged-queued cutoff, which bounds it).
@@ -35214,6 +35272,14 @@ invoke_stall_judge() {
       _judge_effective_label="${effective_action} (held: review_waiting_for_runner)"
     fi
   fi
+  if [ "${_sj_review_running_hold}" = "true" ]; then
+    if [ "${_judge_effective_label}" != "${effective_action}" ]; then
+      # Another hold applies too: name every reason.
+      _judge_effective_label="${_judge_effective_label%)}, review_running_for_head)"
+    else
+      _judge_effective_label="${effective_action} (held: review_running_for_head)"
+    fi
+  fi
   if [ "${_sj_final_ci_runner_hold}" = "true" ]; then
     if [ "${_judge_effective_label}" != "${effective_action}" ]; then
       # Another hold applies too: name every reason.
@@ -35253,6 +35319,21 @@ ${diagnostics}
     # A held cache replay dispatched nothing: restore the replay_count it
     # bumped, so held ticks cannot reach MAX_JUDGE_REPLAY and force
     # escalate_human the tick the review starts (the cache key ignores status).
+    if [ "${_judge_from_cache}" = "true" ] && [ "${_judge_force_escalate}" != "true" ] && [ -n "${_judge_cache_key}" ]; then
+      jq --arg k "${_judge_cache_key}" --argjson n "${_judge_cache_replay_count}" \
+        '.judge_decision_cache = ((.judge_decision_cache // {}) | .[$k].replay_count = $n)' \
+        "${_judge_state_file}" > "${_judge_state_file}.tmp" 2>/dev/null && mv "${_judge_state_file}.tmp" "${_judge_state_file}" || rm -f "${_judge_state_file}.tmp" 2>/dev/null || true
+    fi
+    return 1
+  fi
+
+  # Issue #12366: a review run of the head is in progress. Same contract as
+  # the review-runner hold above: the judge comment has posted, nothing is
+  # dispatched, no attempt is counted, and a held cache replay keeps its
+  # replay_count. The waiting-for-runner hold's log line wins when both apply.
+  if [ "${_sj_review_running_hold}" = "true" ]; then
+    echo "STALL_RECOVERY issue=${issue_num} reason=review_running_for_head held=${effective_action} pr=${target_pr:-none} run=${_sj_review_running_run:-none} phase=${phase}"
+    STALL_RECOVERY_EFFECTIVE_ACTION="${effective_action}_held_review_running_for_head"
     if [ "${_judge_from_cache}" = "true" ] && [ "${_judge_force_escalate}" != "true" ] && [ -n "${_judge_cache_key}" ]; then
       jq --arg k "${_judge_cache_key}" --argjson n "${_judge_cache_replay_count}" \
         '.judge_decision_cache = ((.judge_decision_cache // {}) | .[$k].replay_count = $n)' \
