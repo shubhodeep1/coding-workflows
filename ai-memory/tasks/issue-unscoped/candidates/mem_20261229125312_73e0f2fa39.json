@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1718-1751 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `_create_droplet_in_a_region` docstring (lines 1721-1725) says any error other than a sold-out refusal is raised because of duplicate risk, but the handler at lines 1744-1751 logs `region_fallback_refused` for a definite 4xx other than 429 and falls through to the main region.\n  WHY: The docstring is the function's contract, and a later edit that trusts it could restore the old behaviour of blocking creates for up to 600 s. All three reviewers rated it NIT, which is mapped to low.\n- tools/runner_scaler/runner_scaler/reconcile.py:1223,1238-1247,1115-1116 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: A vanished droplet that returns to the listing keeps its original creation time, so `_slow_boot()` still excludes it from booting supply once it is older than `boot_spare_seconds`.\n  WHY: The pass can then create another droplet for the queued job even though the original is listed. The reviewer rated this MAJOR, which is mapped to high. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash checked this claim and rejected it as the documented `RUNNER_SCALER_BOOT_SPARE_SECONDS` behaviour, so the reviewers disagree.\n- tools/runner_scaler/runner_scaler/reconcile.py:1739-1748 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  PROBLEM: The transient check at line 1744 tests only `exc.status == 429 or exc.status >= 500`, so a `RateLimited` raised for a 403 with an exhausted budget is treated as a definite refusal.\n  WHY: The fallback credit is burned and the create goes to the main region, where the same rate limit will likely fail it. The opus and sonnet reviewers listed this only as a hardening suggestion, while glm-5_3-flash listed it under error paths with a risk score of 2. No reviewer gave it a severity, so low is an assumed mapping from hardening-only status. Confidence 4 is carried over from the stale-docstring entries, because this item had no ISSUE_CONFIDENCE.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1721-1725 (vs 1744-1751) | severity=NIT | confidence=4\n  PROBLEM: The `_create_droplet_in_a_region` docstring no longer matches the handler. Only 429, 5xx and status 0 are raised, and any other 4xx from the fallback region is logged as `region_fallback_refused` before the main region is tried.\n  WHY: The docstring is the function's contract, and trusting it could bring back a 600 s create block.\n- Pass-1 openai_gpt-6-luna finding (lines 1223, 1238-1247) was checked and not reported, because the age-based exclusion is the existing `RUNNER_SCALER_BOOT_SPARE_SECONDS` behaviour.\n- HARDENING: reconcile.py:1744 `_create_droplet_in_a_region` checks only the status code, so a `RateLimited` raised for a 403 is treated as a definite refusal. Suggested fix: `isinstance(exc, RateLimited) or exc.status == 429 or exc.status >= 500` (1-2 lines).\n- HARDENING: reconcile.py:1723-1725 has a stale docstring. Suggested fix: add one sentence about the 4xx fallthrough (2 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1721-1725 (vs 1739-1751) | severity=NIT | confidence=4\n  PROBLEM: The docstring says any error other than a sold-out refusal is raised, but a definite 4xx other than 429 from the fallback region goes to the main region after `region_fallback_refused` is logged.\n  WHY: Nothing fails at runtime, but a later edit that trusts the docstring could restore the old 10-minute create block.\n- The pass-1 finding that a returned vanished droplet is left out of supply was checked and is not reported. The reviewer judged it existing, documented behaviour.\n- HARDENING: reconcile.py:1744 treats a 403 `RateLimited` (`api.py:29`) as a definite refusal. Suggested fix: add `isinstance(exc, RateLimited) or` to the condition (2 lines). The reviewer did not confirm that `do_client` raises it.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1223,1238-1247,1115-1116 | severity=MAJOR | confidence=5\n  PROBLEM: When a vanished droplet returns to the listing, `_track_vanished()` removes it from `self.vanished` but its creation time is unchanged, so `_slow_boot()` treats it as a slow boot based on its age.\n  WHY: If an unregistered droplet returns after `boot_spare_seconds` (240 s by default) but before the register timeout, the pass excludes it from booting supply and can create another droplet for the queued job.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1718-1725 | severity=NIT | confidence=4\n  PROBLEM: The docstring says any other error is raised for duplicate risk, but a definite refusal (422 or any 4xx except 429, with a vanished credit present) logs `region_fallback_refused` and the main region is tried in the same call (lines 1744-1751).\n  WHY: Nothing fails at runtime, but a later editor trusting the docstring could reintroduce the removed behaviour.\n- tools/runner_scaler/runner_scaler/reconcile.py:1739-1748\n  PROBLEM: The transient check tests only `exc.status == 429 or exc.status >= 500`, but `RateLimited` (`api.py:29-30`) also covers a 403 with an exhausted budget. Other sites in the file (line 1399, lines 2664 and 2708) handle `RateLimited` explicitly.\n  WHY: A rate-limited 403 from the fallback region is treated as permanent. The fallback credit is burned, the main-region create will likely fail under the same limit (line 1757 re-raises), and the fallback preference is lost. Suggested fix: change line 1744 to `isinstance(exc, RateLimited) or exc.status == 429 or exc.status >= 500` (1 line). The source states HARDENING_RISK_SCORE: 2 for this item and gives no severity or confidence.\n- The pass-1 claim that a returned vanished droplet is excluded from supply was checked and judged not a defect, because it is the documented `RUNNER_SCALER_BOOT_SPARE_SECONDS` slow-boot rule.\n- HARDENING: reconcile.py:1744 `RateLimited` (403) is misclassified as a definite fallback refusal. Fix: prefix the condition with `isinstance(exc, RateLimited)` (1 line). HARDENING_RISK_SCORE: 2.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c1208b0d3c723710115285efdb548c38a96e0aa770e2dcc1821ae2c0c0b6c235",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12494,
+    "run_id": "52521539660",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52521539660",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229125312_73e0f2fa39",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12494,
+    "run_id": "52521539660"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T12:53:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
