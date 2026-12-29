@@ -217,9 +217,15 @@ UNREAD_QUESTION_HEADER_RE = re.compile(r"^\s*(?:#{1,6}[ \t]*|[-*+][ \t]+|[0-9]+[
 # steer the model; a false positive only leaves a question for a person.
 # The idioms "in order to", "edge case", "into account" and "trade-off" never
 # mean money and are not matched; every other use of those words still is.
+# "routing" counts only in its money-qualified forms (order, trade, payment
+# and smart order routing): a bare "routing" in this repository means label
+# or work routing (Refs #11851). Those forms come first in the group so the
+# reported match names the whole phrase, not just "order" or "trade"; the
+# model's `human_only` tag still covers venue routing of orders. A hyphen or
+# a plural ("payment-routing", "payments routing") counts as the same form.
 HUMAN_ONLY_GUARD_RE = re.compile(
-	r"\b(?:fund(?:s|ed|ing)?|seed(?:s|ed|ing)?|budgets?|siz(?:e|es|ed|ing)|edges?(?![- ]cases?\b)|hedg(?:e|es|ed|ing)"
-	r"|(?<!in )orders?|venues?|routing|ladders?|wallets?|keys?|(?<!into )accounts?|trad(?:e|es|ed|ing)(?!-offs?\b)"
+	r"\b(?:(?:smart[\s-]+)?(?:orders?|trades?|payments?)[\s-]+routings?|fund(?:s|ed|ing)?|seed(?:s|ed|ing)?|budgets?|siz(?:e|es|ed|ing)|edges?(?![- ]cases?\b)|hedg(?:e|es|ed|ing)"
+	r"|(?<!in )orders?|venues?|ladders?|wallets?|keys?|(?<!into )accounts?|trad(?:e|es|ed|ing)(?!-offs?\b)"
 	r"|capital|leverage|positions?|withdraw\w*|deposit\w*|transfer\w*|balances?|treasury|liquidity"
 	r"|pric(?:e|es|ed|ing)|spreads?|slippage|margins?|stak(?:e|es|ed|ing)|allocations?|tokens?)\b",
 	re.IGNORECASE,
@@ -389,6 +395,34 @@ def _auto_decisions_module() -> Any:
 	return module
 
 
+def _guard_terms(parsed: dict[str, Any], raw_text: str = "") -> dict[str, str]:
+	"""Q-ID -> the first HUMAN_ONLY_GUARD_RE match for each guard-held question; no GitHub call.
+
+	Each question's full raw block (when raw_text is given) is checked first,
+	then the parsed question and option texts. The term is lowercased with
+	whitespace collapsed, so the decision issue can name what held it.
+	"""
+	terms: dict[str, str] = {}
+	helper = _auto_decisions_module() if raw_text else None
+	if helper is not None:
+		for qid, block in _question_raw_blocks(helper, raw_text)[0].items():
+			match = HUMAN_ONLY_GUARD_RE.search(block)
+			if match:
+				terms[qid] = " ".join(match.group(0).lower().split())
+	for decision in parsed.get("decisions") or []:
+		qid = str(decision["qid"])
+		if qid in terms:
+			continue
+		texts = [str(decision.get("question") or "")]
+		texts += [str(o.get("text") or "") for o in (decision.get("picked") or []) + (decision.get("alternatives") or [])]
+		for text in texts:
+			match = HUMAN_ONLY_GUARD_RE.search(text)
+			if match:
+				terms[qid] = " ".join(match.group(0).lower().split())
+				break
+	return terms
+
+
 def _human_only_set(parsed: dict[str, Any], declared: list[str], raw_text: str = "") -> set[str]:
 	"""Questions never auto-decided: the model's tag, questions without a pick, and guard matches.
 
@@ -398,16 +432,8 @@ def _human_only_set(parsed: dict[str, Any], declared: list[str], raw_text: str =
 	"""
 	human = {q for q in declared if isinstance(q, str)}
 	human.update(str(q) for q in parsed.get("undecided") or [])
-	helper = _auto_decisions_module() if raw_text else None
-	if helper is not None:
-		for qid, block in _question_raw_blocks(helper, raw_text)[0].items():
-			if HUMAN_ONLY_GUARD_RE.search(block):
-				human.add(qid)
+	human.update(_guard_terms(parsed, raw_text))
 	for decision in parsed.get("decisions") or []:
-		texts = [str(decision.get("question") or "")]
-		texts += [str(o.get("text") or "") for o in (decision.get("picked") or []) + (decision.get("alternatives") or [])]
-		if any(HUMAN_ONLY_GUARD_RE.search(text) for text in texts):
-			human.add(str(decision["qid"]))
 		# A combined pick ("A+B") or a Q-ID the answer regexes cannot read
 		# back (Q0, Q01) is never auto-decided.
 		if len(decision.get("picked") or []) != 1 or not QUESTION_ID_RE.fullmatch(str(decision["qid"])):
@@ -2037,8 +2063,15 @@ def decision_body(path: str, questions: str, auto_status: dict[str, Any] | None 
 			f"Auto-decided: {', '.join(decided)}. The plan autopilot picked each question's RECOMMENDED option (see the auto-decisions comment). To change a pick, reply with a line such as `{decided[0]}: B`."
 			if decided else "Auto-decided: none. Every question below waits for a repository member.",
 			f"Waiting for you: {', '.join(waiting)} (funds, trading behaviour, keys, wallets or accounts)." if waiting else "Waiting for you: none. The next audit applies these decisions.",
-			"",
 		]
+		# Which keyword held each guard-held question, so a false positive is
+		# visible without a code read (#12367). A question held only by the
+		# model's tag or a stored hold has no entry.
+		guard_terms = (auto_status or {}).get("guard_terms") or {}
+		matched = [f"{q} (`{guard_terms[q]}`)" for q in waiting if isinstance(guard_terms.get(q), str) and guard_terms[q]]
+		if matched:
+			lines.append(f"Keyword guard matches: {', '.join(matched)}.")
+		lines.append("")
 	return "\n".join(lines + [
 		"## Questions",
 		"",
@@ -2079,6 +2112,7 @@ def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: di
 	body_questions = decision_questions(plain_body)
 	parsed = helper.parse_questions(body_questions)
 	human = _human_only_set(parsed, declared, body_questions)
+	guard_terms = _guard_terms(parsed, body_questions)
 	order = _question_order(parsed)
 	hidden: list[str] = []
 	truncated = False
@@ -2111,7 +2145,7 @@ def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: di
 		body = helper.render([], {"decisions": decided}, AUTO_DECIDE_SOURCE, intro=_auto_intro(waiting))["body"]
 	return {
 		"outcome": "pending",
-		"status": {"decided": [str(d["qid"]) for d in decided], "waiting": waiting},
+		"status": {"decided": [str(d["qid"]) for d in decided], "waiting": waiting, "guard_terms": {q: guard_terms[q] for q in waiting if q in guard_terms}},
 		"decided": decided,
 		"human": human,
 		"waiting": waiting,

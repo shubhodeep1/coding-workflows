@@ -1290,6 +1290,53 @@ def test_guard_skips_plain_idioms_and_catches_money_terms() -> None:
 		assert pa.HUMAN_ONLY_GUARD_RE.search(text), text
 
 
+def test_guard_does_not_hold_bare_routing() -> None:
+	# The #11851 Q9 shape: label routing is not money (#12367).
+	text = "Move D5's terminal routing to ai:review-blocked?"
+	assert pa.HUMAN_ONLY_GUARD_RE.search(text) is None
+	helper = pa._auto_decisions_module()
+	questions = f"Q1: {text}\nA) Yes (RECOMMENDED)\nB) No\n"
+	parsed = helper.parse_questions(questions)
+	assert "Q1" not in pa._human_only_set(parsed, [])
+	assert "Q1" not in pa._human_only_set(parsed, [], questions)
+	assert pa._guard_terms(parsed, questions) == {}
+
+
+def test_guard_holds_money_qualified_routing() -> None:
+	for text in ("Use smart order routing", "Enable order routing", "Add payment routing", "Turn on trade routing"):
+		assert pa.HUMAN_ONLY_GUARD_RE.search(text), text
+	assert pa.HUMAN_ONLY_GUARD_RE.search("Use smart order routing").group(0).lower() == "smart order routing"
+	assert pa.HUMAN_ONLY_GUARD_RE.search("Add payment routing").group(0).lower() == "payment routing"
+	assert pa.HUMAN_ONLY_GUARD_RE.search("Enable order  routing").group(0).lower() == "order  routing"
+	# Hyphenated and plural forms are held too: no other term covers "payment".
+	assert pa.HUMAN_ONLY_GUARD_RE.search("Enable payment-routing fallback").group(0).lower() == "payment-routing"
+	assert pa.HUMAN_ONLY_GUARD_RE.search("Add payments routing").group(0).lower() == "payments routing"
+	assert pa.HUMAN_ONLY_GUARD_RE.search("Use smart-order-routing").group(0).lower() == "smart-order-routing"
+	assert pa.HUMAN_ONLY_GUARD_RE.search("Add payment routings").group(0).lower() == "payment routings"
+	helper = pa._auto_decisions_module()
+	money = "Q1: Enable smart  order routing?\nA) Yes (RECOMMENDED)\nB) No\n"
+	parsed = helper.parse_questions(money)
+	assert "Q1" in pa._human_only_set(parsed, [], money)
+	assert pa._guard_terms(parsed, money) == {"Q1": "smart order routing"}
+	# A routing-only question the model tags human_only still waits.
+	plain = "Q1: Move the terminal routing to ai:review-blocked?\nA) Yes (RECOMMENDED)\nB) No\n"
+	assert "Q1" in pa._human_only_set(helper.parse_questions(plain), ["Q1"], plain)
+
+
+def test_decision_body_names_guard_matched_term(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	fake = FakeGh({"POST repos/o/r/issues/3/comments": {"id": 78}})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	pa.run_decisions("o/r", _decisions_state(AUTO_Q_HUMAN, human_only=["Q2"]))
+	issue_body = next(b["body"] for m, p, b in fake.calls if m == "PATCH" and p == "repos/o/r/issues/3")
+	assert "Keyword guard matches: Q3 (`seed`)." in issue_body
+	line = next(ln for ln in issue_body.splitlines() if ln.startswith("Keyword guard matches:"))
+	assert "Q2" not in line
+	assert issue_body.index("Keyword guard matches:") < issue_body.index("## Questions")
+	assert pa.decision_questions(issue_body) == pa.decision_questions(pa.decision_body(PLAN_A, AUTO_Q_HUMAN))
+	assert "Keyword guard matches" not in pa.decision_body(PLAN_A, AUTO_Q_HUMAN)
+
+
 def test_dispatch_skips_a_plan_waiting_for_a_person(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 	fake = FakeGh()
 	monkeypatch.setattr(pa, "gh_api", fake)

@@ -28,6 +28,9 @@ RUN_URL="${AUTOFIX_STEP_SERVER_URL}/${AUTOFIX_STEP_REPOSITORY}/actions/runs/${AU
 # actually happened. Empty reason = legacy / pre-fix script,
 # falls through to the original body.
 AUTOFIX_CAP_HEAD_LATCH="false"
+# Issue #12260: a case that needs no manual work sets this to false to leave
+# out the "What to do" list below. Script-local; every other reason keeps it.
+RB_BLOCKED_SHOW_ACTION_LIST="true"
 case "${JUDGE_SKIP_REASON:-}" in
   isolation_unavailable)
     BODY_HEADING="AI review/autofix — judge deferred: isolation unavailable"
@@ -105,6 +108,17 @@ case "${JUDGE_SKIP_REASON:-}" in
     BODY_HEADING="AI review/autofix — merge deferred: base freshness could not be verified"
     BODY_DETAIL="The review-blocked judge approved \`merge_with_followup\`, but the merge-base freshness gate could not verify this PR's base (the merge lease is held by another PR, or the freshness check failed), so the merge was deferred and no branch update was requested. This is not autofix exhaustion.${RB_LEASE_HOLDER_TEXT} Linked issues remain labelled \`ai:review-blocked\`."
     ;;
+  base_moved_overlap)
+    # Issue #12260 (seen on PR #12167): review_rb_judge.sh approved
+    # merge_with_followup, then updated the branch because the base changed
+    # files this PR also changes. The new head is reviewed and merged after
+    # its CI passes, so no one has to act: no "What to do" list and no
+    # autofix-cap head marker (AUTOFIX_CAP_HEAD_LATCH stays false). No
+    # dedupe marker either: each overlap update moves the head.
+    BODY_HEADING="AI review/autofix — merge deferred: branch updated from the base"
+    BODY_DETAIL="The review-blocked judge approved \`merge_with_followup\`, but the base branch had changed files that this PR also changes, so the branch was updated from the base instead of merging. The PR merges after CI passes on the new head. This is not autofix exhaustion, and no action is required. Linked issues remain labelled \`ai:review-blocked\` until the merge."
+    RB_BLOCKED_SHOW_ACTION_LIST="false"
+    ;;
   fix_no_changes|fix_no_changes_exhausted)
     # Issue #10738: the judge decided `fix`, but its fix pass (and the in-run
     # retry) changed no file while blocking items remain, so the judge set the
@@ -127,17 +141,25 @@ case "${JUDGE_SKIP_REASON:-}" in
     ;;
 esac
 
+# The "What to do" block carries its own trailing blank line, so every
+# reason that keeps it produces the same bytes as before issue #12260.
+RB_BLOCKED_ACTION_LIST_BLOCK=""
+if [ "${RB_BLOCKED_SHOW_ACTION_LIST}" = "true" ]; then
+  RB_BLOCKED_ACTION_LIST_BLOCK="$(cat <<'EOF'
+**What to do:**
+- Review the editor summary comments above for details on what was fixed and what was not
+- Address the remaining issues manually if needed
+- Push a new commit to re-trigger the review workflow if you have made changes
+EOF
+)"$'\n\n'
+fi
+
 BODY="$(cat <<EOF
 **${BODY_HEADING}**
 
 ${BODY_DETAIL}
 
-**What to do:**
-- Review the editor summary comments above for details on what was fixed and what was not
-- Address the remaining issues manually if needed
-- Push a new commit to re-trigger the review workflow if you have made changes
-
-Linked issues have been labeled \`ai:review-blocked\`.
+${RB_BLOCKED_ACTION_LIST_BLOCK}Linked issues have been labeled \`ai:review-blocked\`.
 
 Run: ${RUN_URL}
 EOF

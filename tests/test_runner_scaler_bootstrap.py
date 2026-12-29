@@ -775,7 +775,7 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool, rootless:
 		f'RUNNER_USER="$(id -un)"; RUNNER_DIR="{runner_dir}"; TOOL_CACHE_DIR="{cache}"',
 		f'SELF_CHECK_COMMANDS=(); MIN_FREE_DISK_GB=0; JIT_CONFIG="{"A" * 120}"; RUN_LOG="{tmp_path}/run.log"; BOOT_LOG="{log}"',
 		f'CREATE_CACHE={1 if create_cache else 0}; BAKED={1 if baked else 0}',
-		"for stub in console boot_report job_resources_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id docker; do eval \"${stub}() { return 0; }\"; done",
+		"for stub in add_swap console boot_report job_resources_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id docker; do eval \"${stub}() { return 0; }\"; done",
 		"df() { printf 'Avail\\n50G\\n'; }",
 		# Never the host's git: configure_git_transport runs `git config --system`,
 		# which would write the host's /etc/gitconfig.
@@ -794,7 +794,9 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool, rootless:
 		r'runuser() { shift 3; [ "$1" = bash ] && [ "$2" = -c ] && set -- bash -c "${3/.\/run.sh/bash .\/run.sh}" "${@:4}"; "$@"; }',
 		'install() { [ "${CREATE_CACHE}" = 1 ] && command mkdir -p "${@: -1}"; return 0; }',
 	])
-	return f"{stubs}\n{funcs}\nmain\n", log, cache
+	# funcs carries the real add_swap (between create_runner_user and
+	# wait_for_docker), so stub it after them: never touch the host's swap.
+	return f"{stubs}\n{funcs}\nadd_swap() {{ return 0; }}\nmain\n", log, cache
 
 
 def _run_boot_main(tmp_path: Path, baked: bool, create_cache: bool, rootless: bool = True, path: str | None = None):
@@ -846,11 +848,30 @@ def test_every_boot_sets_git_to_http1_and_goes_on_when_that_fails(tmp_path, monk
 			assert lines[-1] == "RUN cache_writable=1", lines
 	# The harness above runs without errexit; the boot script runs under
 	# `set -euo pipefail`, so check the failed write is tolerated there too.
-	func = TEXT[TEXT.index("configure_git_transport()\n{"):TEXT.index("stalled_git_fetches()\n{")]
+	func = TEXT[TEXT.index("configure_git_transport()\n{"):TEXT.index("add_swap()\n{")]
 	strict = f'set -euo pipefail\nconsole() {{ echo "CONSOLE $*"; }}\ngit() {{ return 1; }}\n{func}\nconfigure_git_transport\necho AFTER\n'
 	result = subprocess.run(["bash", "-c", strict], capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
 	assert result.stdout.splitlines() == ["CONSOLE outcome=git_transport_default", "CONSOLE outcome=git_stall_timeout_default", "AFTER"], result.stdout
+
+
+def test_swap_is_added_only_on_8gb_droplets_without_swap(tmp_path: Path) -> None:
+	func = TEXT[TEXT.index("add_swap()\n{"):TEXT.index("stalled_git_fetches()\n{")]
+	stubs = 'console() { echo "CONSOLE $*"; }\nfallocate() { echo "FALLOCATE $*"; : > "$3"; }\nmkswap() { [ "${MKSWAP_FAILS}" = 0 ]; }\nswapon() { echo "SWAPON"; }\nsysctl() { return 1; }'
+	script = f'set -euo pipefail\n{stubs}\n{func}\nadd_swap "$1" "$2" || console "outcome=swap_missing"\necho AFTER\n'
+	added = ["SWAPON", "CONSOLE outcome=swap_added size_mb=8192", "AFTER"]
+	# MemTotal in MB, SwapTotal in MB, mkswap fails -> the lines after fallocate's.
+	for total, swap, fails, expected in ((7935, 0, 0, added), (3915, 0, 0, None), (15986, 0, 0, None), (7935, 4096, 0, None), (7935, 0, 1, ["CONSOLE outcome=swap_missing", "AFTER"])):
+		meminfo, swapfile = tmp_path / "meminfo", tmp_path / "swapfile"
+		swapfile.unlink(missing_ok=True)
+		meminfo.write_text(f"MemTotal: {total * 1024} kB\nSwapTotal: {swap * 1024} kB\n", encoding="utf-8")
+		result = subprocess.run(["bash", "-c", script, "t", str(meminfo), str(swapfile)], capture_output=True, text=True, check=False, env={**os.environ, "MKSWAP_FAILS": str(fails)})
+		assert result.returncode == 0, result.stderr
+		lines = result.stdout.splitlines()
+		assert lines == (["AFTER"] if expected is None else [f"FALLOCATE -l 8G {swapfile}", *expected]), (total, swap, fails, lines)
+		assert swapfile.exists() == (expected is added)
+	main = TEXT[TEXT.index("main()\n{"):]
+	assert main.index("bake\n") < main.index("add_swap ||") < main.index("run.sh --jitconfig")
 
 
 def _stall_proc(root: Path, pid: int, ppid: int, comm: str, args: list[str], cpu: int, start: int = 7) -> None:
@@ -860,9 +881,12 @@ def _stall_proc(root: Path, pid: int, ppid: int, comm: str, args: list[str], cpu
 	(entry / "cmdline").write_text("\0".join(args) + "\0", encoding="utf-8")
 
 
-def _stall_pass(tmp_path: Path, samples: int = 3) -> list[str]:
+def _stall_pass(tmp_path: Path, samples: int = 3, quick: int = 0) -> list[str]:
 	func = TEXT[TEXT.index("stalled_git_fetches()\n{"):TEXT.index("watch_git_stalls()\n{")]
-	script = f'set -euo pipefail\nRUNNER_USER="$(id -un)"\n{func}\nstalled_git_fetches "$1" "$2" {samples}\n'
+	extra = f' "$1/../ss" {quick}' if quick else ""
+	# The fake /proc files belong to this uid. `id` is stubbed because a
+	# container uid may have no passwd entry, so `id -un` / `id -u <name>` fail.
+	script = f'set -euo pipefail\nid() {{ echo {os.getuid()}; }}\nRUNNER_USER="runner"\n{func}\nstalled_git_fetches "$1" "$2" {samples}{extra}\n'
 	result = subprocess.run(["bash", "-c", script, "t", str(tmp_path / "proc"), str(tmp_path / "state.json")], capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
 	return result.stdout.split()
@@ -902,6 +926,58 @@ def test_a_helper_whose_pipe_counters_stay_flat_is_listed(tmp_path) -> None:
 	assert [_stall_pass(tmp_path) for _ in range(4)] == [[], [], [], ["12"]]
 
 
+def _stall_sockets(tmp_path: Path, received: int | None) -> None:
+	text = "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"
+	text += 'ESTAB 0 0 10.0.0.2:22 10.0.0.9:5000 users:(("sshd",pid=99,fd=4))\n\t cubic rto:204 bytes_sent:9 bytes_received:777 segs_out:5\n'
+	text += 'ESTAB 0 0 10.0.0.2:41000 140.82.112.4:443 users:(("git-remote-http",pid=12,fd=5))\n\t cubic rto:204 bytes_sent:517'
+	text += f" bytes_received:{received} segs_out:5\n" if received else " segs_out:5\n"
+	(tmp_path / "ss").write_text(text, encoding="utf-8")
+
+
+def test_a_fetch_that_receives_nothing_is_listed_after_the_quick_samples(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 200\n", encoding="utf-8")
+	_stall_sockets(tmp_path, None)
+	assert [_stall_pass(tmp_path, 16, 2) for _ in range(4)] == [[], [], ["12"], []]
+
+
+def test_a_silent_fetch_that_outlives_sigterm_is_listed_again_only_after_all_samples(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 200\n", encoding="utf-8")
+	_stall_sockets(tmp_path, None)
+	listed = [index for index in range(20) if _stall_pass(tmp_path, 16, 2) == ["12"]]
+	assert listed == [2, 18]
+
+
+def test_a_fetch_whose_server_sends_keepalives_waits_for_all_samples(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 200\n", encoding="utf-8")
+	for number in range(8):
+		_stall_sockets(tmp_path, 4000 + number * 60)
+		assert _stall_pass(tmp_path, 16, 2) == []
+
+
+def test_the_quick_samples_need_socket_data_and_an_unstarted_download(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 200\n", encoding="utf-8")
+	(tmp_path / "ss").write_text("", encoding="utf-8")  # ss failed
+	assert [_stall_pass(tmp_path, 16, 2) for _ in range(5)] == [[]] * 5
+	# It has already passed a pack on to git: only the long check applies.
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 5000000\n", encoding="utf-8")
+	_stall_sockets(tmp_path, 5000000)
+	assert [_stall_pass(tmp_path, 16, 2) for _ in range(6)] == [[]] * 6
+
+
+def test_a_fetch_whose_socket_ss_does_not_list_waits_for_all_samples(tmp_path) -> None:
+	# Valid ss output without the helper (its socket is in another network namespace).
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 200\n", encoding="utf-8")
+	_stall_sockets(tmp_path, None)
+	text = (tmp_path / "ss").read_text(encoding="utf-8")
+	(tmp_path / "ss").write_text(text[:text.index("ESTAB 0 0 10.0.0.2:41000")], encoding="utf-8")
+	assert [_stall_pass(tmp_path, 16, 2) for _ in range(6)] == [[]] * 6
+
+
 def test_a_fetch_that_uses_cpu_or_is_new_starts_its_idle_count_again(tmp_path) -> None:
 	proc = _stall_tree(tmp_path, ["fetch", "origin"])
 	for cpu in (200, 400, 600, 800, 1000):
@@ -925,7 +1001,11 @@ def test_the_git_stall_watch_runs_during_the_job_and_stops_with_it() -> None:
 	start = main.index("watch_git_stalls > /dev/null 2>&1 &")
 	assert start < main.index("./run.sh --jitconfig") < main.index('pkill -P "${git_watch}"') < main.index('boot_report runner_exited "runner_exit_${rc}"')
 	watch = TEXT[TEXT.index("watch_git_stalls()\n{"):TEXT.index("wait_for_docker()\n{")]
-	assert "stalled_git_fetches /proc /tmp/git-stall.json 16" in watch and "sleep 60" in watch
+	assert "stalled_git_fetches /proc /tmp/git-stall.json 16 /tmp/git-stall.ss 2" in watch and "sleep 60" in watch
+	assert watch.index("ss -tnpi > /tmp/git-stall.ss") < watch.index("stalled_git_fetches /proc")
+	# A hung ss is stopped, and a failed capture never ends the watch under errexit.
+	capture = next(item for item in watch.splitlines() if "ss -tnpi > /tmp/git-stall.ss" in item)
+	assert "timeout 20 ss -tnpi > /tmp/git-stall.ss" in capture and capture.rstrip().endswith("2> /dev/null || true")
 	assert watch.index("/tmp/git-stall.log") < watch.index("kill -TERM") < watch.index("boot_report runner_exited git_stall")
 	# A failing pass is logged once and never ends the loop.
 	assert 'console "outcome=git_stall_watch_failed"' in watch and not re.search(r"\b(exit|break|return)\b", watch)
@@ -1206,6 +1286,9 @@ def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
 	fmt = re.search(r'printf "(job=%s[^"]*)\\n"', report).group(1)
 	assert [field.split("=")[0] for field in fmt.split()] == list(JOB_RESOURCE_KEYS)
 	assert main.index("> /tmp/runner-oom-base") < main.index("exec ./run.sh")
+	# Pages swapped out before the job are not the job's either.
+	assert '-v swap_base="$(cat /tmp/runner-swap-base' in report and "if (swapped < 0) swapped = 0" in report
+	assert main.index("> /tmp/runner-swap-base") < main.index("exec ./run.sh")
 
 
 def test_size_labels_parse_and_reject_bad_entries() -> None:

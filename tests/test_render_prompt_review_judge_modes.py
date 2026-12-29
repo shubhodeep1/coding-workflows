@@ -209,6 +209,33 @@ def test_judge_prompts_render_under_current_contracts() -> None:
 	assert "{{SEMBLE_PREFETCH}}" not in mode_judge_stall.stdout
 
 
+STALL_JUDGE_DONE_CHECK_CONTEXT_SENTINEL = "- `done_check_on_base` (when present): the done-check state read from the linked PR body's `## Acceptance`"
+STALL_JUDGE_DONE_CHECK_RULE_SENTINELS = (
+	"- When `done_check_on_base.all_pass_on_base` is `true`, the planned work is probably already on the base: do not\n"
+	"  choose `close_and_reissue`.",
+	"Prefer `retrigger_plan` when the phase is `ai:planning` or `ai:awaiting-approval`;\n  otherwise prefer `escalate_human` unless an earlier rule forbids it.",
+	"Never reissue the same plan text verbatim, and name `done_check_on_base` in\n  the justification.",
+)
+
+
+def test_stall_judge_prompt_done_check_on_base_rule() -> None:
+	"""Issue #12365: both stall-judge prompt copies carry the done-check context and rule."""
+	for prompt_path in (
+		PROMPTS_DIR / "mode-judge-stall-recovery.txt",
+		PROMPTS_DIR / "_templates" / "mode-judge-stall-recovery.txt",
+	):
+		proc = _run_render(prompt_path, variables={"SEMBLE_PREFETCH": "chunk"})
+		_assert_success(proc)
+		rendered = proc.stdout
+		context_position = rendered.index(STALL_JUDGE_DONE_CHECK_CONTEXT_SENTINEL)
+		assert context_position < rendered.index("Decision goals (ordered):"), prompt_path
+		rule_positions = [rendered.index(sentinel) for sentinel in STALL_JUDGE_DONE_CHECK_RULE_SENTINELS]
+		assert rule_positions == sorted(rule_positions), prompt_path
+		assert rendered.index("Action guidance:") < rule_positions[0] < rendered.index("Rules:\n"), prompt_path
+		# The output contract is unchanged.
+		assert '"action": "resolve_merge_conflict" | "retrigger_pipeline"' in rendered
+
+
 def test_judge_application_security_criterion_is_additive() -> None:
 	for prompt_path in (
 		PROMPTS_DIR / "mode-judge.txt",
@@ -394,6 +421,7 @@ def main() -> int:
 	"""
 	test_contract_files_exist()
 	test_judge_prompts_render_under_current_contracts()
+	test_stall_judge_prompt_done_check_on_base_rule()
 	test_judge_application_security_criterion_is_additive()
 	test_shell_wrapper_renders_review_blocked_judge_under_current_contracts()
 	test_reference_backed_review_and_judge_prompts_render_shared_blocks()

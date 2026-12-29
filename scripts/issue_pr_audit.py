@@ -123,7 +123,9 @@ HARD_BLOCK_LABELS = ("ai:needs-human", "ai:scope-blocked", "ai:destructive-block
 NEVER_BLOCKED_LABEL = "ai:waiting-on-dependency"
 # Pipeline-owned parking labels (#10454): an open item that carries one of these
 # is a tracker, never a blocked item. ISSUE_PR_AUDIT_TRACKER_LABELS replaces the
-# list; "none" turns the exclusion off.
+# list; "none" turns the exclusion off. ai:plan-autopilot (#12369) is the status
+# issue the plan autopilot keeps open on purpose; ai:plan-decision issues stay
+# blockable because they wait on a person.
 TRACKER_PARKING_LABELS = (
 	"ai:operator-step",
 	"ai:retro",
@@ -133,6 +135,7 @@ TRACKER_PARKING_LABELS = (
 	"ai:provider-outage",
 	"ai:heal-intake-queue",
 	"ai:scheduled-validation-failed",
+	"ai:plan-autopilot",
 )
 DEFAULT_BLOCKED_LABELS = (
 	"ai:needs-human,ai:blocked,ai:scope-blocked,ai:destructive-blocked,ai:review-blocked,"
@@ -541,7 +544,8 @@ class GhTransport:
 			raise ApiError("gh_api_failed status=invalid_json") from exc
 
 	def raw(self, endpoint: str) -> str:
-		return self._run([endpoint], "rest")
+		# A job log carries ANSI codes; the runners' gh refuses it without the flag.
+		return self._run([endpoint, "--allow-escape-sequences"], "rest")
 
 	def graphql(self, query: str) -> dict[str, Any]:
 		text = self._run(["graphql", "-f", f"query={query}"], "graphql")
