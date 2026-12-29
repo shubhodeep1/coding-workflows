@@ -555,6 +555,93 @@ def test_duplicate_title_skips_generated_chore_refs() -> None:
 	assert "duplicate_title" not in signals
 
 
+PLAN_AUTOPILOT_TITLE = "Plan autopilot: refresh, archive and sweep plans"
+
+
+def test_duplicate_title_skips_plan_autopilot_refs() -> None:
+	settings = _settings()
+	first = _item(number=1, pr=True, title=PLAN_AUTOPILOT_TITLE, created_at=_iso(5), head={"ref": "ai/plan-autopilot-20261225-abcdef1"})
+	retry = _item(number=2, pr=True, title=PLAN_AUTOPILOT_TITLE, created_at=_iso(30), head={"ref": "ai/plan-autopilot-20261225-1234567-2"})
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, retry], settings)
+	assert "duplicate_title" not in ipa.waste_signals(retry, None, [retry, first], settings)
+	# The head ref may come only from the GraphQL detail.
+	bare = _item(number=3, pr=True, title=PLAN_AUTOPILOT_TITLE, created_at=_iso(5))
+	assert "duplicate_title" not in ipa.waste_signals(bare, {"head_ref": "ai/plan-autopilot-20261226-0a1b2c3-3"}, [bare, retry], settings)
+	for ref in ("ai/plan-autopilot-20261225-abcdef1-4", "ai/plan-autopilot-20261225-ABCDEF1", "ai/plan-autopilot-x", "ai/plan-autopilot-2026122-abcdef1"):
+		assert not ipa.GENERATED_CHORE_REF_RE.match(ref), ref
+	# Existing generated chore refs still match.
+	assert ipa.GENERATED_CHORE_REF_RE.match("auto/issue-pr-audit-report-1-1")
+	# Same-title human PRs are still flagged.
+	human_a = _item(number=4, pr=True, title=PLAN_AUTOPILOT_TITLE, created_at=_iso(5), head={"ref": "feature/x"})
+	human_b = _item(number=5, pr=True, title=PLAN_AUTOPILOT_TITLE, created_at=_iso(30), head={"ref": "feature/y"})
+	assert "duplicate_title" in ipa.waste_signals(human_a, None, [human_a, human_b], settings)
+	# Other signals still fire for an autopilot PR.
+	closed = _item(number=6, pr=True, title=PLAN_AUTOPILOT_TITLE, state="closed", closed_at=_iso(1), created_at=_iso(5), head={"ref": "ai/plan-autopilot-20261225-fedcba9"})
+	signals = ipa.waste_signals(closed, None, [closed, retry], settings)
+	assert "closed_unmerged_pr" in signals
+	assert "duplicate_title" not in signals
+
+
+def _plan_decision_body(*plans: str, filler: int = 0) -> str:
+	body = "The autopilot cannot refresh this plan without a decision.\n\n" + "x" * filler
+	for plan in plans:
+		body += f"\n<!-- ai:plan-decision:v1 plan={plan} -->"
+	return body
+
+
+def test_duplicate_title_plan_decision_compares_plan_marker() -> None:
+	settings = _settings()
+	labels = ["ai:plan-decision"]
+	first = _item(number=1, title="Plan decision needed: a-b-plan.md", created_at=_iso(5), labels=labels, body=_plan_decision_body("docs/plans/a-b-plan.md"))
+	other = _item(number=2, title="Plan decision needed: a_b-plan.md", created_at=_iso(30), labels=labels, body=_plan_decision_body("docs/plans/a_b-plan.md"))
+	assert ipa.normalize_title(first["title"]) == ipa.normalize_title(other["title"])
+	assert first["plan_decision_plan"] == "docs/plans/a-b-plan.md"
+	# Different plans whose titles normalize the same are not duplicates.
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, other], settings)
+	assert "duplicate_title" not in ipa.waste_signals(other, None, [other, first], settings)
+	# Two issues for the same plan are still flagged.
+	same = _item(number=3, title="Plan decision needed: a-b-plan.md", created_at=_iso(30), labels=labels, body=_plan_decision_body("docs/plans/a-b-plan.md"))
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, same], settings)
+	# The pipeline login is trusted only when configured.
+	bot = _item(number=4, title=other["title"], created_at=_iso(30), labels=labels, body=other["body"], author="pipeline-bot", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, bot], settings)
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, bot], _settings(pipeline_login="pipeline-bot"))
+	# Untrusted author, missing label, missing marker or conflicting markers: the title decides.
+	outsider = _item(number=5, title=other["title"], created_at=_iso(30), labels=labels, body=other["body"], author="mallory", association="NONE")
+	unlabelled = _item(number=6, title=other["title"], created_at=_iso(30), body=other["body"])
+	no_marker = _item(number=7, title=other["title"], created_at=_iso(30), labels=labels, body="no marker here")
+	conflicting = _item(number=8, title=other["title"], created_at=_iso(30), labels=labels, body=_plan_decision_body("docs/plans/a_b-plan.md", "docs/plans/c-plan.md"))
+	assert conflicting["plan_decision_plan"] == ""
+	quoted = _item(number=9, title=other["title"], created_at=_iso(30), labels=labels, body="> <!-- ai:plan-decision:v1 plan=docs/plans/a_b-plan.md -->")
+	assert quoted["plan_decision_plan"] == ""
+	for peer in (outsider, unlabelled, no_marker, conflicting, quoted):
+		assert "duplicate_title" in ipa.waste_signals(first, None, [first, peer], settings), peer["number"]
+		assert "duplicate_title" in ipa.waste_signals(peer, None, [peer, first], settings), peer["number"]
+	# A redacted repository's bodies are not read (D7).
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, other], _settings(redacted_repo=True))
+	# A marker past the BODY_MAX * 2 cut of body is still honoured.
+	long_body = _item(number=10, title=other["title"], created_at=_iso(30), labels=labels, body=_plan_decision_body("docs/plans/a_b-plan.md", filler=ipa.BODY_MAX * 3))
+	assert "plan-decision" not in long_body["body"]
+	assert long_body["plan_decision_plan"] == "docs/plans/a_b-plan.md"
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, long_body], settings)
+	# Entries without the normalized field fall back to matching the body.
+	raw_peer = {key: value for key, value in other.items() if key != "plan_decision_plan"}
+	assert ipa._plan_decision_identity(raw_peer, settings) == "docs/plans/a_b-plan.md"
+	# A state-hash peer with the same title still flags.
+	state_peer = {"created_at": _iso(30), "number": 90, "title_hash": ipa.title_hash(ipa.normalize_title(first["title"]))}
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, state_peer], settings)
+
+
+def test_duplicate_title_ci_budget_same_subject_still_flagged() -> None:
+	settings = _settings(pipeline_login="pipeline-bot")
+	title = "CI budget: .github/workflows/review_autofix.yml is near the size limit"
+	body = "<!-- ai:ci-budget:v1 kind=workflow_size subject=.github/workflows/review_autofix.yml -->\n\nBudget exceeded."
+	first = _item(number=1, title=title, created_at=_iso(5), labels=["ai:ci-budget"], body=body, author="pipeline-bot", association="NONE")
+	refile = _item(number=2, title=title, created_at=_iso(30), labels=["ai:ci-budget"], body=body, author="pipeline-bot", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, refile], settings)
+	assert "duplicate_title" in ipa.waste_signals(refile, None, [refile, first], settings)
+
+
 HEAL_TITLE = "Workflow heal: CI failed on main"
 
 
