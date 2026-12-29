@@ -1392,6 +1392,38 @@ def test_failure_label_uses_the_labels_at_close() -> None:
 	assert "failure_label_at_close" not in ipa.waste_signals(added_later, {"events": events}, [], settings)
 
 
+
+def test_merged_acceptance_unmet_signal() -> None:
+	settings = _settings()
+	labels = ["ai:acceptance-unmet", "ai:review-skipped"]
+	merged = _item(pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1), labels=labels)
+	signals = ipa.waste_signals(merged, None, [], settings)
+	assert "merged_acceptance_unmet" in signals
+	assert "failure_label_at_close" not in signals
+	unmerged = _item(pr=True, state="closed", closed_at=_iso(1), labels=labels)
+	signals = ipa.waste_signals(unmerged, None, [], settings)
+	assert "merged_acceptance_unmet" not in signals
+	assert "closed_unmerged_pr" in signals
+	issue = _item(state="closed", state_reason="completed", closed_at=_iso(1), labels=labels)
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(issue, None, [], settings)
+	open_pr = _item(pr=True, labels=labels)
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(open_pr, None, [], settings)
+
+
+def test_merged_acceptance_unmet_uses_the_labels_at_close() -> None:
+	settings = _settings()
+	label = "ai:acceptance-unmet"
+	removed_before = _item(pr=True, state="closed", closed_at=_iso(5), merged_at=_iso(5))
+	events = [{"type": "UnlabeledEvent", "at": _iso(10), "label": label}]
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(removed_before, {"events": events}, [], settings)
+	removed_later = _item(pr=True, state="closed", closed_at=_iso(5), merged_at=_iso(5))
+	events = [{"type": "UnlabeledEvent", "at": _iso(2), "label": label}]
+	assert "merged_acceptance_unmet" in ipa.waste_signals(removed_later, {"events": events}, [], settings)
+	added_later = _item(pr=True, state="closed", closed_at=_iso(5), merged_at=_iso(5), labels=[label])
+	events = [{"type": "LabeledEvent", "at": _iso(2), "label": label}]
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(added_later, {"events": events}, [], settings)
+
+
 def test_failure_label_skips_recovered_scheduled_validation_sink() -> None:
 	settings = _settings()
 	sink = "ai:scheduled-validation-failed"
