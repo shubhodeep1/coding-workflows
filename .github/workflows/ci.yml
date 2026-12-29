@@ -350,7 +350,7 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/assemble_agents.py check --repo-root .
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_assemble_agents.py tests/test_agents_fragment_contract.py tests/test_check_agents_md_direct_edits.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_assemble_agents.py tests/test_agents_fragment_contract.py tests/test_check_agents_md_direct_edits.py tests/test_fragment_reads_survive_release_fold.py
 
       # CLAUDE.md §30 (Q68): a pull request may not add documentation to
       # agents.md directly. Direct additions are what made orchestrator
