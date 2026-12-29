@@ -464,7 +464,7 @@ jobs:
             hold_planning_label=failed
             if hold_delete_err="$(gh api -X DELETE "repos/${hold_repo}/issues/${issue_number}/labels/ai:planning" 2>&1 >/dev/null)"; then
               hold_planning_label=removed
-            elif printf '%s' "${hold_delete_err}" | grep -q 'HTTP 404'; then
+            elif grep -q 'HTTP 404' <<<"${hold_delete_err}"; then
               hold_planning_label=absent
             fi
             hold_skip_plan
@@ -1346,11 +1346,11 @@ jobs:
                 break
               fi
             done <<< "${OPEN_PR_INVENTORY}"
-            if printf '%s' "${HEAD_BRANCH_PRS}" | grep -Fqx "#${xref_candidate_num} ${xref_candidate_url}"; then
+            if grep -Fqx "#${xref_candidate_num} ${xref_candidate_url}" <<<"${HEAD_BRANCH_PRS}"; then
               continue
             fi
             xref_candidate_body="$(printf '%s' "${xref_candidate_body_b64}" | base64 --decode)"
-            if printf '%s' "${xref_candidate_body}" | grep -Eiq "${closing_kw_re}"; then
+            if grep -Eiq "${closing_kw_re}" <<<"${xref_candidate_body}"; then
               CROSS_REF_PRS+="${xref_candidate_num}"$'\t'"${xref_candidate_url}"$'\tcloses\n'
             else
               CROSS_REF_PRS+="${xref_candidate_num}"$'\t'"${xref_candidate_url}"$'\tmention\n'
@@ -3677,7 +3677,7 @@ jobs:
           fi
 
           IS_ORCHESTRATOR_MANAGED="false"
-          if [ "${HAS_ORCHESTRATOR_LABEL}" = "true" ] || printf '%s' "${ISSUE_BODY}" | grep -qF 'Managed by: AI Orchestrator'; then
+          if [ "${HAS_ORCHESTRATOR_LABEL}" = "true" ] || grep -qF 'Managed by: AI Orchestrator' <<<"${ISSUE_BODY}"; then
             IS_ORCHESTRATOR_MANAGED="true"
           fi
 
@@ -4408,6 +4408,7 @@ jobs:
           # Work-in-progress cap (scripts/plan_base_ci_gate.sh). Empty = the helper's
           # default (PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT) in shubhodeep1/coding-workflows, 0 (off) elsewhere.
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED: ${{ vars.STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           PLAN_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           # Red-base hold tracks the refctx-resolved base (integration branch for
@@ -5382,7 +5383,7 @@ jobs:
                   -f owner="${PLAN_STEP_REPO%%/*}" -f name="${PLAN_STEP_REPO##*/}" -F num="${ISSUE_NUMBER}" 2>/dev/null || true)"
                 if printf '%s' "${plan_drift_recheck_resp}" | jq -e '.data.repository.issue.comments.nodes | type == "array"' >/dev/null 2>&1; then
                   plan_drift_recheck_state="clear"
-                  if printf '%s' "${plan_drift_recheck_resp}" | grep -q 'ai:plan-drift:v1'; then
+                  if grep -q 'ai:plan-drift:v1' <<<"${plan_drift_recheck_resp}"; then
                     plan_drift_recheck_login="$(gh_retry gh api user --jq '.login // ""' 2>/dev/null || true)"
                     if [ -n "${plan_drift_recheck_login}" ]; then
                       plan_drift_recheck_state="$(printf '%s' "${plan_drift_recheck_resp}" | jq -r --arg login "${plan_drift_recheck_login}" --arg issue "${ISSUE_NUMBER}" '
@@ -5443,7 +5444,7 @@ jobs:
 
           # Orchestrator-managed issues: general tracking (cleaned up at project end).
           # Non-orchestrator issues: phase tracking (cleaned up when implementation starts).
-          if printf '%s' "${ISSUE_BODY}" | grep -qF 'Managed by: AI Orchestrator'; then
+          if grep -qF 'Managed by: AI Orchestrator' <<<"${ISSUE_BODY}"; then
             MSG="Implementation plan generated for issue #${ISSUE_NUMBER}"
           else
             MSG="Plan awaiting approval for issue #${ISSUE_NUMBER}"
@@ -5464,7 +5465,7 @@ jobs:
             MSG+=$'\n'
             MSG+="This issue carries ai:owner-approval-required: only the repository owner's own /approved starts implementation."
             tg_send_phase_tracked "${ISSUE_NUMBER}" "plan" "${MSG}" "CRITICAL"
-          elif printf '%s' "${ISSUE_BODY}" | grep -qF 'Managed by: AI Orchestrator'; then
+          elif grep -qF 'Managed by: AI Orchestrator' <<<"${ISSUE_BODY}"; then
             tg_send_tracked "${ISSUE_NUMBER}" "${MSG}" "DEBUG"
           elif [ "${PLAN_AUTO_APPROVE_HOLD_REASON:-}" = "base_ci_red" ]; then
             # Red-base approval hold (Refs #9421): stall recovery releases it, so

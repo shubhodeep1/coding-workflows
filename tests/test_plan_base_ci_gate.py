@@ -2087,3 +2087,71 @@ def test_wip_queue_keeps_place_after_stale_replan() -> None:
 		unchanged = queue_for(replan)
 		assert "302 2026-12-09T03:00:00Z\n301 2026-12-09T05:00:00Z\n" in unchanged, (replan, unchanged)
 		assert "rc[302]=1 reason=slot_free" in unchanged, (replan, unchanged)
+
+
+# --------------------------------------------------------------------------
+# Heal-scope plan hold guard (#12372)
+# --------------------------------------------------------------------------
+
+def _heal_scope_hold_body(issue: int, reason: str = "heal_scope_plan_out_of_scope") -> str:
+	return ("**Automatic approval held**\n\n"
+		f"<!-- ai:automation-path-plan-hold:v1 issue={issue} reason={reason} source=plan paths=WyJzcmMvYXBwLnB5Il0= -->")
+
+
+def test_wip_queue_skips_heal_issue_held_outside_heal_scope() -> None:
+	# 301: heal-scope hold newer than its plan -> no queue place.
+	# 302: the hold is older than the (re-)plan -> keeps its place.
+	held_301 = _held_node(301, "2026-12-09T01:00:00Z",
+		extra=(_gql_comment(_heal_scope_hold_body(301), "2026-12-09T00:30:00Z", cid=3019),))
+	held_302 = _held_node(302, "2026-12-09T02:00:00Z", plan_at="2026-12-09T00:40:00Z",
+		extra=(_gql_comment(_heal_scope_hold_body(302), "2026-12-09T00:10:00Z", cid=3029),))
+	queue = _gql(held=(held_301, held_302))
+	result = _queue_helper("pipeline_wip_cap_held_queue owner/repo\n", graphql=queue, pulls=_pulls(1))
+	assert result.stdout.split("CALLS_BEGIN")[0] == "302 2026-12-09T02:00:00Z\n", result.stdout
+	# The excluded issue takes no slot ahead of a fresh plan.
+	fresh = _queue_helper(_wip_check_issue(303), graphql=queue, pulls=_pulls(1), cap=3)
+	assert "rc[303]=1 reason=slot_free" in fresh.stdout, fresh.stdout
+	# Switch off: today's queue.
+	for off in ("false", " OFF ", "0", "no"):
+		legacy = _queue_helper("pipeline_wip_cap_held_queue owner/repo\n", graphql=queue, pulls=_pulls(1),
+			env={"STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED": off})
+		assert legacy.stdout.split("CALLS_BEGIN")[0] == "301 2026-12-09T01:00:00Z\n302 2026-12-09T02:00:00Z\n", (off, legacy.stdout)
+	# An untrusted hold marker or another issue's marker does not drop the node.
+	untrusted = _held_node(301, "2026-12-09T01:00:00Z",
+		extra=(_gql_comment(_heal_scope_hold_body(301), "2026-12-09T00:30:00Z", cid=3019, assoc="NONE", login="outsider"),))
+	other = _held_node(304, "2026-12-09T03:00:00Z",
+		extra=(_gql_comment(_heal_scope_hold_body(999), "2026-12-09T00:30:00Z", cid=3049),))
+	kept = _queue_helper("pipeline_wip_cap_held_queue owner/repo\n", graphql=_gql(held=(untrusted, other)), pulls=_pulls(1))
+	assert kept.stdout.split("CALLS_BEGIN")[0] == "301 2026-12-09T01:00:00Z\n304 2026-12-09T03:00:00Z\n", kept.stdout
+
+
+def _rest_comment(body: str, created: str, *, cid: int, assoc: str = "OWNER", login: str = "maintainer") -> dict:
+	return {"id": cid, "created_at": created, "body": body, "author_association": assoc, "user": {"login": login}}
+
+
+def test_pipeline_heal_scope_hold_active_direct() -> None:
+	plan = _rest_comment(ORDINARY_PLAN, "2026-12-09T00:00:00Z", cid=1)
+	hold = _rest_comment(_heal_scope_hold_body(123), "2026-12-09T00:00:01Z", cid=2)
+	check = ('if pipeline_heal_scope_hold_active 123 "${COMMENTS}"; then echo "rc=0 id=${PIPELINE_HEAL_SCOPE_HOLD_ID} '
+		'reason=${PIPELINE_HEAL_SCOPE_HOLD_REASON} source=${PIPELINE_HEAL_SCOPE_HOLD_SOURCE}"; else echo "rc=1"; fi')
+	cases = (
+		([plan, hold], {}, "rc=0 id=2 reason=heal_scope_plan_out_of_scope source=plan"),
+		([plan, _rest_comment(_heal_scope_hold_body(123), "2026-12-09T00:00:01Z", cid=2, assoc="NONE", login="x")], {}, "rc=1"),
+		([plan, _rest_comment(_heal_scope_hold_body(124), "2026-12-09T00:00:01Z", cid=2)], {}, "rc=1"),
+		([plan, _rest_comment(_heal_scope_hold_body(123, "path_not_granted"), "2026-12-09T00:00:01Z", cid=2)], {}, "rc=1"),
+		([plan, _rest_comment(_heal_scope_hold_body(123, "heal_scope_check_unavailable"), "2026-12-09T00:00:01Z", cid=2)], {}, "rc=1"),
+		([plan, _rest_comment(_heal_scope_hold_body(123, "heal_scope_unverified"), "2026-12-09T00:00:01Z", cid=2)], {}, "rc=1"),
+		([plan, _rest_comment(_heal_scope_hold_body(123, "heal_scope_plan_paths_missing"), "2026-12-09T00:00:01Z", cid=2)], {}, "rc=1"),
+		([hold, _rest_comment(ORDINARY_PLAN, "2026-12-09T00:00:05Z", cid=3)], {}, "rc=1"),
+		([hold], {}, "rc=0 id=2 reason=heal_scope_plan_out_of_scope source=plan"),
+		([plan, hold], {"STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED": "False"}, "rc=1"),
+		([plan, hold], {"STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED": "maybe"}, "rc=0 id=2"),
+	)
+	for comments, env, expected in cases:
+		result = _run_helper(check, env=dict(env, COMMENTS=json.dumps(comments)))
+		assert expected in result.stdout, (comments, env, result.stdout, result.stderr)
+	for bad in ("{not json", '{"a": 1}', ""):
+		result = _run_helper(check, env={"COMMENTS": bad})
+		assert "rc=1" in result.stdout, (bad, result.stdout)
+	invalid_issue = _run_helper(check.replace(" 123 ", " 0x1 "), env={"COMMENTS": json.dumps([plan, hold])})
+	assert "rc=1" in invalid_issue.stdout

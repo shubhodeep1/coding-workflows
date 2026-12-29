@@ -544,7 +544,7 @@ jobs:
                   && git merge-base --is-ancestor "${target_p1}" origin/main && git merge-base --is-ancestor "${target_p2}" origin/main; then
                 target_rebuilt_tree=""
                 if target_rebuilt_tree="$(git merge-tree --write-tree "${target_p1}" "${target_p2}" 2>/dev/null)"; then
-                  target_rebuilt_tree="$(printf '%s\n' "${target_rebuilt_tree}" | head -n 1)"
+                  target_rebuilt_tree="$(head -n 1 <<<"${target_rebuilt_tree}")"
                   target_own_tree="$(git rev-parse "${TARGET_SHA_INPUT}^{tree}" 2>/dev/null || true)"
                   if [[ "${target_rebuilt_tree}" =~ ^[0-9a-f]{40}$ ]] && [ "${target_rebuilt_tree}" = "${target_own_tree}" ]; then
                     target_merge_ok="true"
@@ -658,7 +658,9 @@ jobs:
                 promote_push_class="server_error"
               elif grep -qiE 'remote rejected.*\(failed\)' "${promote_push_out}"; then
                 promote_push_class="remote_rejected_failed"
-              elif grep -qiE 'RPC failed|unexpected disconnect|early EOF|Connection reset|Could not resolve host|Operation timed out' "${promote_push_out}"; then
+              # Issue #12442: TLS drops (run 52377935630, GnuTLS handshake failed in the review push) retry as network too.
+              # A certificate failure in the handshake ("GnuTLS, handshake failed: Error in the certificate.") still fails at once.
+              elif grep -qiE 'RPC failed|unexpected disconnect|early EOF|Connection reset|Could not resolve host|Operation timed out|handshake failed|TLS connection was non-properly terminated|GnuTLS recv error|SSL_ERROR_SYSCALL|Failed to connect|Connection timed out|Recv failure' "${promote_push_out}" && ! grep -qi 'certificate' "${promote_push_out}"; then
                 promote_push_class="network"
               fi
             fi

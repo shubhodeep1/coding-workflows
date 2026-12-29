@@ -405,6 +405,98 @@ if [ "${SVB_REASON:-}" = "remediation-no-cause-in-code" ]; then
   SVB_REASON="remediation-no-code"
 fi
 
+# Identity-unavailable requeue (#12370). The automation-path grant records
+# reason=identity_unavailable when the pre-editor pipeline-login read failed.
+# That is a transient GitHub read error, not a scope decision (the approval
+# hold preflight already treats it as an error), so it must not become the
+# human-only ai:scope-blocked latch. The guard still fails closed: no path is
+# granted, nothing is committed or pushed, and the job stays red. This branch
+# only swaps the latch for a re-approval: ai:awaiting-approval goes back on,
+# one comment asks for /approved, and no ai:guard-rejection:v1 marker or
+# Telegram alert is sent. It qualifies only when the guard's own reason (the
+# first SVB_ALLOWLIST line) AND the trusted pre-editor grant file both say
+# identity_unavailable for this issue; anything else falls through to the
+# park below, unchanged (e.g. workflow_edits_disabled with a failed login
+# read keeps the latch, because the guard refused on the setting first).
+if [ "${SVB_REASON:-}" = "automation-path" ] \
+  && [ "${SVB_ALLOWLIST%%$'\n'*}" = "reason=identity_unavailable" ]; then
+  identity_requeue_reason=""
+  identity_grant_file="${AUTOMATION_PATH_GRANT_FILE:-${RUNTIME_DIR:-/nonexistent}/automation_path_grant.json}"
+  if ! [[ "${ISSUE_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then
+    identity_requeue_reason="issue_number_invalid"
+  elif [ ! -f "${identity_grant_file}" ] || [ -L "${identity_grant_file}" ]; then
+    identity_requeue_reason="grant_missing"
+  elif ! jq -e --argjson issue "${ISSUE_NUMBER}" '
+      type == "object"
+      and .reason == "identity_unavailable"
+      and .trusted == false
+      and .issue_number == $issue
+      and (.paths | type) == "array"
+      and (.paths | length) == 0
+    ' "${identity_grant_file}" >/dev/null 2>&1; then
+    identity_requeue_reason="grant_mismatch"
+  fi
+  if [ -n "${identity_requeue_reason}" ]; then
+    echo "IMPLEMENT_GUARD_BLOCK outcome=fallback_park reason=${identity_requeue_reason} issue=${ISSUE_NUMBER:-}"
+  else
+    # Same label colour/description as implement.yml's "Restore awaiting
+    # approval label on skipped implementation" step; that step does not run
+    # after this handler fails, so the label is restored here.
+    if [ "${GUARD_BLOCK_GH_RETRY_READY}" = "true" ]; then
+      guard_block_ensure_label 'ai:awaiting-approval' 'fbca04' \
+        'Awaiting human approval to implement' false || true
+    else
+      gh label create 'ai:awaiting-approval' --repo "${GITHUB_REPOSITORY}" \
+        --color 'fbca04' --description 'Awaiting human approval to implement' \
+        2>/dev/null || true
+    fi
+    identity_label_state=ok
+    guard_block_gh gh issue edit "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
+      --add-label 'ai:awaiting-approval' --remove-label 'ai:implementing' >/dev/null 2>&1 \
+      || identity_label_state=failed
+    if [ "${identity_label_state}" = "ok" ]; then
+      identity_next_step="This issue is back in \`ai:awaiting-approval\`; reply \`/approved\` to retry."
+    else
+      identity_next_step="The label update failed: add \`ai:awaiting-approval\` back (and remove \`ai:implementing\`) before replying \`/approved\`."
+    fi
+    {
+      echo "**Implementation stopped: the pipeline login could not be read, so automation paths were not granted.**"
+      echo
+      echo "- Reason: \`identity_unavailable\`"
+      echo "- Workflow run: ${RUN_URL}"
+      echo
+      echo "The commit was **not** created and **not** pushed. This is a transient GitHub read failure, not a scope decision, so \`ai:scope-blocked\` was not applied."
+      echo
+      echo "${identity_next_step}"
+      echo
+      echo "Staged automation paths (not committed):"
+      echo
+      echo '```'
+      printf '%s\n' "${SVB_FILES:-}" | sed '/^$/d'
+      echo '```'
+    } > "${GUARD_COMMENT_FILE}"
+    # Single raw attempt: a retry could duplicate the comment.
+    identity_comment_state=ok
+    if ! gh issue comment "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
+      --body-file "${GUARD_COMMENT_FILE}" 2>/dev/null; then
+      identity_comment_state=failed
+      identity_warn_tail="the ai:awaiting-approval label still carries the outcome."
+      if [ "${identity_label_state}" != "ok" ]; then
+        identity_warn_tail="the label update also failed; add ai:awaiting-approval back (and remove ai:implementing) by hand."
+      fi
+      echo "::warning::Could not post the identity_unavailable re-approval comment on #${ISSUE_NUMBER}; ${identity_warn_tail}"
+    fi
+    # Issue #10717: a person still has to reply /approved; record that step.
+    guard_block_operator_step "approve-${ISSUE_NUMBER}" \
+      "Automation-path guard on #${ISSUE_NUMBER}" \
+      "Re-approve #${ISSUE_NUMBER} after a transient pipeline-login read failure" \
+      "Reply /approved on #${ISSUE_NUMBER} to retry the implementation; the pipeline login could not be read, so no automation paths were granted." || true
+    echo "IMPLEMENT_GUARD_BLOCK outcome=requeue_approval reason=identity_unavailable issue=${ISSUE_NUMBER} label=${identity_label_state} comment=${identity_comment_state}"
+    # Keep the job red so the push/PR steps stay skipped, like the park.
+    exit 1
+  fi
+fi
+
 # Scope-block branch. When either scope guard (files_touched preflight /
 # commit-time, or the post-commit ai:scope label verifier) latched
 # scope_violation_blocked, handle it here with a distinct

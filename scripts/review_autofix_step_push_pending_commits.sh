@@ -8,6 +8,10 @@
 set -euo pipefail
 export LANG=C
 
+# Push-step sentinel (#12378): the iteration summary reads this to tell a push
+# that ran and failed (push_failed) from one that never ran (push_not_attempted).
+echo "AUTOFIX_PUSH_ATTEMPTED=true" >> "$GITHUB_ENV"
+
 # Consumer-updater PRs (#7004): only update_workflows.yml writes these
 # branches and only its verify job may merge them. A review push
 # (editor, [ai-merge-resolve]) would land an unverified head.
@@ -148,7 +152,11 @@ while :; do
         push_transient_class="server_error"
       elif grep -qiE 'remote rejected.*\(failed\)' "${push_stderr_file}"; then
         push_transient_class="remote_rejected_failed"
-      elif grep -qiE 'RPC failed|unexpected disconnect|early EOF|Connection reset|Could not resolve host|Operation timed out' "${push_stderr_file}"; then
+      elif grep -qiE 'RPC failed|unexpected disconnect|early EOF|Connection reset|Could not resolve host|Operation timed out|handshake failed|TLS connection was non-properly terminated|GnuTLS recv error|SSL_ERROR_SYSCALL|Failed to connect|Connection timed out|Recv failure' "${push_stderr_file}" \
+        && ! grep -qi 'certificate' "${push_stderr_file}"; then
+        # A TLS handshake that failed on certificate verification (GnuTLS:
+        # "handshake failed: Error in the certificate verification.") is not
+        # transient; it fails at once below.
         push_transient_class="network"
       fi
     fi

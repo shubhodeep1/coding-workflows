@@ -3585,6 +3585,182 @@ def test_main_root_failure_class_from_implement_run_result():
 	assert row["root_failure_class"] == "empty_output_streak"
 
 
+def _promote_failed_line(reason: str, detail: str = "", timestamp: bool = True) -> str:
+	prefix = "2026-12-28T05:00:00.0000000Z " if timestamp else ""
+	suffix = f" {detail}" if detail else ""
+	return f"{prefix}PROMOTE_CYCLE_FAILED reason={reason}{suffix}\n"
+
+
+def _env_gap_line(outcome: str, timestamp: bool = True) -> str:
+	prefix = "2026-12-28T04:00:00.0000000Z " if timestamp else ""
+	return f"{prefix}ENV_GAP_CHECK outcome={outcome} gaps=1 shared=0 jobs=4 errors=0 api_calls=9\n"
+
+
+_PROMOTE_SPACED_DETAIL = "run=1 conclusion=failure failed_job=Run smoke tests failed_step=Set up job cause=infra"
+
+
+def test_root_failure_class_from_promote_cycle_failed_spaced_fields():
+	parse = collector._root_failure_class_from_promote_cycle_failed
+	stamped = [{"step_name": "Run the promote cycle", "content": "noise\n" + _promote_failed_line("smoke_gate_failed", _PROMOTE_SPACED_DETAIL)}]
+	assert parse(stamped) == "smoke_gate_failed"
+	plain = [{"step_name": "s", "content": _promote_failed_line("smoke_gate_failed", _PROMOTE_SPACED_DETAIL, timestamp=False)}]
+	assert parse(plain) == "smoke_gate_failed"
+	bare = [{"step_name": "s", "content": _promote_failed_line("finish_state_mismatch")}]
+	assert parse(bare) == "finish_state_mismatch"
+	for annotated in (
+		"::error::PROMOTE_CYCLE_FAILED reason=smoke_gate_failed failed_job=Run smoke tests\n",
+		"2026-12-28T05:00:00.1Z ##[error]PROMOTE_CYCLE_FAILED reason=smoke_gate_failed failed_job=Run smoke tests\n",
+	):
+		assert parse([{"step_name": "s", "content": annotated}]) == "smoke_gate_failed", annotated
+	row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "Run the promote cycle"}}
+	collector._apply_root_failure_class_from_full_logs(row, stamped)
+	assert row["root_failure_class"] == "smoke_gate_failed"
+	assert row["symptom_step"] == "Run the promote cycle"
+
+
+def test_root_failure_class_promote_cycle_failed_last_line_wins():
+	parse = collector._root_failure_class_from_promote_cycle_failed
+	two_steps = [
+		{"step_name": "a", "content": _promote_failed_line("smoke_gate_failed", _PROMOTE_SPACED_DETAIL)},
+		{"step_name": "b", "content": "other\n" + _promote_failed_line("finish_state_mismatch", "detail with spaces") + "trailer\n"},
+	]
+	assert parse(two_steps) == "finish_state_mismatch"
+	one_step = [{
+		"step_name": "a",
+		"content": _promote_failed_line("finish_state_mismatch") + _promote_failed_line("smoke_gate_failed"),
+	}]
+	assert parse(one_step) == "smoke_gate_failed"
+
+
+def test_root_failure_class_promote_envgap_trailing_nonmatching_marker_skipped():
+	# Pinned: like the sibling parsers, the last line that fullmatches decides; a
+	# later marker line that does not match (malformed, echo, set -x) is skipped.
+	promote = collector._root_failure_class_from_promote_cycle_failed
+	env_gap = collector._root_failure_class_from_env_gap_check
+	for trailer in ("PROMOTE_CYCLE_FAILED reason=\n", "+ echo PROMOTE_CYCLE_FAILED reason=x\n"):
+		content = _promote_failed_line("smoke_gate_failed") + trailer
+		assert promote([{"step_name": "s", "content": content}]) == "smoke_gate_failed", trailer
+	for trailer in ("ENV_GAP_CHECK outcome=\n", "+ echo ENV_GAP_CHECK outcome=clean\n"):
+		content = _env_gap_line("gaps") + trailer
+		assert env_gap([{"step_name": "s", "content": content}]) == "env_gap_gaps", trailer
+
+
+def test_root_failure_class_from_env_gap_check_outcomes():
+	parse = collector._root_failure_class_from_env_gap_check
+	for outcome in ("gaps", "error"):
+		full_logs = [{"step_name": "Scan do-runner job logs", "content": "noise\n" + _env_gap_line(outcome)}]
+		assert parse(full_logs) == f"env_gap_{outcome}", outcome
+		assert parse([{"step_name": "s", "content": _env_gap_line(outcome, timestamp=False)}]) == f"env_gap_{outcome}"
+	# partial exits 0 (the scan step passed), so it never names the failure.
+	assert parse([{"step_name": "s", "content": _env_gap_line("partial")}]) is None
+	assert parse([{"step_name": "a", "content": _env_gap_line("gaps")}, {"step_name": "b", "content": _env_gap_line("partial")}]) is None
+	no_token = [{"step_name": "s", "content": "2026-12-28T04:00:00.1Z ENV_GAP_CHECK outcome=error reason=no_token\n"}]
+	assert parse(no_token) == "env_gap_error"
+	assert parse([{"step_name": "s", "content": _env_gap_line("clean")}]) is None
+	then_clean = [
+		{"step_name": "a", "content": _env_gap_line("gaps")},
+		{"step_name": "b", "content": _env_gap_line("clean")},
+	]
+	assert parse(then_clean) is None
+	gaps_last = [
+		{"step_name": "a", "content": _env_gap_line("clean")},
+		{"step_name": "b", "content": "ENV_GAP_CHECK gap repo=o/r job='x' marker=m droplet_job=1 hosted_job=2\n" + _env_gap_line("gaps")},
+	]
+	assert parse(gaps_last) == "env_gap_gaps"
+	row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "Scan do-runner job logs"}}
+	collector._apply_root_failure_class_from_full_logs(row, gaps_last)
+	assert row["root_failure_class"] == "env_gap_gaps"
+
+
+def test_root_failure_class_promote_envgap_reject_malformed():
+	promote = collector._root_failure_class_from_promote_cycle_failed
+	env_gap = collector._root_failure_class_from_env_gap_check
+	for content in (
+		"PROMOTE_CYCLE_FAILED reason=\n",
+		"PROMOTE_CYCLE_FAILED reason= failed_job=x\n",
+		_promote_failed_line("Smoke"),
+		_promote_failed_line("a" * 65),
+		_promote_failed_line("bad-token!"),
+		'+ echo "PROMOTE_CYCLE_FAILED reason=x"\n',
+		"echo PROMOTE_CYCLE_FAILED reason=x\n",
+		"2026-12-28T05:00:00.1Z + echo PROMOTE_CYCLE_FAILED reason=x\n",
+	):
+		assert promote([{"step_name": "s", "content": content}]) is None, content
+	for content in (
+		"ENV_GAP_CHECK gap repo=o/r job='outcome=gaps' marker=m droplet_job=1 hosted_job=2\n",
+		"ENV_GAP_CHECK lookback_minutes=70 reason=default\n",
+		"ENV_GAP_CHECK error listing failed outcome=gaps\n",
+		_env_gap_line("Gaps"),
+		_env_gap_line("unknown"),
+		"ENV_GAP_CHECK outcome=\n",
+		"+ echo ENV_GAP_CHECK outcome=gaps\n",
+	):
+		assert env_gap([{"step_name": "s", "content": content}]) is None, content
+	for parse in (promote, env_gap):
+		assert parse(None) is None
+		assert parse("PROMOTE_CYCLE_FAILED reason=x\nENV_GAP_CHECK outcome=gaps\n") is None
+		assert parse([None, {"step_name": "s", "content": None}]) is None
+
+
+def test_root_failure_class_promote_envgap_precedence():
+	trusted = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}}
+	promote_step = {"step_name": "p", "content": _promote_failed_line("smoke_gate_failed", _PROMOTE_SPACED_DETAIL)}
+	env_gap_step = {"step_name": "e", "content": _env_gap_line("gaps")}
+	review_logs = [
+		{"step_name": "a", "content": _summary_line('{"finalize_reason":"editor_changes_lost"}')},
+		promote_step,
+		env_gap_step,
+	]
+	row = dict(trusted)
+	collector._apply_root_failure_class_from_full_logs(row, review_logs)
+	assert row["root_failure_class"] == "editor_changes_lost"
+	implement_logs = [
+		{"step_name": "a", "content": _implement_result_line("failure", "blocked")},
+		promote_step,
+		env_gap_step,
+	]
+	row = dict(trusted)
+	collector._apply_root_failure_class_from_full_logs(row, implement_logs)
+	assert row["root_failure_class"] == "blocked"
+	promote_logs = [env_gap_step, promote_step]
+	row = dict(trusted)
+	collector._apply_root_failure_class_from_full_logs(row, promote_logs)
+	assert row["root_failure_class"] == "smoke_gate_failed"
+	# A successful implement result yields None, so the promote fallback applies.
+	row = dict(trusted)
+	collector._apply_root_failure_class_from_full_logs(row, [{"step_name": "a", "content": _implement_result_line("success", "none")}, promote_step])
+	assert row["root_failure_class"] == "smoke_gate_failed"
+	for untrusted_row in (
+		{"origin_trust": "fork", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}},
+		{"origin_trust": "trusted", "conclusion": "success", "failure_point": {"job_name": None, "step_name": None}},
+		{"origin_trust": "trusted", "conclusion": "failure", "log_download_status": "excluded_untrusted_origin", "failure_point": {"job_name": "j", "step_name": "s"}},
+	):
+		collector._apply_root_failure_class_from_full_logs(untrusted_row, promote_logs)
+		assert untrusted_row["root_failure_class"] is None
+		collector._apply_root_failure_class_from_full_logs(untrusted_row, [env_gap_step])
+		assert untrusted_row["root_failure_class"] is None
+
+
+def test_main_root_failure_class_from_promote_cycle_failed():
+	log_text = "step output\n" + _promote_failed_line("smoke_gate_failed", _PROMOTE_SPACED_DETAIL) + "trailer\n"
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert fetched == [3]
+	assert report["runs"][0]["root_failure_class"] == "smoke_gate_failed"
+
+
+def test_main_root_failure_class_from_env_gap_check():
+	log_text = "step output\n" + _env_gap_line("gaps") + "trailer\n"
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert fetched == [3]
+	assert report["runs"][0]["root_failure_class"] == "env_gap_gaps"
+
+
 # ---------- CI failing test (workflow-optimization-2026-12-22 R4) ----------
 
 _CI_STEP = "Clarify loop guard unit tests"
@@ -4771,6 +4947,7 @@ def test_ai_memory_telemetry_parsed_from_full_logs():
 		"keyword_method": {"llm": 1, "plain": 1, "none": 1},
 		"push_retries_max": 3,
 		"retrieve_duration_ms_max": 0,
+		"retrieve_select_duration_ms_max": 0,
 		# _AM_FAIL_OPEN carries no stderr_category or push_retry_reasons, so
 		# only fail_open_ops is added (workflow-optimization-2026-12-14 M1).
 		"fail_open_ops": {"record-run-event": 1},
@@ -4820,6 +4997,7 @@ def test_ai_memory_telemetry_rejects_malformed_and_oversized():
 		"keyword_method": {"llm": 0, "plain": 0, "none": 0},
 		"push_retries_max": 0,
 		"retrieve_duration_ms_max": 0,
+		"retrieve_select_duration_ms_max": 0,
 	}
 	assert collector._ai_memory_telemetry_payload(typed_lines[2]) == {"op": "promote"}
 	assert collector._ai_memory_telemetry_payload(None) is None
@@ -4942,6 +5120,7 @@ def test_apply_ai_memory_telemetry_trust_and_cache():
 		"disabled": 0,
 		"push_retries_max": 0,
 		"retrieve_duration_ms_max": 0,
+		"retrieve_select_duration_ms_max": 0,
 		"keyword_method": {"llm": 1, "plain": 0, "none": 0},
 	}
 	# Cached counters above the summed per-run bound are rejected, not clamped.
@@ -4970,7 +5149,7 @@ def test_ai_memory_retrieve_duration_ms_max():
 	summary = _summary(good)
 	assert summary["retrieve_duration_ms_max"] == 116000
 	assert collector._ai_memory_telemetry_payload(good[0])["duration_ms"] == 1200
-	assert "select_duration_ms" not in collector._ai_memory_telemetry_payload(good[0])
+	assert collector._ai_memory_telemetry_payload(good[0])["select_duration_ms"] == 900
 	# Bad values are ignored; non-retrieve ops (shell fail-open lines carry duration_ms) do not count.
 	bad = [
 		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "duration_ms": -5}',
@@ -4994,6 +5173,47 @@ def test_ai_memory_retrieve_duration_ms_max():
 		assert collector._cached_ai_memory({"ai_memory": poisoned})["retrieve_duration_ms_max"] == 0
 	legacy = {key: value for key, value in summary.items() if key != "retrieve_duration_ms_max"}
 	assert collector._cached_ai_memory({"ai_memory": legacy})["retrieve_duration_ms_max"] == 0
+
+
+def test_ai_memory_retrieve_select_duration_ms_max():
+	# Max of integer select_duration_ms over exact op=retrieve lines (issue #12396, finding S1).
+	def _summary(lines):
+		return collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+
+	good = [
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "records_selected": 1, "duration_ms": 1200, "select_duration_ms": 900}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "records_selected": 0, "duration_ms": 33200, "select_duration_ms": 31000}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "records_selected": 2, "duration_ms": 3000, "select_duration_ms": 2500}',
+	]
+	summary = _summary(good)
+	assert summary["retrieve_select_duration_ms_max"] == 31000
+	assert summary["retrieve_duration_ms_max"] == 33200
+	# Bad values are ignored; non-retrieve ops do not count.
+	bad = [
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": -5}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": 1.5}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": true}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": "900"}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": 1000000000000}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": null}',
+		'AI_MEMORY_TELEMETRY: {"op": "record-run-event", "fail_open": true, "select_duration_ms": 999999}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve-extra", "select_duration_ms": 888888}',
+	]
+	for line in bad[:6]:
+		assert "select_duration_ms" not in collector._ai_memory_telemetry_payload(line), line
+	assert _summary(bad)["retrieve_select_duration_ms_max"] == 0
+	assert _summary(bad + good[:1])["retrieve_select_duration_ms_max"] == 900
+	# Missing field: default 0.
+	assert _summary([_AM_HIT, _AM_PUSH])["retrieve_select_duration_ms_max"] == 0
+	assert _summary(['AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "duration_ms": 500}'])["retrieve_select_duration_ms_max"] == 0
+	# Cached rows round-trip; poisoned values become 0; legacy rows read back 0.
+	assert collector._cached_ai_memory({"ai_memory": summary}) == summary
+	for poisoned_value in (-1, "5", True, collector.AI_MEMORY_TELEMETRY_MAX_INT + 1, collector.AI_MEMORY_SUMMARY_MAX_INT + 1):
+		poisoned = dict(summary, retrieve_select_duration_ms_max=poisoned_value)
+		assert collector._cached_ai_memory({"ai_memory": poisoned})["retrieve_select_duration_ms_max"] == 0
+	assert collector._cached_ai_memory({"ai_memory": dict(summary, retrieve_select_duration_ms_max=collector.AI_MEMORY_TELEMETRY_MAX_INT)})["retrieve_select_duration_ms_max"] == collector.AI_MEMORY_TELEMETRY_MAX_INT
+	legacy = {key: value for key, value in summary.items() if key != "retrieve_select_duration_ms_max"}
+	assert collector._cached_ai_memory({"ai_memory": legacy})["retrieve_select_duration_ms_max"] == 0
 
 
 # Fail-open breakdown maps (workflow-optimization-2026-12-14 M1, Refs #11324).

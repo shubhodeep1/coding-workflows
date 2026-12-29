@@ -12,6 +12,10 @@ judge loop shared by both orchestrate-poll test steps. Those steps keep the
 lines that name their test modules inline (the wiring guard and the sharding
 tests read them), so they are pinned by the partial-move tests at the end of
 this file instead of `MOVED_STEPS`.
+
+#12414 moved the sharding tails of seven more steps into scripts the steps
+`source` after their inline module lists; `expanded_ci_text()` in
+tests/review_autofix_step_scripts.py splices them back in for readers.
 """
 
 from __future__ import annotations
@@ -257,3 +261,163 @@ def test_shard_judge_accepts_counts_the_callers_accept(value, tmp_path) -> None:
 	stale_shard_11952 = Path("/tmp/poll_shard_0.txt")
 	if not (stale_shard_11952.is_file() and stale_shard_11952.stat().st_size > 0):
 		assert result.returncode == 0, result.stdout + result.stderr
+
+
+# --- #12414: sourced tails ---------------------------------------------------
+# Seven sharding steps keep `set -euo pipefail`, their comments, shard counts
+# and module arrays inline (tests/test_ci_wires_every_test_file.py reads the
+# module paths from the workflow text) and end with `source scripts/<x>.sh`,
+# which holds the rest of the body verbatim after the #12414 marker. The heal
+# step's body is the &heal_contract_driver_run anchor, so moved parts 2 and 3
+# source the same script through their aliases.
+
+import sys  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "tests"))
+from review_autofix_step_scripts import (  # noqa: E402
+	CI_STEP_SCRIPT_MARKER_12414,
+	expand_ci_step_scripts,
+	expanded_ci_text,
+)
+
+HEAL_PART_GUARD_12414 = (
+	"!(needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false'"
+	" && !contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,'))"
+)
+PCM_INLINE_12414 = ["pcm_shards=4", "pcm_modules=("]
+# (job id, step name, script, expected if, expected env keys, inline lines, tail lines that must not stay inline, script fragments)
+SOURCED_TAILS_12414 = [
+	(
+		"tests-heal-plan-and-validation", "Workflow failure heal contract and driver tests", "ci_heal_contract_shards.sh",
+		None, {"CI_HEAL_RUN_ALL_PARTS", "CI_HEAL_PART"},
+		["heal_shards=4", 'heal_module="tests/test_workflow_failure_heal.py"', 'heal_all_modules=("${heal_module}" "${heal_other_modules[@]}")'],
+		["rm -f /tmp/heal_collect.log", "heal_failed_shards=()"],
+		['"/tmp/heal_shard_${shard}.rc"', 'heal_part="${CI_HEAL_PART:-}"', "CI_HEAL_RUN_ALL_PARTS:-false", "workflow failure heal modules shards failed"],
+	),
+	(
+		"tests-system-python", "Validation self-test unit tests", "ci_validation_selftest_lanes.sh",
+		"strategy.job-index == 25", set(),
+		["vst_commands=(", "vst_lanes=4", "vst_lane0_path=tests/test_security_audit_workflow_contract.py"],
+		["rm -f /tmp/validation_selftest_step_", "vst_failed=()", "CI_SUBTEST_HEARTBEAT"],
+		["CI_SUBTEST_HEARTBEAT", "CI_SUBTEST_END subtest=", "trap 'kill \"${vst_heartbeat_pid}\"", "validation self-test modules failed"],
+	),
+	(
+		"tests-promote-stall-and-review", "Promote cycle and blocked-verdict unit tests", "ci_promote_cycle_blocked_verdict_shards.sh",
+		None, set(),
+		["pc_shards=4", "pc_modules=("],
+		["rm -f /tmp/promote_cycle_collect.log", "pc_failed=()"],
+		['"/tmp/promote_cycle_shard_${pc_shard}.rc"', "promote-cycle step shards failed"],
+	),
+	(
+		"tests-system-python", "Promote cycle unit tests (moved part 1)", "ci_promote_cycle_part1_shards.sh",
+		"strategy.job-index == 28", set(), PCM_INLINE_12414,
+		["rm -f /tmp/promote_cycle_part1_collect.log", "pcm_failed=()"],
+		["/tmp/promote_cycle_part1_shard_", "promote-cycle part 1 step shards failed"],
+	),
+	(
+		"tests-system-python", "Promote cycle unit tests (moved part 2)", "ci_promote_cycle_part2_shards.sh",
+		"strategy.job-index == 15", set(), PCM_INLINE_12414,
+		["rm -f /tmp/promote_cycle_part2_collect.log", "pcm_failed=()"],
+		["/tmp/promote_cycle_part2_shard_", "promote-cycle part 2 step shards failed"],
+	),
+	(
+		"tests-promote-stall-and-review", "Promote cycle unit tests (moved part 3)", "ci_promote_cycle_part3_shards.sh",
+		None, set(), PCM_INLINE_12414,
+		["rm -f /tmp/promote_cycle_part3_collect.log", "pcm_failed=()"],
+		["/tmp/promote_cycle_part3_shard_", "promote-cycle part 3 step shards failed"],
+	),
+	(
+		"tests-release-and-log-analysis", "Promote cycle unit tests (moved part 4)", "ci_promote_cycle_part4_shards.sh",
+		None, set(), PCM_INLINE_12414,
+		["rm -f /tmp/promote_cycle_part4_collect.log", "pcm_failed=()"],
+		["/tmp/promote_cycle_part4_shard_", "promote-cycle part 4 step shards failed"],
+	),
+]
+HEAL_ALIAS_STEPS_12414 = [
+	("tests-heal-plan-and-validation", "Workflow failure heal contract and driver tests (moved part 3)", HEAL_PART_GUARD_12414, "3"),
+	("tests-system-python", "Workflow failure heal contract and driver tests (moved part 2)", "strategy.job-index == 14", "2"),
+]
+
+
+@pytest.mark.parametrize(
+	("job", "name", "script", "expected_if", "env_keys", "inline", "moved", "fragments"),
+	SOURCED_TAILS_12414,
+	ids=[entry[1] for entry in SOURCED_TAILS_12414],
+)
+def test_sourced_tail_step_keeps_its_module_list_inline(job, name, script, expected_if, env_keys, inline, moved, fragments) -> None:
+	step = _step(job, name)
+	run = step["run"]
+	call = f"source scripts/{script}"
+	assert _last_line(run) == call
+	assert sum(1 for line in run.splitlines() if line.strip() == call) == 1
+	assert run.splitlines()[0].strip() == "set -euo pipefail"
+	for line in inline:
+		assert any(raw.strip() == line for raw in run.splitlines()), f"{name}: {line!r} is no longer inline"
+	for line in moved:
+		assert line not in run, f"{name}: {line!r} is back inline"
+	assert step.get("if") == expected_if
+	assert set(step.get("env") or {}) == env_keys
+	assert set(step) <= {"name", "if", "env", "run"}
+
+
+@pytest.mark.parametrize(("job", "name", "expected_if", "part"), HEAL_ALIAS_STEPS_12414, ids=[entry[1] for entry in HEAL_ALIAS_STEPS_12414])
+def test_heal_alias_steps_source_the_same_tail(job, name, expected_if, part) -> None:
+	anchored = _step("tests-heal-plan-and-validation", "Workflow failure heal contract and driver tests")
+	step = _step(job, name)
+	assert step["run"] == anchored["run"]
+	assert step.get("if") == expected_if
+	assert step.get("env") == {"CI_HEAL_PART": part}
+	text = CI.read_text(encoding="utf-8")
+	assert "run: &heal_contract_driver_run |\n" in text
+	assert text.count("run: *heal_contract_driver_run\n") == 2
+
+
+@pytest.mark.parametrize(
+	("script", "fragments"),
+	[(entry[2], entry[7]) for entry in SOURCED_TAILS_12414],
+	ids=[entry[2] for entry in SOURCED_TAILS_12414],
+)
+def test_sourced_tail_script_is_executable_strict_and_complete(script, fragments) -> None:
+	path = ROOT / "scripts" / script
+	text = path.read_text(encoding="utf-8")
+	assert os.access(path, os.X_OK), f"{script} is not executable"
+	assert text.startswith("#!/usr/bin/env bash\n")
+	marker_line = CI_STEP_SCRIPT_MARKER_12414 + "\n"
+	assert text.count(marker_line) == 1
+	head = text.split(marker_line, 1)[0]
+	assert "\nset -euo pipefail\n" in head
+	# Sourced-only guard: run directly, the inline module arrays are unset.
+	assert '[[ "${BASH_SOURCE[0]}" != "$0" ]] ||' in head
+	assert "#12414" in head.split("set -euo pipefail", 1)[0]
+	# GitHub does not substitute expressions inside a script file.
+	assert "${{" not in text
+	body = text.split(marker_line, 1)[1]
+	for fragment in fragments:
+		assert fragment in body, f"{script} lost {fragment!r}"
+
+
+def test_expanded_ci_text_inlines_every_sourced_tail() -> None:
+	expanded = expanded_ci_text()
+	assert "source scripts/ci_" not in expanded
+	assert "bash scripts/ci_poll_shard_judge.sh" in expanded
+	jobs = yaml.safe_load(expanded)["jobs"]
+	heal = [s for s in jobs["tests-heal-plan-and-validation"]["steps"] if s.get("name") == "Workflow failure heal contract and driver tests"]
+	assert len(heal) == 1
+	assert "heal_failed_shards=()" in heal[0]["run"]
+	assert heal[0]["run"].index("heal_all_modules=(") < heal[0]["run"].index("rm -f /tmp/heal_collect.log")
+	for job, name, script, *_ in SOURCED_TAILS_12414:
+		step = [s for s in jobs[job]["steps"] if s.get("name") == name]
+		assert len(step) == 1
+		assert f"scripts/{script}" not in step[0]["run"]
+
+
+def test_expand_ci_step_scripts_reindents_and_rejects_unmarked_scripts() -> None:
+	text = "    run: |\n      set -euo pipefail\n      source scripts/ci_promote_cycle_part1_shards.sh\n"
+	expanded = expand_ci_step_scripts(text)
+	assert "\n      rm -f /tmp/promote_cycle_part1_collect.log" in expanded
+	assert "\n        /tmp/promote_cycle_part1_shard_" in expanded
+	# Other `source` forms in ci.yml stay as they are.
+	other = "      bash -c 'source scripts/memory_helpers.sh && true'\n      source scripts/ci_x.sh || true\n"
+	assert expand_ci_step_scripts(other) == other
+	with pytest.raises(AssertionError):
+		expand_ci_step_scripts("      source scripts/ci_poll_shard_judge.sh")

@@ -4422,6 +4422,18 @@ def test_unblock_workflow_forwards_nothing_to_implement_close_switch() -> None:
 	assert steps["Judge the blocked item"]["env"]["UNBLOCK_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED"] == "${{ vars.UNBLOCK_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED || 'true' }}"
 
 
+def test_unblock_workflow_forwards_base_delivered_switches() -> None:
+	# #12253: the #11754 base_delivered switch and fetch depth must reach scripts/unblock_judge.sh
+	# from repository variables, with the script's own defaults.
+	import yaml
+
+	reusable = yaml.safe_load((ROOT / ".github/workflows/unblock_judge.yml").read_text(encoding="utf-8"))
+	steps = {step["name"]: step for step in reusable["jobs"]["unblock-judge"]["steps"]}
+	env = steps["Judge the blocked item"]["env"]
+	assert env["UNBLOCK_BASE_DELIVERED_ENABLED"] == "${{ vars.UNBLOCK_BASE_DELIVERED_ENABLED || 'true' }}"
+	assert env["UNBLOCK_BASE_DELIVERED_FETCH_DEPTH"] == "${{ vars.UNBLOCK_BASE_DELIVERED_FETCH_DEPTH || '300' }}"
+
+
 def test_unblock_workflow_forwards_merge_lease_hold_labels() -> None:
 	# #11861: the #11787 own-PR hand-back must see the repository's merge-lease hold labels,
 	# with the same default as the merge-train steps and unblock_actions.py.

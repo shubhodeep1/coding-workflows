@@ -5,6 +5,9 @@
 # starts runs). The step sources this file in its own shell, so the step's
 # if:, env: and continue-on-error: stay in the workflow; edit those there.
 set -euo pipefail
+# Print-only ERR trap (#12378): names the line of the unguarded command that
+# aborts this step. It never exits or returns, so the exit status is unchanged.
+trap '_mdr_rc=$?; echo "MERGE_DETECT_RESULT outcome=error rc=${_mdr_rc} line=${LINENO}"' ERR
 
 echo "Checking for merge conflicts"
 echo "MERGE_CONFLICT=false" >> "$GITHUB_ENV"
@@ -96,12 +99,16 @@ bash "${SUPPORT_SCRIPTS_DIR}/git_ref_health_check.sh" repair
 _base_fetch_try=1
 while true; do
   _base_fetch_rc=0
+  # Line of the fetch below, for the explicit-exit MERGE_DETECT_RESULT line.
+  _base_fetch_line=$((LINENO + 1))
   git fetch --no-tags --prune origin "+refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}" || _base_fetch_rc=$?
   if [ "${_base_fetch_rc}" -eq 0 ]; then
     break
   fi
   if [ "${_base_fetch_try}" -ge 3 ]; then
     echo "::error::git fetch of the base branch failed ${_base_fetch_try} times during the merge conflict check (last exit code ${_base_fetch_rc})."
+    # An explicit exit does not fire the ERR trap; print the same line here.
+    echo "MERGE_DETECT_RESULT outcome=error rc=${_base_fetch_rc} line=${_base_fetch_line}"
     exit "${_base_fetch_rc}"
   fi
   echo "::warning::git fetch of the base branch failed (try ${_base_fetch_try}/3, exit code ${_base_fetch_rc}) during the merge conflict check; retrying."
@@ -209,7 +216,7 @@ git status --porcelain 2>/dev/null || true
 _pre_merge_untracked="$(git ls-files --others --exclude-standard 2>/dev/null || true)"
 if [ -n "${_pre_merge_untracked}" ]; then
   echo "untracked files:"
-  printf '%s\n' "${_pre_merge_untracked}" | head -20
+  head -20 <<<"${_pre_merge_untracked}"
 fi
 echo "====================================="
 

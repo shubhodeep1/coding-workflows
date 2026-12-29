@@ -2972,7 +2972,9 @@ _pr_wait_for_required_checks()
 #   _pr_base_freshness <pr> [<head_sha>] [<base_ref>]
 #       Prints exactly one word: fresh (the base gained no commits), clean
 #       (the base commits touch no PR file), overlap (at least one shared
-#       path, or the base-side diff is too large to prove otherwise),
+#       path, or the base-side diff is too large to prove otherwise, or a
+#       test one side added names a file the other side changed: reason
+#       test_reads_changed_file, issue #12385),
 #       disabled (MERGE_BASE_FRESHNESS_ENABLED is off), unknown (API
 #       failure, or an unresolved head or base). Sets PR_BASE_FRESHNESS_OUTCOME to the
 #       same word, plus PR_BASE_FRESHNESS_LAST_REASON,
@@ -3023,6 +3025,30 @@ _pr_wait_for_required_checks()
 # MERGE_BASE_FRESHNESS lines of _pr_base_fresh_for_merge end with
 # `soft_overlap=<paths|->`. An empty MERGE_LEASE_SOFT_PATHS, `none` or
 # `off` keeps the behaviour before Phase 4.
+#
+# Test reads a changed file (issue #12385): on 2026-12-28 #12317 added a test
+# that reads scripts/stage_workflow_support.sh and #12293 changed that script;
+# the paths were disjoint, so #12293 merged on a final CI that never ran the
+# new test and `main` went red. Where the path rule would return `clean`
+# (reason no_shared_paths, or soft_paths_merge_clean after a clean soft
+# probe), the added lines (`+` lines of the `patch` field) of files under
+# `tests/` on each side are matched against the basenames the other side
+# changed (filename and previous_filename), whole-token. A match gives
+# `overlap` with reason test_reads_changed_file and the changed path in
+# PR_BASE_FRESHNESS_OVERLAP, so the existing update path runs; the final CI
+# for that reason is the full suite (_pr_base_sync_dispatch_final_ci), since
+# ci_sync_quick.sh picks tests by shared paths and would skip the test.
+# Both directions count: a new base test naming a file the PR changed, and a
+# new PR test naming a file the base changed. Never targets: files under
+# `tests/`, basenames `ci.yml` (many tests mention it), soft paths
+# (MERGE_LEASE_SOFT_PATHS), and basenames outside [A-Za-z0-9_][A-Za-z0-9_.-]*.
+# A missing `patch` (GitHub leaves it out for large diffs) is not a match,
+# and a failed scan keeps today's outcome. The decision logs one stderr line
+# (stdout stays one word): `MERGE_BASE_FRESHNESS_TEST_READS pr=<n>
+# head_sha=<sha> outcome=matched|none|scan_failed matched=<paths|->
+# test_files=<n> no_patch=<n>`. It reads the two documents already loaded
+# (no extra API call) and runs after the MERGE_BASE_FRESHNESS_ENABLED check,
+# so the kill switch turns it off too.
 _pr_base_freshness()
 {
 	local pr_number="$1"
@@ -3129,6 +3155,8 @@ _pr_base_freshness()
 	# The PR's own paths: `--paginate --slurp` yields an array of pages,
 	# each an array of file objects; renames count under both names.
 	local pr_files_json tmp_compare tmp_pr_files overlap freshness_soft_input=""
+	# Issue #12385: the test-read scan (see the header comment).
+	local freshness_test_reads="" freshness_test_files="0" freshness_test_no_patch="0" freshness_test_scan="failed"
 	# Issue #9928: in the review job (GH_PR_READ_CACHE_JOB set) the files list
 	# comes from the run-local PR read cache, one flat array keyed by head.
 	if [ -n "${GH_PR_READ_CACHE_JOB:-}" ] && type gh_pr_cached_read >/dev/null 2>&1; then
@@ -3200,6 +3228,48 @@ _pr_base_freshness()
 			| [ $base_paths[] | select(. as $p | $pr_paths | index($p)) ] | unique
 			| if any(.[]; (type != "string") or test("[\n\r]")) then "/unsafe-path" else .[] end
 		' 2>/dev/null || true)"
+		# Issue #12385: added test lines on one side naming a file the other
+		# side changed. Patch text is jq data only; a basename reaches the
+		# regex only after the character allow-list, so `.` is the only
+		# character to escape. First line: counts; then one path per line.
+		local freshness_test_out freshness_test_head freshness_test_soft freshness_test_p
+		# Only where a `clean` decision point can read it: no shared path,
+		# or the soft class is on (every shared path may still be soft).
+		if { [ -z "${overlap}" ] || [ -n "${freshness_soft_on}" ]; } \
+			&& freshness_test_out="$(jq -n -r --slurpfile compare "${tmp_compare}" --slurpfile pr_files "${tmp_pr_files}" '
+			def flat: [ .[]? | if type == "array" then .[] else . end | select(type == "object") ];
+			def is_test: ((.filename | type) == "string") and (.filename | startswith("tests/"));
+			def targets: [ .[] | (.filename // empty), (.previous_filename // empty)
+				| select(type == "string" and . != "") | select(test("[\n\r]") | not)
+				| select(startswith("tests/") | not)
+				| select((split("/") | last) as $b | $b != "ci.yml" and ($b | test("^[A-Za-z0-9_][A-Za-z0-9_.-]*$"))) ] | unique;
+			def added: [ .[] | select(is_test) | select((.patch | type) == "string")
+				| .patch | split("\n")[] | select(startswith("+")) | .[1:] ] | join("\n");
+			def named_in($blob): select((split("/") | last | gsub("\\."; "\\.")) as $esc
+				| $blob | test("(?<![A-Za-z0-9_.-])" + $esc + "(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_-])"));
+			(($compare[0].files // []) | flat) as $base
+			| ($pr_files[0] | if type == "array" then flat else [] end) as $pr
+			| ($base | added) as $base_blob
+			| ($pr | added) as $pr_blob
+			| [ ($base + $pr)[] | select(is_test) ] as $tests
+			| "test_files=\($tests | length) no_patch=\([ $tests[] | select((.patch | type) != "string") ] | length)",
+			  ([ ($base | targets)[] | named_in($pr_blob) ] + [ ($pr | targets)[] | named_in($base_blob) ] | unique | .[])
+		' 2>/dev/null)"; then
+			freshness_test_head="$(head -n1 <<<"${freshness_test_out}")"
+			if [[ "${freshness_test_head}" =~ ^test_files=([0-9]+)\ no_patch=([0-9]+)$ ]]; then
+				freshness_test_files="${BASH_REMATCH[1]}"
+				freshness_test_no_patch="${BASH_REMATCH[2]}"
+				freshness_test_scan="ok"
+				freshness_test_soft="$(_merge_lease_soft_entries 2>/dev/null)"
+				while IFS= read -r freshness_test_p; do
+					[ -n "${freshness_test_p}" ] || continue
+					if [ -n "${freshness_test_soft}" ] && _merge_lease_soft_path "${freshness_test_p}" "${freshness_test_soft}"; then
+						continue
+					fi
+					freshness_test_reads="${freshness_test_reads:+${freshness_test_reads},}${freshness_test_p}"
+				done < <(printf '%s\n' "${freshness_test_out}" | tail -n +2)
+			fi
+		fi
 	fi
 	rm -f "${tmp_compare}" "${tmp_pr_files}"
 	if [ "${overlap}" = "__invalid__" ] || [ -z "${overlap+x}" ]; then
@@ -3218,6 +3288,10 @@ _pr_base_freshness()
 		return 0
 	fi
 	if [ -z "${overlap}" ]; then
+		if _pr_base_freshness_test_reads_apply; then
+			echo "overlap"
+			return 0
+		fi
 		PR_BASE_FRESHNESS_LAST_REASON="no_shared_paths"
 		PR_BASE_FRESHNESS_OUTCOME="clean"
 		echo "clean"
@@ -3234,6 +3308,12 @@ _pr_base_freshness()
 		fi
 		case "${_PR_PROBE_RESULT}" in
 			none)
+				# Issue #12385: a clean soft merge still needs no new test
+				# on either side naming a file the other side changed.
+				if _pr_base_freshness_test_reads_apply; then
+					echo "overlap"
+					return 0
+				fi
 				PR_BASE_FRESHNESS_LAST_REASON="soft_paths_merge_clean"
 				PR_BASE_FRESHNESS_OUTCOME="clean"
 				echo "clean"
@@ -3251,6 +3331,27 @@ _pr_base_freshness()
 	PR_BASE_FRESHNESS_LAST_REASON="shared_paths"
 	PR_BASE_FRESHNESS_OUTCOME="overlap"
 	echo "overlap"
+	return 0
+}
+
+# Issue #12385: called only from _pr_base_freshness at its two `clean`
+# decision points; reads that function's freshness_test_* locals (bash
+# dynamic scope). Logs MERGE_BASE_FRESHNESS_TEST_READS on stderr and, on a
+# match, sets the overlap side channels and returns 0 (the caller prints the
+# word). Returns 1 when nothing matched or the scan failed (today's outcome).
+_pr_base_freshness_test_reads_apply()
+{
+	local test_reads_outcome="none"
+	if [ "${freshness_test_scan:-failed}" != "ok" ]; then
+		test_reads_outcome="scan_failed"
+	elif [ -n "${freshness_test_reads:-}" ]; then
+		test_reads_outcome="matched"
+	fi
+	echo "MERGE_BASE_FRESHNESS_TEST_READS pr=${pr_number:-?} head_sha=${head_sha:-unknown} outcome=${test_reads_outcome} matched=${freshness_test_reads:--} test_files=${freshness_test_files:-0} no_patch=${freshness_test_no_patch:-0}" >&2
+	[ "${test_reads_outcome}" = "matched" ] || return 1
+	PR_BASE_FRESHNESS_OVERLAP="${freshness_test_reads}"
+	PR_BASE_FRESHNESS_LAST_REASON="test_reads_changed_file"
+	PR_BASE_FRESHNESS_OUTCOME="overlap"
 	return 0
 }
 
@@ -3837,7 +3938,16 @@ _pr_base_sync_dispatch_final_ci()
 	case "$(printf '%s' "${MERGE_BASE_SYNC_QUICK_CI_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on)
 			sync_ci_classifier="${BASH_SOURCE[0]%/*}/ci_sync_quick.sh"
-			if [ -f "${sync_ci_classifier}" ] && [ -n "${PR_BASE_FRESHNESS_OVERLAP:-}" ]; then
+			if [ "${PR_BASE_FRESHNESS_LAST_REASON:-}" = "test_reads_changed_file" ] && [ -n "${PR_BASE_FRESHNESS_OVERLAP:-}" ]; then
+				# Issue #12385: the overlap is a test on one side naming a file
+				# the other side changed, not a shared path. ci_sync_quick.sh
+				# recomputes the overlap as a path intersection (empty here), so
+				# a quick or delta run would never run that test: send the full
+				# suite. A real match always sets the overlap; a stale reason
+				# with an empty overlap (the wiring caller shadows it to "")
+				# falls through and logs the default reason.
+				sync_ci_reason="test_reads_changed_file"
+			elif [ -f "${sync_ci_classifier}" ] && [ -n "${PR_BASE_FRESHNESS_OVERLAP:-}" ]; then
 				sync_ci_verdict="$(printf '%s' "${PR_BASE_FRESHNESS_OVERLAP}" | tr ',' '\n' | bash "${sync_ci_classifier}" classify 2>/dev/null)"
 				# reason= stays one token: the classifier's `other <path>` is logged as overlap_other.
 				if [ "${sync_ci_verdict}" != "ci_wiring_only" ]; then
@@ -6033,7 +6143,7 @@ _merge_lease_read()
 	MERGE_LEASE_TREE="$(jq -r '.tree.sha // ""' <<< "${lease_commit_json}" 2>/dev/null)"
 	lease_message="$(jq -r '.message // ""' <<< "${lease_commit_json}" 2>/dev/null)"
 	[[ "${MERGE_LEASE_TREE}" =~ ^[0-9a-f]{40}$ ]] || return 1
-	[ "$(printf '%s\n' "${lease_message}" | head -n1)" = "merge-lease v1" ] || return 1
+	[ "$(head -n1 <<<"${lease_message}")" = "merge-lease v1" ] || return 1
 	MERGE_LEASE_RECORD_MESSAGE="${lease_message}"
 	MERGE_LEASE_STATE="$(printf '%s\n' "${lease_message}" | sed -n 's/^state=//p' | head -n1)"
 	MERGE_LEASE_PR="$(printf '%s\n' "${lease_message}" | sed -n 's/^pr=//p' | head -n1)"
@@ -6192,7 +6302,7 @@ _merge_lease_rows_without()
 {
 	local rw_pr="$1" rw_rows rw_first rw_rest
 	rw_rows="$(printf '%s\n' "${2-${MERGE_LEASE_HOLDER_ROWS:-}}" | sed '/^$/d')"
-	rw_first="$(printf '%s\n' "${rw_rows}" | head -n1 | awk '{ print $1 }')"
+	rw_first="$(head -n1 <<<"${rw_rows}" | awk '{ print $1 }')"
 	rw_rest="$(printf '%s\n' "${rw_rows}" | awk -v p="${rw_pr}" 'NF && $1 != p')"
 	if [ -n "${rw_rest}" ] && [ "${rw_first}" = "${rw_pr}" ]; then
 		rw_rest="$(printf '%s\n' "${rw_rest}" | sort -k4,4n -k1,1n)"
@@ -6616,6 +6726,16 @@ _merge_lease_pr_paths()
 # reviews read and one paginated comments read (reused by apply mode) per
 # head per process; apply mode posts the mirror latch
 # (_claude_live_copy_premerge_hold_apply_mirror).
+# Issue #12257: a third release route, mirror_released_auto_check. The review
+# step scripts/review_autofix_step_claude_live_premerge_check.sh posts one
+# signed record per head (`<!-- ai:claude-live-premerge-check:v1 ... -->`);
+# only when the comments already read carry an `approve` record for this pr
+# and head does _claude_live_copy_mirror_release fetch the PR again (one git
+# fetch, depth 200, into a private bare repository) so mirror-release can
+# verify the signature and recompute the paths, digest and tripwires. No extra
+# API read. CLAUDE_LIVE_COPY_HOLD_BASE holds the PR base the call used, and
+# _CLAUDE_LIVE_COPY_MIRROR_COMMENTS (keyed by _CLAUDE_LIVE_COPY_MIRROR_COMMENTS_KEY
+# = pr:head) the comments the release read, for that step.
 declare -gA _CLAUDE_LIVE_COPY_HOLD_CACHE=()
 declare -gA _CLAUDE_LIVE_COPY_HOLD_APPLIED=()
 declare -gA _CLAUDE_LIVE_COPY_HOLD_PATHS_CACHE=()
@@ -6831,10 +6951,16 @@ _claude_live_copy_hold_eval()
 # mirror_released_command. Not released: returns 1 (still held). A failed read
 # or helper: returns 2, outcome unknown, reason mirror_release_unavailable
 # (fail closed). A new head needs a new release.
+# Issue #12257: with <base> (the PR's base branch) and a signed `approve`
+# record of the pre-merge check for this pr and head among the comments,
+# mirror-release also gets --git-dir/--base/--repository/--pr and may answer
+# via=auto_check (reason mirror_released_auto_check). A failed fetch passes no
+# auto arguments, so only the person routes can release.
 _claude_live_copy_mirror_release()
 {
-	local mr_pr="$1" mr_head="$2" mr_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local mr_pr="$1" mr_head="$2" mr_base="${3:-}" mr_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
 	local mr_script mr_reviews="" mr_comments="" mr_dir="" mr_out="" mr_released="" mr_via=""
+	local -a mr_auto_args=()
 	mr_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/sync_claude_live_copies.py"
 	# The two reads are captured before jq (as the apply path does): piped
 	# straight into `jq -s`, a failed read would look like an empty list.
@@ -6848,16 +6974,22 @@ _claude_live_copy_mirror_release()
 		&& mr_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-live-copy-mirror.XXXXXX" 2>/dev/null)" \
 		&& printf '%s' "${mr_reviews}" > "${mr_dir}/reviews.json" \
 		&& printf '%s' "${mr_comments}" > "${mr_dir}/comments.json" \
-		&& mr_out="$(PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 timeout 120 python3 -I -B "${mr_script}" mirror-release --head "${mr_head}" \
-			--reviews-file "${mr_dir}/reviews.json" --comments-file "${mr_dir}/comments.json" 2>/dev/null)" \
+		&& _claude_live_copy_auto_check_args "${mr_pr}" "${mr_head}" "${mr_base}" "${mr_comments}" \
+		&& mr_out="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR \
+			PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 timeout 300 python3 -I -B "${mr_script}" mirror-release --head "${mr_head}" \
+			--reviews-file "${mr_dir}/reviews.json" --comments-file "${mr_dir}/comments.json" "${mr_auto_args[@]}" 2>/dev/null)" \
 		&& mr_released="$(jq -r 'if type == "object" and (.released | type) == "boolean" then (.released | tostring) else "" end' <<< "${mr_out}" 2>/dev/null)" \
 		&& [ -n "${mr_released}" ]; then
 		[ -z "${mr_dir}" ] || rm -rf -- "${mr_dir}"
+		[ -z "${CLAUDE_LIVE_COPY_AUTO_GIT_DIR:-}" ] || rm -rf -- "${CLAUDE_LIVE_COPY_AUTO_GIT_DIR}"
+		CLAUDE_LIVE_COPY_AUTO_GIT_DIR=""
 		ch_mirror_comments="${mr_comments}"
+		_CLAUDE_LIVE_COPY_MIRROR_COMMENTS="${mr_comments}"
+		_CLAUDE_LIVE_COPY_MIRROR_COMMENTS_KEY="${mr_pr}:${mr_head}"
 		if [ "${mr_released}" = "true" ]; then
 			mr_via="$(jq -r '.via // ""' <<< "${mr_out}" 2>/dev/null || true)"
 			case "${mr_via}" in
-				review|command) ;;
+				review|command|auto_check) ;;
 				*) mr_via="review" ;;
 			esac
 			CLAUDE_LIVE_COPY_HOLD_OUTCOME="clear"
@@ -6867,9 +6999,86 @@ _claude_live_copy_mirror_release()
 		return 1
 	fi
 	[ -z "${mr_dir}" ] || rm -rf -- "${mr_dir}"
+	[ -z "${CLAUDE_LIVE_COPY_AUTO_GIT_DIR:-}" ] || rm -rf -- "${CLAUDE_LIVE_COPY_AUTO_GIT_DIR}"
+	CLAUDE_LIVE_COPY_AUTO_GIT_DIR=""
 	CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
 	CLAUDE_LIVE_COPY_HOLD_REASON="mirror_release_unavailable"
 	return 2
+}
+
+# `_claude_live_copy_auto_check_args <pr> <head> <base_ref> <comments_json>`
+# (issue #12257): fills the caller's mr_auto_args with the mirror-release
+# auto_check arguments when <comments_json> holds a comment whose first line
+# starts with this pr and head's `approve` record marker and the PR fetches
+# (CLAUDE_LIVE_COPY_AUTO_GIT_DIR; the caller removes it). Always returns 0:
+# no record, no base or a failed fetch leaves the arguments empty.
+_claude_live_copy_auto_check_args()
+{
+	local aa_pr="$1" aa_head="$2" aa_base="$3" aa_comments="$4" aa_prefix
+	mr_auto_args=()
+	[ -n "${aa_base}" ] || return 0
+	aa_prefix="<!-- ai:claude-live-premerge-check:v1 pr=${aa_pr} head=${aa_head} verdict=approve "
+	jq -e --arg prefix "${aa_prefix}" 'type == "array" and any(.[]; (.body // "") | type == "string" and (sub("^\\s+"; "") | startswith($prefix)))' \
+		>/dev/null 2>&1 <<< "${aa_comments}" || return 0
+	_claude_live_copy_auto_check_git "${aa_pr}" "${aa_head}" "${aa_base}" || return 0
+	mr_auto_args=(--git-dir "${CLAUDE_LIVE_COPY_AUTO_GIT_DIR}" --base "${CLAUDE_LIVE_COPY_AUTO_BASE_SHA}" \
+		--repository "${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" --pr "${aa_pr}")
+	return 0
+}
+
+# `_claude_live_copy_auto_check_git <pr> <head> <base_ref>` (issue #12257):
+# fetch refs/pull/<pr>/head and <base_ref> (depth 200, once more at depth 2000
+# when they do not meet) into a private bare repository. Sets
+# CLAUDE_LIVE_COPY_AUTO_GIT_DIR and CLAUDE_LIVE_COPY_AUTO_BASE_SHA; the caller
+# removes the directory. Returns 1 (directory removed) on any failure or
+# when the fetched head is not <head>. The token rides through
+# _pr_mt_git_fetch's extraheader, never argv.
+_claude_live_copy_auto_check_git()
+{
+	local ag_pr="$1" ag_head="$2" ag_base="$3" ag_dir="" ag_fetched="" ag_base_sha="" ag_depth
+	local ag_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" ag_server="${GITHUB_SERVER_URL:-https://github.com}"
+	CLAUDE_LIVE_COPY_AUTO_GIT_DIR=""
+	CLAUDE_LIVE_COPY_AUTO_BASE_SHA=""
+	if ! [[ "${ag_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${ag_head}" =~ ^[0-9a-f]{40}$ ]] \
+		|| ! [[ "${ag_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${ag_repo}" == *..* ]] \
+		|| ! git check-ref-format --branch "${ag_base}" >/dev/null 2>&1 || [[ "${ag_base}" == -* ]]; then
+		return 1
+	fi
+	ag_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-live-copy-auto.XXXXXX" 2>/dev/null)" || return 1
+	if [ -z "${ag_dir}" ] || [ ! -d "${ag_dir}" ] \
+		|| ! env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR git init -q --bare "${ag_dir}" >/dev/null 2>&1 \
+		|| ! env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR git --git-dir="${ag_dir}" remote add origin "${ag_server%/}/${ag_repo}.git" >/dev/null 2>&1; then
+		[ -z "${ag_dir}" ] || rm -rf -- "${ag_dir}"
+		return 1
+	fi
+	local _PR_PROBE_GIT_DIR="${ag_dir}"
+	for ag_depth in 200 2000; do
+		if ! _pr_mt_git_fetch 180 --quiet --no-tags --no-write-fetch-head "--depth=${ag_depth}" origin \
+			"+refs/pull/${ag_pr}/head:refs/claude-live-copy-auto/head" \
+			"+refs/heads/${ag_base}:refs/claude-live-copy-auto/base" >/dev/null 2>&1; then
+			rm -rf -- "${ag_dir}"
+			return 1
+		fi
+		ag_fetched="$(env -u GIT_DIR -u GIT_WORK_TREE git --git-dir="${ag_dir}" rev-parse --verify --quiet 'refs/claude-live-copy-auto/head^{commit}' 2>/dev/null || true)"
+		ag_base_sha="$(env -u GIT_DIR -u GIT_WORK_TREE git --git-dir="${ag_dir}" rev-parse --verify --quiet 'refs/claude-live-copy-auto/base^{commit}' 2>/dev/null || true)"
+		if [ "${ag_fetched}" != "${ag_head}" ] || ! [[ "${ag_base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+			rm -rf -- "${ag_dir}"
+			return 1
+		fi
+		env -u GIT_DIR -u GIT_WORK_TREE git --git-dir="${ag_dir}" merge-base "${ag_base_sha}" "${ag_head}" >/dev/null 2>&1 && break
+	done
+	CLAUDE_LIVE_COPY_AUTO_GIT_DIR="${ag_dir}"
+	CLAUDE_LIVE_COPY_AUTO_BASE_SHA="${ag_base_sha}"
+	return 0
+}
+
+# `_claude_live_copy_hold_cache_drop <pr> <head>` (issue #12257): forget the
+# cached verdict for pr:head, so the next call evaluates the head again (the
+# pre-merge check calls it after posting its record).
+_claude_live_copy_hold_cache_drop()
+{
+	unset "_CLAUDE_LIVE_COPY_HOLD_CACHE[$1:$2]"
+	return 0
 }
 
 # `_claude_live_copy_premerge_hold_apply <pr> <head> <auto_merge> <labels_csv>`:
@@ -7060,6 +7269,7 @@ _claude_live_copy_premerge_hold()
 	CLAUDE_LIVE_COPY_HOLD_PROBE_STAGE=""
 	CLAUDE_LIVE_COPY_HOLD_PROBE_RC=""
 	CLAUDE_LIVE_COPY_HOLD_PROBE_ERR=""
+	CLAUDE_LIVE_COPY_HOLD_BASE="${ch_base}"
 	[ "${ch_mode}" = "apply" ] || ch_mode="check"
 	if ! _claude_live_copy_hold_enabled; then
 		CLAUDE_LIVE_COPY_HOLD_OUTCOME="disabled"
@@ -7097,6 +7307,10 @@ _claude_live_copy_premerge_hold()
 		CLAUDE_LIVE_COPY_HOLD_MIRROR="$(jq -r '.mirror // "false"' <<< "${ch_cached}")"
 		ch_auto_merge="$(jq -r '.auto_merge' <<< "${ch_cached}")"
 		ch_labels="$(jq -r '.labels' <<< "${ch_cached}")"
+		# Issue #12257: the PR base the evaluation used (auto_check release).
+		ch_base="$(jq -r '.base // ""' <<< "${ch_cached}")"
+		[ -n "${ch_base}" ] || ch_base="${4:-}"
+		CLAUDE_LIVE_COPY_HOLD_BASE="${ch_base}"
 		# Issue #11344: the git verdict stays cached, but a person may release a
 		# held mirror head later in a long-lived process, so its release is
 		# read again (at most every 300 seconds per pr:head).
@@ -7106,7 +7320,7 @@ _claude_live_copy_premerge_hold()
 			CLAUDE_LIVE_COPY_HOLD_OUTCOME="held"
 			CLAUDE_LIVE_COPY_HOLD_REASON="review_mirror_commit"
 			ch_rc=0
-			_claude_live_copy_mirror_release "${ch_pr}" "${ch_head}" || ch_rc=$?
+			_claude_live_copy_mirror_release "${ch_pr}" "${ch_head}" "${ch_base}" || ch_rc=$?
 			_CLAUDE_LIVE_COPY_HOLD_CACHE[${ch_key}]="$(jq -c --arg rc "${ch_rc}" --arg outcome "${CLAUDE_LIVE_COPY_HOLD_OUTCOME}" \
 				--arg reason "${CLAUDE_LIVE_COPY_HOLD_REASON}" --arg checked_at "$(date +%s)" \
 				'.rc = $rc | .outcome = $outcome | .reason = $reason | .checked_at = $checked_at' <<< "${ch_cached}")"
@@ -7156,20 +7370,22 @@ _claude_live_copy_premerge_hold()
 			ch_labels="$(jq -r '.labels' <<< "${ch_pull}")"
 			# The PR's own base wins over the caller's (a retargeted PR).
 			ch_base="$(jq -r '.base' <<< "${ch_pull}")"
+			CLAUDE_LIVE_COPY_HOLD_BASE="${ch_base}"
 			_claude_live_copy_hold_eval "${ch_pr}" "${ch_head}" "${ch_base}" "${ch_head_ref}" "${ch_head_repo}" \
 				"$(jq -r '.user_login' <<< "${ch_pull}")" "$(jq -r '.user_type' <<< "${ch_pull}")" "$(jq -r '.author_association' <<< "${ch_pull}")" \
 				"$(jq -r '.title' <<< "${ch_pull}")" || ch_rc=$?
 			[ "${ch_rc}" -eq 2 ] && CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
 			if [ "${ch_rc}" -eq 1 ] && [ "${CLAUDE_LIVE_COPY_HOLD_MIRROR}" = "true" ]; then
 				ch_rc=0
-				_claude_live_copy_mirror_release "${ch_pr}" "${ch_head}" || ch_rc=$?
+				_claude_live_copy_mirror_release "${ch_pr}" "${ch_head}" "${ch_base}" || ch_rc=$?
 			fi
 		fi
 		_CLAUDE_LIVE_COPY_HOLD_CACHE[${ch_key}]="$(jq -cn --arg rc "${ch_rc}" --arg outcome "${CLAUDE_LIVE_COPY_HOLD_OUTCOME}" \
 			--arg reason "${CLAUDE_LIVE_COPY_HOLD_REASON}" --arg paths "${CLAUDE_LIVE_COPY_HOLD_PATHS}" \
 			--arg inherited "${CLAUDE_LIVE_COPY_HOLD_INHERITED}" --arg auto_merge "${ch_auto_merge}" --arg labels "${ch_labels}" \
 			--arg omitted "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" --arg mirror "${CLAUDE_LIVE_COPY_HOLD_MIRROR}" --arg checked_at "$(date +%s)" \
-			'{rc: $rc, outcome: $outcome, reason: $reason, paths: $paths, inherited: $inherited, auto_merge: $auto_merge, labels: $labels, omitted: $omitted, mirror: $mirror, checked_at: $checked_at}')"
+			--arg base "${ch_base}" \
+			'{rc: $rc, outcome: $outcome, reason: $reason, paths: $paths, inherited: $inherited, auto_merge: $auto_merge, labels: $labels, omitted: $omitted, mirror: $mirror, checked_at: $checked_at, base: $base}')"
 	fi
 	# Issue #11344: an unreadable review-mirror trailer keeps the PR off the
 	# merge lease (unknown) without a latch, so say why where a person sees it.

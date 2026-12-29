@@ -629,11 +629,11 @@ jobs:
                 break
               fi
             done <<< "${open_pr_inventory}"
-            if printf '%s' "${head_branch_prs}" | grep -Fqx "#${xref_candidate_num} ${xref_candidate_url}"; then
+            if grep -Fqx "#${xref_candidate_num} ${xref_candidate_url}" <<<"${head_branch_prs}"; then
               continue
             fi
             xref_candidate_body="$(printf '%s' "${xref_candidate_body_b64}" | base64 --decode 2>/dev/null || true)"
-            if printf '%s' "${xref_candidate_body}" | grep -Eiq "${closing_kw_re}"; then
+            if grep -Eiq "${closing_kw_re}" <<<"${xref_candidate_body}"; then
               cross_ref_prs+="${xref_candidate_num}"$'\t'"${xref_candidate_url}"$'\tcloses\n'
             else
               cross_ref_prs+="${xref_candidate_num}"$'\t'"${xref_candidate_url}"$'\tmention\n'
@@ -2480,7 +2480,9 @@ jobs:
           # The issue snapshot above already includes author and body. The
           # later bulk-delete override identity read runs only conditionally;
           # it cannot supply this grant's pipeline identity before the editor.
-          pipeline_login="$(gh api user --jq .login 2>/dev/null || true)"
+          # #12370: gh_retry rides out a transient read failure, which would
+          # otherwise grant no automation paths (reason=identity_unavailable).
+          pipeline_login="$(gh_retry gh api user --jq .login 2>/dev/null || true)"
           # #8956: the files_touched guards reuse this login (no extra API
           # call) for the auto-heal companion rule. Exported only after the
           # login shape check, so no value can inject into GITHUB_ENV; unset
@@ -4105,7 +4107,7 @@ jobs:
           # ai:needs-human with a CRITICAL Telegram alert so a human
           # reviews the pathspec exclusions before automation resumes.
           # -------------------------------------------------------------
-          if printf '%s' "${remaining_changes}" | grep -qE '\.codex-workflow-src(-main)?(/|$)'; then
+          if grep -qE '\.codex-workflow-src(-main)?(/|$)' <<<"${remaining_changes}"; then
             echo "::error::Implementation produced edits inside the runtime-fetched support checkout (.codex-workflow-src*) which the commit pathspec excludes. This is the known silent-filter bug — escalating to ai:needs-human instead of re-issuing."
 
             pathspec_body="$(printf '%s\n' \
@@ -4988,7 +4990,7 @@ jobs:
                   fi
                 done <<< "${recovery_open_pr_inventory}"
                 recovery_candidate_body="$(printf '%s' "${recovery_candidate_body_b64}" | base64 --decode 2>/dev/null || true)"
-                if printf '%s' "${recovery_candidate_body}" | grep -Eiq "${recovery_closing_kw_re}"; then
+                if grep -Eiq "${recovery_closing_kw_re}" <<<"${recovery_candidate_body}"; then
                   EXISTING_PR="${recovery_candidate_url}"
                   break
                 fi

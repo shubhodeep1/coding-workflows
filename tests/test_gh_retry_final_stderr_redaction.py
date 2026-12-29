@@ -282,7 +282,9 @@ def test_gh_api_retry_final_stderr_is_single_escaped_bounded_line(tmp_path: Path
 # text in the state file.
 POLLER = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
 MERGE_ERR_FOR_STATE_AWK_RE = re.compile(
-	r"""merge_err_for_state="\$\(printf '%s\\n' "\$\{merge_err\}" \\\n\s*\| awk '(?P<prog>[^']+)'"""
+	# Here-string form (#12309): awk reads "${merge_err}" via <<< so head -c
+	# closing the pipe cannot SIGPIPE a printf under pipefail.
+	r"""merge_err_for_state="\$\(awk '(?P<prog>[^']+)' <<<"\$\{merge_err\}" \\\n\s*\| head -c 5000"""
 )
 
 

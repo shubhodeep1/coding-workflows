@@ -196,10 +196,15 @@ def test_log_format(tmp_path: Path) -> None:
 def test_guard_handler_sites() -> None:
 	text = GUARD_HANDLER.read_text(encoding="utf-8")
 	sites = [m.start() for m in re.finditer(r'^\s*guard_block_operator_step "approve-\$\{ISSUE_NUMBER\}"', text, re.MULTILINE)]
-	assert len(sites) == 2
+	assert len(sites) == 3
+	# #12370: the identity_unavailable requeue records the re-approval step
+	# before the scope-block branch.
+	identity_start = text.index("# Identity-unavailable requeue (#12370).")
+	assert identity_start < sites[0] < text.index("# Scope-block branch.")
+	assert "Automation-path guard on #${ISSUE_NUMBER}" in text[identity_start:sites[0] + 200]
 	scope_exit = text.index("exit 1", text.index('if [ -n "${SVB_REASON:-}" ]; then'))
-	assert text.index('if [ -n "${SVB_REASON:-}" ]; then') < sites[0] < scope_exit
-	assert sites[1] > text.index("DESTRUCTIVE_BLOCK_LABEL_DESCRIPTION=") and sites[1] < text.rindex("exit 1")
+	assert text.index('if [ -n "${SVB_REASON:-}" ]; then') < sites[1] < scope_exit
+	assert sites[2] > text.index("DESTRUCTIVE_BLOCK_LABEL_DESCRIPTION=") and sites[2] < text.rindex("exit 1")
 	assert "Scope guard on #${ISSUE_NUMBER}" in text and "Destructive guard on #${ISSUE_NUMBER}" in text
 	function = text[text.index("guard_block_operator_step()"):text.index("# Staged-support branch.")]
 	# Trusted copies only: never the issue checkout's scripts/.
@@ -343,7 +348,7 @@ def test_writer_rc3_after_post_is_written(tmp_path: Path) -> None:
 
 def test_guard_handler_remediation_no_code_title() -> None:
 	text = GUARD_HANDLER.read_text(encoding="utf-8")
-	site = text.index('guard_block_operator_step "approve-${ISSUE_NUMBER}"')
+	site = text.index('guard_block_operator_step "approve-${ISSUE_NUMBER}"', text.index("# Scope-block branch."))
 	branch = text.rindex('if [ "${SVB_REASON}" = "remediation-no-code" ]; then', 0, site)
 	assert 'Decide whether #${ISSUE_NUMBER} needs a code change' in text[branch:site]
 
