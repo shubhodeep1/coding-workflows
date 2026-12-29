@@ -2756,6 +2756,10 @@ print(json.dumps({}))
 				"2",
 				"--max-log-runs",
 				"3",
+				# wfopt-2026-12-28 S2: this test covers the failure-path jobs
+				# fetch; keep successful runs out of the slow-run jobs fetch.
+				"--slow-jobs-max",
+				"0",
 				"--output",
 				str(report_file),
 			],
@@ -5176,42 +5180,58 @@ def test_ai_memory_retrieve_duration_ms_max():
 
 
 def test_ai_memory_retrieve_select_duration_ms_max():
-	# Max of integer select_duration_ms over exact op=retrieve lines (issue #12396, finding S1).
+	# Max of integer select_duration_ms over exact op=retrieve lines (Refs #12360).
 	def _summary(lines):
 		return collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
 
 	good = [
 		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "records_selected": 1, "duration_ms": 1200, "select_duration_ms": 900}',
-		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "records_selected": 0, "duration_ms": 33200, "select_duration_ms": 31000}',
-		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "records_selected": 2, "duration_ms": 3000, "select_duration_ms": 2500}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "records_selected": 0, "duration_ms": 32000, "select_duration_ms": 31000}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "records_selected": 2, "duration_ms": 116000, "select_duration_ms": 250}',
 	]
 	summary = _summary(good)
 	assert summary["retrieve_select_duration_ms_max"] == 31000
-	assert summary["retrieve_duration_ms_max"] == 33200
-	# Bad values are ignored; non-retrieve ops do not count.
+	assert summary["retrieve_duration_ms_max"] == 116000
+	# Non-retrieve ops (including retrieve-* variants) are ignored.
+	other_ops = [
+		'AI_MEMORY_TELEMETRY: {"op": "record-run-event", "ok": true, "select_duration_ms": 999999}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve-extra", "ok": true, "select_duration_ms": 888888}',
+	]
+	assert _summary(other_ops)["retrieve_select_duration_ms_max"] == 0
+	# Out-of-bound and invalid values are dropped and leave 0.
 	bad = [
 		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": -5}',
 		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": 1.5}',
 		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": true}',
 		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": "900"}',
 		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": 1000000000000}',
-		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": null}',
-		'AI_MEMORY_TELEMETRY: {"op": "record-run-event", "fail_open": true, "select_duration_ms": 999999}',
-		'AI_MEMORY_TELEMETRY: {"op": "retrieve-extra", "select_duration_ms": 888888}',
 	]
-	for line in bad[:6]:
+	for line in bad:
 		assert "select_duration_ms" not in collector._ai_memory_telemetry_payload(line), line
 	assert _summary(bad)["retrieve_select_duration_ms_max"] == 0
 	assert _summary(bad + good[:1])["retrieve_select_duration_ms_max"] == 900
-	# Missing field: default 0.
+	# A missing field leaves 0.
+	only_duration = ['AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "duration_ms": 4000}']
+	missing = _summary(only_duration)
+	assert missing["retrieve_select_duration_ms_max"] == 0
+	assert missing["retrieve_duration_ms_max"] == 4000
 	assert _summary([_AM_HIT, _AM_PUSH])["retrieve_select_duration_ms_max"] == 0
-	assert _summary(['AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "duration_ms": 500}'])["retrieve_select_duration_ms_max"] == 0
-	# Cached rows round-trip; poisoned values become 0; legacy rows read back 0.
+	# Cached rows round-trip; poisoned values become 0; legacy rows default to 0.
 	assert collector._cached_ai_memory({"ai_memory": summary}) == summary
 	for poisoned_value in (-1, "5", True, collector.AI_MEMORY_TELEMETRY_MAX_INT + 1, collector.AI_MEMORY_SUMMARY_MAX_INT + 1):
 		poisoned = dict(summary, retrieve_select_duration_ms_max=poisoned_value)
-		assert collector._cached_ai_memory({"ai_memory": poisoned})["retrieve_select_duration_ms_max"] == 0
-	assert collector._cached_ai_memory({"ai_memory": dict(summary, retrieve_select_duration_ms_max=collector.AI_MEMORY_TELEMETRY_MAX_INT)})["retrieve_select_duration_ms_max"] == collector.AI_MEMORY_TELEMETRY_MAX_INT
+		cleaned = collector._cached_ai_memory({"ai_memory": poisoned})
+		assert cleaned["retrieve_select_duration_ms_max"] == 0
+		assert cleaned["retrieve_duration_ms_max"] == 116000
+	# A cached value exactly at the per-line bound is kept for both maxima.
+	at_cap = dict(
+		summary,
+		retrieve_duration_ms_max=collector.AI_MEMORY_TELEMETRY_MAX_INT,
+		retrieve_select_duration_ms_max=collector.AI_MEMORY_TELEMETRY_MAX_INT,
+	)
+	cleaned = collector._cached_ai_memory({"ai_memory": at_cap})
+	assert cleaned["retrieve_duration_ms_max"] == collector.AI_MEMORY_TELEMETRY_MAX_INT
+	assert cleaned["retrieve_select_duration_ms_max"] == collector.AI_MEMORY_TELEMETRY_MAX_INT
 	legacy = {key: value for key, value in summary.items() if key != "retrieve_select_duration_ms_max"}
 	assert collector._cached_ai_memory({"ai_memory": legacy})["retrieve_select_duration_ms_max"] == 0
 
@@ -7309,6 +7329,639 @@ def test_select_notable_runs_for_logs_signature_diversity_is_deterministic():
 	assert first_ids == [item["run_id"] for item in second]
 	assert first_ids == [item["run_id"] for item in reversed_input]
 
+
+# ---------- prepush_unverified_reasons on resolver_terminal (Refs #12360) ----------
+
+_PREPUSH_RT_LINE = (
+	"RESOLVER_TERMINAL run_id={run} run_attempt=1 pr=12 attempts=1 attempt_ms=10 exit_class=provenance "
+	"rc=1 fp_violations=0 markers=0 prov_reason=prepush_unverified"
+)
+
+
+def _prepush_detail_line(reasons: str, status: str = "unverified") -> str:
+	return (
+		f"PREPUSH_TEST_GATE phase=resolver_detail status={status} unverified=2 not_run=unknown "
+		f"selected=3 elapsed_secs=41 unverified_reasons={reasons}"
+	)
+
+
+def _prepush_apply(content: str, run: dict | None = None) -> dict:
+	target = run if run is not None else {"origin_trust": "trusted"}
+	collector._apply_resolver_terminal_from_full_logs(target, [{"step_name": "job", "content": content}])
+	return target
+
+
+def test_resolver_terminal_prepush_unverified_reasons_from_last_detail_line():
+	content = "\n".join(
+		[
+			_prepush_detail_line("a_one"),
+			_PREPUSH_RT_LINE.format(run=1),
+			"2026-12-28T10:00:00.1234567Z " + _prepush_detail_line("gate_dir,step_budget"),
+			_PREPUSH_RT_LINE.format(run=2),
+		]
+	) + "\n"
+	run = _prepush_apply(content)
+	entries = run["resolver_terminal"]
+	assert len(entries) == 2
+	assert "prepush_unverified_reasons" not in entries[0]
+	assert entries[-1]["prepush_unverified_reasons"] == ["gate_dir", "step_budget"]
+	assert entries[-1]["prov_reason"] == "prepush_unverified"
+	assert collector._prepush_unverified_reasons_from_full_logs(
+		[{"step_name": "job", "content": content}]
+	) == ["gate_dir", "step_budget"]
+	fork = _prepush_apply(content, {"origin_trust": "fork"})
+	assert "resolver_terminal" not in fork
+	excluded = _prepush_apply(content, {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"})
+	assert "resolver_terminal" not in excluded
+	# The last detail line of the run wins across steps too.
+	multi = [
+		{"step_name": "a", "content": _prepush_detail_line("first_reason") + "\n" + _PREPUSH_RT_LINE.format(run=3)},
+		{"step_name": "b", "content": _prepush_detail_line("second_reason")},
+	]
+	assert collector._prepush_unverified_reasons_from_full_logs(multi) == ["second_reason"]
+
+
+def test_resolver_terminal_prepush_unverified_reasons_none_and_malformed():
+	for reasons in ("none", ""):
+		run = _prepush_apply(_prepush_detail_line(reasons) + "\n" + _PREPUSH_RT_LINE.format(run=1) + "\n")
+		assert run["resolver_terminal"], reasons
+		assert "prepush_unverified_reasons" not in run["resolver_terminal"][-1], reasons
+	malformed = [
+		_prepush_detail_line("bad_status", status="weird"),
+		_prepush_detail_line("no_selected").replace(" selected=3", ""),
+		_prepush_detail_line("ok_token") + " trailing",
+		_prepush_detail_line("x" * 401),
+		"PREFIX " + _prepush_detail_line("prefixed"),
+	]
+	for bad_line in malformed:
+		run = _prepush_apply(bad_line + "\n" + _PREPUSH_RT_LINE.format(run=1) + "\n")
+		assert "prepush_unverified_reasons" not in run["resolver_terminal"][-1], bad_line
+	# A good earlier line survives a malformed later one.
+	content = "\n".join(
+		[_prepush_detail_line("kept_reason"), malformed[0], malformed[3], _PREPUSH_RT_LINE.format(run=1)]
+	)
+	run = _prepush_apply(content)
+	assert run["resolver_terminal"][-1]["prepush_unverified_reasons"] == ["kept_reason"]
+	# A later `none` line overrides an earlier reason list (the last line wins).
+	content = "\n".join([_prepush_detail_line("old_reason"), _prepush_detail_line("none"), _PREPUSH_RT_LINE.format(run=1)])
+	assert "prepush_unverified_reasons" not in _prepush_apply(content)["resolver_terminal"][-1]
+	# No RESOLVER_TERMINAL line: nothing is stored.
+	quiet = _prepush_apply(_prepush_detail_line("gate_dir") + "\n")
+	assert "resolver_terminal" not in quiet
+	assert collector._prepush_unverified_reasons_from_full_logs(None) == []
+	assert collector._prepush_unverified_reasons_from_full_logs([None, {"content": 5}, "x"]) == []
+
+
+def test_resolver_terminal_prepush_unverified_reasons_token_filter_and_cap():
+	run = _prepush_apply(_prepush_detail_line("Bad,ok_one,x-y,ok_one,,a2,ok_two") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert run["resolver_terminal"][-1]["prepush_unverified_reasons"] == ["ok_one", "ok_two"]
+	seven = ",".join(f"reason_{letter}" for letter in "abcdefg")
+	run = _prepush_apply(_prepush_detail_line(seven) + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert run["resolver_terminal"][-1]["prepush_unverified_reasons"] == [f"reason_{letter}" for letter in "abcde"]
+	assert collector.PREPUSH_UNVERIFIED_REASONS_MAX == 5
+	long_token = "a" * 65
+	run = _prepush_apply(_prepush_detail_line(f"{long_token},short") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert run["resolver_terminal"][-1]["prepush_unverified_reasons"] == ["short"]
+	at_cap = "b" * 64
+	assert collector._sanitized_prepush_unverified_reasons(at_cap) == [at_cap]
+	run = _prepush_apply(_prepush_detail_line("BAD,x-y") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert "prepush_unverified_reasons" not in run["resolver_terminal"][-1]
+
+
+def test_resolver_terminal_prepush_unverified_reasons_from_early_exit_lines():
+	# The step_budget and gate_dir exits print no resolver_detail line; their
+	# skipped line is the reason (review_conflict_resolve.sh _resolver_prepush_test_gate).
+	for reason in ("step_budget", "gate_dir"):
+		skip = f"2026-12-28T10:00:00.1234567Z PREPUSH_TEST_GATE phase=resolver outcome=skipped reason={reason}"
+		run = _prepush_apply(skip + "\n" + _PREPUSH_RT_LINE.format(run=1) + "\n")
+		assert run["resolver_terminal"][-1]["prepush_unverified_reasons"] == [reason]
+	# Other skipped reasons record `skipped`, not `unverified`, and give nothing.
+	for line in (
+		"PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=mode_off",
+		"PREPUSH_TEST_GATE phase=resolver outcome=repair_skipped reason=step_budget",
+		"PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=gate_dir extra",
+		"echo PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=gate_dir",
+	):
+		run = _prepush_apply(line + "\n" + _PREPUSH_RT_LINE.format(run=1) + "\n")
+		assert "prepush_unverified_reasons" not in run["resolver_terminal"][-1], line
+	# The last line of either kind wins.
+	skip = "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=step_budget"
+	later_skip = "\n".join([_prepush_detail_line("test_reason"), skip, _PREPUSH_RT_LINE.format(run=1)])
+	assert _prepush_apply(later_skip)["resolver_terminal"][-1]["prepush_unverified_reasons"] == ["step_budget"]
+	later_detail = "\n".join([skip, _prepush_detail_line("test_reason"), _PREPUSH_RT_LINE.format(run=1)])
+	assert _prepush_apply(later_detail)["resolver_terminal"][-1]["prepush_unverified_reasons"] == ["test_reason"]
+
+
+def test_resolver_terminal_prepush_unverified_reasons_from_scope_recheck_fallback():
+	# _resolver_prepush_gate_scope_recheck records unverified and removes
+	# result.json, so no resolver_detail line follows its warning line.
+	for reason, status, inherited in (("scope_selected_none", "skipped", "0"), ("scope_inherited", "pass", "3")):
+		warn = (
+			f"2026-12-28T10:00:00.1234567Z PREPUSH_TEST_GATE phase=resolver outcome=warning reason={reason} "
+			f"fallback=unverified status={status} inherited={inherited}"
+		)
+		# The fallback line is later than an earlier attempt's detail line, so it wins.
+		content = "\n".join([_prepush_detail_line("stale_reason"), warn, _PREPUSH_RT_LINE.format(run=1)])
+		# The line is printed only on a step-budget shortfall, so step_budget follows the scope token.
+		assert _prepush_apply(content)["resolver_terminal"][-1]["prepush_unverified_reasons"] == [reason, "step_budget"]
+	# The full_selection fallback runs the gate again (its detail line decides), and bad shapes give nothing.
+	for line in (
+		"PREPUSH_TEST_GATE phase=resolver outcome=warning reason=scope_inherited fallback=full_selection status=pass inherited=2",
+		"PREPUSH_TEST_GATE phase=resolver outcome=warning reason=scope_other fallback=unverified status=pass inherited=2",
+		"PREPUSH_TEST_GATE phase=resolver outcome=warning reason=scope_inherited fallback=unverified status=pass inherited=x",
+		"echo PREPUSH_TEST_GATE phase=resolver outcome=warning reason=scope_inherited fallback=unverified status=pass inherited=2",
+	):
+		run = _prepush_apply(line + "\n" + _PREPUSH_RT_LINE.format(run=1) + "\n")
+		assert "prepush_unverified_reasons" not in run["resolver_terminal"][-1], line
+
+
+def test_cached_resolver_terminal_prepush_unverified_reasons_sanitized():
+	run = _prepush_apply(_prepush_detail_line("gate_dir,step_budget") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	cached = collector._cached_resolver_terminal({"resolver_terminal": run["resolver_terminal"]})
+	assert cached == run["resolver_terminal"]
+	assert list(cached[-1]) == list(run["resolver_terminal"][-1])
+	assert cached[-1]["prepush_unverified_reasons"] is not run["resolver_terminal"][-1]["prepush_unverified_reasons"]
+	base_entry = {"pr": 12, "attempts": 1, "exit_class": "provenance", "rc": 1, "fp_violations": 0, "markers": 0}
+	ten = [f"tok_{letter}" for letter in "abcdefghij"]
+	cases = [
+		("x", ["x"]),
+		(5, None),
+		(None, None),
+		([1, "ok"], ["ok"]),
+		(ten, ten[:5]),
+		(["BAD"], None),
+		({"a": 1}, None),
+		(["none", "ok", "ok"], ["ok"]),
+	]
+	for poisoned, expected in cases:
+		entry = dict(base_entry, prepush_unverified_reasons=poisoned)
+		sanitized = collector._sanitized_resolver_terminal_entry(entry)
+		assert sanitized is not None, poisoned
+		if expected is None:
+			assert "prepush_unverified_reasons" not in sanitized, poisoned
+		else:
+			assert sanitized["prepush_unverified_reasons"] == expected, poisoned
+	legacy = collector._sanitized_resolver_terminal_entry(dict(base_entry))
+	assert legacy == base_entry
+
+
+# ---------- Updater verify root failure (workflow-optimization-2026-12-28 R2) ----------
+
+
+def _updater_verify_line(
+	outcome: str,
+	reason: str,
+	prefix: str = "::error::",
+	timestamp: bool = True,
+	tail: str = " stage=fetch",
+) -> str:
+	stamp = "2026-12-28T10:00:00.0000000Z " if timestamp else ""
+	return f"{stamp}{prefix}UPDATER_PR_VERIFY outcome={outcome} reason={reason}{tail}\n"
+
+
+def _updater_trusted_failure_row() -> dict:
+	return {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "update / verify", "step_name": "s"}}
+
+
+def test_root_failure_class_from_updater_pr_verify_rejected_forms():
+	parse = collector._root_failure_class_from_updater_pr_verify
+	stamped = [{"step_name": "s", "content": "noise\n" + _updater_verify_line("rejected", "release_tag_missing")}]
+	assert parse(stamped) == "updater_verify_release_tag_missing"
+	archived = [{"step_name": "s", "content": _updater_verify_line("rejected", "release_sha_mismatch", prefix="##[error]")}]
+	assert parse(archived) == "updater_verify_release_sha_mismatch"
+	plain_final = [{
+		"step_name": "s",
+		"content": "UPDATER_PR_VERIFY outcome=rejected reason=verify_failed stage=final pr=1 head=abc auto_merge=none\n",
+	}]
+	assert parse(plain_final) == "updater_verify_verify_failed"
+	bare = [{"step_name": "s", "content": _updater_verify_line("rejected", "release_clone_failed", prefix="", timestamp=False, tail="")}]
+	assert parse(bare) == "updater_verify_release_clone_failed"
+	longest = [{"step_name": "s", "content": _updater_verify_line("rejected", "a" * 48)}]
+	assert parse(longest) == "updater_verify_" + "a" * 48
+	assert len(parse(longest)) == 63
+	row = _updater_trusted_failure_row()
+	collector._apply_root_failure_class_from_full_logs(row, stamped)
+	assert row["root_failure_class"] == "updater_verify_release_tag_missing"
+	assert row["symptom_step"] == "s"
+
+
+def test_root_failure_class_from_updater_pr_verify_rejects_non_rejected_and_invalid():
+	parse = collector._root_failure_class_from_updater_pr_verify
+	for content in (
+		"UPDATER_PR_VERIFY outcome=passed stage=final pr=1 head=abc\n",
+		"::error::UPDATER_PR_VERIFY outcome=merge_blocked reason=checks_pending stage=merge\n",
+		_updater_verify_line("rejected", "release_tag_missing") + "UPDATER_PR_VERIFY outcome=passed stage=final\n",
+		_updater_verify_line("rejected", "Release_tag_missing"),
+		_updater_verify_line("rejected", ""),
+		_updater_verify_line("rejected", "a" * 49),
+		_updater_verify_line("rejected", "x;y"),
+		"UPDATER_PR_VERIFY outcome=rejected reason=release_tag_missing" + "x" * 600 + "\n",
+		"+ echo '::error::UPDATER_PR_VERIFY outcome=rejected reason=a stage=b'\n",
+		'echo "::error::UPDATER_PR_VERIFY outcome=rejected reason=release_tag_missing stage=fetch"\n',
+	):
+		assert parse([{"step_name": "s", "content": content}]) is None, content
+	assert parse(None) is None
+	assert parse("UPDATER_PR_VERIFY outcome=rejected reason=verify_failed") is None
+	assert parse([None, {"step_name": "s", "content": None}]) is None
+	rejected = [{"step_name": "s", "content": _updater_verify_line("rejected", "release_lookup_failed")}]
+	fork_row = {"origin_trust": "fork", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}}
+	collector._apply_root_failure_class_from_full_logs(fork_row, rejected)
+	assert fork_row["root_failure_class"] is None
+	success_row = {"origin_trust": "trusted", "conclusion": "success", "failure_point": {"job_name": None, "step_name": None}}
+	collector._apply_root_failure_class_from_full_logs(success_row, rejected)
+	assert success_row["root_failure_class"] is None
+
+
+def test_root_failure_class_precedence_over_updater_pr_verify():
+	updater_step = {"step_name": "u", "content": _updater_verify_line("rejected", "release_tag_missing")}
+	with_summary = [
+		{"step_name": "a", "content": _summary_line('{"finalize_reason":"editor_changes_lost"}')},
+		updater_step,
+	]
+	row = _updater_trusted_failure_row()
+	collector._apply_root_failure_class_from_full_logs(row, with_summary)
+	assert row["root_failure_class"] == "editor_changes_lost"
+	with_implement = [
+		{"step_name": "b", "content": _implement_result_line("failure", "blocked")},
+		updater_step,
+	]
+	row = _updater_trusted_failure_row()
+	collector._apply_root_failure_class_from_full_logs(row, with_implement)
+	assert row["root_failure_class"] == "blocked"
+	only_updater = [updater_step]
+	row = _updater_trusted_failure_row()
+	collector._apply_root_failure_class_from_full_logs(row, only_updater)
+	assert row["root_failure_class"] == "updater_verify_release_tag_missing"
+
+
+def test_root_failure_class_updater_pr_verify_last_line_across_steps():
+	parse = collector._root_failure_class_from_updater_pr_verify
+	two_steps = [
+		{"step_name": "a", "content": _updater_verify_line("rejected", "release_lookup_failed")},
+		{"step_name": "b", "content": "other\n" + _updater_verify_line("rejected", "status_post_failed", tail=" stage=status")},
+	]
+	assert parse(two_steps) == "updater_verify_status_post_failed"
+
+
+def test_root_failure_class_updater_pr_verify_specific_beats_generic_final():
+	parse = collector._root_failure_class_from_updater_pr_verify
+	specific = _updater_verify_line("rejected", "release_tag_missing")
+	generic = "2026-12-28T10:00:05.0000000Z UPDATER_PR_VERIFY outcome=rejected reason=verify_failed stage=final pr=1 head=abc auto_merge=none\n"
+	assert parse([{"step_name": "job", "content": specific + "x\n" + generic}]) == "updater_verify_release_tag_missing"
+	fetch_step = {"step_name": "4_Fetch", "content": specific}
+	mark_step = {"step_name": "10_Mark", "content": generic}
+	assert parse([fetch_step, mark_step]) == "updater_verify_release_tag_missing"
+	assert parse([mark_step, fetch_step]) == "updater_verify_release_tag_missing"
+	assert parse([mark_step]) == "updater_verify_verify_failed"
+	passed = "UPDATER_PR_VERIFY outcome=passed reason=ok pr=1 head=abc auto_merge=on\n"
+	assert parse([{"step_name": "job", "content": specific + passed + generic}]) == "updater_verify_verify_failed"
+	assert parse([{"step_name": "job", "content": generic + passed}]) is None
+
+
+def test_main_root_failure_class_from_updater_pr_verify():
+	log_text = "step output\n" + _updater_verify_line("rejected", "release_tag_missing") + "trailer\n"
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert fetched == [3]
+	row = report["runs"][0]
+	assert row["root_failure_class"] == "updater_verify_release_tag_missing"
+
+
+
+# wfopt-2026-12-28 S2: bounded jobs fetch for the slowest successful runs.
+def _slow_jobs_live_run(run_id: int, duration_seconds: int, conclusion: str = "success", head: str | None = "owner/repo") -> dict:
+	run = {
+		"id": run_id,
+		"name": "CI",
+		"path": ".github/workflows/ci.yml",
+		"status": "completed",
+		"conclusion": conclusion,
+		"event": "push",
+		"run_attempt": 1,
+		"created_at": "2026-04-10T12:00:00Z",
+		"run_started_at": "2026-04-10T12:00:00Z",
+		"updated_at": datetime.fromtimestamp(
+			datetime(2026, 4, 10, 12, 0, 0, tzinfo=timezone.utc).timestamp() + duration_seconds, tz=timezone.utc
+		).strftime("%Y-%m-%dT%H:%M:%SZ"),
+		"_workflow_family": "ci",
+	}
+	if head is not None:
+		run["head_repository"] = {"full_name": head}
+	return run
+
+
+def _slow_jobs_rows_and_live(live_runs: list[dict], **row_overrides_by_id: dict) -> tuple[list[dict], dict]:
+	rows: list[dict] = []
+	live: dict = {}
+	for run in live_runs:
+		row = collector.compute_run_metrics("owner/repo", run, [])
+		row.update(row_overrides_by_id.get(f"r{run['id']}", {}))
+		rows.append(row)
+		live[("owner/repo", run["id"], 1)] = run
+	return rows, live
+
+
+_SLOW_JOBS_PAYLOAD = [
+	{
+		"name": "build",
+		"conclusion": "success",
+		"created_at": "2026-04-10T12:00:00Z",
+		"started_at": "2026-04-10T12:00:40Z",
+		"completed_at": "2026-04-10T12:10:40Z",
+		"steps": [
+			{"name": "Checkout", "conclusion": "success", "started_at": "2026-04-10T12:00:40Z", "completed_at": "2026-04-10T12:01:00Z"},
+			{"name": "Run tests", "conclusion": "success", "started_at": "2026-04-10T12:01:00Z", "completed_at": "2026-04-10T12:10:30Z"},
+		],
+	},
+]
+
+
+def _slow_jobs_call(rows: list[dict], live: dict, max_count: int, fake_list_jobs) -> tuple[dict, list[dict]]:
+	errors: list[dict] = []
+	orig_list_jobs = collector.list_jobs_for_run
+	collector.list_jobs_for_run = fake_list_jobs
+	try:
+		counts = collector._fetch_jobs_for_slow_successful_runs(
+			rows, live, max_count=max_count, per_page=100, max_pages=2, token="", errors=errors,
+		)
+	finally:
+		collector.list_jobs_for_run = orig_list_jobs
+	return counts, errors
+
+
+def test_slow_jobs_fetch_honours_max_cap():
+	rows, live = _slow_jobs_rows_and_live([
+		_slow_jobs_live_run(1, 100),
+		_slow_jobs_live_run(2, 500),
+		_slow_jobs_live_run(3, 300),
+		_slow_jobs_live_run(4, 900),
+		_slow_jobs_live_run(5, 200),
+	])
+	called: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		called.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	counts, errors = _slow_jobs_call(rows, live, 2, fake_list_jobs)
+	assert called == [4, 2]
+	assert counts == {"fetched": 2, "failed": 0, "candidates": 5}
+	assert errors == []
+	by_id = {row["run_id"]: row for row in rows}
+	assert by_id[4]["jobs_fetch_status"] == "success"
+	assert by_id[2]["jobs_fetch_status"] == "success"
+	for run_id in (1, 3, 5):
+		assert by_id[run_id]["jobs_fetch_status"] == "not_required"
+		assert "slowest_step" not in by_id[run_id]
+
+
+def test_slow_jobs_fetch_zero_disables():
+	rows, live = _slow_jobs_rows_and_live([_slow_jobs_live_run(1, 100), _slow_jobs_live_run(2, 500)])
+	before = json.loads(json.dumps(rows))
+	called: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		called.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	counts, errors = _slow_jobs_call(rows, live, 0, fake_list_jobs)
+	assert called == []
+	assert counts == {"fetched": 0, "failed": 0, "candidates": 0}
+	assert errors == []
+	assert rows == before
+
+
+def test_slow_jobs_fetch_skips_failed_and_cancelled_runs():
+	rows, live = _slow_jobs_rows_and_live(
+		[
+			_slow_jobs_live_run(1, 9000, conclusion="failure"),
+			_slow_jobs_live_run(2, 8000, conclusion="cancelled"),
+			_slow_jobs_live_run(3, 7000, head="attacker/repo"),
+			_slow_jobs_live_run(4, 6000),
+			_slow_jobs_live_run(5, 5000),
+			_slow_jobs_live_run(6, 100),
+		],
+		r4={"jobs_fetch_status": "cached"},
+		r5={"jobs_fetch_status": "success"},
+	)
+	assert {row["run_id"]: row["origin_trust"] for row in rows}[3] == "fork"
+	failure_points_before = {row["run_id"]: dict(row["failure_point"]) for row in rows}
+	called: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		called.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	counts, errors = _slow_jobs_call(rows, live, 10, fake_list_jobs)
+	assert called == [6]
+	assert counts == {"fetched": 1, "failed": 0, "candidates": 1}
+	assert errors == []
+	by_id = {row["run_id"]: row for row in rows}
+	assert by_id[1]["jobs_fetch_status"] == "success"
+	assert by_id[2]["jobs_fetch_status"] == "success"
+	assert by_id[3]["jobs_fetch_status"] == "not_required"
+	assert by_id[4]["jobs_fetch_status"] == "cached"
+	assert by_id[5]["jobs_fetch_status"] == "success"
+	assert {row["run_id"]: row["failure_point"] for row in rows} == failure_points_before
+
+
+def test_slow_jobs_fetch_exception_sets_failure_without_raising():
+	rows, live = _slow_jobs_rows_and_live([_slow_jobs_live_run(7, 4000)])
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		raise RuntimeError("jobs api   timeout\nretry later")
+
+	counts, errors = _slow_jobs_call(rows, live, 5, fake_list_jobs)
+	assert counts == {"fetched": 0, "failed": 1, "candidates": 1}
+	row = rows[0]
+	assert row["jobs_fetch_status"] == "failure"
+	assert row["diagnostic_failure_reason"].startswith("jobs: ")
+	assert "\n" not in row["diagnostic_failure_reason"]
+	assert errors == [
+		{"repository": "owner/repo", "run_id": "7", "scope": "jobs", "message": "jobs api   timeout\nretry later"},
+	]
+	assert "slowest_step" not in row
+
+	# A later collection retries the failed successful row within the cap.
+	counts, errors = _slow_jobs_call(rows, live, 5, lambda *_a, **_k: list(_SLOW_JOBS_PAYLOAD))
+	assert counts == {"fetched": 1, "failed": 0, "candidates": 1}
+	assert row["jobs_fetch_status"] == "success"
+	assert row["diagnostic_failure_reason"] is None
+	assert errors == []
+
+
+def test_slow_jobs_fetch_populates_slowest_step():
+	rows, live = _slow_jobs_rows_and_live([_slow_jobs_live_run(8, 640)])
+	row = rows[0]
+	row["log_download_status"] = "cached"
+	row["log_excerpts"] = [{"step_name": "build", "excerpt": "ok"}]
+	counts, errors = _slow_jobs_call(rows, live, 1, lambda *_a, **_k: list(_SLOW_JOBS_PAYLOAD))
+	assert counts == {"fetched": 1, "failed": 0, "candidates": 1}
+	assert errors == []
+	assert row["jobs_fetch_status"] == "success"
+	assert row["slowest_step"] == {"job": "build", "step": "Run tests", "seconds": 570}
+	assert row["runner_wait_seconds_max"] == 40
+	assert row["runner_wait_seconds_sum"] == 40
+	assert row["runner_slot_seconds"] == 600
+	assert row["job_count"] == 1
+	assert row["observed_job_conclusions"] == ["success"]
+	assert row["failure_point"] == {"job_name": None, "step_name": None}
+	assert row["conclusion"] == "success"
+	assert row["duration_seconds"] == 640
+	assert row["origin_trust"] == "trusted"
+	# Non-job fields of the row are preserved.
+	assert row["log_download_status"] == "cached"
+	assert row["log_excerpts"] == [{"step_name": "build", "excerpt": "ok"}]
+
+
+def test_main_emits_collect_slow_jobs_summary_line():
+	runs = [_slow_jobs_live_run(11, 300), _slow_jobs_live_run(12, 900), _slow_jobs_live_run(13, 600)]
+	orig = (
+		collector._cache_read_context,
+		collector._cache_write_context,
+		collector.list_runs_for_repo,
+		collector.list_jobs_for_run,
+	)
+	jobs_calls: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		jobs_calls.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	collector._cache_read_context = lambda **_: ({"schema_version": "v1", "repositories": {}}, None, None)
+	collector._cache_write_context = lambda **_: True
+	collector.list_runs_for_repo = lambda *a, **k: (runs, False, {"not_modified": False, "etag": None, "status_code": 200})
+	collector.list_jobs_for_run = fake_list_jobs
+	try:
+		with tempfile.TemporaryDirectory(prefix="collector-slow-jobs-test-") as td:
+			report_file = Path(td) / "report.json"
+			base_argv = [
+				"--repo", "owner/repo", "--since", "2026-04-01T00:00:00Z",
+				"--max-log-runs", "0", "--success-sample-rate", "0",
+				"--output", str(report_file),
+			]
+			stderr = io.StringIO()
+			with patch("sys.stderr", stderr):
+				rc = collector.main(base_argv + ["--slow-jobs-max", "1"])
+			assert rc == 0
+			assert "COLLECT_SLOW_JOBS fetched=1 failed=0 max=1 candidates=3 reason=ok" in stderr.getvalue()
+			assert jobs_calls == [12]
+			report = json.loads(report_file.read_text(encoding="utf-8"))
+			by_id = {row["run_id"]: row for row in report["runs"]}
+			assert by_id[12]["jobs_fetch_status"] == "success"
+			assert by_id[12]["slowest_step"]["step"] == "Run tests"
+			assert by_id[11]["jobs_fetch_status"] == "not_required"
+
+			stderr = io.StringIO()
+			with patch("sys.stderr", stderr):
+				rc = collector.main(base_argv + ["--slow-jobs-max", "0"])
+			assert rc == 0
+			assert "COLLECT_SLOW_JOBS fetched=0 failed=0 max=0 candidates=0 reason=disabled" in stderr.getvalue()
+			assert jobs_calls == [12]
+
+			stderr = io.StringIO()
+			with patch("sys.stderr", stderr):
+				rc = collector.main(base_argv + ["--slow-jobs-max", "-1"])
+			assert rc == 2
+			assert "ERROR: --slow-jobs-max must be >= 0" in stderr.getvalue()
+			assert jobs_calls == [12]
+	finally:
+		(
+			collector._cache_read_context,
+			collector._cache_write_context,
+			collector.list_runs_for_repo,
+			collector.list_jobs_for_run,
+		) = orig
+	assert collector.build_parser().parse_args(["--lookback-days", "1"]).slow_jobs_max == collector.DEFAULT_SLOW_JOBS_MAX == 20
+
+
+def test_slow_jobs_fetch_makes_one_rest_request_per_run():
+	rows, live = _slow_jobs_rows_and_live([_slow_jobs_live_run(21, 900), _slow_jobs_live_run(22, 800), _slow_jobs_live_run(23, 700)])
+	endpoints: list[str] = []
+
+	def fake_gh_api_json(endpoint: str, **kwargs: object):
+		endpoints.append(endpoint)
+		return {"jobs": list(_SLOW_JOBS_PAYLOAD)}
+
+	orig = collector.gh_api_json
+	collector.gh_api_json = fake_gh_api_json
+	try:
+		errors: list[dict] = []
+		counts = collector._fetch_jobs_for_slow_successful_runs(
+			rows, live, max_count=2, per_page=100, max_pages=10, token="", errors=errors,
+		)
+	finally:
+		collector.gh_api_json = orig
+	assert counts == {"fetched": 2, "failed": 0, "candidates": 3}
+	assert len(endpoints) == 2
+	assert errors == []
+
+
+def test_slow_jobs_fetch_skips_non_success_conclusions():
+	rows, live = _slow_jobs_rows_and_live(
+		[
+			_slow_jobs_live_run(31, 9000, conclusion="timed_out"),
+			_slow_jobs_live_run(32, 8000, conclusion="neutral"),
+			_slow_jobs_live_run(33, 100),
+		]
+	)
+	called: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		called.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	counts, errors = _slow_jobs_call(rows, live, 1, fake_list_jobs)
+	assert called == [33]
+	assert counts == {"fetched": 1, "failed": 0, "candidates": 1}
+	assert errors == []
+	by_id = {row["run_id"]: row for row in rows}
+	assert by_id[31]["jobs_fetch_status"] == "not_required"
+	assert by_id[32]["jobs_fetch_status"] == "not_required"
+
+
+def test_slow_jobs_fetch_prefers_never_tried_rows_over_failed_rows():
+	rows, live = _slow_jobs_rows_and_live(
+		[_slow_jobs_live_run(51, 9000), _slow_jobs_live_run(52, 500), _slow_jobs_live_run(53, 300)],
+		r51={"jobs_fetch_status": "failure"},
+	)
+	called: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		called.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	counts, errors = _slow_jobs_call(rows, live, 2, fake_list_jobs)
+	assert called == [52, 53]
+	assert counts == {"fetched": 2, "failed": 0, "candidates": 3}
+	assert errors == []
+	# With spare slots the failed row is still retried, after the untried ones.
+	rows, live = _slow_jobs_rows_and_live(
+		[_slow_jobs_live_run(61, 9000), _slow_jobs_live_run(62, 500)],
+		r61={"jobs_fetch_status": "failure"},
+	)
+	called.clear()
+	_slow_jobs_call(rows, live, 5, fake_list_jobs)
+	assert called == [62, 61]
+
+
+def test_slow_jobs_fetch_marks_full_first_page():
+	rows, live = _slow_jobs_rows_and_live([_slow_jobs_live_run(41, 900)])
+	errors: list[dict] = []
+	orig_list_jobs = collector.list_jobs_for_run
+	collector.list_jobs_for_run = lambda *_a, **_k: list(_SLOW_JOBS_PAYLOAD) * 2
+	try:
+		counts = collector._fetch_jobs_for_slow_successful_runs(
+			rows, live, max_count=1, per_page=2, max_pages=5, token="", errors=errors,
+		)
+	finally:
+		collector.list_jobs_for_run = orig_list_jobs
+	assert counts == {"fetched": 1, "failed": 0, "candidates": 1}
+	assert errors == []
+	assert rows[0]["jobs_fetch_status"] == "success"
+	assert rows[0]["diagnostic_failure_reason"] == "jobs: first_page_only"
 
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

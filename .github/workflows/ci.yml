@@ -5365,8 +5365,9 @@ jobs:
       #   parents (scripts/ci_main_delta.sh), so depth 2 is enough.
       # - A push needs the pushed branch's full history back to the last green
       #   base: depth 1000000 gives all of it for that one ref.
-      # The step limit fails a hung download after 5 minutes, not at the job limit.
       - name: Checkout repository
+        # Run 52168288080 (CI [pr:12294] [delta]) spent 3,598 s in this checkout until the job timeout cancelled it;
+        # fail a stalled clone after 5 minutes (analysis/workflow-optimization-2026-12-28.md S1).
         timeout-minutes: 5
         uses: actions/checkout@v7
         with:
