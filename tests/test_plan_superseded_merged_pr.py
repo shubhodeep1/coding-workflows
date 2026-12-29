@@ -892,6 +892,10 @@ def test_heal_no_work_rationale_clause_and_obligation_requests_fail_closed():
 		"The watchdog escalated as designed; add a guard;",
 		"The watchdog escalated as designed; we should file a new issue to harden the footer check;",
 		"The watchdog escalated as designed; open a follow-up issue for the footer;",
+		"The watchdog escalated as designed: add a guard;",
+		"The watchdog escalated as designed, add a guard;",
+		"The watchdog escalated as designed - add a guard;",
+		"The watchdog escalated as designed\u2014add a guard;",
 	):
 		answer = base.replace("The watchdog escalated as designed;", replacement)
 		result = psm.not_planned_decision(NW_OUTPUT, nw_thread(answer=answer), nw_meta(), PIPELINE, REPO)
@@ -900,3 +904,9 @@ def test_heal_no_work_rationale_clause_and_obligation_requests_fail_closed():
 		assert refile["reason"] != "decision_no_work", (replacement, refile)
 	assert psm._rationale_says_no_work("The watchdog escalated as designed; the run is recorded in the audit.")
 	assert not psm._rationale_says_no_work("Works as designed; we should monitor it.")
+	# A colon inside an audit citation (`report.md:161`) is not a clause boundary.
+	assert psm._rationale_says_no_work("Escalated as designed (`analysis/issue-pr-audit-2026-12-09.md:161`).")
+	# The same clause split applies to the option's descriptive sentences.
+	option = "Build nothing; close this issue as not planned. The watchdog escalated as designed: add a guard."
+	result = psm.not_planned_decision(NW_OUTPUT, nw_thread(option), nw_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work"), result

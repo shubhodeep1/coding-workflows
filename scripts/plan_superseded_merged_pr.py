@@ -532,6 +532,10 @@ _DECISION_NEGATION_WORD_RE = re.compile(r"^(?:not|never|\w+n['\u2019]t)$", re.IG
 _DECISION_WORD_RE = re.compile(r"[A-Za-z]+(?:['\u2019][A-Za-z]+)?")
 # `;` does not split: "Build nothing; close this issue as not planned." is one sentence.
 _DECISION_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+# Clause boundaries inside a sentence, for the work-request checks only: `;`,
+# `,`, a colon followed by whitespace (so `report.md:161` stays whole), a
+# spaced hyphen, or an en/em dash. Splitting more only refuses more (fail closed).
+_DECISION_CLAUSE_SPLIT_RE = re.compile(r"[;,]\s*|:\s+|\s+-\s+|\s*[\u2013\u2014]\s*")
 # A sentence with a work word is an instruction when it addresses the reader
 # or this issue.
 _DECISION_INSTRUCTION_RE = re.compile(
@@ -597,10 +601,12 @@ def _rationale_says_no_work(rationale: str) -> bool:
 	text = rationale if isinstance(rationale, str) else ""
 	# A rationale that also asks for work ("... as designed, but we must add a
 	# check") does not say plainly that nothing is to be built (fail closed).
-	# Each `;` clause is checked on its own ("... as designed; add a guard."),
-	# and obligation or re-file wording refuses a clause even without a listed
-	# work word ("we should file a new issue to harden ...").
-	clauses = [clause for sentence in _DECISION_SENTENCE_SPLIT_RE.split(text) for clause in re.split(r";\s*", sentence)]
+	# Each clause (`;`, `,`, `: `, dash) is checked on its own ("... as designed;
+	# add a guard.", "... as designed: add a guard."), and obligation or re-file
+	# wording refuses a clause even without a listed work word ("we should file a
+	# new issue to harden ...").
+	clauses = [clause for sentence in _DECISION_SENTENCE_SPLIT_RE.split(text)
+		for clause in _DECISION_CLAUSE_SPLIT_RE.split(sentence)]
 	for part in clauses:
 		if _DECISION_RATIONALE_WORK_ASK_RE.search(part) or HEAL_REFILE_STATEMENT_RE.search(part):
 			return False
@@ -636,6 +642,16 @@ def _sentence_is_instruction(sentence: str, issue_number: int) -> bool:
 		return True
 	if _DECISION_INSTRUCTION_RE.search(sentence):
 		return True
+	# A work clause after `,`, `: ` or a dash that opens with an imperative
+	# ("The watchdog escalated as designed: add a guard.") is an instruction too.
+	for clause in _DECISION_CLAUSE_SPLIT_RE.split(sentence):
+		if not NO_WORK_ASKS_FOR_WORK_RE.search(clause):
+			continue
+		clause_lead = _DECISION_WORD_RE.match(_DECISION_LEAD_STRIP_RE.sub("", clause))
+		clause_word = clause_lead.group(0) if clause_lead else ""
+		if clause_word.lower() in _DECISION_IMPERATIVE_LEAD_WORDS or (
+			clause_word and NO_WORK_ASKS_FOR_WORK_RE.fullmatch(clause_word)):
+			return True
 	return bool(re.search(r"#\u2060?" + str(issue_number) + r"(?![0-9])", sentence))
 
 
