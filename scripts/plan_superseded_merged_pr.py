@@ -54,16 +54,20 @@ Issue #12543: on an `ai:workflow-heal` issue (not orchestrator-routed) an
 option that fails only the work-word check still closes when its no-work
 phrase stands in its own sentence, every sentence with a work word is
 descriptive (no imperative, no reader/this-issue address, no own number), it
-has no re-file wording, and the question's rationale says plainly that
-nothing is to be built.
+has no re-file wording, the question, option and rationale have no
+outside-the-heal-scope wording, and the answer's own RATIONALE entry for the
+question (never the picked-option fallback) says plainly that nothing is to be
+built and asks for no work in any sentence or `;` clause (no obligation or
+re-file wording, no imperative work clause).
 
 heal-refile (issue #11636) runs after not-planned refused with
 `option_not_no_work`. It reuses every not-planned check, then requires the
 `ai:workflow-heal` label, no orchestrator/integration routing, an option that
 still says close or build nothing, and exact repo file paths in the picked
-option or its rationale. It skips with `decision_no_work` when that question's
-rationale says nothing is to be built and the option has no re-file wording,
-and with `no_refile_statement` unless the option has re-file wording or the
+option or its rationale. It skips with `decision_no_work` when the answer's
+own RATIONALE entry for that question says nothing is to be built (same check
+as the close) and there is no re-file wording in the option and no
+outside-the-heal-scope wording in the question, option or rationale, and with `no_refile_statement` unless the option has re-file wording or the
 question, option or rationale says the fix lies outside the heal scope (#12543).
 Paths under `analysis/`, and paths followed by an audit-report line reference,
 are evidence and never scope. Outcome `refile` carries the new issue's title, body
@@ -593,13 +597,18 @@ def _rationale_says_no_work(rationale: str) -> bool:
 	text = rationale if isinstance(rationale, str) else ""
 	# A rationale that also asks for work ("... as designed, but we must add a
 	# check") does not say plainly that nothing is to be built (fail closed).
-	for part in _DECISION_SENTENCE_SPLIT_RE.split(text):
+	# Each `;` clause is checked on its own ("... as designed; add a guard."),
+	# and obligation or re-file wording refuses a clause even without a listed
+	# work word ("we should file a new issue to harden ...").
+	clauses = [clause for sentence in _DECISION_SENTENCE_SPLIT_RE.split(text) for clause in re.split(r";\s*", sentence)]
+	for part in clauses:
+		if _DECISION_RATIONALE_WORK_ASK_RE.search(part) or HEAL_REFILE_STATEMENT_RE.search(part):
+			return False
 		if not part or not NO_WORK_ASKS_FOR_WORK_RE.search(part):
 			continue
 		lead = _DECISION_WORD_RE.match(_DECISION_LEAD_STRIP_RE.sub("", part))
 		lead_word = lead.group(0) if lead else ""
-		if (_DECISION_RATIONALE_WORK_ASK_RE.search(part) or lead_word.lower() in _DECISION_IMPERATIVE_LEAD_WORDS
-			or (lead_word and NO_WORK_ASKS_FOR_WORK_RE.fullmatch(lead_word))):
+		if lead_word.lower() in _DECISION_IMPERATIVE_LEAD_WORDS or (lead_word and NO_WORK_ASKS_FOR_WORK_RE.fullmatch(lead_word)):
 			return False
 	for match in DECISION_NO_WORK_RATIONALE_RE.finditer(text):
 		before = _DECISION_WORD_RE.findall(text[max(0, match.start() - 80): match.start()])[-3:]

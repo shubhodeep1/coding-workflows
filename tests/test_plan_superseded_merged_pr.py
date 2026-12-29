@@ -884,3 +884,19 @@ def test_heal_outside_scope_wording_wins_over_no_work_rationale():
 	result = psm.heal_refile_decision(HR_OUTPUT, thread, hr_meta(), PIPELINE, REPO)
 	assert result["outcome"] == "refile", result
 	assert result["paths"] == [".github/workflows/bar.yml", "scripts/foo.py"]
+
+
+def test_heal_no_work_rationale_clause_and_obligation_requests_fail_closed():
+	base = NW_ANSWER.replace(" The plan for this heal issue is no code change.", "")
+	for replacement in (
+		"The watchdog escalated as designed; add a guard;",
+		"The watchdog escalated as designed; we should file a new issue to harden the footer check;",
+		"The watchdog escalated as designed; open a follow-up issue for the footer;",
+	):
+		answer = base.replace("The watchdog escalated as designed;", replacement)
+		result = psm.not_planned_decision(NW_OUTPUT, nw_thread(answer=answer), nw_meta(), PIPELINE, REPO)
+		assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work"), (replacement, result)
+		refile = psm.heal_refile_decision(NW_OUTPUT, nw_thread(answer=answer), nw_meta(), PIPELINE, REPO)
+		assert refile["reason"] != "decision_no_work", (replacement, refile)
+	assert psm._rationale_says_no_work("The watchdog escalated as designed; the run is recorded in the audit.")
+	assert not psm._rationale_says_no_work("Works as designed; we should monitor it.")
