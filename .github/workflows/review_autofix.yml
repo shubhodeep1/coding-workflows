@@ -1885,7 +1885,9 @@ jobs:
       # tool-cache is kept on self-hosted / do-runner droplets: there it is the
       # runner's own /opt/hostedtoolcache (baked Python, setup-node target under
       # root-owned /opt), and deleting it failed install-claude with EACCES
-      # (#11412, TFMS run 49966202339).
+      # (#11412, TFMS run 49966202339). Swap is kept there too: the step runs
+      # `swapoff -a`, which turned off the swap runner-boot.sh adds to 8 GB
+      # droplets, and the kernel then killed reviewers when memory ran out.
       - name: Free disk space
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6  # v2.0.0
         with:
@@ -1895,7 +1897,7 @@ jobs:
           haskell: true
           large-packages: false
           docker-images: true
-          swap-storage: true
+          swap-storage: ${{ runner.environment != 'self-hosted' && vars.PIPELINE_RUNS_ON != 'do-runner' }}
 
       - name: Show disk usage (post free-disk-space)
         run: |
