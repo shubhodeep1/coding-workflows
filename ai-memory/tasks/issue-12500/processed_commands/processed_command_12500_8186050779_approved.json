@@ -5,13 +5,33 @@
   "entry_id": "processed_command_12500_8186050779_approved",
   "issue_number": 12500,
   "metadata": {
+    "branch": "ai/issue-12500",
+    "changed_files": [
+      ".claude/commands/verify-activation.md",
+      "README.md",
+      "agents.d/integration-supersede-workflow.md",
+      "changelog.d/integration-supersede-completeness.md",
+      "docs/how-it-works.md",
+      "prompts/_templates/mode-judge.txt",
+      "prompts/_templates/mode-orchestrate-poll-judge.txt",
+      "prompts/mode-judge.txt",
+      "prompts/mode-orchestrate-poll-judge.txt",
+      "scripts/orchestrate_poll_process.sh",
+      "tests/test_integration_conflict_park.py",
+      "workflow-templates/.claude/commands/verify-activation.md"
+    ],
+    "issue_number": 12500,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12500",
+    "pr_number": 12519,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12519",
+    "run_attempt": "1",
+    "run_id": "52524338137",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52524338137"
   },
   "run_attempt": 1,
   "run_id": "52524338137",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-29T12:52:57Z",
+  "status": "completed",
+  "timestamp": "2026-12-29T14:08:12Z",
   "workflow": "implement"
 }
