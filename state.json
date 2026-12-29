@@ -24,33 +24,28 @@
     {
       "github_issue": 12485,
       "head_branch": "ai/issue-12485",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52503942652",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52513368270",
       "issue_status": "done",
       "local_id": "p1-gh-read-app",
       "phase": "ai:done",
-      "run_id": 52503942652,
+      "run_id": 52513368270,
       "run_status": "in_progress",
-      "started_at": "2026-12-29T10:45:53Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 36,
-        "output": 23918,
-        "total": 23954
-      },
+      "started_at": "2026-12-29T11:43:48Z",
+      "substate": "StreamingTurn",
       "tracking_issue": 12405,
       "wave": 4,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T11:43:37Z",
+  "tick_at": "2026-12-29T11:55:37Z",
   "totals": {
     "deferred": 0,
     "running": 2,
     "tokens": {
-      "input": 46,
-      "output": 28504,
-      "total": 28550
+      "input": 10,
+      "output": 4586,
+      "total": 4596
     },
     "tracking_issues": 2
   },
