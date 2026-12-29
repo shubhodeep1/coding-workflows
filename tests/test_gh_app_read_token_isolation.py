@@ -384,6 +384,21 @@ def test_exec_include_reaching_the_folder_fails_before_the_agent_runs(exec_sandb
 	assert not docker_runs(sb["docker_log"])
 
 
+@pytest.mark.parametrize("target", ["folder", "token"])
+def test_exec_readonly_include_inside_workdir_reaching_the_folder_fails_without_the_path(exec_sandbox, target):
+	sb = exec_sandbox
+	folder = sb["repo"] / "gh-app-read"
+	token = _make_token_dir(folder)
+	include = {"folder": folder, "token": token}[target]
+	_write_fake_codex(sb)
+	proc = _run_exec(sb, "run", "--mode", "read-only", "--include", str(include), *CODEX_ARGS, env_extra={APP_NAME: str(folder)})
+	assert proc.returncode != 0
+	assert "path reaches the App read-token folder" in proc.stderr
+	assert str(folder) not in proc.stderr
+	assert not sb["codex_log"].exists()
+	assert not docker_runs(sb["docker_log"])
+
+
 def test_exec_include_unchanged_without_the_folder(exec_sandbox):
 	sb = exec_sandbox
 	outside = sb["runner_temp"] / "outside"

@@ -1100,6 +1100,9 @@ for include in "${includes[@]}"; do
 			# Inside the workdir: a workspace copy already holds it; a
 			# read-only snapshot (tracked files only) gets it added.
 			[ "${mode}" = read-only ] || continue
+			# #12484: refuse with the guard's path-free message before
+			# copy-include's refusal would print the folder path below.
+			gh_app_read_dir_guard "${include}"
 			workspace_py copy-include "${include}" "${root}/work/${include#"${workdir}"/}" || fail "include rejected: ${include}"
 			continue ;;
 	esac
