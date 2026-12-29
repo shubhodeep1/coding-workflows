@@ -756,7 +756,8 @@ class Scaler:
 		# Per size, (when, droplet, reason) of each main-region droplet that vanished or
 		# is slow to boot, without a replacement yet.
 		self.vanished_credits: dict[str, list[tuple[float, str, str]]] = {}
-		# Droplets whose slow boot already gave a credit (_credit_slow_boot).
+		# Droplets that already gave a credit, slow boot (_credit_slow_boot) or vanish
+		# (_track_vanished): one credit per droplet, whatever the reason.
 		self.slow_credited: set[str] = set()
 		# Region of the create_droplet call last made ("" is the main region), so an
 		# ambiguous create records where it was sent.
@@ -1226,7 +1227,11 @@ class Scaler:
 		# A vanished droplet listed again needs no replacement: drop its unused credit.
 		returned = {name for name in self.vanished if name in listed_names}
 		if returned:
+			# A droplet whose credit was still unused may earn one again (still slow);
+			# one whose credit a replacement used keeps its mark, so it gets no second.
+			unused = {credit[1] for entries in self.vanished_credits.values() for credit in entries} & returned
 			self._drop_credit(returned)
+			self.slow_credited -= unused
 		self.vanished &= missing
 		for name, since in self.unlisted_since.items():
 			if name in self.vanished or now - since < UNLISTED_SECONDS:
@@ -1234,7 +1239,8 @@ class Scaler:
 			self.vanished.add(name)
 			size, region = self.created_in.get(name, ("", ""))
 			self.log("droplet_vanished", droplet=name, repo=self._pool_repo(self.created[name][1]), size=size or None, region=region or None)
-			if size and not region and self._fallback_region():
+			if size and not region and self._fallback_region() and name not in self.slow_credited:
+				self.slow_credited.add(name)
 				self.vanished_credits.setdefault(size, []).append((now, name, "vanished"))
 
 	def _credit_slow_boot(self, name: str, now: float) -> None:
@@ -1382,6 +1388,11 @@ class Scaler:
 				self.alerter.alert("destroy_failed", f"droplet delete failed (HTTP {exc.status}); it is retried every pass and counts against the cap.")
 				return
 		self.deleted[droplet_id] = self.clock()
+		if name in self.slow_credited and reason in ("job_completed", "job_done_powered_off", "powered_off"):
+			# It ran or is gone without a boot failure: its unused credit replaces nothing.
+			# A boot failure or timeout keeps it for the replacement.
+			self._drop_credit({name})
+			self.slow_credited.discard(name)
 		ci_run = self._ci_droplet_run(name)
 		if ci_run is not None:
 			born = self.created[name][0] if name in self.created else _epoch(droplet.get("created_at"))

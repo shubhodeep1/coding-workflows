@@ -3601,6 +3601,37 @@ def test_a_slow_droplet_that_registers_drops_its_unused_credit() -> None:
 	assert not any(h.scaler.vanished_credits.values()) and not h.scaler.slow_credited
 
 
+def test_a_slow_droplet_that_then_vanishes_gets_no_second_credit() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC, full_scan_seconds=86400)
+	h.queue(1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	h.clock.advance(h.config.boot_spare_seconds + 1)
+	h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1"]
+	_vanish(h, first)
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [line["droplet"] for line in h.outcomes("droplet_vanished")] == [first]
+	assert not any(h.scaler.vanished_credits.values())
+
+
+def test_a_slow_droplet_destroyed_without_a_boot_failure_drops_its_unused_credit() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	h.scaler._credit_slow_boot(name, h.clock())
+	h.do.by_name(name)["status"] = "off"
+	h.github.runners[REPO].pop(name, None)
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert [line["reason"] for line in h.outcomes("destroyed")] == ["powered_off"]
+	assert "nyc1" not in [region for region, _vpc in _create_regions(h)]
+	assert not any(h.scaler.vanished_credits.values()) and name not in h.scaler.slow_credited
+
+
 def test_a_vanished_droplet_without_a_fallback_is_replaced_in_the_main_region() -> None:
 	h = Harness()
 	h.queue(1)
