@@ -755,6 +755,12 @@ plan_evidence_broker_round
 # PLAN_SCOPE_PATHS_RETRY=1 goes to GITHUB_ENV so that step logs retry=1. A
 # Claude capacity wait (rc 80) on the retry counts as a failed retry: the first
 # blocked output is kept. No GitHub API call; the round always returns 0.
+# Issue #12481: the same probe reporting reason=already_in_scope (every named
+# SCOPE_MISSING: path is already in files_touched) starts one re-plan instead
+# (plan_scope_in_scope_retry): the follow-up names only the router-checked
+# paths, written by the probe to PLAN_SCOPE_IN_SCOPE_PATHS_FILE, and a reply
+# that is a clear plan replaces the blocked output. Both re-runs share the
+# plan_scope_paths_retry_ran sentinel, so a planning run makes at most one.
 plan_scope_paths_retry_ran=false
 plan_scope_paths_rerun_once()
 {
@@ -781,13 +787,79 @@ plan_scope_paths_rerun_once()
   fi
   return "${rerun_rc}"
 }
+# plan_scope_in_scope_retry <paths_file> <issue_log> (issue #12481)
+# Re-runs the planner once with a trusted note that the listed paths are in the
+# current files_touched list. Only router-checked paths reach the prompt (re-
+# checked here); nothing from the planner output is quoted. A reply is used only
+# when, closed fences stripped, it has a STATUS: CLEAR line and no BLOCKED:,
+# WAITING:, SCOPE_MISSING: or EVIDENCE_REQUEST: line. Logs exactly one
+# PLAN_SCOPE_BLOCK op=already_in_scope_retry line; always returns 0.
+plan_scope_in_scope_retry()
+{
+  local paths_file="$1" issue_log="$2"
+  local in_scope_prompt="${RUNTIME_DIR}/plan_scope_in_scope_prompt.txt"
+  local in_scope_output="${RUNTIME_DIR}/plan_output_in_scope_retry.txt"
+  local in_scope_before="${RUNTIME_DIR}/plan_output_before_in_scope_retry.txt"
+  local in_scope_line="" in_scope_rc=0 in_scope_count=0
+  local in_scope_path_re='^[A-Za-z0-9._/+@=,-]+$'
+  local -a in_scope_paths=()
+  if [ -f "${paths_file}" ] && [ ! -L "${paths_file}" ]; then
+    while IFS= read -r in_scope_line || [ -n "${in_scope_line}" ]; do
+      [ "${in_scope_count}" -lt 20 ] || break
+      in_scope_count=$((in_scope_count + 1))
+      if [[ "${in_scope_line}" =~ ${in_scope_path_re} ]] && [[ "${in_scope_line}" != /* ]] && [[ "${in_scope_line}" != *..* ]]; then
+        in_scope_paths+=("${in_scope_line}")
+      fi
+    done < "${paths_file}"
+  fi
+  if [ "${#in_scope_paths[@]}" -eq 0 ]; then
+    echo "PLAN_SCOPE_BLOCK op=already_in_scope_retry issue=${issue_log} outcome=failed"
+    return 0
+  fi
+  if ! {
+    cat "${CODEX_PROMPT_FILE}"
+    printf '\n=== FILES_TOUCHED CONFIRMATION (one retry) ===\n'
+    printf '%s\n' "Your previous answer blocked planning because the files listed below were said to be outside this issue's files_touched list."
+    printf '%s\n' "The pipeline checked the current issue body: every listed file is in the current files_touched list."
+    printf '%s\n' "Hold comments and earlier plan-hold notes in the thread about these files are older than this list and no longer apply."
+    printf -- '- %s\n' "${in_scope_paths[@]}"
+    printf '%s\n' "Write the full plan now as the planning task above asks. Do not answer BLOCKED or SCOPE_MISSING for these files."
+  } > "${in_scope_prompt}"; then
+    echo "PLAN_SCOPE_BLOCK op=already_in_scope_retry issue=${issue_log} outcome=failed"
+    return 0
+  fi
+  if command -v sanitize_codex_prompt_file >/dev/null 2>&1; then
+    sanitize_codex_prompt_file "${in_scope_prompt}"
+  fi
+  rm -f -- "${in_scope_output}"
+  plan_scope_paths_rerun_once "${in_scope_prompt}" "${in_scope_output}" || in_scope_rc=$?
+  if [ "${in_scope_rc}" -ne 0 ] || [ ! -f "${in_scope_output}" ] || ! grep -q '[^[:space:]]' "${in_scope_output}"; then
+    echo "PLAN_SCOPE_BLOCK op=already_in_scope_retry issue=${issue_log} outcome=failed"
+    return 0
+  fi
+  if ! perl -0777 -e '
+    $_ = do { local $/; <> } // "";
+    s{(^|\n)([ \t]*((?:```|~~~))[^\n]*\n.*?\n[ \t]*\3[ \t]*(?=\n|$))}{$1}gms;
+    exit 1 if /^[ \t]*(?:BLOCKED|WAITING|SCOPE_MISSING|EVIDENCE_REQUEST):/mi;
+    exit(/^[ \t]*STATUS:[ \t]*CLEAR[ \t\r]*$/m ? 0 : 1);
+  ' "${in_scope_output}"; then
+    echo "PLAN_SCOPE_BLOCK op=already_in_scope_retry issue=${issue_log} outcome=still_blocked"
+    return 0
+  fi
+  if ! cp -f -- "${CODEX_OUTPUT_FILE}" "${in_scope_before}" || ! cp -f -- "${in_scope_output}" "${CODEX_OUTPUT_FILE}"; then
+    echo "PLAN_SCOPE_BLOCK op=already_in_scope_retry issue=${issue_log} outcome=failed"
+    return 0
+  fi
+  echo "PLAN_SCOPE_BLOCK op=already_in_scope_retry issue=${issue_log} outcome=planned"
+  return 0
+}
 plan_scope_paths_retry_round()
 {
   local route_script="" route_candidate=""
   local followup_prompt="${RUNTIME_DIR}/plan_scope_followup_prompt.txt"
   local retry_output="${RUNTIME_DIR}/plan_output_scope_retry.txt"
   local before_output="${RUNTIME_DIR}/plan_output_before_scope_retry.txt"
-  local issue_log="-" probe_file="" probe_reason="" blocked_reason="" scope_lines="" line_count=0 rerun_rc=0
+  local issue_log="-" probe_file="" in_scope_file="" probe_reason="" blocked_reason="" scope_lines="" line_count=0 rerun_rc=0
   [ "${plan_scope_paths_retry_ran}" = false ] || return 0
   plan_scope_paths_retry_ran=true
   if [[ "${ISSUE_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then
@@ -816,10 +888,21 @@ plan_scope_paths_retry_round()
     return 0
   fi
   probe_file="$(mktemp "${RUNTIME_DIR}/plan-scope-probe.XXXXXX" 2>/dev/null)" || return 0
+  if ! in_scope_file="$(mktemp "${RUNTIME_DIR}/plan-scope-in-scope.XXXXXX" 2>/dev/null)"; then
+    rm -f -- "${probe_file}"
+    return 0
+  fi
   env -u PLAN_SCOPE_PATHS_RETRY CODEX_OUTPUT_PARSE_FILE="${CODEX_OUTPUT_FILE}" GITHUB_OUTPUT="${probe_file}" WAITING_PARSED=false \
+    PLAN_SCOPE_IN_SCOPE_PATHS_FILE="${in_scope_file}" \
     SUPPORT_SCRIPTS_DIR="${RUN_PLAN_CODEX_SUPPORT_DIR}" timeout 60 bash "${route_script}" >/dev/null 2>&1 || true
   probe_reason="$(sed -n 's/^scope_reason=//p' "${probe_file}" 2>/dev/null | tail -n 1)" || probe_reason=""
   rm -f -- "${probe_file}"
+  if [ "${probe_reason}" = "already_in_scope" ]; then
+    plan_scope_in_scope_retry "${in_scope_file}" "${issue_log}" || true
+    rm -f -- "${in_scope_file}"
+    return 0
+  fi
+  rm -f -- "${in_scope_file}"
   [ "${probe_reason}" = "scope_block_without_paths" ] || return 0
   # The reason as parse_plan reads it (closed fences stripped, first BLOCKED:
   # line); the second perl reads to EOF so the first never gets SIGPIPE.
