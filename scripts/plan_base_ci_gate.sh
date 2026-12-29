@@ -727,7 +727,12 @@ _pipeline_wip_cap_security_followup()
 #   B. a check-failure triage issue: label ai:check-triage, first body line
 #      `<!-- check-failure-triage:fp=<64 hex> -->`, and exactly one line
 #      containing `check-failure-triage:pr=`, which is
-#      `<!-- check-failure-triage:pr=N -->` (CHECK_TRIAGE_PR_MARKER_RE).
+#      `<!-- check-failure-triage:pr=N -->` (CHECK_TRIAGE_PR_MARKER_RE) at
+#      line 4, the canonical header position scripts/resolve_integration_ref.sh
+#      checks (so a lone marker quoted further down fails closed), and no
+#      `<!-- check-failure-triage:base=<ref> -->` line: a base-keyed triage
+#      issue (#9674) is resolved to the default branch, so its fix opens a new
+#      pull request instead of finishing PR N.
 # N must be in PIPELINE_WIP_OPEN_PR_CACHE. Returns 1 otherwise, including
 # when the open-PR set was never read (fails closed). Same trust stance as
 # _pipeline_wip_cap_security_followup: the body is untrusted and only
@@ -738,7 +743,7 @@ _pipeline_wip_cap_inflight_followup()
 	local wif_labels="${1-[]}" wif_body="${2-}" wif_line="" wif_prev="" wif_first="true" wif_pr=""
 	local wif_route_count=0 wif_route_pr="" wif_route_blocking=""
 	local wif_followup_count=0 wif_followup_pr=""
-	local wif_triage_first="false" wif_triage_count=0 wif_triage_pr=""
+	local wif_triage_first="false" wif_triage_count=0 wif_triage_pr="" wif_triage_base="false" wif_lineno=0
 	local wif_route_re='^<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=([1-9][0-9]{0,9}) route=pr_branch blocking=([0-9]{1,6}) -->$'
 	# shellcheck disable=SC2016 # the backticks are literal Markdown, not command substitution.
 	local wif_target_re='^- \*\*Target branch:\*\* `[^`]+`$'
@@ -748,6 +753,7 @@ _pipeline_wip_cap_inflight_followup()
 	[ -n "${PIPELINE_WIP_OPEN_PR_CACHE}" ] || return 1
 	while IFS= read -r wif_line || [ -n "${wif_line}" ]; do
 		wif_line="${wif_line%$'\r'}"
+		wif_lineno=$((wif_lineno + 1))
 		if [ "${wif_first}" = "true" ]; then
 			wif_first="false"
 			[[ "${wif_line}" =~ ${wif_triage_fp_re} ]] && wif_triage_first="true"
@@ -768,17 +774,19 @@ _pipeline_wip_cap_inflight_followup()
 		fi
 		if [[ "${wif_line}" == *"check-failure-triage:pr="* ]]; then
 			wif_triage_count=$((wif_triage_count + 1))
-			if [[ "${wif_line}" =~ ${wif_triage_pr_re} ]]; then
+			if [ "${wif_lineno}" -eq 4 ] && [[ "${wif_line}" =~ ${wif_triage_pr_re} ]]; then
 				wif_triage_pr="${BASH_REMATCH[1]}"
 			fi
 		fi
+		# #9674 base-keyed header: the fix goes to the default branch in a new PR.
+		[[ "${wif_line}" == *"check-failure-triage:base="* ]] && wif_triage_base="true"
 		wif_prev="${wif_line}"
 	done <<< "${wif_body}"
 	if [ "${wif_route_count}" -eq 1 ] && [[ "${wif_route_pr}" =~ ^[1-9][0-9]{0,9}$ ]] \
 		&& [[ "${wif_route_blocking}" =~ ^[0-9]{1,6}$ ]] && [ "$((10#${wif_route_blocking}))" -gt 0 ] \
 		&& [ "${wif_followup_count}" -eq 1 ] && [ "${wif_followup_pr}" = "${wif_route_pr}" ]; then
 		wif_pr="${wif_route_pr}"
-	elif [ "${wif_triage_first}" = "true" ] && [ "${wif_triage_count}" -eq 1 ] \
+	elif [ "${wif_triage_first}" = "true" ] && [ "${wif_triage_count}" -eq 1 ] && [ "${wif_triage_base}" = "false" ] \
 		&& [[ "${wif_triage_pr}" =~ ^[1-9][0-9]{0,9}$ ]] \
 		&& printf '%s' "${wif_labels}" | jq -e 'type == "array" and any(.[]?; . == "ai:check-triage")' >/dev/null 2>&1; then
 		wif_pr="${wif_triage_pr}"

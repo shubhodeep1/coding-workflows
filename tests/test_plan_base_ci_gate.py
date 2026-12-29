@@ -1263,14 +1263,20 @@ def ROUTED_FOLLOWUP_BODY(pr: object, *, blocking: object = 1, followup_pr: objec
 	return "\n".join(lines)
 
 
-def TRIAGE_BODY(pr: object, *, first: str | None = None, extra_pr: object = None) -> str:
+def TRIAGE_BODY(pr: object, *, first: str | None = None, extra_pr: object = None, base: str | None = None,
+	fenced: bool = False) -> str:
 	"""The check-failure triage header (scripts/check_failure_triage.sh)."""
 	lines = [first if first is not None else "<!-- check-failure-triage:fp=" + "b" * 64 + " -->",
-		"<!-- check-failure-triage:gen=1 -->", "<!-- check-failure-triage:root=" + "b" * 64 + " -->",
-		f"<!-- check-failure-triage:pr={pr} -->"]
+		"<!-- check-failure-triage:gen=1 -->", "<!-- check-failure-triage:root=" + "b" * 64 + " -->"]
+	if not fenced:
+		lines.append(f"<!-- check-failure-triage:pr={pr} -->")
 	if extra_pr is not None:
 		lines.append(f"<!-- check-failure-triage:pr={extra_pr} -->")
+	if base is not None:
+		lines.append(f"<!-- check-failure-triage:base={base} -->")
 	lines += ["", "A required check failed on the pull request.", "", "Details."]
+	if fenced:
+		lines += ["", "```", f"<!-- check-failure-triage:pr={pr} -->", "```"]
 	return "\n".join(lines)
 
 
@@ -1324,6 +1330,8 @@ def test_wip_cap_inflight_followup_fails_closed() -> None:
 		("triage_bad_first_line", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261, first="intro"), ""),
 		("triage_two_pr_markers", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261, extra_pr=11139), ""),
 		("triage_pr_not_open", pulls, TRIAGE_LABELS, TRIAGE_BODY(11262), ""),
+		("triage_base_keyed", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261, base="main"), ""),
+		("triage_pr_marker_only_fenced", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261, fenced=True), ""),
 		("triage_issue_number_not_pr", pulls, TRIAGE_LABELS, TRIAGE_BODY(11135), ""),
 		("triage_cache_preset", pulls, TRIAGE_LABELS, TRIAGE_BODY(11261), "PIPELINE_WIP_IN_FLIGHT_CACHE='[1,2,3]'; "),
 		("empty_body", pulls, TRIAGE_LABELS, "", ""),
