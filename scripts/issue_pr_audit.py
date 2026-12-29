@@ -160,6 +160,8 @@ FIX_TITLE_RE = re.compile(r"\b(fix|fixes|fixed|revert|hotfix)\b", re.IGNORECASE)
 FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
 # AUD-004 (#12106): sink labels kept by design when a later run passes and the sink closes completed.
 CLOSE_ON_SUCCESS_LABELS = ("ai:scheduled-validation-failed",)
+# AUD-004 (#12464): a PR merged with this label at close merged with unmet acceptance checks.
+ACCEPTANCE_UNMET_LABEL = "ai:acceptance-unmet"
 # Marker prefix of a review-loop follow-up issue (scripts/review_apply_fixes.sh).
 UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
 # AUD-002 (#11924): whole-line body markers of issue-creating automations that
@@ -1281,6 +1283,13 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	if ((isinstance(commits, int) and commits > settings["commits_flag"]) or (isinstance(reviews, int) and reviews > 6)) \
 		and not trusted_integration_pr:
 		signals.append("many_review_rounds")
+	# AUD-003 (#12462; PR #12401): a merged PR whose check rollup is red. The rollup is read at audit time from the
+	# PR's last commit (`commits(last: 1)` in the GraphQL detail), not at merge time, so a stale superseded `[delta]`
+	# failure left on that commit while `ci/final` passed is a false positive the deep review clears. Trusted
+	# orchestrator integration PRs are exempt, reusing the AUD-004 (#12102) rule above. SUCCESS, PENDING, EXPECTED
+	# and an empty (unknown) rollup are never flagged. No new API call: the field is already in the detail.
+	if item["is_pr"] and merged_at is not None and detail.get("rollup") in ("FAILURE", "ERROR") and not trusted_integration_pr:
+		signals.append("merged_checks_failing")
 	closers = [event.get("closer") for event in events if event.get("type") == "ClosedEvent"]
 	closed_by_pr = any(closer == "PullRequest" for closer in closers)
 	# AUD-004: sweep-closed ai:merged children and validated tracking issues are delivered, not noop (#10722).
@@ -1326,6 +1335,15 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 			close_labels = [label for label in close_labels if label not in CLOSE_ON_SUCCESS_LABELS]
 		if any(FAILED_LABEL_RE.match(label) for label in close_labels):
 			signals.append("failure_label_at_close")
+		# AUD-004 (#12464): `ai:acceptance-unmet` does not match FAILED_LABEL_RE, so a
+		# merge with unmet acceptance checks was only caught when an unrelated
+		# signal fired (PR #11875 was sampled clean). close_labels is the set
+		# labels_at_close rebuilt from events after closed_at (for a merged PR, the
+		# merge time); the CLOSE_ON_SUCCESS_LABELS filter above only applies to
+		# issues, so a PR's set is unchanged. Closed-unmerged PRs and issues are not
+		# flagged by this signal.
+		if item["is_pr"] and merged_at is not None and ACCEPTANCE_UNMET_LABEL in close_labels:
+			signals.append("merged_acceptance_unmet")
 	if sum(1 for event in events if event.get("type") in ("LabeledEvent", "UnlabeledEvent")) > 20:
 		signals.append("label_churn")
 	return signals

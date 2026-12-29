@@ -52,6 +52,14 @@ services:
       - key: RUNNER_SCALER_VPC_UUID
         scope: RUN_TIME
         value: ""
+      # Second region, tried when the first has sold out of a size, and the
+      # dedicated VPC in it. Both empty: no fallback.
+      - key: RUNNER_SCALER_FALLBACK_REGION
+        scope: RUN_TIME
+        value: ""
+      - key: RUNNER_SCALER_FALLBACK_VPC_UUID
+        scope: RUN_TIME
+        value: ""
       - key: RUNNER_SCALER_MAX_DROPLETS
         scope: RUN_TIME
         value: "60"
