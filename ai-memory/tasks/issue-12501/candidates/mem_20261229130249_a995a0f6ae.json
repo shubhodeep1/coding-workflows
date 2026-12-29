@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-27.md\",\"issues\":[{\"id\":\"wfopt1227-r1a-collector-prior\",\"title\":\"Collector: record RESOLVER_PROVENANCE_COMBINED_PRIOR reason/count on the resolver_terminal entry\",\"priority\":2},{\"id\":\"wfopt1227-r2-clone-detail\",\"title\":\"memory_helpers.sh: add a fixed clone_detail token to the force-tick clone_failed telemetry\",\"priority\":2},{\"id\":\"wfopt1227-r3-preflight-reason\",\"title\":\"Implement preflight destructive-commit guard: print IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=<token> before every failing exit\",\"priority\":2},{\"id\":\"wfopt1227-r3-collector-class\",\"title\":\"Collector: root_failure_class fallback implement_preflight_<reason> from IMPLEMENT_PREFLIGHT_GUARD lines\",\"priority\":3},{\"id\":\"wfopt1227-r4-audit-target-reason\",\"title\":\"security-audit.yml 'Resolve audit target': print SECURITY_AUDIT_TARGET outcome=invalid reason=<token> per failed condition\",\"priority\":3},{\"id\":\"wfopt1227-g1-sweep-api-calls\",\"title\":\"review_final_ci_sweep.sh: add api_calls=<n|unknown> to both pass summary lines\",\"priority\":3},{\"id\":\"wfopt1227-final-report\",\"title\":\"Final: delete analysis/workflow-optimization-2026-12-27.md and record its verdicts in the processing report\",\"priority\":5}],\"dependency_edges\":[{\"from\":\"wfopt1227-r1a-collector-prior\",\"to\":\"wfopt1227-r3-collector-class\"},{\"from\":\"wfopt1227-r3-preflight-reason\",\"to\":\"wfopt1227-r3-collector-class\"},{\"from\":\"wfopt1227-r1a-collector-prior\",\"to\":\"wfopt1227-final-report\"},{\"from\":\"wfopt1227-r2-clone-detail\",\"to\":\"wfopt1227-final-report\"},{\"from\":\"wfopt1227-r3-preflight-reason\",\"to\":\"wfopt1227-final-report\"},{\"from\":\"wfopt1227-r3-collector-class\",\"to\":\"wfopt1227-final-report\"},{\"from\":\"wfopt1227-r4-audit-target-reason\",\"to\":\"wfopt1227-final-report\"},{\"from\":\"wfopt1227-g1-sweep-api-calls\",\"to\":\"wfopt1227-final-report\"},{\"from\":\"wfopt1227-r1a-collector-prior\",\"to\":\"wfopt1227-r2-clone-detail\"},{\"from\":\"wfopt1227-r2-clone-detail\",\"to\":\"wfopt1227-r3-collector-class\"}]}",
+  "fingerprint": "8b920319dd910c210767f3dcac3febd492b85ea884c9ad5e10dfde6d124a2781",
+  "lineage": {
+    "issue_number": 12501,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52524305199",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52524305199",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261229130249_a995a0f6ae",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12501,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52524305199"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-27.md' into 7 issues (tracking #12501)",
+  "timestamps": {
+    "created_at": "2026-12-29T13:02:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
