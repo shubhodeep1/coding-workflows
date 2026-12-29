@@ -3043,12 +3043,17 @@ def test_git_call_that_hangs_ends_the_run_unverified_at_the_hard_end(tmp_path, m
 	repo = _plain_tree(tmp_path / "repo", {"lib/a.py": "X = 1\n", "tests/test_a.py": "# lib/a.py\n"})
 	changed = tmp_path / "changed.txt"
 	changed.write_text("M\tlib/a.py\n", encoding="utf-8")
-	fake_bin = tmp_path / "fakebin"
-	fake_bin.mkdir()
-	fake_git = fake_bin / "git"
-	fake_git.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
-	fake_git.chmod(0o755)
-	monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+	# No fake git script under tmp_path: the test must pass when temp directories are mounted noexec (#12431).
+	real_run = gate.subprocess.run
+
+	def hanging_git_run(*args, **kwargs):
+		cmd = args[0] if args else kwargs.get("args")
+		if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "git" and "timeout" in kwargs:
+			time.sleep(min(0.2, max(kwargs["timeout"] or 0, 0)))
+			raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+		return real_run(*args, **kwargs)
+
+	monkeypatch.setattr(gate.subprocess, "run", hanging_git_run)
 	monkeypatch.setattr(gate, "RESULT_WRITE_MARGIN_SECS", 1)
 	monkeypatch.setenv(gate.WALL_END_ENV, str(int(time.time()) + 4))
 	out = tmp_path / "result.json"
