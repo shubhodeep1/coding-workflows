@@ -34,13 +34,42 @@
       "tracking_issue": 12405,
       "wave": 5,
       "workflow": "CI [pr:12531] [delta]"
+    },
+    {
+      "github_issue": 12532,
+      "head_branch": "ai/issue-12532",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52589428577",
+      "issue_status": "done",
+      "local_id": "wfopt1227-r2-clone-detail",
+      "phase": "ai:done",
+      "run_id": 52589428577,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T18:47:54Z",
+      "substate": "Succeeded",
+      "tracking_issue": 12501,
+      "wave": 2,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12532,
+      "head_branch": "ai/issue-12532",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52589428775",
+      "issue_status": "done",
+      "local_id": "wfopt1227-r2-clone-detail",
+      "phase": "ai:done",
+      "run_id": 52589428775,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T18:47:54Z",
+      "tracking_issue": 12501,
+      "wave": 2,
+      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T18:49:00Z",
+  "tick_at": "2026-12-29T19:02:38Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 4,
     "tokens": {
       "input": 4,
       "output": 2502,
@@ -96,9 +125,9 @@
       "integration_ahead_by": "5",
       "issue_counts": {
         "closed": 0,
-        "done": 0,
+        "done": 1,
         "implementation_failed": 0,
-        "in_progress": 1,
+        "in_progress": 0,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
