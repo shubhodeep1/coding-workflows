@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_checkout_pr_head_branch.sh:22-24 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The header says the retry count, backoff, exit codes, and `$GITHUB_ENV` writes are unchanged on the `pr_closed` exception path, but that path exits after one fetch attempt with code 0 and writes `PR_CLOSED=true` at lines 312-316.\n  WHY: The header documents a false runtime contract for this path and can mislead future diagnosis. The reviewer rated it NIT. Three other reviewers (anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash) checked the current ref and found the header already reads \"Purely additive except on the stage=pr_closed path described below\", so they dropped it as fixed. This is a disagreement over whether the issue still exists.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_checkout_pr_head_branch.sh:22-24 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The header says the retry count, backoff, exit codes, and `$GITHUB_ENV` writes are unchanged on the `pr_closed` exception path, but that path exits after one fetch attempt with code 0 and writes `PR_CLOSED=true` at lines 312-316.\n  WHY: The code behaves as intended, but the header documents a false runtime contract for this path, which can mislead future diagnosis or changes.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "aed633aa2869c57be9904ad2f8b0e7b112058d1fcf4861ce160811e888529bf9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12522,
+    "run_id": "52558624029",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 2,
+    "run_id": "52558624029",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229162221_115015b8c6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12522,
+    "run_id": "52558624029"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-29T16:22:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
