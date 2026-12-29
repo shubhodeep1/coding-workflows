@@ -2,6 +2,20 @@
   "deferred": [],
   "running": [
     {
+      "github_issue": 12389,
+      "head_branch": "ai/issue-12389",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52455805913",
+      "issue_status": "merged",
+      "local_id": "phase3-act-standdown",
+      "phase": "ai:merged",
+      "run_id": 52455805913,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T05:21:44Z",
+      "tracking_issue": 12239,
+      "wave": 3,
+      "workflow": "Internal: Issue-PR Status Sync"
+    },
+    {
       "github_issue": 12455,
       "head_branch": "ai/issue-12455",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52453568729",
@@ -11,21 +25,26 @@
       "run_id": 52453568729,
       "run_status": "in_progress",
       "started_at": "2026-12-29T05:05:50Z",
-      "substate": "Finishing",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 10,
+        "output": 5215,
+        "total": 5225
+      },
       "tracking_issue": 12405,
       "wave": 3,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T05:17:32Z",
+  "tick_at": "2026-12-29T05:36:01Z",
   "totals": {
     "deferred": 0,
-    "running": 1,
+    "running": 2,
     "tokens": {
-      "input": 0,
-      "output": 0,
-      "total": 0
+      "input": 10,
+      "output": 5215,
+      "total": 5225
     },
     "tracking_issues": 4
   },
@@ -53,13 +72,13 @@
     },
     {
       "current_wave": 3,
-      "integration_ahead_by": "10",
+      "integration_ahead_by": "11",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 0,
+        "merged": 1,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -67,10 +86,10 @@
       },
       "number": 12239,
       "project_complete": false,
-      "status": "in-progress",
+      "status": "waiting",
       "title": "[Orchestrator] Merge queue controller: one owner for every approved PR until it merges",
       "total_waves": 3,
-      "wave_complete": false
+      "wave_complete": true
     },
     {
       "current_wave": 0,
