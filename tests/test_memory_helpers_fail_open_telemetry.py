@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import textwrap
 
@@ -300,10 +301,16 @@ def _single_force_tick_failure(telemetry, op):
 def test_force_tick_fail_open_payloads_all_carry_stderr_category():
 	found = {op: collections.Counter() for op in FORCE_TICK_EXPECTED_CATEGORIES}
 	for line in HELPERS.read_text(encoding="utf-8").splitlines():
-		if "_memory_telemetry '{\"op\":\"force-tick-" not in line:
+		if "_memory_telemetry '{\"op\":\"force-tick-" in line:
+			payload = line.split("'", 2)[1]
+		elif "_memory_telemetry \"$(printf '{\"op\":\"force-tick-" in line:
+			# printf payloads carry one allowlisted %s token (clone_detail).
+			payload = line.split("'", 2)[1].replace("%s", "none")
+		else:
 			continue
-		payload = line.split("'", 2)[1]
 		data = json.loads(payload)
+		if data.get("stderr_category") == "clone_failed":
+			assert list(data)[-1] == "clone_detail", line
 		if data["ok"] is True:
 			assert "stderr_category" not in data, line
 			continue
@@ -372,3 +379,112 @@ def test_force_tick_clone_failure_category(tmp_path, fn):
 	assert "ai-memory" not in raw
 	assert "deadbeef" not in raw
 	assert f"{op} failed to clone" in proc.stderr
+
+
+FORCE_TICK_CLONE_STDERR_GIT_STUB = (
+	"git() { case \"$1\" in "
+	"ls-remote) printf 'deadbeef\\trefs/heads/ai-memory\\n';; "
+	"clone) printf '%s' \"${FAKE_CLONE_STDERR:-}\" >&2; return 128;; "
+	"*) command git \"$@\";; "
+	"esac; }\n"
+)
+
+FORCE_TICK_CLONE_DETAIL_KEYS = ["op", "ok", "fail_open", "source", "stderr_category", "clone_detail"]
+
+
+def _run_force_tick_clone_with_stderr(tmp_path, fn, clone_stderr, *, extra_prelude=""):
+	work = tmp_path / "work"
+	work.mkdir()
+	git_env = dict(os.environ)
+	for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+		git_env.pop(name, None)
+	subprocess.run(["git", "init", "--quiet", str(work)], check=True, env=git_env)
+	subprocess.run(
+		["git", "-C", str(work), "remote", "add", "origin", str(tmp_path / "missing.git")],
+		check=True,
+		env=git_env,
+	)
+	prelude = f"export FAKE_CLONE_STDERR={shlex.quote(clone_stderr)}\n" + FORCE_TICK_CLONE_STDERR_GIT_STUB + extra_prelude
+	return _run_force_tick_helper(
+		tmp_path,
+		fn,
+		_force_tick_args(tmp_path, fn, extra=f'--repo-root "{work}"'),
+		prelude=prelude,
+		drop_env=("GH_PAT", "GH_TOKEN", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"),
+	)
+
+
+@pytest.mark.parametrize("fn", sorted(FORCE_TICK_FUNCTIONS))
+@pytest.mark.parametrize(
+	("clone_stderr", "token"),
+	[
+		("", "none"),
+		("fatal: Authentication failed for 'https://x-access-token:SECRET@host/r'\n", "auth"),
+		("fatal: unable to access 'https://host/r/': The requested URL returned error: 403\n", "auth"),
+		("fatal: unable to access 'https://host/r/': The requested URL returned error: 401\n", "auth"),
+		("fatal: could not read Username for 'https://github.com': terminal prompts disabled\n", "auth"),
+		("warning: Could not find remote branch ai-memory to clone.\nfatal: Remote branch ai-memory not found in upstream origin\n", "not_found"),
+		("remote: Repository not found.\n", "not_found"),
+		("fatal: '/x/y' does not appear to be a git repository\n", "not_found"),
+		("fatal: early EOF\n", "network"),
+		("fatal: Could not resolve host: github.com\n", "network"),
+		("error: RPC failed; curl 56 Recv failure: Connection reset by peer\n", "network"),
+		("fatal: write error: No space left on device\n", "disk"),
+		("fatal: error processing shallow info: 4\n", "shallow"),
+		("weird failure\n", "other"),
+	],
+)
+def test_force_tick_clone_detail_token(tmp_path, fn, clone_stderr, token):
+	op = FORCE_TICK_FUNCTIONS[fn]
+	proc, telemetry = _run_force_tick_clone_with_stderr(tmp_path, fn, clone_stderr)
+
+	assert proc.returncode == 0, proc.stderr
+	assert "RC=0" in proc.stdout
+	assert '"ok": false' in proc.stdout
+	raw, data = _single_force_tick_failure(telemetry, op)
+	assert list(data) == FORCE_TICK_CLONE_DETAIL_KEYS
+	assert raw.startswith(f'{{"op":"{op}","ok":false,"fail_open":true,"source":"shell","stderr_category":"clone_failed",')
+	assert data["stderr_category"] == "clone_failed"
+	assert data["clone_detail"] == token
+	assert f"{op} failed to clone" in proc.stderr
+	# Both the clone tmp_dir and the stderr capture file are removed.
+	assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@pytest.mark.parametrize("fn", sorted(FORCE_TICK_FUNCTIONS))
+def test_force_tick_clone_detail_never_leaks_stderr(tmp_path, fn):
+	op = FORCE_TICK_FUNCTIONS[fn]
+	clone_stderr = (
+		"fatal: unable to access 'https://x-access-token:SECRET-SENTINEL-123@sentinel.example/o/r.git/': "
+		"The requested URL returned error: 403\n"
+	)
+	proc, telemetry = _run_force_tick_clone_with_stderr(tmp_path, fn, clone_stderr)
+
+	assert proc.returncode == 0, proc.stderr
+	assert "RC=0" in proc.stdout
+	for stream in (proc.stdout, proc.stderr):
+		assert "SECRET-SENTINEL-123" not in stream
+		assert "sentinel.example" not in stream
+		assert "requested URL returned error" not in stream
+	_, data = _single_force_tick_failure(telemetry, op)
+	assert data["clone_detail"] == "auth"
+	assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@pytest.mark.parametrize("fn", sorted(FORCE_TICK_FUNCTIONS))
+def test_force_tick_clone_detail_mktemp_unavailable(tmp_path, fn):
+	op = FORCE_TICK_FUNCTIONS[fn]
+	mktemp_prelude = 'mktemp() { if [ "${1:-}" = "-d" ]; then command mktemp "$@"; else return 1; fi; }\n'
+	proc, telemetry = _run_force_tick_clone_with_stderr(
+		tmp_path, fn, "fatal: SECRET-SENTINEL-123 early EOF\n", extra_prelude=mktemp_prelude
+	)
+
+	assert proc.returncode == 0, proc.stderr
+	assert "RC=0" in proc.stdout
+	assert '"ok": false' in proc.stdout
+	assert "SECRET-SENTINEL-123" not in proc.stdout
+	assert "SECRET-SENTINEL-123" not in proc.stderr
+	_, data = _single_force_tick_failure(telemetry, op)
+	assert data["stderr_category"] == "clone_failed"
+	assert data["clone_detail"] == "unavailable"
+	assert list((tmp_path / "tmp").iterdir()) == []
