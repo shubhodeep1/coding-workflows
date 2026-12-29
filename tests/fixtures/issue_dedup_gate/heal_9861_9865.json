@@ -1,0 +1,27 @@
+{
+  "description": "Heal issues #9861 and #9865: the same missing Claude credential refused the codex fallback for two roles (SECURITY_AUDIT, then PLAN). Their error signatures differ, so the fingerprint dedup filed two heal issues; the duplicate-issue gate must give one issue plus one occurrence comment. The log lines follow scripts/ai_engine.sh (`::error::AI_ENGINE_FALLBACK_REFUSED role= reason=`).",
+  "reports": [
+    {
+      "issue": 9861,
+      "role": "SECURITY_AUDIT",
+      "failure_evidence": "failure_reason=workflow_failure\nfinalize_reason=security_audit_failed\n::error::AI_ENGINE_FALLBACK_REFUSED role=SECURITY_AUDIT reason=no_credential\n::error::Process completed with exit code 75.",
+      "gate": {
+        "decision": "create",
+        "verdict": "new",
+        "confidence": "high",
+        "reason": "No open issue or merged fix covers the missing Claude credential."
+      }
+    },
+    {
+      "issue": 9865,
+      "role": "PLAN",
+      "failure_evidence": "failure_reason=workflow_failure\nfinalize_reason=plan_failed\n::error::AI_ENGINE_FALLBACK_REFUSED role=PLAN reason=no_credential\n::error::Process completed with exit code 75.",
+      "gate": {
+        "decision": "comment_existing",
+        "verdict": "duplicate",
+        "confidence": "high",
+        "reason": "Same missing Claude credential as the open heal issue; only the role differs."
+      }
+    }
+  ]
+}

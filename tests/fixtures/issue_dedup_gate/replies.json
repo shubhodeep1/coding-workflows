@@ -1,0 +1,45 @@
+{
+  "duplicate_and_new": {
+    "verdicts": [
+      {
+        "key": "engine-fallback:PLAN:no_credential",
+        "verdict": "duplicate",
+        "confidence": "high",
+        "target": {
+          "kind": "issue",
+          "repo": "shubhodeep1/coding-workflows",
+          "number": 9861,
+          "sha": ""
+        },
+        "reason": "Same missing pool credential as #9861, reported for another role.",
+        "enrichment": null
+      },
+      {
+        "key": "ci-main:tests/test_widget_render.py",
+        "verdict": "new",
+        "confidence": "high",
+        "target": null,
+        "reason": "No open issue, PR or recent commit covers the widget snapshot failure.",
+        "enrichment": null
+      }
+    ]
+  },
+  "read_request": {
+    "github_requests": [
+      "repos/shubhodeep1/coding-workflows/issues/9861"
+    ]
+  },
+  "write_request": {
+    "github_requests": [
+      "repos/shubhodeep1/coding-workflows/issues/9861/comments",
+      "https://api.github.com/repos/x/y/issues/1",
+      "repos/shubhodeep1/coding-workflows/issues/9861"
+    ]
+  },
+  "two_kinds": {
+    "github_requests": [
+      "repos/shubhodeep1/coding-workflows/issues/9861"
+    ],
+    "verdicts": []
+  }
+}

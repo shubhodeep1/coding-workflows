@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "hosts": [
+    {
+      "host": "cli.github.com",
+      "added_at": "2026-12-20",
+      "last_seen_at": "2026-12-20",
+      "evidence": {
+        "runs": 2,
+        "days": 1,
+        "run_urls": [
+          "https://github.com/shubhodeep1/coding-workflows/actions/runs/50453559031",
+          "https://github.com/shubhodeep1/coding-workflows/actions/runs/50485678403"
+        ],
+        "repos": [
+          "shubhodeep1/coding-workflows"
+        ],
+        "subjects": [
+          "shubhodeep1/coding-workflows#11520",
+          "shubhodeep1/coding-workflows#11538"
+        ],
+        "gate_version": "p5-1",
+        "tranco_rank": 30,
+        "registered_at": "2007-10-09"
+      }
+    }
+  ]
+}

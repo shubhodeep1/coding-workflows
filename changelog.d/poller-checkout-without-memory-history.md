@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- **The orchestrate poller no longer downloads the full history of the `ai-memory` branch.** Its checkout fetched every branch and tag with full history, and `ai-memory` gets commits on every run: in one consumer it held 105,421 of 108,505 commits. The checkout is now shallow, and a new step fetches the full history of every other branch and tag. In that consumer the download fell from 327 MB (measured without old file contents) to 15 MB. If the narrower fetch fails three times, the step fetches every branch as before.
