@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (152)
+## Processed source docs (153)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -156,6 +156,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-24.md`
 - `analysis/workflow-optimization-2026-12-23-2.md`
 - `analysis/workflow-optimization-2026-12-26.md`
+- `analysis/workflow-optimization-2026-12-27.md`
 - `analysis/workflow-optimization-2026-12-28.md`
 
 ## Downstream local issue ID recheck (repo-state only)
@@ -2604,3 +2605,25 @@ Source commit: `dbff546289d1fde14d0dae947e526fc52c896596`
 | Cost Optimizations, GH API Call Audit, Prompt Cache & Memory System, fail-open and MCP status, Orchestrator Health notes | rejected | The doc proposes no change. |
 | Doc-dropped "already fixed on this ref" (wedged queued-run guard for 47900652161; Semble contract-test fallback exclusion, PR 11910) | already-implemented | Already on the ref, per the doc's own notes (Metrics Appendix, "dropped: already fixed on this ref"). |
 | Doc-dropped "previously decided" (fun-token dependency audit gate; Finalize Project 26; CI runner queue / re-sharding; Semble bootstrap/index cache; poller `SEMBLE_AVAILABLE=false` under lazy mode; skipped-run fan-out / comment router; prompt-cache layout and instrumentation; promote-candidate unfreeze; poller per-phase timing line) | rejected | Decided earlier, as the doc itself records. |
+
+### `analysis/workflow-optimization-2026-12-27.md`
+Source doc: `analysis/workflow-optimization-2026-12-27.md`
+Processed: 2026-12-29
+Source commit: `1c1980c22d0e1a46b2dcdab324b779f0d452d14b`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (collector `phase_seconds`/`slowest_test` from `VALIDATE_DRIVER_PROGRESS` gaps) | rejected | `driver_progress()` in `scripts/validate_driver.sh` writes these lines to stderr, and `scripts/validate_process.sh` (around line 5716) sends the harness output to `VALIDATION_LOG_FILE`, not the step log. The lines carry no timestamp of their own, and the collector reads only GitHub step logs, so a gap split done only in the collector has no input. It would need a new step-log line, which the doc rules out. |
+| S2 (`retrieve_select_duration_ms_max`) | already-implemented | Merged as PR 12399 (issue 12396) and PR 12410 (issue 12409), recorded in the 2026-12-28-2 and 2026-12-28 entries above. |
+| C1 (repeated same-head resolver attempts) | see R1 | The same finding as R1, counted once; see the R1 rows. |
+| R1(a) (`combined_prior_reason`/`combined_prior_count` on `resolver_terminal`) | applied | `scripts/collect_workflow_logs.py` reads `RESOLVER_PROVENANCE_COMBINED_PRIOR`. Changelog `changelog.d/wfopt-2026-12-27-collector-resolver-combined-prior.md`; no agents fragment. Merged as PR 12511 (issue 12502). |
+| R1(b) (`any_support_count`/`any_support_reason` forward plus a change to when the resolver parks) | rejected for now | The doc makes this conditional on R1(a) confirming count=0, and it changes park behaviour. The code check found that the #6911 fallback in `count_identical_failures` (`scripts/workflow_failure_heal.py`, around lines 6599-6608) re-reads older-support markers only when they are non-retryable, so the mechanism is plausible. Re-raise it when collected data shows `combined_prior_count=0` on repeated same-head `prepush_retry` runs. |
+| R2 (force-tick `clone_detail`) | applied | `_memory_clone_detail_category` and the `clone_detail` key in `memory_force_tick_get`/`memory_force_tick_put` in `scripts/memory_helpers.sh`. Changelog `changelog.d/wfopt-2026-12-27-force-tick-clone-detail.md`; no agents fragment. Merged as PR 12534 (issue 12532). |
+| R3 shell (`IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=`) | applied | Printed in `scripts/implement_step_preflight_destructive_guard.sh` before each of its non-zero exits. Changelog `changelog.d/wfopt-2026-12-27-implement-preflight-guard-reason.md`, fragment `agents.d/wfopt-2026-12-27-implement-preflight-guard.md`. Merged as PR 12517 (issue 12503). |
+| R3 collector (`implement_preflight_<reason>` `root_failure_class`) | applied | Fallback in `scripts/collect_workflow_logs.py`, used after the `REVIEW_AUTOFIX_RUN_SUMMARY_V1` and `IMPLEMENT_RUN_RESULT` classes. Changelog `changelog.d/wfopt-2026-12-27-collector-preflight-root-failure.md`; no agents fragment. Merged as PR 12548 (issue 12546). |
+| R4 (`SECURITY_AUDIT_TARGET outcome=invalid reason=`) | applied | Printed in the "Resolve audit target" step of `.github/workflows/security-audit.yml`. Changelog `changelog.d/wfopt-2026-12-27-security-audit-target-reason.md`, fragment `agents.d/wfopt-2026-12-27-security-audit-target-reason.md`. Merged as PR 12520 (issue 12504). |
+| G1 (`api_calls=` on the final-CI sweep summaries) | applied | `api_calls=<n>` on `REVIEW_FINAL_CI_SWEEP` and `REVIEW_FINAL_CI_SWEEP_BASE_SYNC` in `scripts/review_final_ci_sweep.sh`. Changelog `changelog.d/wfopt-2026-12-27-final-ci-sweep-api-calls.md`; no agents fragment. Merged as PR 12513 (issue 12505). |
+| P1 (`consolidator_missing` detail) | already-implemented | Already done in substance: the same run's `REVIEW_FINDINGS` outcome line in `scripts/review_findings_record.py` (around lines 841-847) already prints `warnings=`, which names the warning. The 2026-12-08-3 doc dropped the same idea for that reason. |
+| No-change sections (model, context and Semble/Serena picture; Other signals; AI Memory Health; Prompt Cache; GH API audit poller note on `process_tracking`, decided at O2; Orchestrator Health indicators; Pipeline Flow; per-repo restatements; Metrics Appendix; Reviewer Findings) | rejected | The doc proposes no separate change. |
+| Doc-dropped "already fixed on this ref" (Semble `target=overflow` runtime fallbacks, PR 12077) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (tier1 consumer zero-second runs; consumer npm/dependency audit and Finalize Project 26; CI runner queue and re-sharding; Semble bootstrap/index cache; poller `SEMBLE_AVAILABLE=false`; issue-comment fan-out skipped runs; auto-heal reconcile starvation; promote/stable lag as an operational action) | rejected | Decided earlier, as the doc itself records. |
