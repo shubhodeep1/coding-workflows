@@ -1867,9 +1867,12 @@ _gh_read_caller()
 #   stderr or stdout (a caller or gh_retry may capture those and print them
 #   again mid-line, where the runner does not mask): inside Actions they go
 #   to _GH_READ_APP_MASK_FD, a copy of the step's stderr taken when this
-#   file is sourced, so the runner masks the refreshed token; without that
-#   copy (outside Actions, or the switch off at source time) they are
-#   dropped.
+#   file is sourced, so the runner masks the refreshed token. Outside Actions
+#   they are dropped. Inside Actions without that copy (the switch off at
+#   source time, or the file sourced with stderr sent to /dev/null or a
+#   regular file) no refresh runs at all: the current token is used until it
+#   expires and the job token takes over, so no token the runner cannot mask
+#   is ever fetched.
 # - GraphQL and writes (both refused earlier), `user`, `rate_limit`, secrets
 #   and variables never use the App token; --same-repo-only applies as well.
 # - The App call carries GH_CALL_COUNTER_TOKEN_KIND=other until the call
@@ -1883,9 +1886,14 @@ _GH_READ_APP_HELPER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null &
 # only inside Actions with GH_APP_READ_ENABLED=true (any case), so no stream
 # a caller captures (gh_retry's stderr_file, a `2>file`) ever holds the token.
 # Switch off or outside Actions: no fd is opened and the line is dropped.
+# A stderr that is /dev/null (`source gh_helpers.sh 2>/dev/null`) or a regular
+# file is not the step's stderr, so no fd is taken from it either (the test
+# builtin checks /dev/fd/2 itself, no child process); _gh_read_app_refresh_if_due
+# then skips the refresh inside Actions.
 if [ -z "${_GH_READ_APP_MASK_FD:-}" ] && [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
 	_gh_read_app_mask_switch="${GH_APP_READ_ENABLED:-false}"
-	if [ "${_gh_read_app_mask_switch,,}" = "true" ] && : >&2; then
+	if [ "${_gh_read_app_mask_switch,,}" = "true" ] && : >&2 \
+		&& ! [ /dev/fd/2 -ef /dev/null ] && ! [ -f /dev/fd/2 ]; then
 		exec {_GH_READ_APP_MASK_FD}>&2 || _GH_READ_APP_MASK_FD=""
 	fi
 	unset _gh_read_app_mask_switch
@@ -1979,6 +1987,13 @@ _gh_read_app_refresh_if_due()
 		return 0
 	fi
 	if [ ! -f "${app_helper}" ] || [ ! -r "${app_helper}" ]; then
+		return 0
+	fi
+	# Review of #12485: inside Actions a new token is fetched only when its
+	# `::add-mask::` line can reach the runner through _GH_READ_APP_MASK_FD;
+	# otherwise the current token is kept until it expires (then the job
+	# token takes over), so the runner never holds an unmasked App token.
+	if [ "${GITHUB_ACTIONS:-false}" = "true" ] && ! [[ "${_GH_READ_APP_MASK_FD:-}" =~ ^[0-9]+$ ]]; then
 		return 0
 	fi
 	app_log="$(umask 077; mktemp "${TMPDIR:-/tmp}/gh_read_app_refresh.XXXXXX" 2>/dev/null)" || return 0

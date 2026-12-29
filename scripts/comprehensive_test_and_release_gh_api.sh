@@ -363,7 +363,9 @@ _gh_api_safe_job_token_read_run()
 #   scripts/gh_app_read_token.sh; fewer than 300 s left runs its `refresh`
 #   (at most once per 300 s), forwarding only its `GH_APP_READ_TOKEN ` line
 #   to stderr; its `::add-mask::` lines go only to _GH_API_SAFE_APP_MASK_FD
-#   (see below), never to a stream a caller may capture.
+#   (see below), never to a stream a caller may capture. Inside Actions
+#   without that fd no refresh runs: the current token is used until it
+#   expires and the job token takes over.
 # - The App call carries GH_CALL_COUNTER_TOKEN_KIND=other. A primary rate
 #   limit reads the reset from one `gh api -i repos/<repo>` header probe made
 #   with the App token (bounded to an hour, else 300 s); a secondary limit
@@ -377,10 +379,14 @@ _GH_API_SAFE_APP_HELPER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/nu
 # sourced and only inside Actions with GH_APP_READ_ENABLED=true (any case),
 # carries the refreshed token's `::add-mask::` line to the runner, so a
 # caller that captures this helper's stderr never holds the token. Without
-# it (switch off at source time, outside Actions) the line is dropped.
+# it (switch off at source time, outside Actions) the line is dropped. A
+# stderr that is /dev/null or a regular file at source time is not the
+# step's stderr, so no fd is taken from it, and inside Actions the refresh
+# below is then skipped.
 if [ -z "${_GH_API_SAFE_APP_MASK_FD:-}" ] && [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
 	_gh_api_safe_app_mask_switch="${GH_APP_READ_ENABLED:-false}"
-	if [ "${_gh_api_safe_app_mask_switch,,}" = "true" ] && : >&2; then
+	if [ "${_gh_api_safe_app_mask_switch,,}" = "true" ] && : >&2 \
+		&& ! [ /dev/fd/2 -ef /dev/null ] && ! [ -f /dev/fd/2 ]; then
 		exec {_GH_API_SAFE_APP_MASK_FD}>&2 || _GH_API_SAFE_APP_MASK_FD=""
 	fi
 	unset _gh_api_safe_app_mask_switch
@@ -446,7 +452,10 @@ _gh_api_safe_app_token_read_run()
 	if { [ -z "${app_expires}" ] || [ $(( 10#${app_expires} - app_now )) -lt 300 ]; } \
 		&& { [ -z "${app_last}" ] || [ $(( app_now - 10#${app_last} )) -ge 300 ]; }; then
 		app_helper="${_GH_API_SAFE_APP_HELPER_DIR:-scripts}/gh_app_read_token.sh"
+		# Review of #12485: inside Actions a new token is fetched only when its
+		# `::add-mask::` line can reach the runner (_GH_API_SAFE_APP_MASK_FD).
 		if [ -f "${app_helper}" ] && [ -r "${app_helper}" ] \
+			&& { [ "${GITHUB_ACTIONS:-false}" != "true" ] || [[ "${_GH_API_SAFE_APP_MASK_FD:-}" =~ ^[0-9]+$ ]]; } \
 			&& app_log="$(umask 077; mktemp "${TMPDIR:-/tmp}/gh_api_safe_app_refresh.XXXXXX" 2>/dev/null)"; then
 			GH_APP_READ_ENABLED=true GH_APP_READ_TOKEN_DIR="${app_dir}" bash "${app_helper}" refresh >"${app_log}" 2>&1 </dev/null || true
 			if [ "${GITHUB_ACTIONS:-false}" = "true" ] && [[ "${_GH_API_SAFE_APP_MASK_FD:-}" =~ ^[0-9]+$ ]]; then

@@ -1723,3 +1723,43 @@ def test_switch_off_opens_no_mask_fd(tmp_path: Path, helper_name: str, switch: s
 	assert result.returncode == 0, result.stderr
 	assert result.stdout == "fd=none\n"
 	assert result.stderr == ""
+
+
+@pytest.mark.parametrize("twin", (False, True))
+@pytest.mark.parametrize("sink", ("devnull", "file"))
+def test_no_mask_fd_from_a_discarded_stderr_and_no_unmasked_refresh(tmp_path: Path, twin: bool, sink: str) -> None:
+	# Review of #12485: a caller that sources the helper with `2>/dev/null` (or
+	# into a file) must not get a mask fd that points there; inside Actions the
+	# refresh is then skipped, so the runner never holds an unmasked token.
+	helper_dir = tmp_path / "fake-helper"
+	helper_dir.mkdir()
+	(helper_dir / "gh_app_read_token.sh").write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+	env = _app_env(
+		tmp_path,
+		folder=False,
+		FAKE_APP_TOKEN=APP_OLD_TOKEN,
+		FAKE_REFRESH_TOKEN=APP_REFRESHED_TOKEN,
+		GITHUB_ACTIONS="true",
+	)
+	folder = _app_folder(tmp_path, expires_in=60, token=APP_OLD_TOKEN)
+	(folder / "last_attempt").write_text(str(int(time.time()) - 600), encoding="utf-8")
+	target = "/dev/null" if sink == "devnull" else str(tmp_path / "source_err")
+	if twin:
+		helper, var, dir_var = RELEASE_GH_API, "_GH_API_SAFE_APP_MASK_FD", "_GH_API_SAFE_APP_HELPER_DIR"
+		call = f'gh_api_safe_quiet_print_read "repos/{REPO}/pulls/1"'
+	else:
+		helper, var, dir_var = GH_HELPERS, "_GH_READ_APP_MASK_FD", "_GH_READ_APP_HELPER_DIR"
+		call = f'gh_read api "repos/{REPO}/pulls/1"'
+	script = tmp_path / "poller.sh"
+	script.write_text(
+		f"set -euo pipefail\nsource '{helper}' 2>'{target}'\necho \"fd=${{{var}:-none}}\"\n{dir_var}='{helper_dir}'\n{call}\n",
+		encoding="utf-8",
+	)
+	result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=60, check=False)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "fd=none\napp-output"
+	assert _tokens(env) == [APP_OLD_TOKEN]
+	assert (folder / "token").read_text(encoding="utf-8") == APP_OLD_TOKEN
+	assert APP_REFRESHED_TOKEN not in result.stdout + result.stderr
+	if sink == "file":
+		assert APP_REFRESHED_TOKEN not in Path(target).read_text(encoding="utf-8")
