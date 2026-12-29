@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12469_8177164623_approved",
   "issue_number": 12469,
   "metadata": {
+    "branch": "ai/issue-12469",
+    "changed_files": [
+      "agents.d/12469-wip-cap-inflight-followup.md",
+      "changelog.d/12469-wip-cap-inflight-followup.md",
+      "scripts/plan_base_ci_gate.sh",
+      "tests/test_plan_base_ci_gate.py"
+    ],
+    "issue_number": 12469,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12469",
+    "pr_number": 12472,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12472",
+    "run_attempt": "1",
+    "run_id": "52467314890",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52467314890"
   },
   "run_attempt": 1,
   "run_id": "52467314890",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-29T06:50:28Z",
+  "status": "completed",
+  "timestamp": "2026-12-29T07:04:05Z",
   "workflow": "implement"
 }
