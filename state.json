@@ -4,19 +4,14 @@
     {
       "github_issue": 12484,
       "head_branch": "ai/issue-12484",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52504595448",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52516280591",
       "issue_status": "done",
       "local_id": "p1-isolation",
       "phase": "ai:done",
-      "run_id": 52504595448,
+      "run_id": 52516280591,
       "run_status": "in_progress",
-      "started_at": "2026-12-29T10:50:03Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 10,
-        "output": 4586,
-        "total": 4596
-      },
+      "started_at": "2026-12-29T12:02:13Z",
+      "substate": "StreamingTurn",
       "tracking_issue": 12405,
       "wave": 4,
       "workflow": "Internal: AI Review & Autofix"
@@ -31,21 +26,21 @@
       "run_id": 52513368270,
       "run_status": "in_progress",
       "started_at": "2026-12-29T11:43:48Z",
-      "substate": "StreamingTurn",
+      "substate": "Finishing",
       "tracking_issue": 12405,
       "wave": 4,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T11:55:37Z",
+  "tick_at": "2026-12-29T12:21:15Z",
   "totals": {
     "deferred": 0,
     "running": 2,
     "tokens": {
-      "input": 10,
-      "output": 4586,
-      "total": 4596
+      "input": 0,
+      "output": 0,
+      "total": 0
     },
     "tracking_issues": 2
   },
