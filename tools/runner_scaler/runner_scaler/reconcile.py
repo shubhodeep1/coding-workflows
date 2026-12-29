@@ -1713,8 +1713,9 @@ class Scaler:
 				self.log("create_failed", reason="droplet_create_ambiguous", repo=repo, droplet=name, status=status)
 				self.alerter.alert("do_api_error", f"droplet create for {repo} got no response; counted as booting until it shows up or times out.")
 				return False
-			self.log("create_failed", reason="droplet_create_failed", repo=repo, droplet=name, status=status)
-			self.alerter.alert("do_api_error", f"droplet create failed for {repo} (HTTP {status}).")
+			detail = exc.message if isinstance(exc, ApiError) else type(exc).__name__
+			self.log("create_failed", reason="droplet_create_failed", repo=repo, droplet=name, status=status, detail=detail)
+			self.alerter.alert("do_api_error", f"droplet create failed for {repo} (HTTP {status}: {detail}).")
 			try:
 				self.github.delete_runner(repo, runner_id)
 			except ApiError:
