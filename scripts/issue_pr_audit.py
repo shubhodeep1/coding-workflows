@@ -170,11 +170,19 @@ AUTOMATION_BODY_MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = (
 	("security-audit", re.compile(r"^<!-- ai:security-finding:[A-Za-z0-9][A-Za-z0-9._:-]{0,119} -->[ \t]*\r?$", re.MULTILINE)),
 )
 CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
-GENERATED_CHORE_REF_RE = re.compile(r"^auto/(workflow-log-analysis-report|validation-selftest-status|issue-pr-audit-report)-[0-9]+-[0-9]+$")
+# AUD-005 (#12468): the ai/plan-autopilot-<YYYYMMDD>-<sha7>[-2|-3] part copies
+# MAINTENANCE_BRANCH_RE from scripts/plan_autopilot.py rather than importing it;
+# autopilot PRs reuse one fixed title ("Plan autopilot: refresh, archive and sweep plans").
+GENERATED_CHORE_REF_RE = re.compile(r"^(?:auto/(workflow-log-analysis-report|validation-selftest-status|issue-pr-audit-report)-[0-9]+-[0-9]+|ai/plan-autopilot-[0-9]{8}-[0-9a-f]{7}(?:-[23])?)$")
 # Pipeline producer markers for creating_automation (AUD-005, #12099), copied
 # rather than imported. A body marker counts only for a trusted author.
 # CI budget watch issue marker (scripts/ci_budget_watch.py, budget_marker).
 CI_BUDGET_ISSUE_MARKER = "<!-- ai:ci-budget:v1 "
+# Plan-decision issue marker and label (AUD-005, #12468), copied from
+# DECISION_MARKER_RE and DECISION_LABEL in scripts/plan_autopilot.py rather than
+# imported. Anchored to a whole body line; honoured only for a trusted author.
+AUDIT_PLAN_DECISION_MARKER_RE = re.compile(r"^<!-- ai:plan-decision:v1 plan=(docs/plans/[A-Za-z0-9._-]{1,200}\.md) -->[ \t]*\r?$", re.MULTILINE)
+PLAN_DECISION_LABEL = "ai:plan-decision"
 # Unblock-judge fix-up issue marker (scripts/unblock_actions.py).
 UNBLOCK_FIXUP_MARKER_PREFIX = "<!-- ai:unblock-fixup:v1 item="
 # First body line of an unblock-judge follow-up issue (scripts/unblock_actions.py).
@@ -664,7 +672,16 @@ def normalize_item(repo: str, row: dict[str, Any]) -> dict[str, Any] | None:
 		"body": body[:BODY_MAX * 2],
 		# AUD-002 (#11924): matched on the uncut body; honoured only for a trusted, non-PR author.
 		"body_marker_automation": next((name for name, marker_re in AUTOMATION_BODY_MARKERS if marker_re.search(body)), ""),
+		# AUD-005 (#12468): the decision marker is the body's last line, so it is
+		# matched on the uncut body; honoured only by _plan_decision_identity.
+		"plan_decision_plan": _single_plan_decision_plan(body),
 	}
+
+
+def _single_plan_decision_plan(body: str) -> str:
+	"""The ``plan=`` path when every ``ai:plan-decision:v1`` marker line names the same plan, else ``""``."""
+	plans = set(AUDIT_PLAN_DECISION_MARKER_RE.findall(body or ""))
+	return next(iter(plans)) if len(plans) == 1 else ""
 
 
 def resolve_cursor(state: dict[str, Any], key: str, now: dt.datetime, settings: dict[str, Any]) -> tuple[dt.datetime, bool, str]:
@@ -1132,6 +1149,32 @@ def _heal_identity(entry: dict[str, Any], settings: dict[str, Any]) -> tuple[str
 	return fingerprint, group
 
 
+def _plan_decision_identity(entry: dict[str, Any], settings: dict[str, Any]) -> str | None:
+	"""The ``plan=`` path of a trusted ``ai:plan-decision`` issue; ``None`` otherwise (AUD-005, #12468).
+
+	State peers (no ``title`` key), pull requests, items of a redacted
+	repository (D7), unlabelled issues and untrusted authors never count; the
+	trust check is the one ``_heal_identity`` uses. Conflicting markers give
+	``None``, so the title decides.
+	"""
+	if not isinstance(entry, dict) or "title" not in entry:
+		return None
+	if entry.get("is_pr"):
+		return None
+	# D7: body-derived facts about a redacted (private) item stay out of the public report.
+	if settings.get("redacted_repo"):
+		return None
+	if PLAN_DECISION_LABEL not in (entry.get("labels") or []):
+		return None
+	if not is_trusted_author(entry.get("author", ""), entry.get("author_association", ""), settings.get("pipeline_login") or ""):
+		return None
+	if "plan_decision_plan" in entry:
+		plan = entry.get("plan_decision_plan")
+	else:
+		plan = _single_plan_decision_plan(str(entry.get("body") or ""))
+	return plan if isinstance(plan, str) and plan else None
+
+
 def _reissue_source_numbers(entry: dict[str, Any], settings: dict[str, Any]) -> frozenset[int]:
 	"""Numbers named by ``Re-issued from #<n>`` lines in a trusted body (AUD-004, #11991).
 
@@ -1198,6 +1241,8 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		item_forward_merge = bool(item["is_pr"]) and bool(FORWARD_MERGE_REF_RE.match(item_head))
 		peer_head_refs = settings.get("peer_head_refs") or {}
 		item_reissue_sources = _reissue_source_numbers(item, settings)
+		# AUD-005 (#12468): trusted plan-decision issues compare their plan= marker.
+		item_plan_decision = _plan_decision_identity(item, settings)
 		# AUD-005 (#12099): fixed-title session PRs (FIXED_SESSION_TITLES) on
 		# known, different heads are separate sessions, not duplicates.
 		item_fixed_session = bool(item["is_pr"]) and title_key in FIXED_SESSION_TITLE_KEYS and bool(item_head)
@@ -1217,6 +1262,9 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 					same = False
 			elif item_heal is not None and peer_heal is not None:
 				same = item_heal[0] == peer_heal[0] or (bool(item_heal[1]) and item_heal[1] == peer_heal[1])
+			elif item_plan_decision is not None and (peer_plan_decision := _plan_decision_identity(peer, settings)) is not None:
+				# Both sides are trusted, labelled decision issues: same plan, same item.
+				same = item_plan_decision == peer_plan_decision
 			else:
 				same = normalize_title(peer.get("title", "")) == title_key
 				# Listed peers from /issues carry no head ref; the GraphQL detail's
