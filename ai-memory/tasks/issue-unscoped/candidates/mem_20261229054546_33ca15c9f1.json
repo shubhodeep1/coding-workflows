@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/gh_app_read_token.sh:373-376 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: When the request cap is reached, the refresh_due() branch calls prune_expired_token() and deletes `token`, `expires_at` and `expires_epoch`, but cmd_refresh() runs it at line 393 before the refresh lock is taken at lines 394-408. A caller without the lock can read the old, expired `expires_epoch` and delete the fresh `token` that the lock holder has just written (request_token writes token, then expires_at, then expires_epoch, at lines 318-324).\n  WHY: The lost token came from the job's last allowed broker request, and the cap stops any refresh from replacing it, so every later read falls back to the job token or GH_PAT. All four reviewers rated it NIT, mapped here to low, and agree the window is narrow. One reviewer notes there is no impact today because the helper is off by default and nothing calls it yet. Suggested fix from three reviewers: make the cap branch a plain `return 1` before the lock and prune only in the post-lock re-check at line 410 (about 4 lines).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"One log line per run,\" using the `GH_APP_READ_TOKEN` format.\n  expected_change_site: `scripts/gh_app_read_token.sh`, `cmd_refresh()` and its request-cap path\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: At the request cap, `refresh_due()` returns without logging at lines 373-375, and `cmd_refresh()` exits through `finish_quiet` at lines 393 or 410, so a refresh invocation at the cap emits no log line.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/gh_app_read_token.sh:refresh_due() lines 373-376 (`if [ \"$(read_int_file \"${gh_app_read_dir}/broker_requests\")\" -ge \"${gh_app_read_request_cap}\" ]; then prune_expired_token; return 1; fi`). cmd_refresh() reaches it at line 393 (`refresh_due || finish_quiet`) before it takes the flock or lock.d lock at lines 394-408. prune_expired_token() at lines 186-188 reads `expires_epoch` first and then runs `rm -f` on `token`, `expires_at` and `expires_epoch`. | severity=NIT | confidence=3\n  PROBLEM: The cap branch added in the last run deletes files without holding the refresh lock. After holder A writes `broker_requests=2` and replaces `token`, but before it replaces `expires_epoch`, caller B can read the old, expired `expires_epoch` and delete A's fresh token.\n  WHY: The lost token came from the last allowed broker request, so it is never replaced, and once gh_read calls refresh on every read (Phase 1 step 5) all remaining reads fall back to the job token or GH_PAT. The window is narrow. Fix: make the cap branch a plain `return 1` before the lock and prune only from the post-lock re-check at line 410 (`refresh_due locked`, 3-4 lines). The existing cap tests still pass with this fix. (2 related items: concurrency finding plus a hardening suggestion; HARDENING_RISK_SCORE: 1)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/gh_app_read_token.sh:refresh_due(), the new branch `if [ \"$(read_int_file \"${gh_app_read_dir}/broker_requests\")\" -ge \"${gh_app_read_request_cap}\" ]; then prune_expired_token; return 1; fi`, called from cmd_refresh() as `refresh_due || finish_quiet` before the flock / lock.d lock is taken. | severity=NIT | confidence=3\n  PROBLEM: `prune_expired_token` now runs without the refresh lock. Caller B can see the cap while holder A is still writing, and B's `rm -f` can delete A's fresh token, leaving `expires_at` and `expires_epoch` with no `token`.\n  WHY: This is rare, but once the cap is reached the lost token cannot be replaced and reads fall back to the job token or GH_PAT. There is no impact today: no workflow or `gh_read` calls the helper, and the switch ships off. Fix: a plain `return 1` before the lock, and prune only in the post-lock re-check (about 4 lines). (2 related items: concurrency finding plus a hardening suggestion; HARDENING_RISK_SCORE: 1)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/gh_app_read_token.sh:refresh_due() lines 373-375, called before locking at line 393; prune_expired_token() removes the token files at lines 186-188. A refresh holding the lock writes the replacement token files in order at lines 319-321. | severity=NIT | confidence=4\n  PROBLEM: The request-cap path prunes an expired token before taking the refresh lock.\n  WHY: Once the second broker request is counted, a parallel caller can see the old expiry and delete the replacement token after it is written but before its new expiry is written. The job is left without the token from its last allowed request.\n- TASK_GAP\n  Requirement: \"One log line per run,\" using the `GH_APP_READ_TOKEN` format.\n  Expected change site: `scripts/gh_app_read_token.sh`, `cmd_refresh()` and its request-cap path.\n  Evidence of absence: At the request cap, `refresh_due()` returns without logging at lines 373-375, and `cmd_refresh()` exits through `finish_quiet` at lines 393 or 410. A refresh invocation at the cap therefore emits no log line.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/gh_app_read_token.sh:refresh_due() lines 373-376 (cap branch calling prune_expired_token), reached from cmd_refresh() line 393 (pre-lock `refresh_due || finish_quiet`); the lock is only taken at lines 394-408 and the re-check at line 410 | severity=NIT | confidence=4\n  PROBLEM: prune_expired_token() deletes token, expires_at and expires_epoch (lines ~215-225), and it now runs in the pre-lock refresh_due(). The state files are written by three separate renames (request_token(): token, then expires_at, then expires_epoch, lines 318-324), so a reader can see the new token together with the old, expired expires_epoch.\n  WHY: Caller B at the cap (broker_requests=2) can delete the fresh token that lock holder A has just written. The cap stops refresh from replacing it, so the remaining reads fall back to the job token or GH_PAT. This path becomes live when gh_read calls refresh on every read (Phase 1 step 5). Before this change the pre-lock refresh_due was read-only. Fix: a plain `return 1` before the lock, and prune only on the post-lock re-check (about 4 lines). (3 related items: the same finding reported under both CORRECTNESS and CONCURRENCY, plus a hardening suggestion for refresh_due() lines 370-376; HARDENING_RISK_SCORE: 1)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1b02017e8f6ee703d980a2fd13559e35c5c34ae4ae186ee75dacdfbed4d64ee2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12456,
+    "run_id": "52456194674",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52456194674",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229054546_33ca15c9f1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12456,
+    "run_id": "52456194674"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T05:45:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
