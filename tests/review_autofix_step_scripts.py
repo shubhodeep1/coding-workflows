@@ -280,3 +280,46 @@ def expand_implement_step_scripts(workflow_text: str) -> str:
 def expanded_implement_text() -> str:
 	"""implement.yml with each moved step body inlined again."""
 	return expand_implement_step_scripts(IMPLEMENT_WORKFLOW_PATH.read_text(encoding="utf-8"))
+
+
+# --- #12414: ci.yml sourced step tails ---------------------------------------
+# ci.yml stages no support bundle, so its moved bodies run from the job's own
+# checkout. The seven sharding steps keep their module arrays inline (the
+# wiring guard reads them) and end with `source scripts/ci_<slug>.sh`; the
+# script holds the rest of the body after CI_STEP_SCRIPT_MARKER_12414.
+# expanded_ci_text() splices each body back in, so the result equals ci.yml as
+# it read before the move.
+CI_WORKFLOW_PATH_12414 = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+CI_STEP_SCRIPT_MARKER_12414 = "# --- moved verbatim from ci.yml (#12414) ---"
+# Anchored on both ends, so `bash -c 'source scripts/memory_helpers.sh && ...'`
+# and the #11952 `bash scripts/ci_poll_shard_judge.sh` call do not match.
+_CI_SOURCE_LINE_RE_12414 = re.compile(r"^(?P<indent> *)source scripts/(?P<script>ci_[a-z0-9_]+\.sh)$")
+
+
+def ci_step_script_tail(script_name: str) -> str:
+	"""Return the moved body of a ci.yml sourced step script (after the marker)."""
+	text = (REVIEW_AUTOFIX_STEP_SCRIPTS_DIR / script_name).read_text(encoding="utf-8")
+	marker_line = CI_STEP_SCRIPT_MARKER_12414 + "\n"
+	if marker_line not in text:
+		raise AssertionError(f"{script_name} has no {CI_STEP_SCRIPT_MARKER_12414!r} line")
+	body = text.split(marker_line, 1)[1]
+	return body[:-1] if body.endswith("\n") else body
+
+
+def expand_ci_step_scripts(workflow_text: str) -> str:
+	"""Replace every `source scripts/ci_*.sh` line in *workflow_text* with its body."""
+	out: list[str] = []
+	for line in workflow_text.split("\n"):
+		match = _CI_SOURCE_LINE_RE_12414.match(line)
+		if not match:
+			out.append(line)
+			continue
+		indent = match.group("indent")
+		for body_line in ci_step_script_tail(match.group("script")).split("\n"):
+			out.append(indent + body_line if body_line else "")
+	return "\n".join(out)
+
+
+def expanded_ci_text() -> str:
+	"""ci.yml with each sourced step tail inlined again (#12414)."""
+	return expand_ci_step_scripts(CI_WORKFLOW_PATH_12414.read_text(encoding="utf-8"))

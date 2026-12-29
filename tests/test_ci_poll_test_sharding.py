@@ -45,6 +45,22 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.ci_budget_watch import hosted_timeout_minutes  # noqa: E402
+sys.path.insert(0, str(REPO_ROOT / "tests"))
+# #12414: seven sharding steps source their tails from scripts/ci_*.sh;
+# expanded_ci_text() reads ci.yml with those tails inlined again.
+from review_autofix_step_scripts import expanded_ci_text  # noqa: E402
+# The seven sourced tails by name, so a change to one of them alone selects
+# this file (the pre-push gate's text-reference rule), and the set is pinned
+# against the `source` lines in raw ci.yml (#12414).
+CI_SOURCED_TAIL_SCRIPTS_12414 = (
+	"ci_heal_contract_shards.sh",
+	"ci_validation_selftest_lanes.sh",
+	"ci_promote_cycle_blocked_verdict_shards.sh",
+	"ci_promote_cycle_part1_shards.sh",
+	"ci_promote_cycle_part2_shards.sh",
+	"ci_promote_cycle_part3_shards.sh",
+	"ci_promote_cycle_part4_shards.sh",
+)
 CI_WF = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 POLL_MODULE = REPO_ROOT / "tests" / "test_orchestrate_poll_process.py"
 # #11952: both ci.yml orchestrate-poll steps call this shard judge instead of
@@ -92,11 +108,11 @@ SINGLE_FILE_MODULES = (
 
 def load_lint_job() -> dict:
 	"""The aggregate `lint` job (it needs every other CI job since #4707)."""
-	return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]["lint"]
+	return yaml.safe_load(expanded_ci_text())["jobs"]["lint"]
 
 
 def load_poll_job() -> dict:
-	return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"][POLL_JOB_ID]
+	return yaml.safe_load(expanded_ci_text())["jobs"][POLL_JOB_ID]
 
 
 def expand_ci_poll_shard_judge_11952(step: dict) -> dict:
@@ -129,7 +145,7 @@ def poll_job_step(step_name: str) -> dict:
 
 def ci_workflow_step_10662(step_name: str) -> dict:
 	"""The one ci.yml step with this name, in whichever job owns it (#10662)."""
-	jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+	jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 	matches = [step for job in jobs.values() for step in job.get("steps", []) if step.get("name") == step_name]
 	if len(matches) != 1:
 		raise AssertionError(f"{step_name!r} step found {len(matches)} times in ci.yml; expected once")
@@ -325,7 +341,7 @@ class PollStepContractTest(unittest.TestCase):
 	def test_fast_fail_subset_runs_in_group_zero_only(self) -> None:
 		"""The fast-fail subset runs once per CI run: in group 0 until #11196, now on tests-system-python leg 4."""
 		fast_fail_name = "Orchestrate poll implementation-failed regression fast-fail"
-		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		owners = [
 			(job_id, step)
 			for job_id, job in jobs.items()
@@ -414,7 +430,7 @@ class PollStepContractTest(unittest.TestCase):
 
 	def test_only_the_single_file_step_names_the_single_file_modules(self) -> None:
 		"""No other ci.yml step, in any job or group, runs them a second time."""
-		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		for job_id, job in jobs.items():
 			for step in job.get("steps", []):
 				# #10662 moved the single-file step to tests-system-python.
@@ -1175,7 +1191,7 @@ MERGE_TRAIN_AWK_RE = re.compile(
 
 
 def merge_train_job_step(step_name: str) -> dict:
-	job = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"][MERGE_TRAIN_JOB_ID]
+	job = yaml.safe_load(expanded_ci_text())["jobs"][MERGE_TRAIN_JOB_ID]
 	for step in job["steps"]:
 		if step.get("name") == step_name:
 			return step
@@ -1243,7 +1259,7 @@ class MergeTrainStepContractTest(unittest.TestCase):
 
 	def test_step_runs_once_in_poll_group_zero(self) -> None:
 		"""Runs once, in tests-system-python leg 31 since #10587 (the name predates the moves)."""
-		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		shards = jobs[SYSTEM_PYTHON_JOB_ID_10587]["strategy"]["matrix"]["system-python-shard"]
 		# A guard naming a leg the matrix does not run would skip the step silently.
 		self.assertIn(MERGE_TRAIN_SYSTEM_PYTHON_LEG, shards)
@@ -1258,7 +1274,7 @@ class MergeTrainStepContractTest(unittest.TestCase):
 		self.assertEqual(owners, [SYSTEM_PYTHON_JOB_ID_10587])
 
 	def test_step_left_the_hooks_job(self) -> None:
-		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		hooks_step_names = [step.get("name") for step in jobs["tests-hooks-and-orchestrator"]["steps"]]
 		self.assertNotIn(MERGE_TRAIN_STEP_NAME, hooks_step_names)
 
@@ -1491,7 +1507,7 @@ class PollGroupPinnedStepsTest(unittest.TestCase):
 	"""Steps added to the orchestrate-poll matrix must run in one group only (#7690)."""
 
 	def test_moved_steps_run_once_in_their_group(self) -> None:
-		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		for step_name, group in GROUP_PINNED_STEPS.items():
 			with self.subTest(step=step_name):
 				owners = [
@@ -1837,7 +1853,7 @@ WIRING_PART1_AWK_RE = re.compile(
 
 
 def wiring_part1_step() -> dict:
-	job = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"][WIRING_PART1_JOB_ID]
+	job = yaml.safe_load(expanded_ci_text())["jobs"][WIRING_PART1_JOB_ID]
 	for step in job["steps"]:
 		if step.get("name") == WIRING_PART1_STEP_NAME:
 			return step
@@ -1916,7 +1932,7 @@ class WiringGuardPartOneShardingContractTest(unittest.TestCase):
 		return {n: {"txt": f"t{n}\n", "log": "ok\n", "rc": "0\n"} for n in range(4)}
 
 	def test_step_stays_in_its_job_on_one_leg(self) -> None:
-		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		owners = [
 			job_id
 			for job_id, job in jobs.items()
@@ -2111,7 +2127,7 @@ class MovedReleaseStepsContractTest(unittest.TestCase):
 
 	def test_each_step_is_owned_only_by_the_poll_job(self) -> None:
 		# Name kept for history; #10956 moved both steps on to tests-system-python.
-		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		for name in MOVED_RELEASE_STEPS:
 			with self.subTest(step=name):
 				owners = [
@@ -2165,7 +2181,7 @@ class MovedPollGroupTwoStepsContractTest(unittest.TestCase):
 	"""
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
-		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		return [
 			(job_id, step)
 			for job_id, job in jobs.items()
@@ -2277,7 +2293,7 @@ class MovedHooksJobStepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-hooks-and-orchestrator run once, in one job (#7798, #8179)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -2392,7 +2408,7 @@ class MovedReleaseToHealStepsContractTest(unittest.TestCase):
 	"""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -2472,7 +2488,7 @@ class MovedReleaseToPromoteStepsContractTest(unittest.TestCase):
 	"""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -2545,7 +2561,7 @@ class MovedReleaseLogStepsToHealContractTest(unittest.TestCase):
 	"""The steps moved out of tests-release-and-log-analysis run once, in one job (#8268)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -2650,7 +2666,7 @@ class MovedHooksStepsToReleaseContractTest(unittest.TestCase):
 	"""The steps moved out of tests-hooks-and-orchestrator run once, in one job (#8281)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -2751,7 +2767,7 @@ class MovedPromote8466StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-promote-stall-and-review run once, in the release job (#8466)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -2848,7 +2864,7 @@ class MovedPromote8771StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-promote-stall-and-review run once, in their target jobs (#8771)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -2950,7 +2966,7 @@ class MovedPromote9363StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-promote-stall-and-review run once, in their target jobs (#9363)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -3049,7 +3065,7 @@ class MovedRelease9966StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-release-and-log-analysis run once, in orchestrate-poll (1) (#9966)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -3135,7 +3151,7 @@ class MovedPromote10248StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-promote-stall-and-review run once, in orchestrate-poll (3) (#10248)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -3235,7 +3251,7 @@ class MovedRelease10182StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-release-and-log-analysis run once, in one orchestrate-poll group (#10182)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -3284,7 +3300,7 @@ class MovedRelease10182StepsContractTest(unittest.TestCase):
 
 	def test_each_module_runs_once_in_ci(self) -> None:
 		# A module left behind in the release job would run twice per CI run.
-		text = CI_WF.read_text(encoding="utf-8")
+		text = expanded_ci_text()
 		for name, (_group, modules) in MOVED_RELEASE_10182_STEPS.items():
 			for module in modules:
 				with self.subTest(step=name, module=module):
@@ -3354,7 +3370,7 @@ class MovedHeal8993StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-heal-plan-and-validation run once, in their target jobs (#8993)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -3438,7 +3454,7 @@ class MovedHeal9018StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-heal-plan-and-validation run once, in their target jobs (#9018)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -3526,7 +3542,7 @@ class MovedRelease8278StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-release-and-log-analysis run once, in one job (#8278)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -3598,7 +3614,7 @@ class MovedHealToReleaseStepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-heal-plan-and-validation run once, in one job (#8279)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -3792,7 +3808,7 @@ class MovedStatic8394StepsContractTest(unittest.TestCase):
 	"""The test steps moved out of static-checks run once, in one job (#8394)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -3887,7 +3903,7 @@ class MovedPollGroupThree8472StepsContractTest(unittest.TestCase):
 	"""The step moved out of orchestrate-poll (3) ran once, unguarded, in static-checks (#8472) until #10301."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -3964,7 +3980,7 @@ class MovedHealToHooksStepsContractTest(unittest.TestCase):
 	"""The step moved out of tests-heal-plan-and-validation runs once (#8395); orchestrate-poll from #8759, tests-system-python leg 16 from #10695, leg 7 since #11417."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -4039,7 +4055,7 @@ class MovedHooks8730StepsContractTest(unittest.TestCase):
 	"""The step moved out of tests-hooks-and-orchestrator (#8730) runs once, in one orchestrate-poll group (#8759)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -4121,7 +4137,7 @@ class MovedRelease8759StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-release-and-log-analysis run once, each in one orchestrate-poll group (#8759)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -4204,7 +4220,7 @@ class MovedRelease8777StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-release-and-log-analysis run once, each in one orchestrate-poll group (#8777)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -4309,7 +4325,7 @@ class MovedPollGroupZero9046StepsContractTest(unittest.TestCase):
 	"""The steps moved out of orchestrate-poll group 0 run once, in their target job (#9046)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -4399,7 +4415,7 @@ class MovedPollGroupTwo8772StepsContractTest(unittest.TestCase):
 	"""The CI wiring guard part 2 step ran once per CI run in one poll group (#8772, #8980) until #9214."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -4499,7 +4515,7 @@ class MovedPollGroupOne8805StepsContractTest(unittest.TestCase):
 	"""The validation bootstrap step runs once (orchestrate-poll group 2 in #8805; tests-system-python leg 21 since #10587)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -4622,7 +4638,7 @@ class MovedPollGroupFour8980StepsContractTest(unittest.TestCase):
 	"""The CI wiring guard part 2 step ran once, in orchestrate-poll group 0 (#8980), until #9214."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -4732,7 +4748,7 @@ class MovedPollGroupThree9037StepsContractTest(unittest.TestCase):
 	"""The Claude engine judges and harness sandbox steps run once, in orchestrate-poll group 4 (#9037)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -4859,7 +4875,7 @@ class MovedHooks9078StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-hooks-and-orchestrator run once, in their target job (#9078)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -4968,7 +4984,7 @@ class MovedHooks9391StepsContractTest(unittest.TestCase):
 	"""The step moved out of tests-hooks-and-orchestrator runs once (#9391; group 0 since #9639; back in tests-hooks-and-orchestrator since #9895)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -5092,7 +5108,7 @@ class MovedHooks9496StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-hooks-and-orchestrator run once, in orchestrate-poll group 1 (#9496; merge-train left the matrix in #10587)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -5254,7 +5270,7 @@ class MovedPollGroupThree9639StepsContractTest(unittest.TestCase):
 	"""The pre-push gate step left orchestrate-poll group 3 (#9639) and runs once (tests-hooks-and-orchestrator since #9895)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -5369,7 +5385,7 @@ class MovedPollGroupZero9895StepsContractTest(unittest.TestCase):
 	"""The pre-push gate step moved out of orchestrate-poll group 0 runs once, in tests-hooks-and-orchestrator (#9895)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -5465,7 +5481,7 @@ WIRING_PART2_AWK_RE = re.compile(
 
 
 def wiring_part2_job_step() -> dict:
-	steps = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"][WIRING_PART2_JOB_ID]["steps"]
+	steps = yaml.safe_load(expanded_ci_text())["jobs"][WIRING_PART2_JOB_ID]["steps"]
 	for step in steps:
 		if step.get("name") == WIRING_PART2_STEP_NAME:
 			return step
@@ -5546,7 +5562,7 @@ class WiringGuardPartTwoShardingContractTest(unittest.TestCase):
 		return tuple(array.group("mods").split())
 
 	def test_step_runs_unguarded_in_the_release_job(self) -> None:
-		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		owners = [
 			job_id
 			for job_id, job in jobs.items()
@@ -5719,7 +5735,7 @@ class MovedPollGroupZero9214StepsContractTest(unittest.TestCase):
 	"""The CI wiring guard part 2 step runs once: in tests-release-and-log-analysis (#9214), then on tests-system-python leg 22 (#10703)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -5861,7 +5877,7 @@ class MovedRelease9450StepsContractTest(unittest.TestCase):
 	"""The check-failure triage step runs once, in tests-system-python leg 27 (#9450, #10261, #10320, #10523, #10628)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -5969,7 +5985,7 @@ class MovedHeal9420StepsContractTest(unittest.TestCase):
 	"""The six steps moved out of the heal job run once, in tests-hooks-and-orchestrator (#9420)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -6082,7 +6098,7 @@ class MovedHeal10200StepsContractTest(unittest.TestCase):
 	"""The steps moved out of the heal job run once, in orchestrate-poll (2) and (3) (#10200; one left the matrix in #10587)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -6189,7 +6205,7 @@ HEAL_9045_AWK_RE = re.compile(
 
 
 def heal_9045_job() -> dict:
-	return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"][HEAL_9045_JOB_ID]
+	return yaml.safe_load(expanded_ci_text())["jobs"][HEAL_9045_JOB_ID]
 
 
 def heal_9045_step() -> dict:
@@ -6285,7 +6301,7 @@ class HealStepShardingContractTest(unittest.TestCase):
 		return (main.group("module"),) + heal_9045_other_modules(self.run)
 
 	def test_step_is_owned_only_by_the_heal_job_and_unguarded(self) -> None:
-		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		owners = [
 			job_id
 			for job_id, job in jobs.items()
@@ -6514,7 +6530,7 @@ HEAL_12287_TARGET_LEG = 14
 
 
 def heal_12287_part2_step() -> dict:
-	steps = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"][HEAL_12287_TARGET_JOB_ID]["steps"]
+	steps = yaml.safe_load(expanded_ci_text())["jobs"][HEAL_12287_TARGET_JOB_ID]["steps"]
 	matches = [step for step in steps if step.get("name") == HEAL_12287_PART2_STEP]
 	if len(matches) != 1:
 		raise AssertionError(f"expected one {HEAL_12287_PART2_STEP!r} step in {HEAL_12287_TARGET_JOB_ID}, found {len(matches)}")
@@ -6589,7 +6605,7 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 		self.assertEqual(HEAL_11763_PART_LINE_RE.findall(self.kept["run"]), [HEAL_11763_PART_FROM_ENV])
 		self.assertEqual(str(self.kept["env"]["CI_HEAL_PART"]), str(HEAL_11763_KEPT_PART))
 		self.assertIn(f"heal_parts={HEAL_11763_PARTS}\n", self.kept["run"])
-		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		seen_parts = {HEAL_11763_KEPT_PART}
 		for name, group in HEAL_11763_MOVED_PARTS.items():
 			with self.subTest(step=name):
@@ -6646,7 +6662,7 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 				self.assertIn("/tmp/heal_part_tests.txt", body[: body.index("--collect-only")])
 
 	def test_job_timeouts_and_matrix_are_unchanged(self) -> None:
-		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		self.assertEqual(hosted_timeout_minutes(jobs[HEAL_9045_JOB_ID].get("timeout-minutes")), HEAL_9045_TIMEOUT_MINUTES)
 		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), POLL_JOB_TIMEOUT_MINUTES)
 		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
@@ -6733,7 +6749,7 @@ PROMOTE_CYCLE_AWK_RE = re.compile(
 
 
 def promote_cycle_step() -> dict:
-	job = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"][PROMOTE_CYCLE_JOB_ID]
+	job = yaml.safe_load(expanded_ci_text())["jobs"][PROMOTE_CYCLE_JOB_ID]
 	for step in job["steps"]:
 		if step.get("name") == PROMOTE_CYCLE_STEP_NAME:
 			return step
@@ -6771,7 +6787,7 @@ class HealPartThreeInHealJob12288ContractTest(unittest.TestCase):
 	"""Heal part 3 runs in the heal job, and group 0 pins no step (#12288)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def test_part_three_runs_once_in_the_heal_job_after_the_kept_step(self) -> None:
 		owners = [
@@ -6825,7 +6841,7 @@ class HealPartTwoOnSystemPythonLeg12287ContractTest(unittest.TestCase):
 	"""Heal part 2 runs on tests-system-python leg 14, and group 2 pins no step (#12287)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def test_part_two_runs_once_as_the_last_step_of_leg_14(self) -> None:
 		owners = [
@@ -6903,7 +6919,7 @@ class PromoteCycleStepContractTest(unittest.TestCase):
 		return {n: {"txt": f"t{n}\n", "log": "ok\n", "rc": "0\n"} for n in range(4)}
 
 	def test_step_keeps_its_job_and_has_no_guard(self) -> None:
-		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		owners = [
 			job_id
 			for job_id, job in jobs.items()
@@ -7343,7 +7359,7 @@ def validation_selftest_step() -> dict:
 
 
 def ci_workflow_job_steps(job_id: str) -> list[dict]:
-	return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"][job_id]["steps"]
+	return yaml.safe_load(expanded_ci_text())["jobs"][job_id]["steps"]
 
 
 def run_validation_selftest_judge(step_run: str, files: dict[int, dict[str, str]]) -> subprocess.CompletedProcess:
@@ -7631,7 +7647,7 @@ class MovedPollGroupZero10261StepsContractTest(unittest.TestCase):
 	"""Group 0's pinned steps run once, in a group other than 0 (#10261; group 2; triage left the matrix in #10523)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -7727,7 +7743,7 @@ class MovedStatic10301StepsContractTest(unittest.TestCase):
 	"""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -7813,7 +7829,7 @@ class MovedPollGroupZero10375StepsContractTest(unittest.TestCase):
 	"""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -7903,7 +7919,7 @@ class MovedSystemPythonLegZero10413StepsContractTest(unittest.TestCase):
 	"""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -8018,7 +8034,7 @@ class MovedPollGroupTwo10320StepsContractTest(unittest.TestCase):
 	"""Group 2's moved serial steps run once, in their groups (#10320; triage left the matrix in #10523)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -8416,7 +8432,7 @@ class MovedPromote10432StepsContractTest(unittest.TestCase):
 	"""The steps moved out of tests-promote-stall-and-review run once, in tests-system-python (#10432)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -8530,7 +8546,7 @@ class MovedSystemPythonLegSeven10884StepsContractTest(unittest.TestCase):
 	"""The validation self-test step runs on leg 14, and leg 7 runs leg 14's #10432 steps (#10884)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def system_python_steps(self) -> list[dict]:
 		return self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]["steps"]
@@ -8610,7 +8626,7 @@ class MovedSystemPythonLegFourteen11156StepsContractTest(unittest.TestCase):
 	"""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def system_python_steps(self) -> list[dict]:
 		return self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]["steps"]
@@ -8694,7 +8710,7 @@ class MovedSystemPythonLegFour11233StepsContractTest(unittest.TestCase):
 	"""The validation self-test step runs on leg 25, and leg 4 runs leg 25's moved steps (#11233)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def system_python_steps(self) -> list[dict]:
 		return self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]["steps"]
@@ -8804,7 +8820,7 @@ class MovedPollGroupOne10443StepsContractTest(unittest.TestCase):
 	"""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -8932,7 +8948,7 @@ class MovedPollGroupOne10523StepsContractTest(unittest.TestCase):
 	"""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -9059,7 +9075,7 @@ class MovedPollGroupTwo10587StepsContractTest(unittest.TestCase):
 	"""Group 2's four pinned test steps run once, each on one tests-system-python leg (#10587)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -9217,7 +9233,7 @@ class MovedHeal10628StepsContractTest(unittest.TestCase):
 	"""Three heal-job steps run once, each on one tests-system-python leg (#10628)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -9392,7 +9408,7 @@ class MovedPollGroupThree10662StepsContractTest(unittest.TestCase):
 	"""Group 3's nine pinned test steps run once, each on one tests-system-python leg (#10662)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -9583,7 +9599,7 @@ class MovedRelease10703StepsContractTest(unittest.TestCase):
 	"""Five release-job steps run once, each on one tests-system-python leg (#10703)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -9751,7 +9767,7 @@ class MovedPollGroupZero10695StepsContractTest(unittest.TestCase):
 	"""Group 0's review-pipeline plumbing step runs once, on one tests-system-python leg (#10695)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -10027,7 +10043,7 @@ class MovedHooks10776StepsContractTest(unittest.TestCase):
 	"""Two hooks-job steps run once, each on one tests-system-python leg (#10776)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -10195,7 +10211,7 @@ class MovedHooks12096StepsContractTest(unittest.TestCase):
 	"""Two more hooks-job steps run once, each on one tests-system-python leg (#12096)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -10364,7 +10380,7 @@ class MovedPollGroupFour10956StepsContractTest(unittest.TestCase):
 	"""Group 4's three pinned steps run once, each on one tests-system-python leg (#10956)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -10663,7 +10679,7 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 	"""The promote-cycle step's nine modules run once, split over five steps: the kept step and four moved parts (#10894, #11121, #11761)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -10837,7 +10853,7 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 
 	def test_promote_11144_timing_comments_name_the_monitor(self) -> None:
 		"""Parts 1, 3 and 4 cite budget-watch as the timing check (#11144): leg 28, tests-promote-stall-and-review since #11716 and tests-release-and-log-analysis since #11761."""
-		text = CI_WF.read_text(encoding="utf-8")
+		text = expanded_ci_text()
 		self.assertNotIn("main-branch time was not read", text)
 		lines = text.splitlines()
 		for name in ("Promote cycle unit tests (moved part 1)", "Promote cycle unit tests (moved part 3)", PROMOTE_11761_PART_FOUR_STEP):
@@ -10917,7 +10933,7 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 
 	def setUp(self) -> None:
 		self.subsets = load_poll_subsets_script_11155()
-		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def post_fast_fail(self, names: list[str]) -> list[str]:
 		return [name for name in names if not name.startswith(self.subsets.FAST_FAIL_PREFIX)]
@@ -11192,7 +11208,7 @@ class MovedPollGroupTwo11181StepsContractTest(unittest.TestCase):
 	"""Group 2's three pinned steps run once, each on one tests-system-python leg (#11181)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -11367,7 +11383,7 @@ class MovedPollGroupZero11196FastFailContractTest(unittest.TestCase):
 	"""The fast-fail subset runs once, on tests-system-python leg 4, on Python 3.12 (#11196)."""
 
 	def jobs(self) -> dict:
-		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		return yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -11521,7 +11537,7 @@ class PollSliceOffload11291ContractTest(unittest.TestCase):
 
 	def setUp(self) -> None:
 		self.subsets = load_poll_subsets_script_11155()
-		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def post_fast_fail(self) -> tuple[list[str], list[str], list[str]]:
 		names = self.subsets.collect_test_names(POLL_MODULE)
@@ -11604,7 +11620,7 @@ class PollSliceOffload11659ContractTest(unittest.TestCase):
 
 	def setUp(self) -> None:
 		self.subsets = load_poll_subsets_script_11155()
-		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def post_fast_fail(self) -> tuple[list[str], list[str], list[str]]:
 		names = self.subsets.collect_test_names(POLL_MODULE)
@@ -11718,7 +11734,7 @@ class MovedSystemPythonLegTen11716OffloadContractTest(unittest.TestCase):
 	"""The orchestrate-poll offload runs on leg 13 instead of leg 10 (#11716)."""
 
 	def setUp(self) -> None:
-		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		self.job = self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]
 
 	def step(self, name: str) -> dict:
@@ -11817,7 +11833,7 @@ class MovedSystemPythonLegEighteen12278OffloadContractTest(unittest.TestCase):
 	"""The orchestrate-poll offload runs on leg 31 instead of leg 18 (#12278)."""
 
 	def setUp(self) -> None:
-		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		self.job = self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]
 
 	def step(self, name: str) -> dict:
@@ -11897,7 +11913,7 @@ class PromotePartThreeReturned11716ContractTest(unittest.TestCase):
 	"""Promote-cycle part 3 runs once, unguarded, in tests-promote-stall-and-review (#11716)."""
 
 	def setUp(self) -> None:
-		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def test_part_three_runs_once_in_the_promote_job_unguarded(self) -> None:
 		owners = [
@@ -11942,7 +11958,7 @@ class PromotePartThreeReturned11716ContractTest(unittest.TestCase):
 		self.assertEqual(str(setup[0]["with"]["python-version"]), "3.12")
 
 	def test_part_three_comment_cites_11716(self) -> None:
-		lines = CI_WF.read_text(encoding="utf-8").splitlines()
+		lines = expanded_ci_text().splitlines()
 		index = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {PROMOTE_11716_RETURNED_STEP}")
 		comment: list[str] = []
 		for line in reversed(lines[:index]):
@@ -11961,7 +11977,7 @@ class PromotePartFourMoved11761ContractTest(unittest.TestCase):
 	PART_FOUR_MODULES = ("tests/test_promote_candidate_follow.py",)
 
 	def setUp(self) -> None:
-		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 
 	def owners(self, name: str) -> list[tuple[str, dict]]:
 		return [
@@ -12029,7 +12045,7 @@ class PromotePartFourMoved11761ContractTest(unittest.TestCase):
 				self.assertEqual(sum(1 for run in runs if pattern.search(run)), 1, module)
 
 	def test_part_four_comment_cites_11761(self) -> None:
-		lines = CI_WF.read_text(encoding="utf-8").splitlines()
+		lines = expanded_ci_text().splitlines()
 		index = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {PROMOTE_11761_PART_FOUR_STEP}")
 		comment: list[str] = []
 		for line in reversed(lines[:index]):
@@ -12066,7 +12082,7 @@ class MovedSystemPythonLegEleven11751UnblockContractTest(unittest.TestCase):
 	"""The unblock step runs on tests-system-python leg 15 instead of leg 11 (#11751)."""
 
 	def setUp(self) -> None:
-		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		self.job = self.jobs[SYSTEM_PYTHON_JOB_ID_10587]
 
 	def guarded_names(self, leg: int) -> frozenset[str]:
@@ -12139,7 +12155,7 @@ class MovedSystemPythonLegNineteen12224ActivationContractTest(unittest.TestCase)
 	"""The activation step runs on tests-system-python leg 5 instead of leg 19 (#12224)."""
 
 	def setUp(self) -> None:
-		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.jobs = yaml.safe_load(expanded_ci_text())["jobs"]
 		self.job = self.jobs[SYSTEM_PYTHON_JOB_ID_10587]
 
 	def guarded_names(self, leg: int) -> list[str]:
@@ -12203,6 +12219,17 @@ class MovedSystemPythonLegNineteen12224ActivationContractTest(unittest.TestCase)
 				self.assertIn(module, step["run"])
 		self.assertIn("set -euo pipefail", step["run"])
 		self.assertNotIn("uses", step)
+
+
+class SourcedTailScripts12414ContractTest(unittest.TestCase):
+	"""Raw ci.yml sources exactly the seven tails this file tests through expanded_ci_text() (#12414)."""
+
+	def test_raw_ci_yml_sources_exactly_the_named_tails(self) -> None:
+		sourced = re.findall(r"(?m)^ *source scripts/(ci_[a-z0-9_]+\.sh)$", CI_WF.read_text(encoding="utf-8"))
+		self.assertEqual(sorted(sourced), sorted(CI_SOURCED_TAIL_SCRIPTS_12414))
+		for script in CI_SOURCED_TAIL_SCRIPTS_12414:
+			with self.subTest(script=script):
+				self.assertTrue((REPO_ROOT / "scripts" / script).is_file())
 
 
 if __name__ == "__main__":

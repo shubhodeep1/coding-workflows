@@ -9908,7 +9908,7 @@ external_finalize_delivery_check() {
               default_tree="$(git rev-parse --verify "refs/remotes/origin/${default_branch}^{tree}" 2>/dev/null || true)"
               merge_rc=0
               merge_out="$(git merge-tree --write-tree "refs/remotes/origin/${default_branch}" "${tip}" 2>/dev/null)" || merge_rc=$?
-              merged_tree="$(printf '%s\n' "${merge_out}" | head -n 1)"
+              merged_tree="$(head -n 1 <<<"${merge_out}")"
               if [ "${merge_rc}" -eq 0 ] && [ -n "${default_tree}" ] && [ "${merged_tree}" = "${default_tree}" ]; then
                 EXTFIN_DELIVERY_OUTCOME="delivered_by_content"
                 EXTFIN_DELIVERY_REASON="tip_content_on_default"
@@ -19419,7 +19419,7 @@ _final_pr_red_check_handle()
 
 	local final_red_check final_red_entry final_red_rid final_red_concl final_red_entries="" final_red_non_actions=false
 	local -a final_red_run_ids=()
-	final_red_check="$(printf '%s\n' "${PR_CHECKS_LAST_BLOCKING_NAMES:-}" | head -n1)"
+	final_red_check="$(head -n1 <<<"${PR_CHECKS_LAST_BLOCKING_NAMES:-}")"
 	final_red_check="${final_red_check%:*}"
 	final_red_check="$(printf '%s' "${final_red_check}" | tr ' ' '_' | tr -cd 'A-Za-z0-9._()-' | cut -c1-80)"
 	[ -n "${final_red_check}" ] || final_red_check="unknown"
@@ -20090,10 +20090,12 @@ Integration branch \`${integration_branch}\` was squash-merged into \`${default_
     # as the refusal path below does; merge_err itself stays raw for it.
     # Decode before the 5000-byte cap so the cut cannot split a %XX token.
     local merge_err_for_state=""
-    merge_err_for_state="$(printf '%s\n' "${merge_err}" \
-      | awk '{ line = $0; if (sub(/^::warning::[ \t]*stderr: /, "", line)) { gsub(/%0[AD]/, "\n", line); gsub(/%25/, "%", line) } print line }' \
-      | head -c 5000)"
-    merge_err="$(printf '%s' "${merge_err}" | head -c 5000)"
+    # Here-string input and `|| true` (#12309): head -c closes the pipe at
+    # 5000 bytes, so awk may get SIGPIPE; under pipefail that must not stop
+    # the poller before .final_merge_error is written (output is unchanged).
+    merge_err_for_state="$(awk '{ line = $0; if (sub(/^::warning::[ \t]*stderr: /, "", line)) { gsub(/%0[AD]/, "\n", line); gsub(/%25/, "%", line) } print line }' <<<"${merge_err}" \
+      | head -c 5000 || true)"
+    merge_err="$(head -c 5000 <<<"${merge_err}")"
     jq --arg err "${merge_err_for_state}" '.final_merge_error = $err' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
   fi
@@ -20536,7 +20538,7 @@ poller_release_blocker_report() {
       local -a prb_wrap_args=(wrap-dispatch --payload-json "${prb_payload}")
       if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
         prb_identity_status="$(python3 "${RELEASE_BLOCKER_HEAL_PY}" request-report-identity --out "${prb_identity}" 2>/dev/null || echo "identity=absent reason=helper_failed")"
-        prb_identity_status="$(printf '%s' "${prb_identity_status}" | head -1 | tr -cd 'A-Za-z0-9_=. -')"
+        prb_identity_status="$(head -1 <<<"${prb_identity_status}" | tr -cd 'A-Za-z0-9_=. -')"
         echo "Release blocker report identity: ${prb_identity_status:-identity=absent reason=unknown} blocker=${prb_reason}"
         if [ -s "${prb_identity}" ]; then
           prb_wrap_args+=(--report-identity-file "${prb_identity}")
@@ -31057,7 +31059,7 @@ STALL_EOF
       local answer_body
       local _clarify_answer_out _clarify_answer_source
       _clarify_answer_out="$(stall_recovery_clarify_answer "${issue_num}")"
-      _clarify_answer_source="$(printf '%s\n' "${_clarify_answer_out}" | head -n 1)"
+      _clarify_answer_source="$(head -n 1 <<<"${_clarify_answer_out}")"
       recommended_answers="$(printf '%s\n' "${_clarify_answer_out}" | tail -n +2)"
       if [ "${_clarify_answer_source}" = "reasserted" ] && [ -n "${recommended_answers}" ]; then
         # The clarify-respond worker (or an earlier recovery) already decided
@@ -31734,10 +31736,12 @@ STALL_EOF
       # probe, pre-merge rebase): the legacy log-only body.
       # Log: ORCH_STALL_MERGE issue=<n> pr=<n|-> head=<sha|invalid>
       # outcome=merge_requested|requeued|refused|skipped|legacy reason=<token>
-      # ENABLE_AUTO_MERGE is honoured only when the step env carries it;
-      # orchestrate_poll.yml does not forward it to stall recovery (nor does
-      # the main ready-to-merge loop read it), so in the poller the switch is
-      # STALL_MERGE_REQUIRED_CHECKS_ENABLED=false.
+      # orchestrate_poll.yml forwards ENABLE_AUTO_MERGE
+      # (vars.ENABLE_AUTO_MERGE || 'true') to the "Process each tracking
+      # issue" step and the standalone stall recovery step (#12440); when it
+      # is false this path logs
+      # ORCH_STALL_MERGE ... outcome=legacy reason=auto_merge_disabled. The
+      # main ready-to-merge loop still does not read it.
       # API calls: the resolver's reads, 1 statuses read, one memoized
       # trusted-login read, 1 labels read (approved candidates only), and the
       # merge chain's reads.
@@ -34377,6 +34381,9 @@ invoke_stall_judge() {
   # --limit 100 (one API page) is applied before the review-name filter, so
   # newer CI runs on a busy branch cannot push a queued review out of view.
   local _sj_review_waiting_for_runner="false" _sj_review_waiting_run="" _sj_live_outcome="disabled" _sj_live_runs_total=0
+  # Issue #12366: a review run of the linked PR's current head that is in
+  # progress and inside the review-run time budget, from the same listing.
+  local _sj_review_running_for_head="false" _sj_review_running_run=""
   # Issue #10594: final-CI state of the linked PR's current head, read from
   # the same branch listing (no new API call). Present only when the listing
   # succeeded and the poller's final-CI workflow is configured.
@@ -34425,6 +34432,38 @@ invoke_stall_judge() {
           _sj_review_waiting_for_runner="true"
         else
           _sj_review_waiting_run=""
+        fi
+        # Issue #12366: a review run of the current head that is already in
+        # progress can still repair the PR, so it holds escalate_human and
+        # close_and_reissue like a queued one. Exact headSha match only (no
+        # branch-name fallback: an unknown head does not hold). The age limit
+        # is REVIEW_RUN_MAX_RUNTIME_MINUTES (the budget
+        # _direct_inflight_review_run_on_branch uses; the wedged-queued cutoff
+        # only ages out queued runs). A missing or unparseable start time does
+        # not hold, and a start time more than 300 s (clock-skew tolerance) in
+        # the future does not hold either, so the hold is always bounded. The
+        # exact headSha match stands in for "started after the last head push":
+        # a run of that SHA reviews the same tree. Any jq failure: no hold.
+        local _sj_running_budget_min="${REVIEW_RUN_MAX_RUNTIME_MINUTES:-250}" _sj_running_now
+        [[ "${_sj_running_budget_min}" =~ ^[0-9]+$ ]] || _sj_running_budget_min=250
+        _sj_running_now="$(date -u +%s 2>/dev/null || echo 0)"
+        [[ "${_sj_running_now}" =~ ^[0-9]+$ ]] || _sj_running_now=0
+        _sj_review_running_run="$(printf '%s' "${_sj_live_review_runs}" | jq -r \
+          --arg head_sha "${head_sha}" --argjson now "${_sj_running_now}" \
+          --argjson budget "$(( 10#${_sj_running_budget_min} * 60 ))" '
+          [.[]?
+            | select(type == "object")
+            | select($head_sha != "" and (.headSha // "") == $head_sha)
+            | select((.status // "") == "in_progress")
+            | ([.startedAt, .createdAt] | map(select(type == "string" and . != "")) | .[0]) as $ts
+            | select($ts != null)
+            | (try ($ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null) as $start
+            | select($start != null and ($now - $start) >= -300 and ($now - $start) < $budget)
+          ] | (.[0].databaseId // empty) | tostring' 2>/dev/null || echo "")"
+        if [[ "${_sj_review_running_run}" =~ ^[0-9]+$ ]] && [ "${_sj_running_now}" != "0" ]; then
+          _sj_review_running_for_head="true"
+        else
+          _sj_review_running_run=""
         fi
         _sj_merged_outcomes="$(jq -cn --argjson cached "${workflow_outcomes}" --argjson live "${_sj_live_review_runs}" '
           ([$live[]? | {id: .databaseId, workflow: (if (.name // "") != "" then .name else (.workflowName // "") end), conclusion: (.conclusion // ""), status: (.status // ""), head_branch: (.headBranch // ""), head_sha: (.headSha // ""), created_at: (.createdAt // "")}]
@@ -34497,7 +34536,7 @@ invoke_stall_judge() {
   fi
   local _sj_final_ci_log_state="absent"
   [ "${_sj_final_ci_present}" = "true" ] && _sj_final_ci_log_state="${_sj_final_ci_state}"
-  echo "STALL_JUDGE_LIVE_REVIEW_RUNS issue=${issue_num} pr=${target_pr:-none} outcome=${_sj_live_outcome} runs=${_sj_live_runs_total} waiting=${_sj_review_waiting_for_runner} final_ci=${_sj_final_ci_log_state} final_ci_run=${_sj_final_ci_run:-none}"
+  echo "STALL_JUDGE_LIVE_REVIEW_RUNS issue=${issue_num} pr=${target_pr:-none} outcome=${_sj_live_outcome} runs=${_sj_live_runs_total} waiting=${_sj_review_waiting_for_runner} final_ci=${_sj_final_ci_log_state} final_ci_run=${_sj_final_ci_run:-none} running=${_sj_review_running_for_head} running_run=${_sj_review_running_run:-none}"
 
   # Issue #11554: a failed final CI on a head behind its base's final-CI
   # workflow is a branch update, not a judge question; see
@@ -34693,8 +34732,10 @@ invoke_stall_judge() {
   # (switch off: unchanged).
   if [ "${_sj_live_enabled}" = "true" ]; then
     local _sj_waiting_diag
+    # Issue #12366: review_running_for_head rides along under the same switch.
     if _sj_waiting_diag="$(printf '%s' "${diagnostics}" | jq -c --argjson w "${_sj_review_waiting_for_runner}" \
-      '. + {review_waiting_for_runner: $w}' 2>/dev/null)" && [ -n "${_sj_waiting_diag}" ]; then
+      --argjson r "${_sj_review_running_for_head}" \
+      '. + {review_waiting_for_runner: $w, review_running_for_head: $r}' 2>/dev/null)" && [ -n "${_sj_waiting_diag}" ]; then
       diagnostics="${_sj_waiting_diag}"
     fi
     # Issue #10594: the PR labels (from the PR JSON already in hand; REST
@@ -34982,6 +35023,10 @@ invoke_stall_judge() {
   if [ "${_sj_review_waiting_for_runner}" = "true" ]; then
     case "${fallback_action}" in escalate_human|close_and_reissue) _sj_fallback_held="true" ;; esac
   fi
+  # Issue #12366: so does a review run of the head that is in progress.
+  if [ "${_sj_review_running_for_head}" = "true" ]; then
+    case "${fallback_action}" in escalate_human|close_and_reissue) _sj_fallback_held="true" ;; esac
+  fi
   # Issue #10594: a final CI run of the head still in flight (not wedged)
   # holds the same two fallback actions. When the review-runner hold also
   # applies, its log line and effective action are kept unchanged.
@@ -34995,6 +35040,9 @@ invoke_stall_judge() {
       if [ "${_sj_review_waiting_for_runner}" = "true" ]; then
         echo "STALL_RECOVERY issue=${issue_num} reason=review_waiting_for_runner held=${fallback_action} pr=${target_pr:-none} run=${_sj_review_waiting_run:-none} phase=${phase}"
         STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_review_waiting_for_runner"
+      elif [ "${_sj_review_running_for_head}" = "true" ]; then
+        echo "STALL_RECOVERY issue=${issue_num} reason=review_running_for_head held=${fallback_action} pr=${target_pr:-none} run=${_sj_review_running_run:-none} phase=${phase}"
+        STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_review_running_for_head"
       else
         echo "STALL_RECOVERY issue=${issue_num} reason=stall_final_ci_pending held=${fallback_action} pr=${target_pr:-none} run=${_sj_final_ci_run:-none} phase=${phase}"
         STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_stall_final_ci_pending"
@@ -35020,6 +35068,9 @@ invoke_stall_judge() {
       if [ "${_sj_review_waiting_for_runner}" = "true" ]; then
         echo "STALL_RECOVERY issue=${issue_num} reason=review_waiting_for_runner held=${fallback_action} pr=${target_pr:-none} run=${_sj_review_waiting_run:-none} phase=${phase}"
         STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_review_waiting_for_runner"
+      elif [ "${_sj_review_running_for_head}" = "true" ]; then
+        echo "STALL_RECOVERY issue=${issue_num} reason=review_running_for_head held=${fallback_action} pr=${target_pr:-none} run=${_sj_review_running_run:-none} phase=${phase}"
+        STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_review_running_for_head"
       else
         echo "STALL_RECOVERY issue=${issue_num} reason=stall_final_ci_pending held=${fallback_action} pr=${target_pr:-none} run=${_sj_final_ci_run:-none} phase=${phase}"
         STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_stall_final_ci_pending"
@@ -35061,11 +35112,12 @@ invoke_stall_judge() {
   local _judge_escalate_streak=0
   if [ "${_judge_state_file_ready}" = "true" ]; then
     if [ "${judge_action}" = "escalate_human" ] \
-      && { [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ] || [ "${_sj_review_waiting_for_runner}" = "true" ] || [ "${_sj_final_ci_hold}" = "true" ]; }; then
+      && { [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ] || [ "${_sj_review_waiting_for_runner}" = "true" ] || [ "${_sj_review_running_for_head}" = "true" ] || [ "${_sj_final_ci_hold}" = "true" ]; }; then
       # Issue #10149: a tick on which a review of the linked PR's head waits
       # for a runner is treated the same way (computed, not stored), so held
       # ticks do not push the streak toward MAX_JUDGE_REPLAY. Issue #10594:
       # so is a tick on which the head's final CI run is still in flight.
+      # Issue #12366: and one on which a review of the head is in progress.
       # Active set unverifiable this tick: compute the streak this verdict
       # would reach so the MAX_JUDGE_REPLAY backstop still yields
       # effective_action=escalate_human (then held by
@@ -35166,6 +35218,16 @@ invoke_stall_judge() {
     esac
     [ "${judge_action}" = "escalate_human" ] && _sj_review_runner_hold="true"
   fi
+  # Issue #12366: the same hold while a review run of the PR's current head
+  # is in progress and inside REVIEW_RUN_MAX_RUNTIME_MINUTES (which bounds
+  # it): the running review may still repair the PR.
+  local _sj_review_running_hold="false"
+  if [ "${_sj_review_running_for_head}" = "true" ]; then
+    case "${effective_action}" in
+      escalate_human|close_and_reissue) _sj_review_running_hold="true" ;;
+    esac
+    [ "${judge_action}" = "escalate_human" ] && _sj_review_running_hold="true"
+  fi
   # Issue #10594: the same hold while the final CI run of the PR's current
   # head is still in flight (queued, waiting, pending, requested or in
   # progress, and not past the wedged-queued cutoff, which bounds it).
@@ -35210,6 +35272,14 @@ invoke_stall_judge() {
       _judge_effective_label="${effective_action} (held: review_waiting_for_runner)"
     fi
   fi
+  if [ "${_sj_review_running_hold}" = "true" ]; then
+    if [ "${_judge_effective_label}" != "${effective_action}" ]; then
+      # Another hold applies too: name every reason.
+      _judge_effective_label="${_judge_effective_label%)}, review_running_for_head)"
+    else
+      _judge_effective_label="${effective_action} (held: review_running_for_head)"
+    fi
+  fi
   if [ "${_sj_final_ci_runner_hold}" = "true" ]; then
     if [ "${_judge_effective_label}" != "${effective_action}" ]; then
       # Another hold applies too: name every reason.
@@ -35249,6 +35319,21 @@ ${diagnostics}
     # A held cache replay dispatched nothing: restore the replay_count it
     # bumped, so held ticks cannot reach MAX_JUDGE_REPLAY and force
     # escalate_human the tick the review starts (the cache key ignores status).
+    if [ "${_judge_from_cache}" = "true" ] && [ "${_judge_force_escalate}" != "true" ] && [ -n "${_judge_cache_key}" ]; then
+      jq --arg k "${_judge_cache_key}" --argjson n "${_judge_cache_replay_count}" \
+        '.judge_decision_cache = ((.judge_decision_cache // {}) | .[$k].replay_count = $n)' \
+        "${_judge_state_file}" > "${_judge_state_file}.tmp" 2>/dev/null && mv "${_judge_state_file}.tmp" "${_judge_state_file}" || rm -f "${_judge_state_file}.tmp" 2>/dev/null || true
+    fi
+    return 1
+  fi
+
+  # Issue #12366: a review run of the head is in progress. Same contract as
+  # the review-runner hold above: the judge comment has posted, nothing is
+  # dispatched, no attempt is counted, and a held cache replay keeps its
+  # replay_count. The waiting-for-runner hold's log line wins when both apply.
+  if [ "${_sj_review_running_hold}" = "true" ]; then
+    echo "STALL_RECOVERY issue=${issue_num} reason=review_running_for_head held=${effective_action} pr=${target_pr:-none} run=${_sj_review_running_run:-none} phase=${phase}"
+    STALL_RECOVERY_EFFECTIVE_ACTION="${effective_action}_held_review_running_for_head"
     if [ "${_judge_from_cache}" = "true" ] && [ "${_judge_force_escalate}" != "true" ] && [ -n "${_judge_cache_key}" ]; then
       jq --arg k "${_judge_cache_key}" --argjson n "${_judge_cache_replay_count}" \
         '.judge_decision_cache = ((.judge_decision_cache // {}) | .[$k].replay_count = $n)' \
@@ -40178,7 +40263,7 @@ pipeline_watchdog_heal_report() {
     return 1
   fi
   identity_status="$( (umask 077; PYTHONDONTWRITEBYTECODE=1 python3 "${heal_py}" request-report-identity --out "${work_dir}/identity.jwt") 2>/dev/null || echo "identity=absent reason=helper_failed")"
-  identity_status="$(printf '%s' "${identity_status}" | head -1 | tr -cd 'A-Za-z0-9_=. -')"
+  identity_status="$(head -1 <<<"${identity_status}" | tr -cd 'A-Za-z0-9_=. -')"
   if [ ! -s "${work_dir}/identity.jwt" ]; then
     rm -rf "${work_dir}"
     echo "${log_prefix} outcome=skip reason=identity_unavailable ${identity_status:-identity=absent}"
@@ -44011,7 +44096,7 @@ STALL_EOF
         local answer_body
         local _std_clarify_answer_out _std_clarify_answer_source
         _std_clarify_answer_out="$(stall_recovery_clarify_answer "${issue_num}")"
-        _std_clarify_answer_source="$(printf '%s\n' "${_std_clarify_answer_out}" | head -n 1)"
+        _std_clarify_answer_source="$(head -n 1 <<<"${_std_clarify_answer_out}")"
         rec_answers="$(printf '%s\n' "${_std_clarify_answer_out}" | tail -n +2)"
         if [ "${_std_clarify_answer_source}" = "reasserted" ] && [ -n "${rec_answers}" ]; then
           # tele-funtoken-msg-scoring#4815: keep the worker's reasoned decision
@@ -52380,12 +52465,12 @@ ${RB_FIX_DESC}
                 # in. Leave the issue in ai:review-blocked for the
                 # next poll cycle, which re-fetches PR metadata.
                 echo "::warning::PR #${RB_PR} head SHA could not be resolved from the PR-meta fetch — refusing merge_with_followup to avoid an unbound merge (no --match-head-commit guard against concurrent pushes). Leaving issue in ai:review-blocked."
-              elif [ "${ENABLE_AUTO_MERGE}" = "true" ] && ! _pr_base_fresh_for_merge "${RB_PR}" "${_rb_mwf_sha}" "${_rb_mwf_base}"; then
+              elif [ "${ENABLE_AUTO_MERGE:-true}" = "true" ] && ! _pr_base_fresh_for_merge "${RB_PR}" "${_rb_mwf_sha}" "${_rb_mwf_base}"; then
                 # Merge-base freshness gate (Q35: A): the base moved under
                 # files this PR touches; the branch update's synchronize run
                 # re-validates and the next poll cycle re-fires the judge.
                 echo "::warning::PR #${RB_PR} base moved under files it touches — branch update requested; merge_with_followup deferred. Leaving issue in ai:review-blocked."
-              elif [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
+              elif [ "${ENABLE_AUTO_MERGE:-true}" = "true" ]; then
                 # Sync merge only — NEVER --auto enrollment. The whole
                 # point of the conservative ladder is to ensure follow-
                 # up creation happens only against a definitively-
@@ -58985,6 +59070,566 @@ run_automerge_stall_pass() {
 }
 
 run_automerge_stall_pass || echo "AUTOMERGE_STALL_SCAN outcome=skip reason=error rc=$?"
+
+# --- Base-red optional check person hold (STALL_BASE_RED_CHECK, issue #12284) ---
+# A reviewed PR whose only failing checks are optional (#11281 withholds
+# auto-merge on a failed optional check) waits with nobody assigned when the
+# same checks also fail on its base: no later review round can turn them
+# green. This pass finds that state and hands it to a person: it posts one
+# evidence comment (check names, PR and base run links, changed files, the
+# decision rule), parks the PR with the normal needs-human hold
+# (ai:needs-human, stop id base-red-check) and sends a Telegram WARNING, once
+# per head. It never merges, never updates a branch and never changes the
+# #11281 gate, required checks, labels or existing log keys (the issue's Q1
+# answer: a person decides, no merge path).
+# A PR qualifies only when, on its current head (the fresh GraphQL head equals
+# the STANDALONE_PRS snapshot head): the rollup is complete (<= 100 contexts),
+# the newest ai-review/head-gate status is SUCCESS and was created by the
+# pipeline login (UNBLOCK_TRUSTED_LOGIN), no check is pending, at least one
+# check failed (ai-review/head-gate and `review / ` names left out, as in the
+# #11281 scan), every failing entry has isRequired false, ai:needs-human is
+# not on the PR, and every failing (kind, name) is also red as the newest
+# entry on the base branch tip. A check missing, pending or green on the base
+# is not this case; an unreadable base keeps today's behaviour.
+# Candidates: STANDALONE_PRS rows that are not draft, not cross-repository and
+# not auto-merge-armed (armed PRs belong to run_automerge_stall_pass); at most
+# STALL_BASE_RED_CHECK_SCAN_CAP (120) per tick, the start rotating by
+# GITHUB_RUN_NUMBER.
+# Batching contract (CLAUDE.md §14), calls per tick:
+#   - one GraphQL request per 30 candidates (at most 4), none without
+#     candidates;
+#   - one GraphQL base read (one alias per distinct base, at most 10, the
+#     window rotating by GITHUB_RUN_NUMBER when more bases match; PRs on a
+#     base left out log base_cap), only when some PR passed every PR-side
+#     check;
+#   - per PR that is red on the base: one paginated comments read, one comment
+#     POST, the needs-human park, one Telegram send, and after a failed park
+#     one labels read plus either one single-attempt DELETE (with a PATCH
+#     fallback that drops the marker) or one PATCH to held=0;
+#   - per PR whose marker is held=0: the park only, and one PATCH on success
+#     (one fallback marker comment POST when that PATCH fails).
+#   Fail open: a failed batch or base read logs a skip and the next tick
+#   retries; nothing else in the sweep tail depends on this pass.
+# Marker (in the evidence comment, trusted login only):
+#   <!-- ai:base-red-check:v1 head=<sha> held=<0|1|2> -->; held=1 means the
+#   park ran, held=2 that the digest is off or the helper is missing, held=0
+#   that the alert went out but the park failed with ai:needs-human absent
+#   (later ticks retry the park only, then rewrite the marker).
+# Log: STALL_BASE_RED_CHECK pr=<n> head=<sha> outcome=<judge|skip>
+#   reason=<token> [extra fields]; outcome=judge means "handed to a person".
+# Kill switch: STALL_BASE_RED_CHECK_JUDGE_ENABLED (default true; false, 0, no
+# or off disable it).
+STALL_BASE_RED_CHECK_MARKER_TAG="ai:base-red-check:v1"
+STALL_BASE_RED_CHECK_SCAN_CAP=120
+STALL_BASE_RED_CHECK_BASE_CAP=10
+# Shared jq definitions: one entry per rollup context, and the newest entry
+# per (kind, name). An unfinished check run counts as newest; STALE counts as
+# failed, as in _automerge_stall_decide.
+STALL_BASE_RED_CHECK_JQ_DEFS='
+	def sbrc_status_failed: . == "FAILURE" or . == "ERROR";
+	def sbrc_run_failed: . == "FAILURE" or . == "TIMED_OUT" or . == "CANCELLED" or . == "ACTION_REQUIRED" or . == "STARTUP_FAILURE" or . == "STALE";
+	def sbrc_entry:
+		if .__typename == "StatusContext" then
+			{kind: "status", name: (.context // "" | tostring), req: (.isRequired == true),
+			 pending: ((.state // "") == "PENDING" or (.state // "") == "EXPECTED"),
+			 failed: ((.state // "") | sbrc_status_failed), ok: ((.state // "") == "SUCCESS"),
+			 at: (.createdAt // "" | tostring), url: (.targetUrl // "" | tostring), creator: (.creator.login // "" | tostring)}
+		elif .__typename == "CheckRun" then
+			((.status // "COMPLETED") != "COMPLETED") as $open
+			| {kind: "check", name: (.name // "" | tostring), req: (.isRequired == true),
+			   pending: $open,
+			   failed: (($open | not) and ((.conclusion // "") | sbrc_run_failed)),
+			   ok: (($open | not) and (.conclusion // "") == "SUCCESS"),
+			   at: (if $open then "9999-12-31T23:59:59Z" else (.completedAt // "9999-12-31T23:59:59Z" | tostring) end),
+			   url: (.detailsUrl // .url // "" | tostring), creator: ""}
+		else empty end;
+	def sbrc_newest: [.[] | select(type == "object") | sbrc_entry | select(.name != "")] | group_by([.kind, .name]) | map(sort_by(.at) | last);
+'
+
+# _stall_base_red_check_decide <pr_node_json> <trusted_login>
+# Pure jq: prints one compact JSON object
+# {number, state, draft, head, base_ref, on_head, checks_complete,
+#  review_passed, pending, failing: [{kind, name, required, url}],
+#  required_failing, files: [path], files_total, files_complete,
+#  needs_human_label}, or nothing on malformed input.
+_stall_base_red_check_decide() {
+	local node="${1:-}" login="${2:-}"
+	printf '%s' "${node}" | jq -c --arg login "${login}" "${STALL_BASE_RED_CHECK_JQ_DEFS}"'
+		select(type == "object")
+		| . as $n
+		| ($n.headRefOid // "" | tostring) as $head
+		| ((($n.commits.nodes // []) | if type == "array" then last else null end) // {} | .commit // {}) as $commit
+		| ($head != "" and ($commit.oid // "") == $head) as $on_head
+		| ($commit.statusCheckRollup.contexts // {}) as $ctx
+		| ($on_head and ($ctx.nodes | type) == "array" and (($ctx.totalCount // 0) <= 100)) as $checks_complete
+		| (if $on_head and (($ctx.nodes | type) == "array") then ($ctx.nodes | sbrc_newest) else [] end) as $newest
+		| ([$newest[] | select(.kind == "status" and .name == "ai-review/head-gate")] | first) as $gate
+		| [$newest[] | select(.failed)
+			| select((.kind == "status" and .name == "ai-review/head-gate") | not)
+			| select(.name | startswith("review / ") | not)
+			| {kind, name, required: .req, url}] as $failing
+		| {
+			number: ($n.number // null),
+			state: ($n.state // ""),
+			draft: ($n.isDraft == true),
+			head: $head,
+			base_ref: ($n.baseRefName // "" | tostring),
+			on_head: $on_head,
+			checks_complete: $checks_complete,
+			review_passed: ($login != "" and $gate != null and $gate.ok and $gate.creator == $login),
+			pending: any($newest[]; .pending),
+			failing: $failing,
+			required_failing: any($failing[]; .required),
+			files: [($n.files.nodes // [])[]? | select(type == "object") | (.path // "" | tostring) | select(. != "")],
+			files_total: ($n.files.totalCount // 0),
+			files_complete: (($n.files.nodes | type) == "array" and (($n.files.totalCount // 0) <= 100)),
+			needs_human_label: (if any(($n.labels.nodes // [])[]?; (.name // "") == "ai:needs-human") then "true"
+				elif (($n.labels.totalCount // 0) > 30) then "unknown" else "false" end)
+		}' 2>/dev/null || true
+}
+
+# _stall_base_red_check_base_state <base_ref_node_json> <names_json>
+# Pure jq. names_json is [{kind, name}]. Prints
+# {oid, results: [{kind, name, state: red|green|pending|missing, url}]} for the
+# base tip, or nothing when the base is unreadable (no commit, malformed, or
+# more than 100 rollup contexts). A tip without any status is readable: every
+# name is then missing.
+_stall_base_red_check_base_state() {
+	local base="${1:-}" names="${2:-[]}"
+	printf '%s' "${base}" | jq -c --argjson names "${names}" "${STALL_BASE_RED_CHECK_JQ_DEFS}"'
+		select(type == "object")
+		| (.target // {}) as $t
+		| select(($t | type) == "object" and (($t.oid // "") | type) == "string" and (($t.oid // "") | test("^[0-9a-f]{40}$")))
+		| ($t.statusCheckRollup.contexts // {nodes: [], totalCount: 0}) as $ctx
+		| select(($ctx.nodes | type) == "array" and (($ctx.totalCount // 0) <= 100))
+		| ($ctx.nodes | sbrc_newest) as $newest
+		| {oid: $t.oid, results: [$names[]? | select(type == "object") | . as $want
+			| ([$newest[] | select(.kind == $want.kind and .name == $want.name)] | first) as $e
+			| {kind: $want.kind, name: $want.name, url: (if $e == null then "" else $e.url end),
+			   state: (if $e == null then "missing" elif $e.pending then "pending" elif $e.failed then "red" else "green" end)}]}' 2>/dev/null || true
+}
+
+# _stall_base_red_check_comment_body <decision_json> <base_state_json> <repo> <held>
+# Prints the evidence comment with its marker. Every PR-controlled value is
+# cleaned: check names to [A-Za-z0-9 _./:()-] (100 chars) shown as code
+# spans (no autolinked URL), paths to code spans without backticks or line breaks (200 chars, at most 100 listed), and
+# run links are kept only as a github.com Actions run/job or check-run URL of
+# this repository ("link unavailable" otherwise).
+_stall_base_red_check_comment_body() {
+	local decision="${1:-}" base_state="${2:-}" repo="${3:-}" held="${4:-2}"
+	jq -rn --argjson d "${decision}" --argjson b "${base_state}" --arg repo_re "${repo//./\\.}" \
+		--arg tag "${STALL_BASE_RED_CHECK_MARKER_TAG}" --arg held "${held}" '
+		def clean_name: tostring | gsub("[^A-Za-z0-9 _./:()-]"; "_") | .[0:100];
+		def run_link: (tostring | capture("^(?<u>https://github\\.com/" + $repo_re + "/(actions/runs/[0-9]+(/job/[0-9]+)?|runs/[0-9]+))(?:[?#/].*)?$")? | .u) // null;
+		def link($caption): run_link as $l | if $l == null then "link unavailable" else "[" + $caption + "](" + $l + ")" end;
+		def pathspan: tostring | gsub("[`\r\n]"; "") | .[0:200] | "`" + . + "`";
+		($d.base_ref | clean_name) as $base
+		| ($d.files | length) as $listed
+		| [
+			"The review of this pull request passed at `" + ($d.head[0:7]) + "`, and its only failing checks are optional checks that also fail on `" + $base + "` at `" + ($b.oid[0:7]) + "`. Auto-merge stays withheld, and no review round can turn these checks green, so a person decides whether to merge.",
+			"",
+			"| Check | This pull request | Base `" + $base + "` |",
+			"| --- | --- | --- |",
+			($d.failing[] | . as $f
+				| (([$b.results[] | select(.kind == $f.kind and .name == $f.name)] | first) // {url: ""}) as $bf
+				| "| `" + ($f.name | clean_name) + "` | " + ($f.url | link("PR run")) + " | " + ($bf.url | link("base run")) + " |"),
+			"",
+			"Changed files (" + ($d.files_total | tostring) + "):",
+			($d.files[0:100][] | "- " + pathspan),
+			(if ($d.files_total > ([$listed, 100] | min)) then "- and " + (($d.files_total - ([$listed, 100] | min)) | tostring) + " more" else empty end),
+			"",
+			"How to decide: merge only when the pull request does not touch what the failing check inspects, or leaves the check no worse than on the base. If that is unclear, keep holding. A security check the pull request may have made worse is never merged without a fix.",
+			"",
+			"Nothing was merged automatically. Remove `ai:needs-human` after deciding.",
+			"",
+			"<!-- " + $tag + " head=" + $d.head + " held=" + $held + " -->"
+		] | join("\n")' 2>/dev/null || true
+}
+
+# _stall_base_red_check_log <pr> <head> <outcome> <reason> [extra]
+_stall_base_red_check_log() {
+	local pr="${1:-none}" head="${2:-none}" outcome="${3:-skip}" reason="${4:-none}" extra="${5:-}"
+	[[ "${pr}" =~ ^[1-9][0-9]*$ ]] || pr="none"
+	[[ "${head}" =~ ^[0-9a-f]{40}$ ]] || head="none"
+	echo "STALL_BASE_RED_CHECK pr=${pr} head=${head} outcome=${outcome} reason=${reason}${extra:+ ${extra}}"
+}
+
+# _stall_base_red_check_park <repo> <pr> <reason> <link> <login>
+# Runs the needs-human park (stop id base-red-check, an idempotent upsert) and
+# prints ok, disabled (digest off), support_missing (no helper) or failed.
+_stall_base_red_check_park() {
+	if [ "${NEEDS_HUMAN_DIGEST_ENABLED:-true}" = "false" ]; then
+		echo "disabled"
+	elif [ ! -f scripts/operator_step_issue.py ]; then
+		echo "support_missing"
+	elif PYTHONDONTWRITEBYTECODE=1 python3 scripts/operator_step_issue.py needs-human park \
+		--repo "${1:-}" --item "${2:-}" --kind pr --stop base-red-check \
+		--reason "${3:-}" --link "${4:-}" --trusted-login "${5:-}" >/dev/null 2>&1; then
+		echo "ok"
+	else
+		echo "failed"
+	fi
+}
+
+# run_stall_base_red_check_pass: one pass per tick; always returns 0.
+run_stall_base_red_check_pass() {
+	local repo="${GITHUB_REPOSITORY:-}" login="" cand_lines num snap count=0 start=0 run_no sel_count
+	local offset i aliases query response node decision line reason ok_batches=0 handed=0
+	local d_num d_state d_draft d_head d_onhead d_checks d_review d_pending d_nfail d_req d_nh d_base
+	local base_aliases base_response base_node base_ref b_idx base_state names_json comments_json seen
+	local held park_state send_state park_reason park_link names tg_text inbox_mode msg_id
+	local post_response claim_id claim_url body base_oid nh_labels_json nh_label_state rolled_back outcome nfail
+	local sbrc_nbases sbrc_bstart sbrc_pending_id sbrc_pending_body sbrc_new_held sbrc_marker_state sbrc_park_pending
+	local -a sbrc_cands=() sbrc_selected=() sbrc_matches=() sbrc_bases=() sbrc_all_bases=()
+	local -A sbrc_snap_head=() _sbrc_base_cache=() sbrc_base_requested=()
+	echo ""
+	echo "========================================"
+	echo "Base-red optional check pass"
+	echo "========================================"
+	case "$(printf '%s' "${STALL_BASE_RED_CHECK_JUDGE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+		false|0|no|off)
+			_stall_base_red_check_log none none skip disabled
+			return 0
+			;;
+	esac
+	if [ "${_conflict_sweep_list_failed:-false}" = "true" ]; then
+		_stall_base_red_check_log none none skip prefetch_unavailable
+		return 0
+	fi
+	if ! [[ "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+		_stall_base_red_check_log none none skip invalid_repository
+		return 0
+	fi
+	cand_lines="$(printf '%s' "${STANDALONE_PRS:-[]}" | jq -r '.[]? | select(type == "object" and .isDraft != true and .isCrossRepository == false and .autoMergeRequest == null) | "\(.number // "") \(.headRefOid // "")"' 2>/dev/null || true)"
+	while read -r num snap; do
+		[[ "${num:-}" =~ ^[1-9][0-9]*$ ]] || continue
+		[[ "${snap:-}" =~ ^[0-9a-f]{40}$ ]] || continue
+		[ -z "${sbrc_snap_head[${num}]+x}" ] || continue
+		sbrc_snap_head["${num}"]="${snap}"
+		sbrc_cands+=("${num}")
+	done < <(printf '%s\n' "${cand_lines}" | sort -n -k1,1)
+	count="${#sbrc_cands[@]}"
+	if [ "${count}" -eq 0 ]; then
+		_stall_base_red_check_log none none skip done "candidates=0 handed=0"
+		return 0
+	fi
+	if [ "${count}" -gt "${STALL_BASE_RED_CHECK_SCAN_CAP}" ]; then
+		run_no="${GITHUB_RUN_NUMBER:-0}"
+		[[ "${run_no}" =~ ^[0-9]{1,12}$ ]] || run_no=0
+		start=$(( (10#${run_no} * STALL_BASE_RED_CHECK_SCAN_CAP) % count ))
+	fi
+	for (( i=0; i<count && i<STALL_BASE_RED_CHECK_SCAN_CAP; i++ )); do
+		sbrc_selected+=("${sbrc_cands[$(( (start + i) % count ))]}")
+	done
+	sel_count="${#sbrc_selected[@]}"
+	unblock_trusted_login >/dev/null 2>&1 || true
+	login="${UNBLOCK_TRUSTED_LOGIN:-}"
+	if [ -z "${login}" ]; then
+		_stall_base_red_check_log none none skip identity_unavailable
+		return 0
+	fi
+	for (( offset=0; offset<sel_count; offset+=30 )); do
+		aliases=""
+		for (( i=offset; i<offset+30 && i<sel_count; i++ )); do
+			num="${sbrc_selected[${i}]}"
+			aliases+="p${num}: pullRequest(number: ${num}) { number state isDraft headRefOid baseRefName labels(first: 30) { totalCount nodes { name } } files(first: 100) { totalCount nodes { path } } commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on StatusContext { context state createdAt targetUrl creator { login } isRequired(pullRequestNumber: ${num}) } ... on CheckRun { name status conclusion completedAt detailsUrl url isRequired(pullRequestNumber: ${num}) } } } } } } } } "
+		done
+		query="query { repository(owner: \"${repo%%/*}\", name: \"${repo#*/}\") { ${aliases} } }"
+		# Audited before adding: STANDALONE_PRS (the sweep tail's gh pr list)
+		# carries no check data, and widening it would empty every sweep when it
+		# fails; run_automerge_stall_pass's batch reads only auto-merge-armed
+		# PRs, which this pass leaves out. One request per 30 candidates.
+		# gh-loop-ok: one batched GraphQL request per 30 candidates, at most 4 per tick
+		if ! response="$(gh_retry gh api graphql -f query="${query}" 2>/dev/null)" ||
+			! printf '%s' "${response}" | jq -e '((.errors? // []) | length) == 0 and (.data.repository | type) == "object"' >/dev/null 2>&1; then
+			_stall_base_red_check_log none none skip prefetch_unavailable "batch_offset=${offset}"
+			continue
+		fi
+		ok_batches=$((ok_batches + 1))
+		for (( i=offset; i<offset+30 && i<sel_count; i++ )); do
+			num="${sbrc_selected[${i}]}"
+			node="$(printf '%s' "${response}" | jq -c --arg key "p${num}" '.data.repository[$key] // empty' 2>/dev/null || true)"
+			[ -n "${node}" ] || continue
+			decision="$(_stall_base_red_check_decide "${node}" "${login}")"
+			[ -n "${decision}" ] || continue
+			# base_ref last: a branch name may contain "|".
+			line="$(printf '%s' "${decision}" | jq -r '[(.number | tostring), .state, (.draft | tostring), .head, (.on_head | tostring),
+				(.checks_complete | tostring), (.review_passed | tostring), (.pending | tostring), (.failing | length | tostring),
+				(.required_failing | tostring), .needs_human_label, .base_ref] | join("|")' 2>/dev/null || true)"
+			[ -n "${line}" ] || continue
+			IFS='|' read -r d_num d_state d_draft d_head d_onhead d_checks d_review d_pending d_nfail d_req d_nh d_base <<< "${line}"
+			[ "${d_num}" = "${num}" ] || continue
+			# A PR without a failing check is the common case: no log line.
+			{ [[ "${d_nfail}" =~ ^[0-9]+$ ]] && [ "${d_nfail}" -gt 0 ]; } || continue
+			reason=""
+			if [ "${d_state}" != "OPEN" ] || [ "${d_draft}" != "false" ]; then reason="not_open"
+			elif [ "${d_head}" != "${sbrc_snap_head[${num}]}" ] || [ "${d_onhead}" != "true" ]; then reason="head_moved"
+			elif [ "${d_checks}" != "true" ]; then reason="checks_unverified"
+			elif [ "${d_review}" != "true" ]; then reason="review_not_passed"
+			elif [ "${d_pending}" != "false" ]; then reason="checks_pending"
+			elif [ "${d_req}" != "false" ]; then reason="required_check_failing"
+			elif [ "${d_nh}" != "false" ]; then reason="already_held"
+			elif ! [[ "${d_base}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]; then reason="base_unreadable"
+			fi
+			if [ -n "${reason}" ]; then
+				_stall_base_red_check_log "${num}" "${d_head}" skip "${reason}"
+				continue
+			fi
+			sbrc_matches+=("${decision}")
+		done
+	done
+	if [ "${ok_batches}" -eq 0 ]; then
+		_stall_base_red_check_log none none skip prefetch_unavailable "candidates=${sel_count} handed=0"
+		return 0
+	fi
+	if [ "${#sbrc_matches[@]}" -gt 0 ]; then
+		# One base read per tick, only when some PR passed every PR-side check.
+		base_aliases=""
+		for decision in "${sbrc_matches[@]}"; do
+			base_ref="$(printf '%s' "${decision}" | jq -r '.base_ref // ""' 2>/dev/null || true)"
+			[[ "${base_ref}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || continue
+			seen="false"
+			for b_idx in "${!sbrc_all_bases[@]}"; do
+				[ "${sbrc_all_bases[${b_idx}]}" != "${base_ref}" ] || seen="true"
+			done
+			[ "${seen}" = "false" ] || continue
+			sbrc_all_bases+=("${base_ref}")
+		done
+		# At most STALL_BASE_RED_CHECK_BASE_CAP bases per tick. With more
+		# distinct bases the window rotates by GITHUB_RUN_NUMBER, so every base
+		# is read within a few ticks; PRs on a base left out log base_cap.
+		sbrc_nbases="${#sbrc_all_bases[@]}"
+		sbrc_bstart=0
+		if [ "${sbrc_nbases}" -gt "${STALL_BASE_RED_CHECK_BASE_CAP}" ]; then
+			run_no="${GITHUB_RUN_NUMBER:-0}"
+			[[ "${run_no}" =~ ^[0-9]{1,12}$ ]] || run_no=0
+			sbrc_bstart=$(( (10#${run_no} * STALL_BASE_RED_CHECK_BASE_CAP) % sbrc_nbases ))
+		fi
+		for (( i=0; i<sbrc_nbases && i<STALL_BASE_RED_CHECK_BASE_CAP; i++ )); do
+			base_ref="${sbrc_all_bases[$(( (sbrc_bstart + i) % sbrc_nbases ))]}"
+			base_aliases+="b${#sbrc_bases[@]}: ref(qualifiedName: \"refs/heads/${base_ref}\") { target { ... on Commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on StatusContext { context state createdAt targetUrl } ... on CheckRun { name status conclusion completedAt detailsUrl url } } } } } } } "
+			sbrc_bases+=("${base_ref}")
+			sbrc_base_requested["${base_ref}"]="1"
+		done
+		if [ -n "${base_aliases}" ]; then
+			query="query { repository(owner: \"${repo%%/*}\", name: \"${repo#*/}\") { ${base_aliases} } }"
+			# Audited before adding: no read in this tail sees a base branch's
+			# checks. One request per tick, at most 10 bases.
+			# gh-loop-ok: one base read per tick
+			if base_response="$(gh_retry gh api graphql -f query="${query}" 2>/dev/null)" &&
+				printf '%s' "${base_response}" | jq -e '((.errors? // []) | length) == 0 and (.data.repository | type) == "object"' >/dev/null 2>&1; then
+				for b_idx in "${!sbrc_bases[@]}"; do
+					base_node="$(printf '%s' "${base_response}" | jq -c --arg key "b${b_idx}" '.data.repository[$key] // empty' 2>/dev/null || true)"
+					[ -n "${base_node}" ] || continue
+					_sbrc_base_cache["${sbrc_bases[${b_idx}]}"]="${base_node}"
+				done
+			fi
+		fi
+	fi
+	for decision in "${sbrc_matches[@]}"; do
+		num="$(printf '%s' "${decision}" | jq -r '.number // ""' 2>/dev/null || true)"
+		d_head="$(printf '%s' "${decision}" | jq -r '.head // ""' 2>/dev/null || true)"
+		base_ref="$(printf '%s' "${decision}" | jq -r '.base_ref // ""' 2>/dev/null || true)"
+		[[ "${num}" =~ ^[1-9][0-9]*$ ]] || continue
+		[[ "${d_head}" =~ ^[0-9a-f]{40}$ ]] || continue
+		if ! [[ "${base_ref}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]; then
+			_stall_base_red_check_log "${num}" "${d_head}" skip base_unreadable
+			continue
+		fi
+		if [ -z "${sbrc_base_requested[${base_ref}]+x}" ]; then
+			_stall_base_red_check_log "${num}" "${d_head}" skip base_cap
+			continue
+		fi
+		base_node="${_sbrc_base_cache[${base_ref}]:-}"
+		base_state=""
+		if [ -n "${base_node}" ]; then
+			names_json="$(printf '%s' "${decision}" | jq -c '[.failing[] | {kind, name}]' 2>/dev/null || true)"
+			base_state="$(_stall_base_red_check_base_state "${base_node}" "${names_json:-[]}")"
+		fi
+		if [ -z "${base_state}" ]; then
+			_stall_base_red_check_log "${num}" "${d_head}" skip base_unreadable
+			continue
+		fi
+		if ! printf '%s' "${base_state}" | jq -e '(.results | length) > 0 and all(.results[]; .state == "red")' >/dev/null 2>&1; then
+			_stall_base_red_check_log "${num}" "${d_head}" skip base_not_red
+			continue
+		fi
+		base_oid="$(printf '%s' "${base_state}" | jq -r '.oid // ""' 2>/dev/null || true)"
+		# Once per head: a trusted marker for this head means it was handled.
+		# held=1|2 is done; held=0 means the alert went out but the park failed
+		# with ai:needs-human absent, so only the park is retried (printed as
+		# pending:<comment id>).
+		# gh-loop-ok: one paginated comments read per PR that is red on its base
+		if ! comments_json="$(gh_retry gh api "repos/${repo}/issues/${num}/comments?per_page=100" --paginate 2>/dev/null)" ||
+			! seen="$(printf '%s' "${comments_json}" | jq -rs --arg login "${login}" --arg head "${d_head}" --arg tag "${STALL_BASE_RED_CHECK_MARKER_TAG}" '
+				def marker($h): (.body // "") | test("(?:\\A|\n)<!-- " + $tag + " head=" + $head + " held=" + $h + " -->(?=\r?\n|\\z)");
+				if (length > 0 and all(.[]; type == "array")) then
+					[(add // [])[] | select(type == "object" and ((.user.login // "") == $login))] as $mine
+					| if any($mine[]; marker("[12]")) then "true"
+					else ([$mine[] | select(marker("0")) | .id | select(type == "number")] | last) as $p
+						| if $p == null then "false" else "pending:" + ($p | tostring) end end
+				else error("bad") end' 2>/dev/null)" ||
+			! [[ "${seen}" =~ ^(true|false|pending:[1-9][0-9]*)$ ]]; then
+			_stall_base_red_check_log "${num}" "${d_head}" skip comments_unavailable
+			continue
+		fi
+		if [ "${seen}" = "true" ]; then
+			_stall_base_red_check_log "${num}" "${d_head}" skip already_handled
+			continue
+		fi
+		names="$(printf '%s' "${decision}" | jq -r '[.failing[].name | gsub("[^A-Za-z0-9 _./:()-]"; "_") | .[0:100]] | join(",")' 2>/dev/null || true)"
+		# Cap the list so a large failing matrix cannot push the Telegram
+		# message past its 4096-character limit.
+		[ "${#names}" -le 300 ] || names="${names:0:300}..."
+		nfail="$(printf '%s' "${decision}" | jq -r '.failing | length' 2>/dev/null || echo 0)"
+		# Base first: operator_step_issue.py cuts --reason to 160 characters and
+		# logs its first word, so the check names go last; the base name is cut
+		# to 40 characters here so a long branch cannot crowd the names out.
+		park_reason="base-red-check ${base_ref:0:40}@${base_oid:0:7}: ${names} also fail on the base; a person decides the merge"
+		if [[ "${seen}" == pending:* ]]; then
+			# Park-only retry: the evidence comment and the Telegram alert are
+			# already out for this head. ai:needs-human is absent (the batch
+			# check above), so a person has not removed it after deciding.
+			sbrc_pending_id="${seen#pending:}"
+			park_state="$(_stall_base_red_check_park "${repo}" "${num}" "${park_reason}" \
+				"https://github.com/${repo}/pull/${num}#issuecomment-${sbrc_pending_id}" "${login}")"
+			sbrc_new_held=""
+			case "${park_state}" in
+				ok) sbrc_new_held="1" ;;
+				disabled|support_missing) sbrc_new_held="2" ;;
+			esac
+			sbrc_marker_state="kept"
+			if [ -n "${sbrc_new_held}" ]; then
+				sbrc_marker_state="failed"
+				sbrc_pending_body="$(printf '%s' "${comments_json}" | jq -rs --argjson id "${sbrc_pending_id}" \
+					'[(add // [])[] | select(type == "object" and .id == $id) | (.body // "")] | first // empty' 2>/dev/null || true)"
+				sbrc_pending_body="${sbrc_pending_body/ head=${d_head} held=0 -->/ head=${d_head} held=${sbrc_new_held} -->}"
+				if [ -n "${sbrc_pending_body}" ]; then
+					# gh-loop-ok: one marker update per park-only retry
+					if gh_retry gh api "repos/${repo}/issues/comments/${sbrc_pending_id}" -X PATCH -f body="${sbrc_pending_body}" >/dev/null 2>&1; then
+						sbrc_marker_state="held${sbrc_new_held}"
+					fi
+				fi
+				# Fallback when the rewrite failed: post a separate short comment with
+				# the held=1|2 marker, so a stale held=0 marker cannot re-park the PR
+				# after a person removes ai:needs-human. Dropping the marker instead
+				# would re-post the evidence and the alert after that removal.
+				if [ "${sbrc_marker_state}" = "failed" ]; then
+					# gh-loop-ok: one fallback marker comment per failed marker rewrite
+					if gh_retry gh api "repos/${repo}/issues/${num}/comments" \
+						-f body="The hand-off of \`${d_head:0:7}\` to a person is recorded."$'\n\n'"<!-- ${STALL_BASE_RED_CHECK_MARKER_TAG} head=${d_head} held=${sbrc_new_held} -->" >/dev/null 2>&1; then
+						sbrc_marker_state="posted${sbrc_new_held}"
+					fi
+				fi
+			fi
+			[ "${park_state}" != "ok" ] || handed=$((handed + 1))
+			_stall_base_red_check_log "${num}" "${d_head}" judge park_retry "checks=${nfail} park=${park_state} send=skipped marker=${sbrc_marker_state}"
+			continue
+		fi
+		held="2"
+		if [ "${NEEDS_HUMAN_DIGEST_ENABLED:-true}" != "false" ] && [ -f scripts/operator_step_issue.py ]; then
+			held="1"
+		fi
+		body="$(_stall_base_red_check_comment_body "${decision}" "${base_state}" "${repo}" "${held}")"
+		if [ -z "${body}" ]; then
+			_stall_base_red_check_log "${num}" "${d_head}" skip marker_write_failed
+			continue
+		fi
+		# gh-loop-ok: one evidence comment (the claim) per PR head red on its base
+		if ! post_response="$(gh_retry gh api "repos/${repo}/issues/${num}/comments" -f body="${body}" 2>/dev/null)"; then
+			_stall_base_red_check_log "${num}" "${d_head}" skip marker_write_failed
+			continue
+		fi
+		claim_id="$(printf '%s' "${post_response}" | jq -r 'if type == "object" and ((.id // null) | type) == "number" then (.id | tostring) else empty end' 2>/dev/null || true)"
+		claim_url="$(printf '%s' "${post_response}" | jq -r 'if type == "object" then (.html_url // "" | tostring) else "" end' 2>/dev/null || true)"
+		park_link="https://github.com/${repo}/pull/${num}"
+		if [[ "${claim_url}" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+#issuecomment-[0-9]+$ ]]; then
+			park_link="${claim_url}"
+		fi
+		park_state="$(_stall_base_red_check_park "${repo}" "${num}" "${park_reason}" "${park_link}" "${login}")"
+		# Same send-state logic as run_automerge_stall_pass: tg_send_msg
+		# returns 0 without a message id when the message is filtered,
+		# unconfigured, routed or failed, so those are checked here.
+		send_state="ok"
+		msg_id=""
+		tg_text="Base-red optional check: PR #${num} passed review at ${d_head:0:7}, and its only failing optional check(s) ${names} also fail on ${base_ref}@${base_oid:0:7}. Auto-merge stays withheld; the PR is held for a person to decide the merge."$'\n'"PR: https://github.com/${repo}/pull/${num}"
+		inbox_mode="off"
+		if declare -F alert_inbox_mode >/dev/null 2>&1 && declare -F alert_inbox_capture >/dev/null 2>&1; then
+			inbox_mode="$(alert_inbox_mode 2>/dev/null || true)"
+		fi
+		if declare -F _tg_should_send >/dev/null 2>&1 && ! _tg_should_send "WARNING"; then
+			send_state="filtered"
+		elif [ "${inbox_mode}" = "route" ] && alert_inbox_capture "WARNING" "${tg_text}" false >/dev/null 2>&1; then
+			send_state="routed"
+		elif declare -F tg_alert_configured >/dev/null 2>&1 && ! tg_alert_configured "WARNING"; then
+			send_state="unconfigured"
+		else
+			if [ "${inbox_mode}" = "route" ] && declare -F tg_send_msg_direct >/dev/null 2>&1; then
+				msg_id="$(tg_send_msg_direct "${tg_text}" "WARNING" 2>/dev/null)" || msg_id=""
+			elif declare -F tg_send_msg >/dev/null 2>&1; then
+				msg_id="$(tg_send_msg "${tg_text}" "WARNING" 2>/dev/null)" || msg_id=""
+			fi
+			[ -n "${msg_id}" ] || send_state="failed"
+		fi
+		# Nothing reached a person: delete the claim so a later tick retries.
+		# A failed park is retried only when Telegram reached nobody and
+		# ai:needs-human is not on the PR (the park adds the label first); a
+		# park that did not run only after a failed send. An unreadable label
+		# list keeps the claim (the label may be there). A failed park after a
+		# delivered alert, with the label absent, rewrites the marker to held=0
+		# so later ticks retry the park only (no second comment or alert).
+		nh_label_state="unknown"
+		if [ "${park_state}" = "failed" ]; then
+			# gh-loop-ok: one label read per hand-off whose park failed
+			if nh_labels_json="$(gh_retry gh api "repos/${repo}/issues/${num}/labels?per_page=100" 2>/dev/null)" &&
+				printf '%s' "${nh_labels_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+				nh_label_state="absent"
+				if printf '%s' "${nh_labels_json}" | jq -e 'any(.[]; (.name // "") == "ai:needs-human")' >/dev/null 2>&1; then
+					nh_label_state="present"
+				fi
+			fi
+		fi
+		rolled_back="false"
+		if [[ "${claim_id}" =~ ^[1-9][0-9]*$ ]] && {
+			{ [ "${send_state}" = "failed" ] && { [ "${park_state}" = "disabled" ] || [ "${park_state}" = "support_missing" ]; }; } ||
+			{ [ "${park_state}" = "failed" ] && [ "${nh_label_state}" = "absent" ] &&
+				[ "${send_state}" != "ok" ] && [ "${send_state}" != "routed" ]; }; }; then
+			# One attempt only: a retried DELETE whose first response was lost
+			# would 404 and leave the rollback looking failed.
+			# gh-loop-ok: one claim rollback per undelivered hand-off
+			if GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api "repos/${repo}/issues/comments/${claim_id}" -X DELETE >/dev/null 2>&1; then
+				rolled_back="true"
+			# Fallback when the delete failed: drop the marker so a later tick
+			# still retries (as run_automerge_stall_pass rewrites its marker).
+			# gh-loop-ok: rollback fallback when the delete failed
+			elif gh_retry gh api "repos/${repo}/issues/comments/${claim_id}" -X PATCH \
+				-f body="The hand-off of \`${d_head:0:7}\` to a person could not be delivered; the pipeline will retry." >/dev/null 2>&1; then
+				rolled_back="true"
+			fi
+		fi
+		sbrc_park_pending="false"
+		if [ "${rolled_back}" = "false" ] && [[ "${claim_id}" =~ ^[1-9][0-9]*$ ]] && [ "${park_state}" = "failed" ] &&
+			[ "${nh_label_state}" = "absent" ] && { [ "${send_state}" = "ok" ] || [ "${send_state}" = "routed" ]; }; then
+			# gh-loop-ok: one marker rewrite per delivered hand-off whose park failed
+			if gh_retry gh api "repos/${repo}/issues/comments/${claim_id}" -X PATCH \
+				-f body="${body/ head=${d_head} held=${held} -->/ head=${d_head} held=0 -->}" >/dev/null 2>&1; then
+				sbrc_park_pending="true"
+			fi
+		fi
+		[ "${rolled_back}" = "true" ] || handed=$((handed + 1))
+		reason="none"
+		if [ "${send_state}" = "failed" ]; then
+			reason="send_failed"
+		elif [ "${park_state}" = "failed" ]; then
+			reason="park_failed"
+		fi
+		_stall_base_red_check_log "${num}" "${d_head}" judge "${reason}" "checks=${nfail} park=${park_state} send=${send_state} retry=${rolled_back}$([ "${sbrc_park_pending}" = "false" ] || printf ' park_pending=true')"
+	done
+	_stall_base_red_check_log none none skip done "candidates=${sel_count} handed=${handed}"
+	return 0
+}
+
+run_stall_base_red_check_pass || echo "STALL_BASE_RED_CHECK pr=none head=none outcome=skip reason=error rc=$?"
 
 # --- issue_dedup_gate_pending_tick (issue-dedup-gate Phase 3, Refs #10644) ---
 # Retries check-failure triage candidates the duplicate-issue gate held: when

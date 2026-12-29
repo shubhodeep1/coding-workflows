@@ -89,7 +89,7 @@ def test_source_line_reports_unknown_self_run_for_unparseable_blob() -> None:
 		"completed=0 self_run=absent") in r.stderr, r.stderr
 
 
-def _run_judge_streak_block(stored: int | None, unverifiable: str) -> tuple[str, dict]:
+def _run_judge_streak_block(stored: int | None, unverifiable: str, running: str = "false") -> tuple[str, dict]:
 	"""Run invoke_stall_judge's escalate-streak block (verbatim from the poller)
 	for a judge escalate_human verdict; return (effective_action, state)."""
 	text = caps.STALL_ARC_POLLER_TEXT
@@ -108,6 +108,7 @@ def _run_judge_streak_block(stored: int | None, unverifiable: str) -> tuple[str,
 			"  local judge_action=escalate_human issue_num=42 _judge_force_escalate=false\n"
 			"  local phase=ai:done recovery_count=1\n"
 			"  local _sj_review_waiting_for_runner=false\n"
+			f"  local _sj_review_running_for_head={running}\n"
 			"  local _sj_final_ci_hold=false\n"
 			+ block
 			+ '  echo "EFFECTIVE=${effective_action}"\n'
@@ -143,7 +144,18 @@ def test_verified_tick_counts_escalate_streak() -> None:
 	assert state == {"judge_escalate_streak": {"42": 2}}, state
 
 
-def _run_judge_effective_label(effective: str, unverifiable: str) -> str:
+def test_review_running_tick_does_not_count_escalate_streak() -> None:
+	# Issue #12366: a tick on which a review of the linked PR's head is in
+	# progress is held, so it must not move the stored streak.
+	effective, state = _run_judge_streak_block(stored=None, unverifiable="false", running="true")
+	assert effective == "retrigger_review", effective
+	assert state == {}, state
+	effective, state = _run_judge_streak_block(stored=1, unverifiable="false", running="true")
+	assert effective == "escalate_human", effective
+	assert state == {"judge_escalate_streak": {"42": 1}}, state
+
+
+def _run_judge_effective_label(effective: str, unverifiable: str, running_hold: str = "false") -> str:
 	"""Run invoke_stall_judge's human-facing effective-label block (verbatim)."""
 	text = caps.STALL_ARC_POLLER_TEXT
 	start = text.index('  local _judge_effective_label="${effective_action}"\n')
@@ -156,6 +168,7 @@ def _run_judge_effective_label(effective: str, unverifiable: str) -> str:
 			"run_block() {\n"
 			f"  local effective_action={effective}\n"
 			"  local _sj_review_runner_hold=false\n"
+			f"  local _sj_review_running_hold={running_hold}\n"
 			"  local _sj_final_ci_runner_hold=false\n"
 			+ block
 			+ '  echo "LABEL=${_judge_effective_label}"\n'
@@ -174,6 +187,10 @@ def test_held_escalation_is_labelled_in_judge_comment_and_notify() -> None:
 	assert _run_judge_effective_label("escalate_human", "true") == "escalate_human (held: active_set_unverifiable)"
 	assert _run_judge_effective_label("escalate_human", "false") == "escalate_human"
 	assert _run_judge_effective_label("retrigger_review", "true") == "retrigger_review"
+	# Issue #12366: the running-review hold is named alone or alongside others.
+	assert _run_judge_effective_label("escalate_human", "false", "true") == "escalate_human (held: review_running_for_head)"
+	assert (_run_judge_effective_label("escalate_human", "true", "true")
+		== "escalate_human (held: active_set_unverifiable, review_running_for_head)")
 	text = caps.STALL_ARC_POLLER_TEXT
 	assert "**Decision (effective):** ${_judge_effective_label}" in text
 	assert "effective=${_judge_effective_label}." in text

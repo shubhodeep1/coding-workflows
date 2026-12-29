@@ -2523,6 +2523,46 @@ _sleep_until_reset()
 }
 
 # ---------------------------------------------------------------
+# _gh_rate_limit_wait_secs_for_reset <reset_epoch> — print the wait
+# _sleep_until_reset would sleep for this epoch (same arithmetic:
+# reset - now + 1, floor 1 s, cap 600 s, 30 s when empty or not a
+# number) without sleeping. Issue #12200.
+# ---------------------------------------------------------------
+_gh_rate_limit_wait_secs_for_reset()
+{
+	local reset_epoch="${1:-}"
+	local wait_secs
+
+	if [ -n "${reset_epoch}" ] && [ "${reset_epoch}" -gt 0 ] 2>/dev/null; then
+		wait_secs=$(( reset_epoch - $(date +%s) + 1 ))
+		[ "${wait_secs}" -lt 1 ] && wait_secs=1
+		[ "${wait_secs}" -gt 600 ] && wait_secs=600
+	else
+		wait_secs=30
+	fi
+	echo "${wait_secs}"
+}
+
+# ---------------------------------------------------------------
+# _gh_rate_limit_give_up_over_max <wait_secs> <max_wait_secs> — issue
+# #12200: when the wait is longer than the limit, print one warning
+# line naming both and return 0 (the caller then returns 75 without
+# sleeping). Otherwise return 1 and print nothing. A non-numeric
+# argument never gives up.
+# ---------------------------------------------------------------
+_gh_rate_limit_give_up_over_max()
+{
+	local _w="${1:-}" _m="${2:-}"
+	[[ "${_w}" =~ ^[0-9]+$ ]] || return 1
+	[[ "${_m}" =~ ^[0-9]+$ ]] || return 1
+	if [ "$(( 10#${_w} ))" -gt "$(( 10#${_m} ))" ]; then
+		echo "::warning::gh_retry: rate-limit wait ${_w}s is longer than GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS=${_m}s; giving up without waiting (exit 75)" >&2
+		return 0
+	fi
+	return 1
+}
+
+# ---------------------------------------------------------------
 # _parse_reset_header — derive the rate-limit reset epoch from a
 # header dump file (produced by curl -D).
 #
@@ -2569,6 +2609,11 @@ _parse_reset_header()
 # the gh CLI and sleep until the reset window passes.
 #
 # Falls back to 30 s if the header cannot be parsed.
+#
+# [max_wait_secs] (issue #12200, optional): when given as a number and
+# the wait to the reset is longer, the breaker is still tripped with the
+# exact reset, one warning line is printed and the function returns 75
+# without sleeping. Without it the behaviour is unchanged.
 # ---------------------------------------------------------------
 _gh_rate_limit_wait()
 {
@@ -2576,6 +2621,8 @@ _gh_rate_limit_wait()
 	# of the bucket that was limited, read from the /rate_limit body. The
 	# response header describes only the core bucket, so it is the fallback.
 	local _bucket="${1:-core}" _resp _reset_ts="" _grw_hdr_probe=""
+	local _grw_max_wait="${2:-}"
+	[[ "${_grw_max_wait}" =~ ^[0-9]+$ ]] || _grw_max_wait=""
 	[[ "${_bucket}" =~ ^[a-z_]+$ ]] || _bucket=core
 	# Issue #11866: for core, the reset comes from a normal REST call's
 	# headers first (gh_core_budget_from_headers, one core call; a refused
@@ -2589,6 +2636,9 @@ _gh_rate_limit_wait()
 		if [[ "${_grw_hdr_probe}" =~ ^([0-9]+)\ [0-9]+$ ]]; then
 			_reset_ts="${BASH_REMATCH[1]}"
 			_gh_rate_limit_trip_breaker core "${_reset_ts}"
+			if [ -n "${_grw_max_wait}" ] && _gh_rate_limit_give_up_over_max "$(_gh_rate_limit_wait_secs_for_reset "${_reset_ts}")" "${_grw_max_wait}"; then
+				return 75
+			fi
 			_sleep_until_reset "${_reset_ts}"
 			return
 		fi
@@ -2609,18 +2659,34 @@ _gh_rate_limit_wait()
 				| awk '{print $2}' | tr -d '\r') || true
 		fi
 	fi
+	if [ -n "${_grw_max_wait}" ] && _gh_rate_limit_give_up_over_max "$(_gh_rate_limit_wait_secs_for_reset "${_reset_ts}")" "${_grw_max_wait}"; then
+		return 75
+	fi
 	_sleep_until_reset "${_reset_ts}"
 }
 
-# _gh_rate_limit_wait_for <stderr text> <command…> — a secondary limit waits
-# 60 s (gh's stderr carries no retry-after); a primary limit waits for the
-# reset of the command's bucket.
+# _gh_rate_limit_wait_for [--max-wait <secs>] <stderr text> <command…> — a
+# secondary limit waits 60 s (gh's stderr carries no retry-after); a primary
+# limit waits for the reset of the command's bucket. Issue #12200: with
+# --max-wait <secs> (a number), a wait longer than the limit returns 75
+# without sleeping, after one warning line. Without it nothing changes.
 _gh_rate_limit_wait_for()
 {
+	local _grwf_max_wait=""
+	if [ "${1:-}" = "--max-wait" ]; then
+		_grwf_max_wait="${2:-}"
+		shift 2 || shift $#
+		[[ "${_grwf_max_wait}" =~ ^[0-9]+$ ]] || _grwf_max_wait=""
+	fi
 	local _text="$1"; shift
 	if grep -qiE 'secondary rate|abuse detection' <<<"${_text}"; then
+		if [ -n "${_grwf_max_wait}" ] && _gh_rate_limit_give_up_over_max 60 "${_grwf_max_wait}"; then
+			return 75
+		fi
 		echo "::warning::  Secondary rate limit; waiting 60s" >&2
 		sleep 60
+	elif [ -n "${_grwf_max_wait}" ]; then
+		_gh_rate_limit_wait "$(_gh_cmd_bucket "$@")" "${_grwf_max_wait}"
 	else
 		_gh_rate_limit_wait "$(_gh_cmd_bucket "$@")"
 	fi
@@ -3803,6 +3869,16 @@ _gh_retry_read_route_ok()
 # Final failure hint (issue #11453): when the last attempt's stderr has a
 # line that is exactly `unexpected end of JSON input`, one extra warning
 # says GitHub likely returned an HTTP error status with an empty body.
+#
+# Rate-limit wait limit (issue #12200): when GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS
+# is set to a number and the wait to the limit's reset (capped at 600 s;
+# 60 s for a secondary limit) is longer, gh_retry prints one warning line
+# naming the wait and the limit and returns 75 at once, without sleeping or
+# retrying. When the last attempt is still rate limited with the variable
+# set, it also returns 75 (one warning line) instead of 1. Unset, empty or
+# non-numeric keeps the old wait (up to 600 s) and the old exit code.
+# Short jobs (cancel_on_pr_close.yml, 5-minute limit) set it so a sleep
+# cannot outlast the job (run 51937223829).
 # ---------------------------------------------------------------
 # shellcheck disable=SC2034  # read by scripts/orchestrate_poll_process.sh
 GH_RETRY_AFTER_CALL_HOOK_SUPPORTED=1
@@ -3819,6 +3895,11 @@ gh_retry()
 	if [ "${_ghr_idem}" != "true" ] && _gh_cmd_is_unsafe_post "$@"; then
 		max_attempts=1
 	fi
+	# Issue #12200: optional rate-limit wait limit; empty = no limit.
+	local _ghr_max_wait="${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-}"
+	[[ "${_ghr_max_wait}" =~ ^[0-9]+$ ]] || _ghr_max_wait=""
+	# Issue #12200: 1 when the latest attempt failed on a rate limit.
+	local _ghr_last_rate_limited=0
 	local attempt=1
 	local stderr_file stdout_file
 	if ! stderr_file=$(mktemp "${TMPDIR:-/tmp}/gh_retry_stderr.XXXXXX" 2>/dev/null); then
@@ -3921,13 +4002,24 @@ gh_retry()
 		fi
 
 		if _is_gh_rate_limit "${stderr_content}"; then
+			_ghr_last_rate_limited=1
 			echo "::warning::GitHub API rate limit hit (attempt ${attempt}/${max_attempts}), waiting for reset…" >&2
 			_gh_ratelimit_tg_alert
 			_gh_rate_limit_trip_breaker "$(_gh_cmd_bucket "$@")" "$(( $(date +%s) + 60 ))"
 			if [ "${attempt}" -lt "${max_attempts}" ]; then
-				_gh_rate_limit_wait_for "${stderr_content}" "$@"
+				if [ -n "${_ghr_max_wait}" ]; then
+					local _ghr_wait_rc=0
+					_gh_rate_limit_wait_for --max-wait "${_ghr_max_wait}" "${stderr_content}" "$@" || _ghr_wait_rc=$?
+					if [ "${_ghr_wait_rc}" -eq 75 ]; then
+						rm -f "${stderr_file}" "${stdout_file}"
+						return 75
+					fi
+				else
+					_gh_rate_limit_wait_for "${stderr_content}" "$@"
+				fi
 			fi
 		else
+			_ghr_last_rate_limited=0
 			local wait_secs=$(( 2 ** (attempt - 1) ))
 			echo "::warning::gh command failed (attempt ${attempt}/${max_attempts}), retrying in ${wait_secs}s…" >&2
 			if [ -n "${stderr_content}" ]; then
@@ -3940,6 +4032,17 @@ gh_retry()
 
 		attempt=$(( attempt + 1 ))
 	done
+
+	# Issue #12200: with a wait limit set, a rate limit on the last attempt
+	# is a give-up (75), like a wait over the limit, not a hard failure (1).
+	if [ -n "${_ghr_max_wait}" ] && [ "${_ghr_last_rate_limited}" -eq 1 ]; then
+		echo "::warning::gh_retry: still rate limited after ${max_attempts} attempt(s) with GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS=${_ghr_max_wait}s; giving up (exit 75): $(_gh_cmd_log_summary "$@")" >&2
+		if [ -s "${stderr_file}" ]; then
+			echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${stderr_file}")")" >&2
+		fi
+		rm -f "${stderr_file}" "${stdout_file}"
+		return 75
+	fi
 
 	if [ "${max_attempts}" = "1" ] && [ "${_ghr_idem}" != "true" ] && _gh_cmd_is_unsafe_post "$@"; then
 		echo "::notice::gh_retry: single attempt for non-idempotent create: $(_gh_cmd_log_summary "$@")" >&2
@@ -6003,7 +6106,7 @@ release_gate_oldest_queued_wait()
 		echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
 		return 0
 	fi
-	_rgw_candidate_count="$(printf '%s\n' "${_rgw_candidates}" | head -n 1)"
+	_rgw_candidate_count="$(head -n 1 <<<"${_rgw_candidates}")"
 	if ! [[ "${_rgw_candidate_count}" =~ ^[0-9]+$ ]]; then
 		echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
 		return 0

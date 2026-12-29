@@ -2194,6 +2194,8 @@ jobs:
           # Issue #9732: standalone attempt_merge waits on the review auto-merge rule;
           # self-repo ci.yml has no pull_request trigger, so the wait dispatches final CI (same value as the sweep).
           STALL_MERGE_REQUIRED_CHECKS_ENABLED: ${{ vars.STALL_MERGE_REQUIRED_CHECKS_ENABLED || 'true' }}
+          # Issue #12440: auto-merge switch for the rb-judge merge_with_followup merge and the stall merge (auto_merge_disabled).
+          ENABLE_AUTO_MERGE: ${{ vars.ENABLE_AUTO_MERGE || 'true' }}
           # Issue #11227: off switch for the merge-lease waiter recovery on a lease_wait refusal.
           MERGE_LEASE_WAITER_RECOVERY_ENABLED: ${{ vars.MERGE_LEASE_WAITER_RECOVERY_ENABLED || 'true' }}
           REVIEW_FINAL_CI_WORKFLOW: ${{ github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '' }}
@@ -2338,6 +2340,7 @@ jobs:
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
+          STALL_BASE_RED_CHECK_JUDGE_ENABLED: ${{ vars.STALL_BASE_RED_CHECK_JUDGE_ENABLED || 'true' }}
           AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE: ${{ vars.AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE || '5' }}
           # Standalone conflict / no-op sweeps page for real standalone PRs even
           # when every tracking issue is a smoke fixture (find_tracking's SILENT
@@ -2603,6 +2606,8 @@ jobs:
           # Issue #9732: standalone attempt_merge waits on the review auto-merge rule;
           # self-repo ci.yml has no pull_request trigger, so the wait dispatches final CI (same value as the sweep).
           STALL_MERGE_REQUIRED_CHECKS_ENABLED: ${{ vars.STALL_MERGE_REQUIRED_CHECKS_ENABLED || 'true' }}
+          # Issue #12440: auto-merge switch for the rb-judge merge_with_followup merge and the stall merge (auto_merge_disabled).
+          ENABLE_AUTO_MERGE: ${{ vars.ENABLE_AUTO_MERGE || 'true' }}
           # Issue #11227: off switch for the merge-lease waiter recovery on a lease_wait refusal.
           MERGE_LEASE_WAITER_RECOVERY_ENABLED: ${{ vars.MERGE_LEASE_WAITER_RECOVERY_ENABLED || 'true' }}
           REVIEW_FINAL_CI_WORKFLOW: ${{ github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '' }}
@@ -2729,6 +2734,7 @@ jobs:
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
+          STALL_BASE_RED_CHECK_JUDGE_ENABLED: ${{ vars.STALL_BASE_RED_CHECK_JUDGE_ENABLED || 'true' }}
           AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE: ${{ vars.AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE || '5' }}
           STANDALONE_SWEEP_ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
           MAX_STALL_RECOVERIES_DONE: ${{ vars.MAX_STALL_RECOVERIES_DONE || '99' }}
@@ -2994,6 +3000,7 @@ jobs:
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
+          STALL_BASE_RED_CHECK_JUDGE_ENABLED: ${{ vars.STALL_BASE_RED_CHECK_JUDGE_ENABLED || 'true' }}
           AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE: ${{ vars.AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE || '5' }}
           # The stuck auto-merge pass parks PRs in the needs-human digest; honour
           # the digest kill switch on idle ticks too (#10791).
