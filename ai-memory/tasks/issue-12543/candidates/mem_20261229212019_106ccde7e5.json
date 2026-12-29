@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12543,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12543\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12547\",\"pr_number\":12547,\"branch\":\"ai/issue-12543\",\"run_id\":\"52614393369\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52614393369\",\"changed_files\":[\"agents.d/12543-heal-refile-no-work-decision.md\",\"changelog.d/12543-heal-refile-no-work-decision.md\",\"scripts/plan_superseded_merged_pr.py\",\"tests/test_plan_superseded_merged_pr.py\"]}",
+  "fingerprint": "1adbfdcfbcd38c2bae6ac0de557421c99740ab2aabb1c5c430e3272c1bb9ea83",
+  "lineage": {
+    "issue_number": 12543,
+    "parent_ids": [],
+    "pr_number": 12547,
+    "run_id": "52614393369",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52614393369",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12547"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261229212019_106ccde7e5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12543,
+    "level": "run",
+    "pr_number": 12547,
+    "run_id": "52614393369"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12543: https://github.com/shubhodeep1/coding-workflows/pull/12547",
+  "timestamps": {
+    "created_at": "2026-12-29T21:20:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
