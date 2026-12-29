@@ -4,41 +4,30 @@
     {
       "github_issue": 12500,
       "head_branch": "ai/issue-12500",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52543492552",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52552353959",
       "issue_status": "done",
       "local_id": "icdf-d2d-supersede-completeness-docs",
       "phase": "ai:done",
-      "run_id": 52543492552,
+      "run_id": 52552353959,
       "run_status": "in_progress",
-      "started_at": "2026-12-29T14:39:34Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 12,
-        "output": 4231,
-        "total": 4243
-      },
+      "started_at": "2026-12-29T15:27:06Z",
       "tracking_issue": 11872,
       "wave": 6,
-      "workflow": "Internal: AI Review & Autofix"
+      "workflow": "CI quick"
     },
     {
-      "github_issue": 12485,
-      "head_branch": "ai/issue-12485",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52540203402",
+      "github_issue": 12500,
+      "head_branch": "ai/issue-12500",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52552354683",
       "issue_status": "done",
-      "local_id": "p1-gh-read-app",
+      "local_id": "icdf-d2d-supersede-completeness-docs",
       "phase": "ai:done",
-      "run_id": 52540203402,
+      "run_id": 52552354683,
       "run_status": "in_progress",
-      "started_at": "2026-12-29T14:21:34Z",
+      "started_at": "2026-12-29T15:27:06Z",
       "substate": "Succeeded",
-      "tokens": {
-        "input": 2,
-        "output": 1854,
-        "total": 1856
-      },
-      "tracking_issue": 12405,
-      "wave": 4,
+      "tracking_issue": 11872,
+      "wave": 6,
       "workflow": "Internal: AI Review & Autofix"
     },
     {
@@ -166,14 +155,14 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T15:30:08Z",
+  "tick_at": "2026-12-29T15:45:52Z",
   "totals": {
     "deferred": 0,
     "running": 9,
     "tokens": {
-      "input": 42,
-      "output": 16032,
-      "total": 16074
+      "input": 28,
+      "output": 9947,
+      "total": 9975
     },
     "tracking_issues": 4
   },
@@ -222,13 +211,13 @@
     },
     {
       "current_wave": 1,
-      "integration_ahead_by": "1",
+      "integration_ahead_by": "2",
       "issue_counts": {
         "closed": 0,
-        "done": 3,
+        "done": 2,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 1,
+        "merged": 2,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
