@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_runner_scaler_reconcile.py:test_a_boot_spare_at_or_above_the_boot_timeout_keeps_unlisted_droplets_as_supply | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: With `Harness(boot_spare_seconds=840)`, the probe `h.scaler._slow_boot(first, h.clock() + 600)` is below the 840 s spare age, so `_slow_boot` returns False without the inert-spare guard at reconcile.py:1189-1190.\n  WHY: The test passes with the guard deleted, so a regression of the guard would go uncaught. Probing at about `h.clock() + 900` would exercise it. The source rates this MAJOR.\n- tests/test_runner_scaler_reconcile.py:test_an_unlisted_droplet_past_an_inert_spare_age_still_counts_as_supply | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: Advancing 500 s is not past the 840 s spare age, so the comment is false and the single-create assertion holds with or without the inert-spare guard (reconcile.py:1187-1190).\n  WHY: A regression in the unlisted-droplet path would not fail the test. It needs an advance of about 850 s and `full_scan_seconds=86400`. The source rates this MAJOR.\n- tests/test_runner_scaler_reconcile.py:2976-2993 (test_a_slow_ci_boots_timeout_does_not_reroute_while_its_replacement_boots) | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The test uses `_ci_harness()` with default timeouts, so the replacement is already 600 s old when the original is destroyed, and the default 600 s full scan can fire in that window.\n  WHY: The test may pass for a reason other than the behaviour it names. The sibling test needed `full_scan_seconds=86400`. The source rates this NIT.\n- tools/runner_scaler/runner_scaler/config.py:boot_timeout_seconds comment | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The comment \"Waiting costs no job time\" and the changelog line \"Jobs do not wait longer\" hold only while a replacement can be created.\n  WHY: Under a create outage or cap, the dead droplet holds supply and the CI reroute for about 840 s instead of 480 s, so the claim is overstated. The source rates this NIT.\n- README.md:6439-6440 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The `RUNNER_SCALER_BOOT_TIMEOUT_SECONDS` row still lists the default as 480 while `Config.boot_timeout_seconds` is now 840. The `RUNNER_SCALER_BOOT_SPARE_SECONDS` row (line 6440) also describes an outdated destroy time.\n  WHY: The operator reference documents the wrong default. The source rates this MAJOR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Change the `RUNNER_SCALER_BOOT_TIMEOUT_SECONDS` default from 480 to 840. The PR does not list the README documentation of that default as a change.\n  expected_change_site: README.md line 6439, the `RUNNER_SCALER_BOOT_TIMEOUT_SECONDS` row (the default column, and a note that 840 stays below the 900 s register timeout)\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: No README.md hunk is in the PR. The PR changes only changelog.d/runner-slow-boot-limit.md, tests/test_runner_scaler_reconcile.py and tools/runner_scaler/runner_scaler/config.py, and README.md still says 480.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_runner_scaler_reconcile.py:test_a_boot_spare_at_or_above_the_boot_timeout_keeps_unlisted_droplets_as_supply | severity=high | confidence=4\n  PROBLEM: With `Harness(boot_spare_seconds=840)`, the probe `h.scaler._slow_boot(first, h.clock() + 600)` is below the 840 s spare age, so `_slow_boot` (reconcile.py:1185-1192) returns False without the inert-spare guard at reconcile.py:1189-1190.\n  WHY: The test passes with the guard deleted, so a regression of the guard would go uncaught. Probing at about `h.clock() + 900` would exercise it.\n- tests/test_runner_scaler_reconcile.py:test_an_unlisted_droplet_past_an_inert_spare_age_still_counts_as_supply | severity=high | confidence=4\n  PROBLEM: Advancing 500 s is not past the 840 s spare age, so the comment is false and the single-create assertion holds with or without the guard (reconcile.py:1187-1190).\n  WHY: A regression there would not fail the test. It needs an advance of about 850 s (below the 900 s register timeout) and `full_scan_seconds=86400`.\n- tests/test_runner_scaler_reconcile.py:2976-2993 (test_a_slow_ci_boots_timeout_does_not_reroute_while_its_replacement_boots) | severity=low | confidence=2\n  PROBLEM: With `_ci_harness()` default timeouts, the replacement is already 840 \u2212 240 = 600 s old when the original is destroyed, and the default 600 s full scan can fire in that window. The sibling test `test_a_spares_own_spare_does_not_hold_the_reroute_again` needed `full_scan_seconds=86400`.\n  WHY: The test may pass for a reason other than the behaviour it names, which makes it a weak guard.\n- tools/runner_scaler/runner_scaler/config.py:boot_timeout_seconds comment and changelog line | severity=low | confidence=3\n  PROBLEM: The claims \"Waiting costs no job time, because a replacement starts at boot_spare_seconds\" and \"Jobs do not wait longer\" hold only while a replacement can be created.\n  WHY: If creates are refused or capped, the dead droplet holds supply and the CI reroute for about 840 s instead of 480 s, which delays rerouting and boot-failure pausing by 6 minutes. The PR description's Limits section already admits up to 6 more minutes.\n- README.md:6439 | severity=high | confidence=4\n  PROBLEM: The `RUNNER_SCALER_BOOT_TIMEOUT_SECONDS` row still lists the default as `480`, but `Config.boot_timeout_seconds` is now 840. The `RUNNER_SCALER_BOOT_SPARE_SECONDS` row (line 6440) also describes a destroy time that is now 840 s. README.md is not in the PR.\n  WHY: Operators will expect droplets to be destroyed at 480 s.\n- TASK_GAP (severity=high, confidence=4)\n  Requirement: Change the `RUNNER_SCALER_BOOT_TIMEOUT_SECONDS` default from 480 to 840. The PR does not list the README documentation of that default as a change.\n  Expected change site: README.md line 6439, the `RUNNER_SCALER_BOOT_TIMEOUT_SECONDS` row (the default column, and a note that 840 stays below the 900 s register timeout).\n  Evidence of absence: No README.md hunk is in the PR. The PR changes only changelog.d/runner-slow-boot-limit.md, tests/test_runner_scaler_reconcile.py and tools/runner_scaler/runner_scaler/config.py, and README.md still says `480`.\n- HARDENING_SUGGESTIONS: tests/test_runner_scaler_reconcile.py, the two inert-spare tests. The probe and advance times no longer exceed the 840 s spare age. Fix: probe at `h.clock() + 900`; in the unlisted-droplet test use `full_scan_seconds=86400` and advance about 850 s (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===",
+  "fingerprint": "f77f753651b82a362978d58e4a4a035ea543fdeef24e0e821bb6022f712adeb8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12471,
+    "run_id": "52467652881",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52467652881",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229070607_a55d75fd7a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12471,
+    "run_id": "52467652881"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 6 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-29T07:06:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
