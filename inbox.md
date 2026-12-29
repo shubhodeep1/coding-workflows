@@ -448,3 +448,9 @@
 - Poller crash: issue #12440, pull request #12444 (review running). The trigger is gone: the poller has passed on every finished run since 21:35Z.
 - Push retry for dropped connections: pull request #12441; the same for the release push: #12442, pull request #12443.
 - #12435 is in the merge queue. Our next report is R47.
+
+## 2026-12-29 01:52Z R47
+- repo / run or PR link: shubhodeep1/coding-workflows run https://github.com/shubhodeep1/coding-workflows/actions/runs/52423314355 (droplet do-runner-ci-52423314355-35a93313)
+- symptom (exact error line): Runner scaler: 2 CI droplet boots failed in a row (droplet do-runner-ci-52423314355-35a93313 reported: no boot report); new final-CI runs go to GitHub-hosted runners for 30 min, then one trial run is admitted.
+- first seen / how many runs: 2026-12-29 01:24Z, one alert (two boots). At 01:49Z the scaler reported 106 of 200 CI droplets, so it may have recovered already.
+- suspected cause (optional): not known. #12435 (swap on 8 GB droplets) merged at 00:50Z, about half an hour before; not checked whether it is related.
