@@ -176,6 +176,13 @@ jobs:
       # on the GH_PAT_BUDGET end line); false turns page counting off.
       GH_CALL_COUNTER_PAGES_ENABLED: ${{ vars.GH_CALL_COUNTER_PAGES_ENABLED || 'true' }}
       STALL_INFLIGHT_PR_NAMED_MEMO_SECS: ${{ vars.STALL_INFLIGHT_PR_NAMED_MEMO_SECS || '120' }}
+      # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+      # Job level so the standalone PR sweeps step (inside the unblock-scan
+      # contract range, which forbids repository checks) inherits it.
+      MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+      MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+      MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+      MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
     steps:
       - name: Create runtime workspace
         run: |
@@ -365,6 +372,19 @@ jobs:
               install -m 0755 "${src}" "scripts/${helper}"
             fi
           done
+          # Merge queue controller, Phase 1 shadow (issue #12240): best-effort;
+          # without it review_merge_train.sh logs MERGE_CONTROLLER
+          # outcome=skipped reason=helper_missing and the tick goes on.
+          # Phase 3 (issue #12389): the act step, sourced only in mode on.
+          for helper in merge_controller.py merge_controller_act.sh; do
+            src=".codex-workflow-src/scripts/${helper}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
+              src=".codex-workflow-src-main/scripts/${helper}"
+            fi
+            if [ -f "${src}" ]; then
+              install -m 0755 "${src}" "scripts/${helper}"
+            fi
+          done
 
       - name: Install gh call counter
         # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
@@ -456,6 +476,14 @@ jobs:
           PRIORITY_LANE_MAX_DEFER_MINUTES: ${{ vars.PRIORITY_LANE_MAX_DEFER_MINUTES || '120' }}
           MERGE_TRAIN_IGNORE_PATHS: ${{ vars.MERGE_TRAIN_IGNORE_PATHS || '.ai/.workspace_source_manifest.txt' }}
           MERGE_TRAIN_ALLOW_WORKFLOW_EDITS: ${{ vars.ALLOW_WORKFLOW_EDITS || 'true' }}
+          # Merge queue controller, Phase 1 shadow (issue #12240): decides and
+          # logs MERGE_CONTROLLER lines only. Mode shadow in coding-workflows,
+          # off elsewhere; unknown values count as off. Out-of-range numbers
+          # fall back to the helper defaults (attempts 1-5, stall hours 1-48).
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           # Daily queue-age note (review_merge_train.sh _mt_release_stall_alert).
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
@@ -2276,6 +2304,11 @@ jobs:
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
           MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
+          # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           # Verdict-wait skip for the stall judge dispatch (issue #9991); 'false' restores it.
           VERDICT_WAIT_DISPATCH_SKIP_ENABLED: ${{ vars.VERDICT_WAIT_DISPATCH_SKIP_ENABLED || 'true' }}
           MERGE_LEASE_REVOKE_ENABLED: ${{ vars.MERGE_LEASE_REVOKE_ENABLED || 'true' }}
@@ -2680,6 +2713,11 @@ jobs:
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
           MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
+          # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           # Verdict-wait skip for the stall judge dispatch (issue #9991); 'false' restores it.
           VERDICT_WAIT_DISPATCH_SKIP_ENABLED: ${{ vars.VERDICT_WAIT_DISPATCH_SKIP_ENABLED || 'true' }}
           MERGE_LEASE_REVOKE_ENABLED: ${{ vars.MERGE_LEASE_REVOKE_ENABLED || 'true' }}

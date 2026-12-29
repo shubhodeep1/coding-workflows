@@ -182,7 +182,7 @@ def test_unregistered_droplet_is_destroyed_after_the_register_timeout() -> None:
 
 
 def test_own_droplet_that_never_registers_is_replaced_after_the_shorter_boot_timeout() -> None:
-	h = Harness(boot_spare_seconds=900)
+	h = Harness(boot_spare_seconds=900, full_scan_seconds=86400)
 	h.queue(1)
 	h.scaler.reconcile()
 	first = h.do.names()[0]
@@ -2974,8 +2974,9 @@ def test_a_slow_ci_boot_gets_one_replacement_and_still_holds_the_queue_timeout()
 
 
 def test_a_slow_ci_boots_timeout_does_not_reroute_while_its_replacement_boots() -> None:
-	# Default timeouts: the slow droplet times out while the replacement is ~240 s old.
-	h = _ci_harness()
+	# A 480 s boot timeout: the slow droplet times out while the replacement is
+	# ~240 s old, so not slow itself; no full scan in between.
+	h = _ci_harness(boot_timeout_seconds=480, full_scan_seconds=86400)
 	_ci_queue(h, 1)
 	h.scaler.reconcile()
 	first = h.do.names()[0]
@@ -2995,7 +2996,7 @@ def test_a_slow_ci_boots_timeout_does_not_reroute_while_its_replacement_boots() 
 def test_a_spares_own_spare_does_not_hold_the_reroute_again() -> None:
 	# Every boot is slow: A is held once by its spare B, but B's failure reroutes
 	# even though a third droplet C was started beside B while it was slow.
-	h = _ci_harness()
+	h = _ci_harness(full_scan_seconds=86400)
 	_ci_queue(h, 1)
 	h.scaler.reconcile()
 	h.clock.advance(h.config.boot_spare_seconds + 1)
@@ -3013,19 +3014,19 @@ def test_a_spares_own_spare_does_not_hold_the_reroute_again() -> None:
 
 
 def test_a_boot_spare_at_or_above_the_boot_timeout_keeps_unlisted_droplets_as_supply() -> None:
-	h = Harness(boot_spare_seconds=480)
+	h = Harness(boot_spare_seconds=840)
 	h.queue(1)
 	h.scaler.reconcile()
 	first = h.do.names()[0]
-	assert not h.scaler._slow_boot(first, h.clock() + 600)
+	assert not h.scaler._slow_boot(first, h.clock() + 900)
 
 
 def test_an_unlisted_droplet_past_an_inert_spare_age_still_counts_as_supply() -> None:
-	h = Harness(boot_spare_seconds=480)
+	h = Harness(boot_spare_seconds=840, full_scan_seconds=86400)
 	h.queue(1)
 	h.scaler.reconcile()
 	h.do.droplets.pop(h.do.by_name(h.do.names()[0])["id"])  # the listing lags the create
-	h.clock.advance(500)  # past the inert spare age, before the register timeout and the full scan
+	h.clock.advance(850)  # past the inert spare age, before the register timeout and the full scan
 	h.scaler.reconcile()
 	assert len([call for call in h.do.calls if call[0] == "create"]) == 1
 
@@ -3034,9 +3035,9 @@ def test_a_boot_spare_at_or_above_the_boot_timeout_logs_config_invalid() -> None
 	from runner_scaler.config import from_env
 
 	lines: list[tuple[str, dict]] = []
-	config = from_env({"RUNNER_SCALER_BOOT_SPARE_SECONDS": "480"}, log=lambda outcome, **fields: lines.append((outcome, fields)))
-	assert config.boot_spare_seconds == 480
-	assert ("config_invalid", {"key": "RUNNER_SCALER_BOOT_SPARE_SECONDS", "reason": "not_below_boot_timeout", "using": 480}) in lines
+	config = from_env({"RUNNER_SCALER_BOOT_SPARE_SECONDS": "840"}, log=lambda outcome, **fields: lines.append((outcome, fields)))
+	assert config.boot_spare_seconds == 840
+	assert ("config_invalid", {"key": "RUNNER_SCALER_BOOT_SPARE_SECONDS", "reason": "not_below_boot_timeout", "using": 840}) in lines
 	lines.clear()
 	assert from_env({}, log=lambda outcome, **fields: lines.append((outcome, fields))).boot_spare_seconds == 240
 	assert not [fields for outcome, fields in lines if fields.get("key") == "RUNNER_SCALER_BOOT_SPARE_SECONDS"]
@@ -3478,3 +3479,260 @@ def test_move_switch_defaults_on() -> None:
 
 	assert from_env({}).ci_move_stuck_runs is True
 	assert from_env({"RUNNER_SCALER_CI_MOVE_STUCK_RUNS": "false"}).ci_move_stuck_runs is False
+
+
+FALLBACK_VPC = "22222222-2222-4222-8222-222222222222"
+SOLD_OUT = ApiError(422, "Size is not available in this region.")
+
+
+def _create_regions(h: Harness) -> list[tuple[str, str]]:
+	return [(call[2], call[6]) for call in h.do.calls if call[0] == "create"]
+
+
+def test_a_sold_out_size_is_created_in_the_fallback_region_and_its_own_vpc() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.do.fail["create:nyc3"] = SOLD_OUT
+	h.queue(1)
+	h.scaler.reconcile()
+	assert _create_regions(h) == [("nyc3", VPC), ("nyc1", FALLBACK_VPC)]
+	assert len(h.do.names()) == 1 and not h.outcomes("create_failed") and not h.alerter.alerts
+	assert h.outcomes("region_fallback")[0]["region"] == "nyc1" and h.outcomes("created")[0]["region"] == "nyc1"
+
+
+def test_the_main_region_is_used_while_it_has_the_size() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	assert _create_regions(h) == [("nyc3", VPC)] and h.outcomes("created")[0]["region"] is None
+
+
+@pytest.mark.parametrize("error, config", [
+	(ApiError(0, "timed out"), {"fallback_region": "nyc1", "fallback_vpc_uuid": FALLBACK_VPC}),
+	(ApiError(500, "size is not available"), {"fallback_region": "nyc1", "fallback_vpc_uuid": FALLBACK_VPC}),
+	(ApiError(422, "creating this/these droplet(s) will exceed your droplet limit"), {"fallback_region": "nyc1", "fallback_vpc_uuid": FALLBACK_VPC}),
+	(SOLD_OUT, {}),
+	(SOLD_OUT, {"fallback_region": "nyc1"}),
+	(SOLD_OUT, {"fallback_region": "nyc3", "fallback_vpc_uuid": FALLBACK_VPC}),
+])
+def test_no_other_failure_or_partial_setting_uses_the_fallback_region(error: ApiError, config: dict[str, str]) -> None:
+	h = Harness(**config)
+	h.do.fail["create:nyc3"] = error
+	h.queue(1)
+	h.scaler.reconcile()
+	assert {region for region, _vpc in _create_regions(h)} == {"nyc3"}
+	assert h.outcomes("create_failed") and not h.outcomes("region_fallback")
+
+
+def test_a_refusal_in_both_regions_is_a_failed_create() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.do.fail["create"] = SOLD_OUT
+	h.queue(1)
+	h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)][:2] == ["nyc3", "nyc1"]
+	assert not h.do.names() and h.outcomes("create_failed")[0]["reason"] == "droplet_create_failed"
+	assert not h.github.runners.get(REPO)
+
+
+def _vanish(h: Harness, name: str) -> None:
+	del h.do.droplets[h.do.by_name(name)["id"]]
+
+
+def test_a_vanished_droplet_is_replaced_in_the_fallback_region_after_a_minute() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	_vanish(h, first)
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	h.clock.advance(59)
+	h.scaler.reconcile()
+	assert not h.do.names() and not h.outcomes("droplet_vanished")
+	h.clock.advance(1)
+	h.scaler.reconcile()
+	assert _create_regions(h) == [("nyc3", VPC), ("nyc1", FALLBACK_VPC)]
+	assert [line["droplet"] for line in h.outcomes("droplet_vanished")] == [first]
+	assert h.outcomes("region_fallback")[0]["reason"] == "vanished"
+	# One replacement only.
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 1
+
+
+def test_a_vanished_droplet_without_a_fallback_is_replaced_in_the_main_region() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc3"] and not h.outcomes("region_fallback")
+
+
+def test_a_droplet_listed_late_counts_as_supply_again() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	late = h.do.by_name(name)
+	_vanish(h, name)
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	h.do.droplets[late["id"]] = late
+	h.clock.advance(60)
+	h.scaler.reconcile()
+	assert h.do.names() == [name] and not h.outcomes("droplet_vanished")
+
+
+def test_a_vanished_ci_droplet_is_replaced_in_the_fallback_region() -> None:
+	h = _ci_harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1"] and len(h.do.names()) == 1
+
+
+def test_a_replacement_refused_in_the_fallback_region_goes_to_the_main_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = SOLD_OUT
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1", "nyc3"] and len(h.do.names()) == 1
+
+
+def test_a_droplet_listed_after_it_vanished_counts_as_supply_again() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	late = h.do.by_name(name)
+	_vanish(h, name)
+	# The replacement's create fails, so only the vanished droplet is left.
+	h.do.fail["create"] = ApiError(500, "boom")
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [line["droplet"] for line in h.outcomes("droplet_vanished")] == [name]
+	del h.do.fail["create"]
+	h.do.droplets[late["id"]] = late
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert h.do.names() == [name]
+
+
+def test_a_transient_fallback_error_keeps_the_vanished_replacement_in_the_fallback_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = ApiError(503, "unavailable")
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	del h.do.fail["create:nyc1"]
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1", "nyc1"] and len(h.do.names()) == 1
+
+
+def test_an_ambiguous_create_that_never_shows_up_is_replaced_in_the_fallback_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.do.fail["create"] = ApiError(0, "TimeoutError")
+	h.queue(1)
+	h.scaler.reconcile()
+	del h.do.fail["create"]
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert h.outcomes("droplet_vanished")[0]["size"]
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1"] and len(h.do.names()) == 1
+
+
+def test_a_fallback_refusal_of_a_vanished_replacement_is_logged() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = SOLD_OUT
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	refused = h.outcomes("region_fallback_refused")
+	assert [(line["region"], line["status"], line["reason"]) for line in refused] == [("nyc1", 422, "vanished")]
+	assert "refused" not in h.outcomes("region_fallback")[0]
+
+
+def test_a_permanent_fallback_error_sends_the_vanished_replacement_to_the_main_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = ApiError(403, "forbidden")
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1", "nyc3"] and len(h.do.names()) == 1
+	assert [(line["status"], line["reason"]) for line in h.outcomes("region_fallback_refused")] == [(403, "vanished")]
+	assert not any(h.scaler.vanished_credits.values())
+
+
+def test_a_vanished_droplet_listed_again_drops_its_unused_credit() -> None:
+	h = Harness(max_droplets=1, fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	late = h.do.by_name(name)
+	_vanish(h, name)
+	# At the cap, the vanished droplet's slot blocks its replacement.
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert [line["droplet"] for line in h.outcomes("droplet_vanished")] == [name]
+	assert any(h.scaler.vanished_credits.values())
+	h.do.droplets[late["id"]] = late
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert not any(h.scaler.vanished_credits.values())
+
+
+def test_an_ambiguous_fallback_create_records_the_fallback_region() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = ApiError(0, "TimeoutError")
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	del h.do.fail["create:nyc1"]
+	ambiguous = [call[1] for call in h.do.calls if call[0] == "create"][1]
+	assert h.scaler.created_in[ambiguous][1] == "nyc1"
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	vanished = {line["droplet"]: line.get("region") for line in h.outcomes("droplet_vanished")}
+	assert vanished.get(ambiguous) == "nyc1"
+
+
+def test_a_rate_limited_403_in_the_fallback_region_keeps_the_vanished_replacement_there() -> None:
+	h = Harness(fallback_region="nyc1", fallback_vpc_uuid=FALLBACK_VPC)
+	h.queue(1)
+	h.scaler.reconcile()
+	_vanish(h, h.do.names()[0])
+	h.do.fail["create:nyc1"] = RateLimited(403, "rate limit")
+	for seconds in (15, 60):
+		h.clock.advance(seconds)
+		h.scaler.reconcile()
+	assert not h.outcomes("region_fallback_refused")
+	del h.do.fail["create:nyc1"]
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert [region for region, _vpc in _create_regions(h)] == ["nyc3", "nyc1", "nyc1"] and len(h.do.names()) == 1
