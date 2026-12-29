@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:355-357 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The configure_git_transport comment says \"a slower trickle below 1000 bytes/s still runs until this 900 s limit\", but the idle test (line 471, 8 passes at line 511) ends fetches under about 200 B/s at 8 to 9 minutes. Only the faster band, about 200 to 1000 B/s, runs to the 900 s limit.\n  WHY: The comment is only text, so nothing fails at runtime, but a maintainer tuning http.lowSpeedLimit or the 8-pass argument would read the wrong range. All four reviewers rated it NIT. Confidence runs from 2 to 4, and the highest is used.\n- agents.d/droplet-git-stall-watchdog.md:2 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  PROBLEM: The clause \"the watch never ends a fetch the low-speed limit lets run\" disagrees with the runner-boot.sh comment, because with 8 passes the watch can end a live fetch under about 200 B/s before the 900 s limit.\n  WHY: The fragment is folded into agents.md as the operator description, so an operator seeing git_stall_ended on a slow but live fetch starts from a false premise. Both reviewers rated it NIT. Confidence runs from 2 to 3, and the highest is used. The z-ai_glm-5_3-flash reviewer judged the clause defensible and did not flag it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:355-357 | severity=NIT | confidence=4\n  PROBLEM: The word \"slower\" in \"a slower trickle below 1000 bytes/s still runs until this 900 s limit\" points the wrong way. Fetches under about 200 B/s are ended at 8 to 9 minutes (line 471, samples=8 at line 511), and only fetches between about 200 and 1000 B/s run to 900 s.\n  WHY: The script behaves the same, but a maintainer tuning the limits or reading a git_stall_ended report gets the wrong range. The last run added this sentence to fix an earlier wrong comment, and it is still wrong. Suggested fix: \"a faster trickle (about 200 to 1000 bytes/s) still runs until this 900 s limit\".\n- agents.d/droplet-git-stall-watchdog.md:2 | severity=NIT | confidence=3\n  PROBLEM: The clause \"so the watch never ends a fetch the low-speed limit lets run\" contradicts the runner-boot.sh comment at lines 355-357. A fetch under about 200 B/s is ended at 480 to 540 s even though the low-speed limit would let it run to 900 s. The claim held at 16 passes but not at 8.\n  WHY: Nothing breaks in execution, but the fragment becomes the operator description of the watch, so the two documents disagree within one PR. Suggested fix: \"so the watch never ends a fetch that keeps up the low-speed limit; one below about 200 B/s it ends before the 900 s limit would.\"\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh (configure_git_transport comment, no line number given) | severity=NIT | confidence=2\n  PROBLEM: The watch ends fetches under about 200 B/s in 8 idle passes, and the fetches that run to the 900 s limit are the faster ones, about 200 to 1000 B/s. \"Slower\" only holds relative to the 1000 B/s limit, so it reads as the wrong end of the range.\n  WHY: Nothing fails at runtime because this is a comment, but a maintainer tuning http.lowSpeedLimit or the 8-pass argument could misread which range each guard covers.\n- agents.d/droplet-git-stall-watchdog.md (clause \"a download that keeps up `http.lowSpeedLimit` moves more than that, so the watch never ends a fetch the low-speed limit lets run\", no line number given) | severity=NIT | confidence=2\n  PROBLEM: The sentence is still literally true, since a fetch at 1000 B/s moves about 480 kB in 8 minutes, which is above 100 kB. But the watch can now end a live fetch under about 200 B/s before the 900 s limit, and the sentence does not say so.\n  WHY: Nothing fails at runtime, but an operator who sees git_stall_ended on a slow but live fetch gets no hint that this was intended. Earlier rounds recorded this as not blocking.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:356-357 | severity=NIT | confidence=3\n  PROBLEM: The comment says a trickle below 1000 bytes/s still runs until the 900-second limit, without stating the lower bound. The watchdog ends transfers below roughly 200 bytes/s after 8 idle passes.\n  WHY: The documented behavior is inaccurate for the slowest transfers, which the watchdog ends after about 8-9 minutes rather than letting them run to the low-speed timeout.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:354-357 | severity=NIT | confidence=4\n  PROBLEM: The comment \"a slower trickle below 1000 bytes/s still runs until this 900 s limit\" gives the wrong range. Per line 471, with the baseline frozen at the first idle pass (line 474) and 8 passes (line 511), a fetch under about 208 B/s is ended at 8 to 9 minutes. Only the roughly 200 to 1000 B/s band runs to the 900 s http.lowSpeedTime. The sentence also contradicts its own first half.\n  WHY: There is no runtime effect, but a maintainer tuning http.lowSpeedLimit, http.lowSpeedTime or the 8-pass argument would read that any sub-1000 B/s trickle survives to 900 s. The same inverted-range error was the basis of the round-1 fix.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "26cebfd2d7fc47fa62c11599382ced9f33218214f54dc7d8f722643b6194ffeb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12512,
+    "run_id": "52545545684",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52545545684",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229151255_72ece9bdf9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12512,
+    "run_id": "52545545684"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T15:12:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
