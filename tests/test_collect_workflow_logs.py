@@ -7452,6 +7452,28 @@ def test_resolver_terminal_prepush_unverified_reasons_from_early_exit_lines():
 	assert _prepush_apply(later_detail)["resolver_terminal"][-1]["prepush_unverified_reasons"] == ["test_reason"]
 
 
+def test_resolver_terminal_prepush_unverified_reasons_from_scope_recheck_fallback():
+	# _resolver_prepush_gate_scope_recheck records unverified and removes
+	# result.json, so no resolver_detail line follows its warning line.
+	for reason, status, inherited in (("scope_selected_none", "skipped", "0"), ("scope_inherited", "pass", "3")):
+		warn = (
+			f"2026-12-28T10:00:00.1234567Z PREPUSH_TEST_GATE phase=resolver outcome=warning reason={reason} "
+			f"fallback=unverified status={status} inherited={inherited}"
+		)
+		# The fallback line is later than an earlier attempt's detail line, so it wins.
+		content = "\n".join([_prepush_detail_line("stale_reason"), warn, _PREPUSH_RT_LINE.format(run=1)])
+		assert _prepush_apply(content)["resolver_terminal"][-1]["prepush_unverified_reasons"] == [reason]
+	# The full_selection fallback runs the gate again (its detail line decides), and bad shapes give nothing.
+	for line in (
+		"PREPUSH_TEST_GATE phase=resolver outcome=warning reason=scope_inherited fallback=full_selection status=pass inherited=2",
+		"PREPUSH_TEST_GATE phase=resolver outcome=warning reason=scope_other fallback=unverified status=pass inherited=2",
+		"PREPUSH_TEST_GATE phase=resolver outcome=warning reason=scope_inherited fallback=unverified status=pass inherited=x",
+		"echo PREPUSH_TEST_GATE phase=resolver outcome=warning reason=scope_inherited fallback=unverified status=pass inherited=2",
+	):
+		run = _prepush_apply(line + "\n" + _PREPUSH_RT_LINE.format(run=1) + "\n")
+		assert "prepush_unverified_reasons" not in run["resolver_terminal"][-1], line
+
+
 def test_cached_resolver_terminal_prepush_unverified_reasons_sanitized():
 	run = _prepush_apply(_prepush_detail_line("gate_dir,step_budget") + "\n" + _PREPUSH_RT_LINE.format(run=1))
 	cached = collector._cached_resolver_terminal({"resolver_terminal": run["resolver_terminal"]})

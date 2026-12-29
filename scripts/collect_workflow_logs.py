@@ -322,7 +322,6 @@ RESOLVER_TERMINAL_INT_BOUNDS = {
 # (printable ASCII, no spaces) so a bad token is dropped token by token by
 # PREPUSH_UNVERIFIED_REASON_TOKEN; the reasons of the run's last valid line are
 # stored as prepush_unverified_reasons on its last resolver_terminal entry.
-PREPUSH_RESOLVER_DETAIL_MARKER = "PREPUSH_TEST_GATE phase=resolver_detail "
 PREPUSH_RESOLVER_DETAIL_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?PREPUSH_TEST_GATE phase=resolver_detail "
     r"status=(?:pass|fail|unverified|skipped) unverified=[0-9]{1,7} not_run=(?:[0-9]{1,12}|unknown) "
@@ -339,6 +338,15 @@ PREPUSH_RESOLVER_GATE_LINE_MARKER = "PREPUSH_TEST_GATE phase=resolver"
 PREPUSH_RESOLVER_UNVERIFIED_SKIP_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?PREPUSH_TEST_GATE phase=resolver "
     r"outcome=skipped reason=(step_budget|gate_dir)$"
+)
+# The scoped re-check's budget fallback (_resolver_prepush_gate_scope_recheck)
+# also records `unverified` and removes result.json, so no resolver_detail line
+# follows; its warning line counts as a one-reason detail line (the matched
+# scope_selected_none or scope_inherited token), like the skipped lines above.
+PREPUSH_RESOLVER_SCOPE_FALLBACK_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?PREPUSH_TEST_GATE phase=resolver "
+    r"outcome=warning reason=(scope_selected_none|scope_inherited) fallback=unverified "
+    r"status=(?:skipped|pass) inherited=[0-9]{1,6}$"
 )
 # Validation failure summary lines (scripts/validate_process.sh, the three
 # VALIDATION_FAILURE_SUMMARY emitters, Refs #11197). Used with .match, so it
@@ -3514,8 +3522,10 @@ def _prepush_unverified_reasons_from_full_logs(full_logs: Any) -> list[str]:
     """Return the sanitized unverified_reasons of the run's LAST valid
     PREPUSH_TEST_GATE phase=resolver_detail line, or []. An early-exit
     `phase=resolver outcome=skipped reason=step_budget|gate_dir` line counts
-    as a detail line whose only reason is that token. A line that fails both
-    patterns is ignored (an earlier valid line stands).
+    as a detail line whose only reason is that token, and so does the scoped
+    re-check's `outcome=warning reason=<scope reason> fallback=unverified`
+    line. A line that fails every pattern is ignored (an earlier valid line
+    stands).
     Fails open: any error yields []."""
     try:
         if not isinstance(full_logs, list):
@@ -3533,6 +3543,8 @@ def _prepush_unverified_reasons_from_full_logs(full_logs: Any) -> list[str]:
                 match = PREPUSH_RESOLVER_DETAIL_LINE.fullmatch(line.rstrip())
                 if match is None:
                     match = PREPUSH_RESOLVER_UNVERIFIED_SKIP_LINE.fullmatch(line.rstrip())
+                if match is None:
+                    match = PREPUSH_RESOLVER_SCOPE_FALLBACK_LINE.fullmatch(line.rstrip())
                 if match is not None:
                     last_reasons = match.group(1) or ""
         if last_reasons is None:
