@@ -4,20 +4,6 @@
     {
       "github_issue": 12500,
       "head_branch": "ai/issue-12500",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52552353959",
-      "issue_status": "done",
-      "local_id": "icdf-d2d-supersede-completeness-docs",
-      "phase": "ai:done",
-      "run_id": 52552353959,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T15:27:06Z",
-      "tracking_issue": 11872,
-      "wave": 6,
-      "workflow": "CI quick"
-    },
-    {
-      "github_issue": 12500,
-      "head_branch": "ai/issue-12500",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52552354683",
       "issue_status": "done",
       "local_id": "icdf-d2d-supersede-completeness-docs",
@@ -26,6 +12,11 @@
       "run_status": "in_progress",
       "started_at": "2026-12-29T15:27:06Z",
       "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1756,
+        "total": 1760
+      },
       "tracking_issue": 11872,
       "wave": 6,
       "workflow": "Internal: AI Review & Autofix"
@@ -43,46 +34,6 @@
       "tracking_issue": 12405,
       "wave": 4,
       "workflow": "CI [pr:12492] [delta]"
-    },
-    {
-      "github_issue": 12503,
-      "head_branch": "ai/issue-12503",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52536065333",
-      "issue_status": "done",
-      "local_id": "wfopt1227-r3-preflight-reason",
-      "phase": "ai:done",
-      "run_id": 52536065333,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T13:58:52Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 1636,
-        "total": 1640
-      },
-      "tracking_issue": 12501,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12504,
-      "head_branch": "ai/issue-12504",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52539816749",
-      "issue_status": "done",
-      "local_id": "wfopt1227-r4-audit-target-reason",
-      "phase": "ai:done",
-      "run_id": 52539816749,
-      "run_status": "in_progress",
-      "started_at": "2026-12-29T14:19:28Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 10,
-        "output": 2813,
-        "total": 2823
-      },
-      "tracking_issue": 12501,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
     },
     {
       "github_issue": 12504,
@@ -155,14 +106,14 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T15:45:52Z",
+  "tick_at": "2026-12-29T15:54:25Z",
   "totals": {
     "deferred": 0,
-    "running": 9,
+    "running": 6,
     "tokens": {
-      "input": 28,
-      "output": 9947,
-      "total": 9975
+      "input": 18,
+      "output": 7254,
+      "total": 7272
     },
     "tracking_issues": 4
   },
