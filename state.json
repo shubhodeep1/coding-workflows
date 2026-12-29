@@ -11,9 +11,24 @@
       "run_id": 52543492552,
       "run_status": "in_progress",
       "started_at": "2026-12-29T14:39:34Z",
+      "substate": "BuildingPrompt",
       "tracking_issue": 11872,
       "wave": 6,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12500,
+      "head_branch": "ai/issue-12500",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52543492553",
+      "issue_status": "done",
+      "local_id": "icdf-d2d-supersede-completeness-docs",
+      "phase": "ai:done",
+      "run_id": 52543492553,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T14:39:34Z",
+      "tracking_issue": 11872,
+      "wave": 6,
+      "workflow": "CI quick"
     },
     {
       "github_issue": 12485,
@@ -25,7 +40,7 @@
       "run_id": 52540203402,
       "run_status": "in_progress",
       "started_at": "2026-12-29T14:21:34Z",
-      "substate": "Finishing",
+      "substate": "Succeeded",
       "tokens": {
         "input": 2,
         "output": 1854,
@@ -60,6 +75,11 @@
       "run_status": "in_progress",
       "started_at": "2026-12-29T13:58:52Z",
       "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1636,
+        "total": 1640
+      },
       "tracking_issue": 12501,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
@@ -100,50 +120,87 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
+      "github_issue": 12505,
+      "head_branch": "ai/issue-12505",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52540187469",
+      "issue_status": "done",
+      "local_id": "wfopt1227-g1-sweep-api-calls",
+      "phase": "ai:done",
+      "run_id": 52540187469,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T14:21:28Z",
+      "tracking_issue": 12501,
+      "wave": 1,
+      "workflow": "CI [pr:12513] [delta]"
+    },
+    {
       "github_issue": 12508,
       "head_branch": "ai/issue-12508",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52536743010",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52544519812",
       "issue_status": "done",
       "local_id": "memory-read-clone-timeout",
       "phase": "ai:done",
-      "run_id": 52536743010,
+      "run_id": 52544519812,
       "run_status": "in_progress",
-      "started_at": "2026-12-29T14:02:34Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 14,
-        "output": 4403,
-        "total": 4417
-      },
+      "started_at": "2026-12-29T14:45:12Z",
+      "tracking_issue": 12507,
+      "wave": 1,
+      "workflow": "CI quick"
+    },
+    {
+      "github_issue": 12508,
+      "head_branch": "ai/issue-12508",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52544519912",
+      "issue_status": "done",
+      "local_id": "memory-read-clone-timeout",
+      "phase": "ai:done",
+      "run_id": 52544519912,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T14:45:12Z",
+      "substate": "StreamingTurn",
       "tracking_issue": 12507,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12510,
-      "head_branch": "ai/issue-12510",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52535686682",
+      "github_issue": 12509,
+      "head_branch": "ai/issue-12509",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52544119148",
       "issue_status": "done",
-      "local_id": "semble-python-fallback-cause",
+      "local_id": "review-checkout-pr-closed-exit",
       "phase": "ai:done",
-      "run_id": 52535686682,
+      "run_id": 52544119148,
       "run_status": "in_progress",
-      "started_at": "2026-12-29T13:56:39Z",
+      "started_at": "2026-12-29T14:43:00Z",
       "substate": "Succeeded",
       "tracking_issue": 12507,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12509,
+      "head_branch": "ai/issue-12509",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52544119296",
+      "issue_status": "done",
+      "local_id": "review-checkout-pr-closed-exit",
+      "phase": "ai:done",
+      "run_id": 52544119296,
+      "run_status": "in_progress",
+      "started_at": "2026-12-29T14:43:00Z",
+      "tracking_issue": 12507,
+      "wave": 1,
+      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-29T14:47:51Z",
+  "tick_at": "2026-12-29T14:58:34Z",
   "totals": {
     "deferred": 0,
-    "running": 8,
+    "running": 12,
     "tokens": {
-      "input": 26,
-      "output": 9070,
-      "total": 9096
+      "input": 16,
+      "output": 6303,
+      "total": 6319
     },
     "tracking_issues": 4
   },
@@ -216,9 +273,9 @@
       "integration_ahead_by": "0",
       "issue_counts": {
         "closed": 0,
-        "done": 2,
+        "done": 3,
         "implementation_failed": 0,
-        "in_progress": 1,
+        "in_progress": 0,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
