@@ -2974,8 +2974,9 @@ def test_a_slow_ci_boot_gets_one_replacement_and_still_holds_the_queue_timeout()
 
 
 def test_a_slow_ci_boots_timeout_does_not_reroute_while_its_replacement_boots() -> None:
-	# Default timeouts: the slow droplet times out while the replacement is ~240 s old.
-	h = _ci_harness()
+	# A 480 s boot timeout: the slow droplet times out while the replacement is
+	# ~240 s old, so not slow itself; no full scan in between.
+	h = _ci_harness(boot_timeout_seconds=480, full_scan_seconds=86400)
 	_ci_queue(h, 1)
 	h.scaler.reconcile()
 	first = h.do.names()[0]
@@ -3017,15 +3018,15 @@ def test_a_boot_spare_at_or_above_the_boot_timeout_keeps_unlisted_droplets_as_su
 	h.queue(1)
 	h.scaler.reconcile()
 	first = h.do.names()[0]
-	assert not h.scaler._slow_boot(first, h.clock() + 600)
+	assert not h.scaler._slow_boot(first, h.clock() + 900)
 
 
 def test_an_unlisted_droplet_past_an_inert_spare_age_still_counts_as_supply() -> None:
-	h = Harness(boot_spare_seconds=840)
+	h = Harness(boot_spare_seconds=840, full_scan_seconds=86400)
 	h.queue(1)
 	h.scaler.reconcile()
 	h.do.droplets.pop(h.do.by_name(h.do.names()[0])["id"])  # the listing lags the create
-	h.clock.advance(500)  # past the inert spare age, before the register timeout and the full scan
+	h.clock.advance(850)  # past the inert spare age, before the register timeout and the full scan
 	h.scaler.reconcile()
 	assert len([call for call in h.do.calls if call[0] == "create"]) == 1
 
