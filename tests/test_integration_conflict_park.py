@@ -14,10 +14,15 @@ These tests run the live poller helpers from
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 POLLER = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
@@ -647,3 +652,289 @@ def test_supersede_approval_at_lifetime_cap_does_not_dispatch() -> None:
 	assert "dispatch 3933" not in log
 	assert new_state["integration_conflict_total_dispatches"] == 10
 	assert new_state["superseded_issue_fingerprints"]["10"]["approved_by"] == "alice"
+
+
+# --- Refs #11872 plan D2: superseded sub-issue fingerprints are not enforced ---
+
+PREPARE = REPO_ROOT / "scripts" / "review_conflict_prepare.sh"
+RESOLVE = REPO_ROOT / "scripts" / "review_conflict_resolve.sh"
+VERIFIER = REPO_ROOT / "scripts" / "verify_integration_fingerprints.py"
+RESOLVER_PROMPT = REPO_ROOT / "prompts" / "integration-sync-conflict-resolver.txt"
+SUPERSEDED_SHA = "f" * 40
+_FP_10 = {"issue": 10, "must_contain": [{"file": "a.py", "regex": "TEN"}]}
+_FP_11 = {"issue": 11, "must_contain": [{"file": "a.py", "regex": "ELEVEN"}]}
+
+_needs_jq = pytest.mark.skipif(shutil.which("jq") is None, reason="jq unavailable")
+
+
+def _superseded_state(superseded: object = None, *, absent: bool = False) -> dict:
+	state: dict = {
+		"waves": [{"issues": [{"id": "ten", "github_issue": 10, "status": "merged"}, {"id": "eleven", "github_issue": 11, "status": "merged"}]}],
+		"merged_issue_fingerprints": {"10": _FP_10, "11": _FP_11},
+	}
+	if not absent:
+		state["superseded_issue_fingerprints"] = superseded
+	return state
+
+
+def _state_v1_comments(state: dict) -> list[dict]:
+	body = "<!-- ORCHESTRATOR_STATE_V1\n" + json.dumps(state) + "\nORCHESTRATOR_STATE_V1 -->"
+	return [{"user": {"login": "pipeline-bot"}, "body": body}]
+
+
+def _prepare_state_read_slice() -> str:
+	source = PREPARE.read_text(encoding="utf-8")
+	head = 'if [ "${IS_INTEGRATION_SYNC}" = "true" ] &&'
+	block = head + source.split(head, 1)[1]
+	return block.split("\n# Fingerprint-violation expansion of the resolver working set.", 1)[0]
+
+
+def _run_prepare_state_read(tmp: Path, state: dict) -> tuple[subprocess.CompletedProcess[str], dict, dict, str]:
+	(tmp / "comments.json").write_text(json.dumps(_state_v1_comments(state)), encoding="utf-8")
+	no_helper = tmp / "no-helper"
+	no_helper.mkdir(exist_ok=True)
+	harness = '''set -euo pipefail
+gh_retry() {
+  if [ "$1" = _safe_gh_jq ]; then
+    printf '%s\\n' pipeline-bot
+  elif [[ "$*" == *'/comments?'* ]]; then
+    cat "${COMMENTS_FILE}"
+  else
+    printf '%s\\n' '{}'
+  fi
+}
+_safe_gh_jq() { :; }
+IS_INTEGRATION_SYNC=true
+INTEGRATION_TRACKING_NUM=11872
+INTEGRATION_MERGED_SUB_ISSUES_LIST=""
+INTEGRATION_FINGERPRINTS_JSON='{}'
+''' + _prepare_state_read_slice() + '''
+printf 'SUPERSEDED_LIST<<\\n%s\\n>>\\n' "${INTEGRATION_SUPERSEDED_SUB_ISSUES_LIST:-}"
+'''
+	env = {
+		**os.environ,
+		"COMMENTS_FILE": str(tmp / "comments.json"),
+		"RUNTIME_DIR": str(tmp),
+		"GITHUB_REPOSITORY": "owner/repo",
+		"GITHUB_ENV": str(tmp / "env"),
+		"GITHUB_WORKSPACE": str(tmp),
+		"SUPPORT_SCRIPTS_DIR": str(no_helper),
+		"TARGET_BRANCH": "orchestrator/project-11872",
+	}
+	result = subprocess.run(["bash", "-c", harness], cwd=tmp, env=env, capture_output=True, text=True, timeout=30, check=False)
+	assert result.returncode == 0, result.stderr
+	fingerprints = json.loads((tmp / "integration_fingerprints.json").read_text(encoding="utf-8"))
+	superseded = json.loads((tmp / "integration_superseded_issues.json").read_text(encoding="utf-8"))
+	return result, fingerprints, superseded, (tmp / "env").read_text(encoding="utf-8")
+
+
+@_needs_jq
+def test_prepare_fingerprint_file_drops_superseded_issues(tmp_path: Path) -> None:
+	state = _superseded_state({"10": {"by": "#55", "approved_by": "alice", "at": "2026-12-28T00:00:00Z"}})
+	result, fingerprints, superseded, env_text = _run_prepare_state_read(tmp_path, state)
+	assert fingerprints == {"11": _FP_11}
+	assert superseded == {"10": {"by": "#55"}}
+	assert f"INTEGRATION_SUPERSEDED_ISSUES_FILE={tmp_path / 'integration_superseded_issues.json'}" in env_text
+	assert f"INTEGRATION_FINGERPRINTS_FILE={tmp_path / 'integration_fingerprints.json'}" in env_text
+	assert "SUPERSEDED_LIST<<\n- sub-issue #10: superseded by #55\n>>" in result.stdout
+	assert "Integration resolver: 1 superseded sub-issue(s) excluded from intent fingerprints." in result.stdout
+
+
+def _resolver_test_repair_function() -> str:
+	text = RESOLVE.read_text(encoding="utf-8")
+	start = text.index("_resolver_test_repair_context()\n{")
+	end = text.index("\n}\n", start) + 3
+	return text[start:end]
+
+
+def _run_resolve_test_repair(tmp: Path, state: dict) -> dict:
+	(tmp / "comments.json").write_text(json.dumps(_state_v1_comments(state)), encoding="utf-8")
+	no_helper = tmp / "no-helper"
+	no_helper.mkdir(exist_ok=True)
+	program = '''set -euo pipefail
+_resolver_test_repair_gh() {
+  if [[ "$*" == *'/comments?'* ]]; then
+    cat "${COMMENTS_FILE}"
+  elif [[ "$*" == *' user '* ]]; then
+    printf '%s\\n' pipeline-bot
+  else
+    printf '%s\\n' '{}'
+  fi
+}
+''' + _resolver_test_repair_function() + '''
+_resolver_test_repair_context 11872
+printf 'FILE=%s\\n' "${INTEGRATION_FINGERPRINTS_FILE}"
+'''
+	env = {
+		**os.environ,
+		"COMMENTS_FILE": str(tmp / "comments.json"),
+		"RUNTIME_DIR": str(tmp),
+		"GITHUB_REPOSITORY": "owner/repo",
+		"GITHUB_WORKSPACE": str(tmp),
+		"SUPPORT_SCRIPTS_DIR": str(no_helper),
+	}
+	result = subprocess.run(["bash", "-c", program], cwd=tmp, env=env, capture_output=True, text=True, timeout=30, check=False)
+	assert result.returncode == 0, result.stderr
+	assert f"FILE={tmp / 'integration_test_repair_fingerprints.json'}" in result.stdout
+	return json.loads((tmp / "integration_test_repair_fingerprints.json").read_text(encoding="utf-8"))
+
+
+@_needs_jq
+def test_resolve_test_repair_fingerprints_drop_superseded_issues(tmp_path: Path) -> None:
+	state = _superseded_state({"10": {"by": SUPERSEDED_SHA, "approved_by": "label", "at": "2026-12-28T00:00:00Z"}})
+	assert _run_resolve_test_repair(tmp_path, state) == {"11": _FP_11}
+
+
+def _verifier_sandbox(tmp: Path) -> Path:
+	(tmp / "a.py").write_text("ELEVEN = 1\n", encoding="utf-8")
+	fp = tmp / "fingerprints.json"
+	fp.write_text(json.dumps({"10": _FP_10, "11": _FP_11}), encoding="utf-8")
+	return fp
+
+
+def _run_verifier(tmp: Path, fp: Path, superseded_file: str | None, *extra: str) -> subprocess.CompletedProcess[str]:
+	env = {key: value for key, value in os.environ.items() if not key.startswith("INTEGRATION_")}
+	env["PYTHONDONTWRITEBYTECODE"] = "1"
+	if superseded_file is not None:
+		env["INTEGRATION_SUPERSEDED_ISSUES_FILE"] = superseded_file
+	return subprocess.run(
+		[sys.executable, "-B", str(VERIFIER), *extra, str(fp)],
+		cwd=tmp, env=env, capture_output=True, text=True, timeout=60, check=False,
+	)
+
+
+def test_verifier_skips_superseded_issue_and_logs(tmp_path: Path) -> None:
+	fp = _verifier_sandbox(tmp_path)
+	superseded = tmp_path / "superseded.json"
+	superseded.write_text(json.dumps({"10": {"by": SUPERSEDED_SHA}}), encoding="utf-8")
+	result = _run_verifier(tmp_path, fp, str(superseded))
+	assert result.returncode == 0, result.stdout + result.stderr
+	lines = [line for line in result.stderr.splitlines() if line.startswith("INTEGRATION_FINGERPRINT_SUPERSEDED")]
+	assert lines == [f"INTEGRATION_FINGERPRINT_SUPERSEDED issue=10 by={SUPERSEDED_SHA}"]
+	# Without the superseded file the violated fingerprint is enforced.
+	result = _run_verifier(tmp_path, fp, None)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "INTEGRATION_FINGERPRINT_SUPERSEDED" not in result.stdout + result.stderr
+	# List mode keeps stdout to file paths only.
+	result = _run_verifier(tmp_path, fp, str(superseded), "--list-violated-files")
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == ""
+	assert f"INTEGRATION_FINGERPRINT_SUPERSEDED issue=10 by={SUPERSEDED_SHA}" in result.stderr
+	result = _run_verifier(tmp_path, fp, None, "--list-violated-files")
+	assert result.stdout.splitlines() == ["a.py"]
+	# A superseded issue already removed by prepare is still logged.
+	fp.write_text(json.dumps({"11": _FP_11}), encoding="utf-8")
+	result = _run_verifier(tmp_path, fp, str(superseded))
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert f"INTEGRATION_FINGERPRINT_SUPERSEDED issue=10 by={SUPERSEDED_SHA}" in result.stderr
+
+
+_MALFORMED_SUPERSEDED = (
+	pytest.param(None, True, id="absent"),
+	pytest.param("x", False, id="string"),
+	pytest.param([], False, id="list"),
+	pytest.param({"10": {"by": "main"}}, False, id="bad-by"),
+	pytest.param({"10": {"by": "#55\n"}}, False, id="by-trailing-newline"),
+	pytest.param({"ten": {"by": "#55"}, "0": {"by": "#55"}}, False, id="non-numeric-key"),
+	pytest.param({"10": "#55"}, False, id="non-object-entry"),
+)
+
+
+@_needs_jq
+@pytest.mark.parametrize(("superseded", "absent"), _MALFORMED_SUPERSEDED)
+def test_superseded_field_absent_or_malformed_keeps_fingerprints(tmp_path: Path, superseded: object, absent: bool) -> None:
+	state = _superseded_state(superseded, absent=absent)
+	prepare_dir = tmp_path / "prepare"
+	prepare_dir.mkdir()
+	result, fingerprints, superseded_out, env_text = _run_prepare_state_read(prepare_dir, state)
+	assert fingerprints == {"10": _FP_10, "11": _FP_11}
+	assert superseded_out == {}
+	assert "SUPERSEDED_LIST<<\n\n>>" in result.stdout
+	assert "superseded sub-issue(s) excluded" not in result.stdout
+	assert "INTEGRATION_SUPERSEDED_ISSUES_FILE=" in env_text
+	resolve_dir = tmp_path / "resolve"
+	resolve_dir.mkdir()
+	assert _run_resolve_test_repair(resolve_dir, state) == {"10": _FP_10, "11": _FP_11}
+	# The verifier ignores the same malformed entries and enforces the fingerprints.
+	verify_dir = tmp_path / "verify"
+	verify_dir.mkdir()
+	fp = _verifier_sandbox(verify_dir)
+	if not absent:
+		raw = verify_dir / "superseded.json"
+		raw.write_text(json.dumps(superseded), encoding="utf-8")
+		result = _run_verifier(verify_dir, fp, str(raw))
+		assert result.returncode == 1, result.stdout + result.stderr
+		assert "INTEGRATION_FINGERPRINT_SUPERSEDED" not in result.stderr
+
+
+@pytest.mark.parametrize("content", [None, "{not json", "[1]"], ids=["missing", "invalid-json", "not-object"])
+def test_verifier_unreadable_superseded_file_keeps_fingerprints(tmp_path: Path, content: str | None) -> None:
+	fp = _verifier_sandbox(tmp_path)
+	superseded = tmp_path / "superseded.json"
+	if content is not None:
+		superseded.write_text(content, encoding="utf-8")
+	result = _run_verifier(tmp_path, fp, str(superseded))
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "superseded issues file unreadable" in result.stderr
+	assert "no issue treated as superseded" in result.stderr
+	assert "INTEGRATION_FINGERPRINT_SUPERSEDED" not in result.stderr
+	# An empty env value means nothing is superseded and prints nothing.
+	result = _run_verifier(tmp_path, fp, "")
+	assert result.returncode == 1
+	assert "superseded issues file" not in result.stderr
+
+
+def _render_resolver_prompt(tmp: Path, prompts_dir: Path, superseded_list: str) -> str:
+	runtime = tmp / "runtime"
+	runtime.mkdir(parents=True, exist_ok=True)
+	prompt_file = runtime / "conflict_resolver_prompt.txt"
+	fingerprints_file = runtime / "integration_fingerprints.json"
+	fingerprints_file.write_text("{}", encoding="utf-8")
+	lines = PREPARE.read_text(encoding="utf-8").splitlines(keepends=True)
+	end = next(i for i, line in enumerate(lines) if line.strip() == '> "${CONFLICT_RESOLVER_PROMPT_FILE}"')
+	start = next(i for i in range(end, -1, -1) if lines[i].lstrip().startswith("PROMPT_TPL="))
+	block = 'PROMPT_TPL="${SUPPORT_PROMPTS_DIR}/integration-sync-conflict-resolver.txt"\nset -euo pipefail\n' + "".join(lines[start : end + 1])
+	env = {
+		**os.environ,
+		"SUPPORT_PROMPTS_DIR": str(prompts_dir),
+		"RUNTIME_DIR": str(runtime),
+		"CONFLICT_RESOLVER_PROMPT_FILE": str(prompt_file),
+		"TARGET_BRANCH": "orchestrator/project-11872",
+		"HEAD_REF": "orchestrator/project-11872",
+		"INTEGRATION_TRACKING_NUM": "11872",
+		"INTEGRATION_TRACKING_TITLE": "Project",
+		"INTEGRATION_TRACKING_BODY": "Body",
+		"INTEGRATION_MERGED_SUB_ISSUES_LIST": "          - ten (issue #10)",
+		"INTEGRATION_MERGED_SUB_ISSUE_COUNT": "1",
+		"CONFLICTED_FILES_COUNT": "1",
+		"CONFLICTED_FILES_LIST": "          - a.py",
+		"FP_VIOLATED_FILES_LIST": "",
+		"INTEGRATION_FINGERPRINTS_FILE": str(fingerprints_file),
+		"INTEGRATION_SUPERSEDED_SUB_ISSUES_LIST": superseded_list,
+	}
+	result = subprocess.run(["bash", "-c", block], cwd=tmp, env=env, capture_output=True, text=True, timeout=30, check=False)
+	assert result.returncode == 0, result.stderr
+	return prompt_file.read_text(encoding="utf-8")
+
+
+def test_resolver_prompt_superseded_section_rendered_only_when_present(tmp_path: Path) -> None:
+	template = RESOLVER_PROMPT.read_text(encoding="utf-8")
+	assert len(template.splitlines()) <= 200
+	assert template.splitlines()[-1].startswith("[[SUPERSEDED_SECTION_BEGIN]]")
+	# Today's template is the current one without the appended section line.
+	legacy_dir = tmp_path / "legacy-prompts"
+	legacy_dir.mkdir()
+	(legacy_dir / RESOLVER_PROMPT.name).write_text("".join(template.splitlines(keepends=True)[:-1]), encoding="utf-8")
+	legacy = _render_resolver_prompt(tmp_path / "legacy", legacy_dir, "")
+	empty = _render_resolver_prompt(tmp_path / "empty", RESOLVER_PROMPT.parent, "")
+	assert empty == legacy
+	assert "SUPERSEDED" not in empty
+	listed = "- sub-issue #10: superseded by #55"
+	rendered = _render_resolver_prompt(tmp_path / "listed", RESOLVER_PROMPT.parent, listed)
+	assert rendered.startswith(legacy)
+	tail = rendered[len(legacy):]
+	assert tail.startswith("\n=== SUPERSEDED SUB-ISSUES === An approved integration-judge verdict")
+	assert "take the default branch's side" in tail
+	assert "Still resolve every other conflict normally" in tail
+	assert tail.endswith("intact.\n" + listed + "\n")
+	assert "[[" not in rendered and "{{SUPERSEDED" not in rendered
