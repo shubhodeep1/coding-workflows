@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:7163 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `GH_CALL_COUNTER` entry in \"Stable log prefixes (contractual)\" still pins the end-line format as `calls_by_token=pat:<n>,github_token:<n>,other:<n>|unknown`, but the PR now emits a trailing `app:<n>`. The new fragment bullet in agents.d/github-app-read-call-counter.md documents `app:<n>` without correcting the existing entry, so the registry now describes the same line twice and one description is stale.\n  WHY: Nothing fails at runtime because `PAT_BUDGET_LINE` (scripts/collect_workflow_logs.py:142) accepts both shapes, but this is drift in a section the repo calls contractual. A direct corrective edit to agents.md is the sanctioned fix. The source severity was NIT, which is mapped to low here.\n- README.md:1018 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: README still documents the `GH_PAT_BUDGET phase=end` keys as `calls_by_token=pat:<n>,github_token:<n>,other:<n>`, but the emitted value now ends with `,app:<n>` (scripts/gh_call_counter/gh-call-counter-summary:88).\n  WHY: Nothing fails at runtime, but operators reading README see the old shape while jobs emit the new one. This is doc drift, not an unmet issue requirement. The source severity was NIT, which is mapped to low here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Update the `calls_by_token` description in `docs/INVENTORY.md` if it lists the kinds.\"\n  expected_change_site: `docs/INVENTORY.md:281`\n  confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: `docs/INVENTORY.md:281` names the key but does not list the kinds, so the condition is not met and no edit is needed. `README.md:1018` still shows the three-kind form, but README is outside the issue's expected files and the old form is still a valid prefix of the new one. The reviewer raised this as a nit only (SEVERITY: NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"Update the `calls_by_token` description in `docs/INVENTORY.md` if it lists the kinds.\"\n  Expected change site: `docs/INVENTORY.md:281`\n  Evidence of absence: That line names the key but does not list the kinds, so the condition is not met and no edit is needed. `README.md:1018` still shows the three-kind form. The README is outside the issue's expected files, and the old form stays valid as a prefix of the new one. I am raising it as a nit only.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:line 7163 (`GH_CALL_COUNTER` entry in \"Stable log prefixes (contractual)\") | severity=NIT | confidence=4\n  PROBLEM: The contractual registry entry still pins `calls_by_token=pat:<n>,github_token:<n>,other:<n>|unknown`, but the PR ships `pat:<n>,github_token:<n>,other:<n>,app:<n>`. The new fragment bullet (agents.d/github-app-read-call-counter.md) does not correct the existing entry, so the registry carries two descriptions and one is stale. A direct corrective edit to agents.md is the sanctioned path.\n  WHY: Nothing fails at runtime because `PAT_BUDGET_LINE` (scripts/collect_workflow_logs.py:142, `calls_by_token=((?:[a-z_]+:[0-9]+)(?:,[a-z_]+:[0-9]+)*|unknown)`) accepts both shapes. This is contractual-documentation drift.\n- README.md:line 1018 | severity=NIT | confidence=4\n  PROBLEM: README documents `calls_by_token=pat:<n>,github_token:<n>,other:<n>`, but the emitted value now ends with `,app:<n>` (scripts/gh_call_counter/gh-call-counter-summary:88). The PR does not update the README row. INVENTORY.md:281 does not list the kinds, so its conditional update is correctly not needed.\n  WHY: Nothing fails at runtime, but operators reading README see the old shape while jobs emit the new one.\n- HARDENING: scripts/gh_call_counter/gh (and the embedded copy in scripts/gh_helpers.sh):lines 78-87 (shim) / 1073-1082 (embedded)\n  PROBLEM: When `GH_APP_READ_ENABLED=true` but neither `GH_TOKEN` nor `GITHUB_TOKEN` is set, the shim still reads the App token file, even though `_gcc_app_given` is empty and the match can never succeed.\n  WHY: The suggested minimal fix is to guard the read with `[ -n \"${_gcc_app_given}\" ]`, keeping the unset-after-comparison behavior (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "94bb0024669f976e16a8460af9361db35ca5d718fa312dcfc611884b4fcfca75",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12531,
+    "run_id": "52580830814",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52580830814",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229181935_970f22485f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12531,
+    "run_id": "52580830814"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-29T18:19:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
