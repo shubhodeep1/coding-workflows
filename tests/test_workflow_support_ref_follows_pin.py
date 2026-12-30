@@ -166,6 +166,11 @@ def _run_resolver(step: dict, workflow_ref: str, routing: str, tmp_path: Path) -
 	assert "${{" not in script
 	env = {
 		**os.environ,
+		# plan.yml and clarify.yml read the runner defaults instead of
+		# ${{ github.repository }} / ${{ github.sha }} (Refs #12593); set them
+		# so CI's own GITHUB_REPOSITORY does not take the self-repo branch.
+		"GITHUB_REPOSITORY": "shubhodeep1/binance-blessings",
+		"GITHUB_SHA": "1" * 40,
 		"PATH": f"{fake_bin}:{os.environ['PATH']}",
 		"SUPPORT_REF_WORKFLOW_JOB_JSON": json.dumps({"workflow_ref": workflow_ref}),
 		"CI_TRIAGE_PR_BRANCH_ROUTING_ENABLED": routing,
