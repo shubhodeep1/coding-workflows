@@ -12867,6 +12867,8 @@ def _sanitized_invalid_verdict_name(raw: str) -> str:
 	"verdict,expected",
 	[
 		({"verdict": "retry_budget", "reason": "r", "instructions": ""}, "retry_budget"),
+		# The parser rewrites an unparseable answer to {} (scripts/unblock_judge.sh),
+		# so this case reaches the skip line with a verdict-less raw file.
 		("not json at all", "none"),
 		('{"reason": "x"}', "none"),
 		({"verdict": _HOSTILE_INVALID_VERDICT, "reason": "r", "instructions": ""}, _sanitized_invalid_verdict_name(_HOSTILE_INVALID_VERDICT)),
@@ -12890,3 +12892,29 @@ def test_invalid_verdict_skip_line_names_the_sanitized_verdict(tmp_path: Path, v
 	tail = line.rsplit(" verdict=", 1)[1]
 	for hostile in ("$(id)", "rm -rf", "second_line", "Retry Budget", "="):
 		assert hostile not in tail
+
+
+@pytest.mark.parametrize("raw_content", [None, "not json {", ""], ids=["missing_file", "malformed_file", "empty_file"])
+def test_invalid_verdict_name_is_none_for_missing_or_invalid_raw_file(tmp_path: Path, raw_content) -> None:
+	# Issue #12584: the end-to-end fixture always leaves a valid JSON
+	# verdict_raw.json behind, so run the script's own token lines directly
+	# against a raw file that is missing, malformed or empty.
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge token lines")
+	text = JUDGE.read_text(encoding="utf-8")
+	assign = [line.strip() for line in text.splitlines() if line.strip().startswith('invalid_verdict_name="$(jq ')]
+	fallback = [line.strip() for line in text.splitlines() if line.strip().startswith('[ -n "${invalid_verdict_name}" ] ||')]
+	assert len(assign) == 1 and len(fallback) == 1, (assign, fallback)
+	if raw_content is not None:
+		(tmp_path / "verdict_raw.json").write_text(raw_content, encoding="utf-8")
+	snippet = "set -uo pipefail\n" + assign[0] + "\n" + fallback[0] + '\nprintf "%s" "${invalid_verdict_name}"\n'
+	result = subprocess.run(
+		["bash", "-c", snippet],
+		env={**os.environ, "RUNTIME_DIR": str(tmp_path)},
+		capture_output=True,
+		text=True,
+		check=False,
+	)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "none", result.stdout
+	assert result.stderr == "", result.stderr
