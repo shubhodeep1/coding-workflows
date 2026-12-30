@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -549,6 +550,15 @@ def test_union_block_placement_and_index_only_reads() -> None:
 	assert 'git show ":2:${_cag_path}"' in block and 'git show ":3:${_cag_path}"' in block
 	assert '< "${_cag_path}"' not in block and "cat .github/ai" not in block
 	assert "python3 -I -B" in block
+
+
+def test_review_support_staging_carries_validator_modules() -> None:
+	# The union loads both modules from the staged SUPPORT_SCRIPTS_DIR only; a
+	# module missing from the bundle turns every real run into validator_unavailable.
+	text = (SCRIPTS_DIR / "stage_workflow_support.sh").read_text(encoding="utf-8")
+	for name in ("consumer_activation_gates.py", "operator_step_issue.py"):
+		pattern = r'(?m)^OPTIONAL_BOOTSTRAP_SCRIPTS="\$\{OPTIONAL_BOOTSTRAP_SCRIPTS\} ' + re.escape(name) + r'"$'
+		assert re.search(pattern, text), name
 
 
 def test_fixture_dump_matches_committed_format() -> None:

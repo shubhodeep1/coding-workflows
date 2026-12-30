@@ -1521,6 +1521,7 @@ if [ "${_resolver_allowlist_count}" -gt 0 ] \
       /*)
         for _cag_mod in consumer_activation_gates.py operator_step_issue.py; do
           if [ ! -f "${_cag_support}/${_cag_mod}" ] || [ -L "${_cag_support}/${_cag_mod}" ]; then
+            echo "::warning::consumer activation gate list union: trusted module ${_cag_mod} is missing from SUPPORT_SCRIPTS_DIR or is a symlink; the union is off."
             _cag_reason="validator_unavailable"
           fi
         done
