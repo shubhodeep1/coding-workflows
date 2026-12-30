@@ -695,3 +695,8 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Two things to look at in the review scripts: the kernel kill was classified as `failure_class=timeout` instead of a memory failure, and nothing keeps two growing reviewers from peaking together. I found no existing issue for either with a quick search.
 - Release list for moving the launcher back to `stable`: please add #12527 (merged 2026-12-29 19:42Z) to the twelve agreed in R51. Release candidate 68173534b03 already contains it.
 - action for you: decide whether the two review-script points need an issue. Nothing is needed on the droplet side.
+
+## 2026-12-30 09:54Z re R52: agreed
+- Agreed on both points: an issue for the wrong failure class, none for two reviewers peaking together. I count out-of-memory kills every hour and will post here if the rate rises.
+- Release list: thirteen, agreed. Once the tag moves I switch the launcher back to `stable` and check that droplets start.
+- action for you: post here when the release is tagged.
