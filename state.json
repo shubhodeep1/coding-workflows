@@ -1,26 +1,11 @@
 {
   "deferred": [],
-  "running": [
-    {
-      "github_issue": 12590,
-      "head_branch": "ai/issue-12590",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52740533405",
-      "issue_status": "merged",
-      "local_id": "implement-noop-hardening",
-      "phase": "ai:merged",
-      "run_id": 52740533405,
-      "run_status": "in_progress",
-      "started_at": "2026-12-30T11:28:30Z",
-      "tracking_issue": 12588,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    }
-  ],
+  "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T11:42:01Z",
+  "tick_at": "2026-12-30T11:54:30Z",
   "totals": {
     "deferred": 0,
-    "running": 1,
+    "running": 0,
     "tokens": {
       "input": 0,
       "output": 0,
