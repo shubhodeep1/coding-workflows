@@ -166,6 +166,14 @@ FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
 CLOSE_ON_SUCCESS_LABELS = ("ai:scheduled-validation-failed",)
 # AUD-004 (#12464): a PR merged with this label at close merged with unmet acceptance checks.
 ACCEPTANCE_UNMET_LABEL = "ai:acceptance-unmet"
+# AUD-005 (#12596): the pre-push gate summary line written by write_summary in
+# .claude/hooks/prepush_affected_tests.py (and its workflow-templates copy):
+# "- Failures caused by this change: <n>". The "### Failures caused by this
+# change" heading of the same summary does not match (no "- " and no ":<n>").
+PREPUSH_CAUSED_FAILURES_LINE_RE = re.compile(r"^[ \t]*- Failures caused by this change:[ \t]*([0-9]{1,9})[ \t]*\r?$", re.MULTILINE)
+# The "## Pre-push test gate" heading write_summary puts above that line. Text
+# before it (for example issue-derived "Auto-decisions") is not searched.
+PREPUSH_GATE_HEADING_RE = re.compile(r"^## Pre-push test gate[ \t]*\r?$", re.MULTILINE)
 # Marker prefix of a review-loop follow-up issue (scripts/review_apply_fixes.sh).
 UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
 # AUD-002 (#11924): whole-line body markers of issue-creating automations that
@@ -702,6 +710,10 @@ def normalize_item(repo: str, row: dict[str, Any]) -> dict[str, Any] | None:
 		# AUD-005 (#12468): the decision marker is the body's last line, so it is
 		# matched on the uncut body; honoured only by _plan_decision_identity.
 		"plan_decision_plan": _single_plan_decision_plan(body),
+		# AUD-005 (#12596): the pre-push gate summary can sit past the BODY_MAX * 2
+		# cut of a long implement PR body, so it is parsed from the uncut body;
+		# honoured only by _acceptance_unmet_exempt.
+		"prepush_caused_failures": _caused_failure_count(body),
 	}
 
 
@@ -709,6 +721,23 @@ def _single_plan_decision_plan(body: str) -> str:
 	"""The ``plan=`` path when every ``ai:plan-decision:v1`` marker line names the same plan, else ``""``."""
 	plans = set(AUDIT_PLAN_DECISION_MARKER_RE.findall(body or ""))
 	return next(iter(plans)) if len(plans) == 1 else ""
+
+
+def _caused_failure_count(body: str) -> int | None:
+	"""Largest ``- Failures caused by this change: <n>`` count in ``body``, else ``None`` (AUD-005, #12596).
+
+	The largest count wins, so one non-zero gate summary among several keeps
+	the PR flagged (fails toward flagging). Only the text after the first
+	``## Pre-push test gate`` heading is searched, so a quoted line earlier in
+	the body cannot stand in for a missing gate summary; without that heading
+	the whole body is searched.
+	"""
+	text = body or ""
+	heading = PREPUSH_GATE_HEADING_RE.search(text)
+	if heading:
+		text = text[heading.end():]
+	counts = [int(value) for value in PREPUSH_CAUSED_FAILURES_LINE_RE.findall(text)]
+	return max(counts) if counts else None
 
 
 def resolve_cursor(state: dict[str, Any], key: str, now: dt.datetime, settings: dict[str, Any]) -> tuple[dt.datetime, bool, str]:
@@ -1266,6 +1295,30 @@ def _forward_merge_overlap(item: dict[str, Any], peer: dict[str, Any]) -> bool:
 	return a_before_b_ends and b_before_a_ends
 
 
+def _acceptance_unmet_exempt(item: dict[str, Any], detail: dict[str, Any] | None, settings: dict[str, Any]) -> bool:
+	"""Whether a merged ``ai:acceptance-unmet`` PR merged green on purpose (AUD-005, #12596).
+
+	True only when all hold: the repository is not redacted (D7: a private
+	item's body never shapes its public signals); the author is trusted (the
+	body is author-controlled, so anyone could type the gate line); the check
+	rollup is exactly ``SUCCESS``; and the pre-push gate's caused-failure count
+	is ``0``. The rollup is the last commit's, read at audit time like
+	``merged_checks_failing`` (AUD-003), not at merge time. A missing or unparsable line, any other rollup, or a missing
+	detail keeps the flag.
+	"""
+	if settings.get("redacted_repo"):
+		return False
+	if not is_trusted_author(item.get("author", ""), item.get("author_association", ""), settings.get("pipeline_login") or ""):
+		return False
+	if (detail or {}).get("rollup") != "SUCCESS":
+		return False
+	if "prepush_caused_failures" in item:
+		count = item.get("prepush_caused_failures")
+	else:
+		count = _caused_failure_count(str(item.get("body") or ""))
+	return isinstance(count, int) and not isinstance(count, bool) and count == 0
+
+
 def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: list[dict[str, Any]], settings: dict[str, Any]) -> list[str]:
 	"""Tier-1 waste signals of one in-window item (see the issue's list)."""
 	signals: list[str] = []
@@ -1435,7 +1488,20 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		# merge time); the CLOSE_ON_SUCCESS_LABELS filter above only applies to
 		# issues, so a PR's set is unchanged. Closed-unmerged PRs and issues are not
 		# flagged by this signal.
-		if item["is_pr"] and merged_at is not None and ACCEPTANCE_UNMET_LABEL in close_labels:
+		# AUD-005 (#12596): since #11779 the label is advisory, never a merge gate,
+		# so a merge with a `SUCCESS` rollup and a pre-push gate line of zero
+		# failures caused by the change is exempt (_acceptance_unmet_exempt).
+		# Redacted repositories never get the exemption (D7). Accepted risk: a
+		# failure behind a green rollup that the gate did not count as caused (for
+		# example an inherited one) is no longer flagged; the clean sample still
+		# covers these merges. The rollup is read at audit time from the last
+		# commit (see AUD-003 above), not at merge time: reading the merge-time
+		# rollup would need a new API call, which the fix plan rules out. So a
+		# red merge whose checks were re-run green before the audit is also
+		# exempt (accepted false negative), and a green merge re-run red stays
+		# flagged.
+		if item["is_pr"] and merged_at is not None and ACCEPTANCE_UNMET_LABEL in close_labels \
+			and not _acceptance_unmet_exempt(item, detail, settings):
 			signals.append("merged_acceptance_unmet")
 	if sum(1 for event in events if event.get("type") in ("LabeledEvent", "UnlabeledEvent")) > 20:
 		signals.append("label_churn")
