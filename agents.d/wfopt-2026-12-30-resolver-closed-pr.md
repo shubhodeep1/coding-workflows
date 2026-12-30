@@ -1,0 +1,3 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `REVIEW_CONFLICT_RESOLVE` (`scripts/review_autofix_step_conflict_resolver_commit.sh`, #12589): `outcome=skipped_closed pr=<n> rc=<resolver rc>`. Printed only when the conflict resolver exited non-zero and one `gh_retry gh pr view <n> --json state` read (rate-limit wait capped at 60 s) returned `CLOSED` or `MERGED`; the step then writes `PR_CLOSED=true` to `$GITHUB_ENV` and exits 0. Every other result (`OPEN`, empty or unknown output, a failed read, invalid inputs, no `gh_retry`) keeps the resolver's exit code and prints no line. A successful resolver makes no read.
+LOG_PREFIX.name=REVIEW_CONFLICT_RESOLVE

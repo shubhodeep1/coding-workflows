@@ -78,4 +78,46 @@ if [ "${_primary_state}" != "ok" ]; then
 fi
 # stderr is also kept for "Assemble failure evidence", so a resolver
 # failure is fingerprinted and named in the failure comment.
-bash "${RESOLVER_SCRIPT}" 2> >(tee -a "${RUNTIME_DIR}/resolver_stage_stderr.txt" >&2)
+# Issue #12589: capture the resolver's exit code instead of letting set -e
+# end the step, so a PR that closed while the resolver ran can exit cleanly
+# (consumer review runs 52663077941 and 52670267039 went red with
+# root_failure_class=pr_closed). The stderr tee is unchanged.
+review_conflict_resolve_rc=0
+bash "${RESOLVER_SCRIPT}" 2> >(tee -a "${RUNTIME_DIR}/resolver_stage_stderr.txt" >&2) || review_conflict_resolve_rc=$?
+if [ "${review_conflict_resolve_rc}" -eq 0 ]; then
+  exit 0
+fi
+# Failure path only: read the PR state once. Every earlier PR-state read in
+# this job (the "Check PR state" step and the checkout step's
+# review_head_checkout_read_pr_state) is a snapshot taken before the resolver
+# ran, so only a fresh read shows a close that happened during the resolver
+# (§14: one call, at most once per step, never on success). Only an exact
+# CLOSED or MERGED skips; OPEN, empty or unknown output, a failed or
+# rate-limited read and missing inputs all keep the resolver's exit code
+# (fail closed) and print nothing new, so an open PR behaves as before.
+review_conflict_resolve_pr_state=""
+if [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] \
+  && [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] \
+  && [ -n "${GH_TOKEN:-}" ]; then
+  if ! declare -F gh_retry >/dev/null 2>&1 && [ -f "${SUPPORT_SCRIPTS_DIR:-}/gh_helpers.sh" ]; then
+    source "${SUPPORT_SCRIPTS_DIR}/gh_helpers.sh" 2>/dev/null || true
+  fi
+  if declare -F gh_retry >/dev/null 2>&1; then
+    # A rate-limit wait over 60 s returns 75 at once (a read failure), so no
+    # single rate-limit wait can eat the rest of the step after a long
+    # resolver run. This caps only rate-limit waits: other transient errors
+    # keep gh_retry's usual attempts and backoff, and the step's
+    # timeout-minutes remains the outer bound. gh_retry's stderr diagnostics
+    # stay in the step log (only stdout is captured as the state).
+    review_conflict_resolve_pr_state="$(GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-60}" gh_retry gh pr view "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --json state --jq .state || true)"
+  fi
+fi
+case "${review_conflict_resolve_pr_state}" in
+  CLOSED|MERGED)
+    echo "::warning::PR #${PR_NUMBER} is ${review_conflict_resolve_pr_state} after the conflict resolver failed (rc=${review_conflict_resolve_rc}); setting PR_CLOSED to skip downstream work."
+    echo "REVIEW_CONFLICT_RESOLVE outcome=skipped_closed pr=${PR_NUMBER} rc=${review_conflict_resolve_rc}"
+    echo "PR_CLOSED=true" >> "$GITHUB_ENV"
+    exit 0
+    ;;
+esac
+exit "${review_conflict_resolve_rc}"
