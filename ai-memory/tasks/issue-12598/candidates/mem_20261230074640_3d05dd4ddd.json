@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12598,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12598\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12614\",\"pr_number\":12614,\"branch\":\"ai/issue-12598\",\"run_id\":\"52698695007\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52698695007\",\"changed_files\":[\".github/workflows/orchestrate_poll.yml\",\"README.md\",\"agents.d/12598-plan-decision-reask-guard.md\",\"changelog.d/12598-plan-decision-reask-guard.md\",\"scripts/plan_autopilot.py\",\"tests/test_plan_autopilot.py\",\"tests/test_plan_autopilot_workflow_contract.py\"]}",
+  "fingerprint": "739b336567655dc3f0fffb7f99a9e7b573b2aa20db709cb2e5b27516dc2a30f8",
+  "lineage": {
+    "issue_number": 12598,
+    "parent_ids": [],
+    "pr_number": 12614,
+    "run_id": "52698695007",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52698695007",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12614"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261230074640_3d05dd4ddd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12598,
+    "level": "run",
+    "pr_number": 12614,
+    "run_id": "52698695007"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12598: https://github.com/shubhodeep1/coding-workflows/pull/12614",
+  "timestamps": {
+    "created_at": "2026-12-30T07:46:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
