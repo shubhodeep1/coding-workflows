@@ -6225,6 +6225,14 @@ def test_auto_merge_wait_parsed_from_full_logs():
 	}
 	stamped_warning = [{"step_name": "s", "content": f"2026-12-30T12:00:00.0000000Z {warning}\n"}]
 	assert collector._auto_merge_wait_from_full_logs(stamped_warning)["outcome"] == "unknown"
+	# The downloaded log archive renders ::warning:: as ##[warning].
+	archived_warning = warning.replace("::warning::", "##[warning]", 1)
+	assert archived_warning.startswith("##[warning]AUTOFIX_AUTO_MERGE_CHECKS ")
+	stamped_archived = [{"step_name": "s", "content": f"2026-12-30T12:00:00.0000000Z {archived_warning}\r\n"}]
+	assert collector._auto_merge_wait_from_full_logs(stamped_archived) == {
+		"outcome": "unknown", "waited_s": 2701, "ci_state": "unknown",
+	}
+	assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_TIMEOUT, archived_warning))["outcome"] == "unknown"
 	# check= and ci_check= hold names with spaces; a trailing ci_attempt= is allowed.
 	blocked = (
 		"AUTOFIX_AUTO_MERGE_CHECKS pr=12 head_sha=deadbeef outcome=blocked waited_s=40 pending=0 "
@@ -6247,8 +6255,9 @@ def test_auto_merge_wait_last_line_wins_and_invalid_dropped():
 	# An invalid LAST line drops the field; an older valid line is not used.
 	over_cap = _AMW_SUCCESS.replace("waited_s=310", f"waited_s={collector.AUTO_MERGE_WAIT_WAITED_S_MAX + 1}")
 	assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_SUCCESS, over_cap)) is None
-	# Lines whose tokens fall outside the allowlist do not match at all.
-	ignored = [
+	# A LAST marker line whose tokens fall outside the allowlist drops the
+	# field: an older valid line is never reported as the last outcome.
+	dropped = [
 		_AMW_SUCCESS.replace("outcome=success", "outcome=BAD"),
 		_AMW_SUCCESS.replace("ci_state=success", "ci_state=Weird-1"),
 		_AMW_SUCCESS.replace("waited_s=310", "waited_s=-5"),
@@ -6256,14 +6265,18 @@ def test_auto_merge_wait_last_line_wins_and_invalid_dropped():
 		_AMW_SUCCESS.replace("outcome=success", "outcome=" + "a" * 33),
 		_AMW_TIMEOUT.replace("reason=ci_run_pending", "reason=Bad-Reason"),
 		_AMW_SUCCESS + " extra=1",
-		"+ echo " + _AMW_SUCCESS,
+		"##[warning]" + _AMW_SUCCESS.replace("outcome=success", "outcome=BAD"),
 		"AUTOFIX_AUTO_MERGE_CHECKS pr=12 outcome=success waited_s=1 pending=0 ci_check=lint ci_state=success",
 		# A check name smuggling ci_state= cannot replace the real trailing value.
 		_AMW_SUCCESS.replace("ci_check=lint ci_state=success", "ci_check=x ci_state=success ci_state=evil value"),
 	]
-	for bad in ignored:
+	for bad in dropped:
 		assert collector._auto_merge_wait_from_full_logs(_amw_logs(bad)) is None, bad
-		assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_TIMEOUT, bad))["outcome"] == "timeout", bad
+		assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_TIMEOUT, bad)) is None, bad
+	# Echoed text (set -x traces) is not a marker line and is skipped.
+	for not_marker in ("+ echo " + _AMW_SUCCESS, "note: " + _AMW_SUCCESS):
+		assert collector._auto_merge_wait_from_full_logs(_amw_logs(not_marker)) is None, not_marker
+		assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_TIMEOUT, not_marker))["outcome"] == "timeout", not_marker
 	assert collector._auto_merge_wait_from_full_logs(None) is None
 	assert collector._auto_merge_wait_from_full_logs("junk") is None
 	assert collector._auto_merge_wait_from_full_logs(["junk", {"content": 5}]) is None
@@ -6286,16 +6299,19 @@ def test_merge_detect_result_parsed_from_full_logs():
 		"MERGE_DETECT_RESULT outcome=error rc=1 line=100001",
 	):
 		assert collector._merge_detect_result_from_full_logs(_amw_logs(_MDR_ERROR, bad_last)) is None, bad_last
-	for ignored in (
+	# A malformed LAST marker line drops the field too.
+	for malformed in (
 		"MERGE_DETECT_RESULT outcome=Error rc=1 line=10",
 		"MERGE_DETECT_RESULT outcome=error rc=1234 line=10",
 		"MERGE_DETECT_RESULT outcome=error rc=-1 line=10",
 		"MERGE_DETECT_RESULT outcome=error rc=1 line=10 extra=x",
-		"+ echo MERGE_DETECT_RESULT outcome=error rc=1 line=10",
 		"MERGE_DETECT_RESULT outcome=error rc=1",
 	):
-		assert collector._merge_detect_result_from_full_logs(_amw_logs(ignored)) is None, ignored
-		assert collector._merge_detect_result_from_full_logs(_amw_logs(_MDR_ERROR, ignored)) == expected, ignored
+		assert collector._merge_detect_result_from_full_logs(_amw_logs(malformed)) is None, malformed
+		assert collector._merge_detect_result_from_full_logs(_amw_logs(_MDR_ERROR, malformed)) is None, malformed
+	not_marker = "+ echo MERGE_DETECT_RESULT outcome=error rc=1 line=10"
+	assert collector._merge_detect_result_from_full_logs(_amw_logs(not_marker)) is None
+	assert collector._merge_detect_result_from_full_logs(_amw_logs(_MDR_ERROR, not_marker)) == expected
 	assert collector._merge_detect_result_from_full_logs(None) is None
 	assert collector._merge_detect_result_from_full_logs(_amw_logs("nothing")) is None
 
@@ -6433,7 +6449,7 @@ def test_cached_auto_merge_wait_and_merge_detect_result_revalidated():
 def test_main_auto_merge_wait_and_merge_detect_result_on_trusted_run_only():
 	log_text = (
 		f"2026-12-30T12:00:00.0000000Z {_AMW_SUCCESS}\n"
-		f"2026-12-30T12:00:01.0000000Z ::warning::{_AMW_TIMEOUT}\n"
+		f"2026-12-30T12:00:01.0000000Z ##[warning]{_AMW_TIMEOUT}\n"
 		f"2026-12-30T12:00:02.0000000Z {_MDR_ERROR}\n"
 	)
 	wait_expected = {"outcome": "timeout", "waited_s": 2700, "ci_state": "pending", "reason": "ci_run_pending"}

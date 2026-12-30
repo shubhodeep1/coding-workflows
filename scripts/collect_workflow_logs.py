@@ -513,14 +513,16 @@ IMPLEMENT_COMMIT_OUTCOMES = frozenset({"ok", "refused"})
 IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
 # AUTOFIX_AUTO_MERGE_CHECKS line printed by _pr_wait_for_required_checks in
 # scripts/pr_checks_lib.sh (workflow-optimization-2026-12-30 S1, Refs #12628).
-# Some lines carry a "::warning::" prefix. check= and ci_check= hold check-run
+# Some lines carry a "::warning::" prefix, which the downloaded log archive
+# shows as "##[warning]" (both accepted, like the ##[error] siblings above).
+# check= and ci_check= hold check-run
 # names that may contain spaces, so they are matched but never captured; the
 # greedy ci_check=.* reaches the line's real trailing ci_state=. Only outcome,
 # waited_s, reason (optional) and ci_state are kept: no head SHA, PR number or
 # check name enters the report.
 AUTOFIX_AUTO_MERGE_CHECKS_PREFIX = "AUTOFIX_AUTO_MERGE_CHECKS "
 AUTOFIX_AUTO_MERGE_CHECKS_LINE = re.compile(
-    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::warning::)?AUTOFIX_AUTO_MERGE_CHECKS "
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::warning::|##\[warning\])?AUTOFIX_AUTO_MERGE_CHECKS "
     r"pr=\S+ head_sha=\S+ outcome=([a-z_]{1,32}) waited_s=([0-9]{1,6}) pending=\S+"
     r"(?: reason=([a-z_]{1,32}))?(?: check=.*)? ci_check=.* ci_state=([a-z_]{1,32})"
     r"(?: ci_attempt=[a-z_]{1,32})?$"
@@ -537,6 +539,11 @@ MERGE_DETECT_RESULT_LINE = re.compile(
 )
 MERGE_DETECT_RESULT_RC_MAX = 255
 MERGE_DETECT_RESULT_LINE_MAX = 100000
+# Loose head of a marker line (optional Actions timestamp, optional warning
+# annotation): _last_marker_match uses it to pick the LAST marker line before
+# the strict pattern is applied, so a malformed last line drops the field
+# instead of letting an older valid line report a stale value (Refs #12628).
+MARKER_LINE_HEAD_RE = re.compile(r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::warning::|##\[warning\])?")
 # WORKFLOW_HEAL prompt_bytes= line printed by
 # scripts/workflow_failure_heal_intake.sh before the heal agent runs
 # (emitter added in PR 11749; collector reader from
@@ -4255,11 +4262,14 @@ def _apply_implement_commit_from_full_logs(run: dict[str, Any], full_logs: list[
 
 
 def _last_marker_match(full_logs: Any, prefix: str, line_re: "re.Pattern[str]") -> "re.Match[str] | None":
-    """Return the last line across all steps that fullmatches line_re
-    (Refs #12628). Steps without prefix are skipped quickly."""
+    """Pick the LAST marker line across all steps (a line whose text after
+    the optional timestamp and warning annotation starts with prefix) and
+    return its line_re fullmatch, or None when that last line does not match
+    (Refs #12628). An older valid line is never used. Steps without prefix
+    are skipped quickly; echoed text such as "+ echo ..." is not a marker."""
     if not isinstance(full_logs, list):
         return None
-    last_match = None
+    last_line = None
     for step in full_logs:
         if not isinstance(step, dict):
             continue
@@ -4267,10 +4277,13 @@ def _last_marker_match(full_logs: Any, prefix: str, line_re: "re.Pattern[str]") 
         if not isinstance(content, str) or prefix not in content:
             continue
         for line in content.splitlines():
-            match = line_re.fullmatch(line.rstrip())
-            if match is not None:
-                last_match = match
-    return last_match
+            stripped = line.rstrip()
+            head = MARKER_LINE_HEAD_RE.match(stripped)
+            if head is not None and stripped.startswith(prefix, head.end()):
+                last_line = stripped
+    if last_line is None:
+        return None
+    return line_re.fullmatch(last_line)
 
 
 def _auto_merge_wait_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
