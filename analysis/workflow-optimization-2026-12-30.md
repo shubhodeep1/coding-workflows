@@ -324,7 +324,7 @@ Percentages (of lone findings) are shown only for reviewers with at least 20 lon
 ### Section 1: Bug & Correctness Sweep
 
 **Scope and data gaps.** This pass went deep on `scripts/gh_helpers.sh` (the retry helpers), `.github/workflows/implement.yml`, `.github/workflows/plan.yml`, the "Resolve integration ref" blocks in five workflows, `scripts/unblock_judge.sh`, `scripts/review_rb_judge.sh`, `scripts/plan_split_dispatch.sh`, `scripts/tg_helpers.sh`, `scripts/workflow_failure_heal_intake.sh` and the scheduled workflows.
-- **`scripts/orchestrate_poll_process.sh` is not in this audit sandbox.** Glob and Grep found no file at that path. It is still referenced by `.github/workflows/orchestrate_poll.yml:1551-1555`, `tests/test_orchestrate_poll_process.py:26` and CLAUDE.md §15. Its loops and its batch helpers (`_fetch_candidate_issue_details_graphql`, `_fetch_linked_pr_status_graphql`) were therefore **not audited** [NEEDS VERIFICATION: sandbox exclusion versus a real relocation].
+- **`scripts/orchestrate_poll_process.sh` exists but was not audited in this pass.** It is referenced by `.github/workflows/orchestrate_poll.yml:1551-1555`, `tests/test_orchestrate_poll_process.py:26` and CLAUDE.md §15. Its loops and its batch helpers (`_fetch_candidate_issue_details_graphql`, `_fetch_linked_pr_status_graphql`) were not reviewed, so the bug, batching, dead-call and TODO/FIXME results in this report do not cover that file.
 - No shell was available, so the byte and character counts in Section 4 are estimates.
 - None of these findings repeats an item in the report's existing sections, which cover collector and telemetry changes S1, S2, C1, R1, R2 and R3.
 
@@ -342,7 +342,7 @@ Percentages (of lone findings) are shown only for reviewers with at least 20 lon
   	echo "::warning::Could not post the no-op comment on #${ISSUE_NUMBER}; the ai:implementation-failed label is still applied."
   fi
   ```
-  Use `${REPO}`, which is already set at line 4050, in place of `${{ github.repository }}` (see EXPR-003).
+  Use `${REPO}` in place of `${{ github.repository }}`, and change line 4050 itself from `REPO="${{ github.repository }}"` to `REPO="${GITHUB_REPOSITORY}"` (see EXPR-003).
 
 **BUG-002**
 - **Location:** `.github/workflows/implement.yml:4042`, `4209-4227`.
@@ -363,20 +363,18 @@ Percentages (of lone findings) are shown only for reviewers with at least 20 lon
   - Alternatively, keep the current call and also run the git fallback when exactly 100 paths come back.
 
 **SEC-001**
-- **Locations:**
-  - `.github/workflows/plan.yml:235-238`
-  - `.github/workflows/clarify.yml:157-160`
-  - `.github/workflows/implement.yml:844-847`
-  - `.github/workflows/validate.yml:271-274` and `540-543`
-  - `.github/workflows/orchestrate_clarify_respond.yml:300-303`
+- **Locations:** 31 `git -c http.extraHeader=…` occurrences on argv in 8 workflow files (`grep -n 'http.extraHeader' .github/workflows/*.yml`; the 32nd match, `security-audit.yml:394`, already uses the `GIT_CONFIG_*` env form):
+  - Resolver sites (`resolver_git_auth_header`): `.github/workflows/plan.yml:237`, `.github/workflows/clarify.yml:159`, `.github/workflows/implement.yml:846`, `.github/workflows/validate.yml:273` and `542`, `.github/workflows/orchestrate_clarify_respond.yml:302`.
+  - gh_helpers bootstrap sites (`ghr_auth`, 4 occurrences each): `.github/workflows/implement.yml:228-236`, `.github/workflows/validate.yml:189-197`, `.github/workflows/orchestrate_clarify_respond.yml:137-145`, `.github/workflows/security-audit.yml:151-159`, `.github/workflows/issue_pr_status.yml:1488-1496`, `.github/workflows/review_autofix.yml:462-470`.
+  - Activation-verify support checkout (`unv_auth`): `.github/workflows/issue_pr_status.yml:1756`.
 - **Severity:** Medium. **Category:** `security`.
 - **Description:**
-  - Each site builds `printf 'x-access-token:%s' "${GH_TOKEN}" | base64` (the GH_PAT) and passes it to git **on argv**: `git -c "http.extraHeader=Authorization: Basic ${resolver_git_auth_header}" "$@"`.
+  - Each site builds `printf 'x-access-token:%s' "${GH_TOKEN}" | base64` (the GH_PAT) and passes it to git **on argv**, for example `git -c "http.extraHeader=Authorization: Basic ${resolver_git_auth_header}" "$@"` (resolver) or `git -c http.extraHeader="${ghr_auth}" …` (bootstrap).
   - Problem 1: argv is readable by every process on the runner through `/proc/<pid>/cmdline`, including tools the job launches afterwards.
   - Problem 2: the base64 form is never registered with `::add-mask::`. Grep finds no `add-mask` in `plan.yml` and none for any `base64` header in `scripts/` or the workflows. Any git trace (`GIT_TRACE`, `GIT_CURL_VERBOSE`) or error echo of the header would print the token unmasked. The clone-log scrubber `sed -E 's#x-access-token:[^@]+@#…#'` (for example `plan.yml:264,277,287`) only matches the URL-embedded form, not the header form.
   - The repo's own convention is env-only: `scripts/pr_checks_lib.sh:5108-5125` and `scripts/review_merge_train.sh:807-825` say "through GIT_CONFIG_* variables … never argv", and `scripts/alert_self_fix.sh:141-155` follows it.
 - **Recommended fix:**
-  - At each site, emit `echo "::add-mask::${resolver_git_auth_header}"` right after computing it.
+  - At each site, emit `echo "::add-mask::<base64 value>"` right after computing it (`resolver_git_auth_header`, or the base64 part of `ghr_auth` / `unv_auth`).
   - Replace the `git -c` wrapper with the `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic …" git "$@"` form, exactly as in `_asf_git_auth`.
   - See DUP-004 for a shared helper.
 
@@ -477,7 +475,7 @@ The report's "GH API Call Audit" section found no 429s or retry storms in this w
 - **Severity:** Medium. **Category:** `duplication`.
 - **Description:**
   - The same resolver bootstrap appears five times. Each copy defines `resolver_git_auth_header`, `resolver_git()`, `resolver_stage_fail_closed()`, the main-then-pin clone, and the exit-code fan-out for 0, 3 (`pr_not_open` / `label_missing`), 75 and 2. That is about 1,000 workflow lines in total.
-  - The comments already cross-reference each other ("as in clarify", `plan.yml:331,399,414`), and SEC-001 has to be fixed six times.
+  - The comments already cross-reference each other ("as in clarify", `plan.yml:331,399,414`), and SEC-001's six resolver sites are among its 31 argv sites.
   - These copies are also the largest interpolated run bodies (EXPR-001, EXPR-002).
 - **Recommended fix:**
   - Keep only the bootstrap inline, about 50 lines: clone, pin, and verify `HEAD == resolver_ref`. It must run before any trusted support checkout exists.
@@ -577,7 +575,7 @@ The report's "GH API Call Audit" section found no 429s or retry storms in this w
   - It embeds three prose comment bodies that grow with each incident, the inline Telegram relay (DUP-002), and long one-line strings (4073, 4111, 4116, 4123, 4235, 4237, each about 250–360 characters).
   - **Estimated size:** 15,000–17,000 characters; headroom to 21,000 is about 4,000–6,000 [NEEDS VERIFICATION].
 - **Recommended fix:**
-  - Replace every inline expression with values the step already has: `${REPO}` (set at 4050, from `GITHUB_REPOSITORY`) and `RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"`. That removes the expression regime entirely.
+  - Replace every inline expression. Lines 4048 (`RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"`) and 4050 (`REPO="${{ github.repository }}"`) are themselves inline expressions, so rewrite them to the runner variables: `RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"` and `REPO="${GITHUB_REPOSITORY}"`. Then use `${REPO}` / `${RUN_URL}` at the later sites. Only with all of them replaced does the body leave the expression regime.
   - Then extract the body to `scripts/implement_step_handle_noop.sh`, using the trusted-copy wrapper pattern pinned by `tests/test_implement_step_scripts_contract.py` (#9678, #10409). This also cuts about 14 KB from `implement.yml`.
 
 **EXPR-004**
@@ -592,7 +590,7 @@ The report's "GH API Call Audit" section found no 429s or retry storms in this w
 - **Location:** `scripts/gh_helpers.sh:2713-2718` (`gh_rate_limit_breaker_tripped`).
 - **Severity:** Low. **Category:** `dead-code`.
 - **Description:** No caller exists in `scripts/`, `.github/workflows/` or `workflow-templates/`; Grep finds only its definition and comments. The comment at 2692-2695 says the only consumer (the `orchestrate_poll.yml` self-retrigger) "has been removed". The breaker file it reads is still written by `_gh_rate_limit_trip_breaker` (2702-2711) and read by `gh_rate_limit_breaker_active`, so only this predicate is unused.
-- **Recommended fix:** Remove the function, or mark it in the header (lines 1-20) as public API kept for consumer repos [NEEDS VERIFICATION of consumer usage].
+- **Recommended fix:** Keep the function. `README.md:5239` documents it as exported by `gh_helpers.sh` for scripts, consumer scripts included, so removing it would break callers with exit 127 and break the naming-immutability rule. Mark it in the header (lines 1-20) as public API kept for consumer repos.
 
 **CONSIST-001**
 - **Location:** `scripts/gh_helpers.sh:3891-3968` (`gh_retry_to_file`) and `4017-4091` (`gh_api_json_to_file`).
@@ -624,6 +622,7 @@ The report's "GH API Call Audit" section found no 429s or retry storms in this w
 - **Jobs per event:** 1 now, 0 after the fix when disabled; enabled runs are unchanged. `timeout-minutes: 60` is unchanged and no awaited result moves.
 - **Recommended fix:** Add a job-level condition. GitHub's string `==` is case-insensitive, so this matches the script's parse:
   `if: vars.DRIFT_AUDIT_ENABLED == 'true' || vars.DRIFT_AUDIT_ENABLED == '1' || vars.DRIFT_AUDIT_ENABLED == 'yes' || vars.DRIFT_AUDIT_ENABLED == 'on'`
+  `tests/test_consumer_activation_gates.py` (lines 188-199) fails on any `vars.<NAME> == 'true'` whose variable is classified in neither `gates` nor `not_consumer_opt_in` of `.github/ai/consumer_activation_gates.json`. Unless `DRIFT_AUDIT_ENABLED` is already listed there, add it to `not_consumer_opt_in` with a reason in the same change.
 
 **DEBT-002 (runner concurrency, CLAUDE.md §33)**
 - **Location:** `.github/workflows/internal-memory-maintenance.yml:1-27` and `.github/workflows/memory_maintenance.yml`.
@@ -634,7 +633,7 @@ The report's "GH API Call Audit" section found no 429s or retry storms in this w
   - *Inference:* the lease push in `scripts/ai_memory_history_trim.py apply` (referenced at `memory_maintenance.yml:540-561`) mitigates lost updates [NEEDS VERIFICATION].
   - For comparison, `internal-orchestrate-poll.yml` inherits a job-level group (`orchestrate_poll.yml:138-143`).
 - **Jobs per event:** unchanged at 1; overlapping runs queue instead of running concurrently. The 20-minute job timeout is unchanged.
-- **Recommended fix:** Add `concurrency: { group: ai-memory-maintenance-${{ github.repository }}, cancel-in-progress: false }` to the `maintenance` job in `memory_maintenance.yml`. It writes state, so it must never cancel in progress.
+- **Recommended fix:** Add `concurrency: { group: ai-memory-maintenance-${{ github.repository }}, cancel-in-progress: false }` to the `memory_maintenance` job in the reusable `.github/workflows/memory_maintenance.yml` (line 15), not to the caller job `maintenance` in `internal-memory-maintenance.yml:25`, so consumer wrappers are covered too. It writes state, so it must never cancel in progress.
 
 **Runner-concurrency checks with no finding.**
 - `runner-scaler-health-probe.yml:23-27` already documents its §26 justification for a separate job that runs every 10 minutes.
@@ -661,7 +660,7 @@ The report's "GH API Call Audit" section found no 429s or retry storms in this w
 | API call optimization | `scripts/gh_helpers.sh`, `.github/workflows/implement.yml`, `scripts/unblock_judge.sh`, `scripts/plan_split_dispatch.sh`, `scripts/review_rb_judge.sh`, `scripts/review_autofix_step_deterministic_skip_merge.sh` | Medium |
 | Code modularization | `.github/workflows/{clarify,plan,implement,validate,orchestrate_clarify_respond,update_workflows,issue_pr_status,check_failure_triage,validation-refresh,test-and-mark-stable,mark-stable}.yml`; new `scripts/resolve_integration_ref_step.sh`, `scripts/tg_relay_send.sh`, `scripts/dispatch_stable_released.sh`; `scripts/gh_helpers.sh`, `scripts/pr_checks_lib.sh` and 3 review retrigger scripts | Large |
 | Expression size reduction | `.github/workflows/plan.yml`, `.github/workflows/clarify.yml`, `.github/workflows/implement.yml` | Small |
-| Medium/Low fixes | `.github/workflows/implement.yml`, the 5 resolver workflows (SEC-001), `scripts/gh_helpers.sh`, `.github/workflows/plan.yml`, `.github/workflows/test-and-mark-stable.yml`, `.github/workflows/sync_ai_labels.yml`, `.github/workflows/drift-audit.yml`, `.github/workflows/memory_maintenance.yml`, `scripts/unblock_judge.sh` | Medium |
+| Medium/Low fixes | `.github/workflows/implement.yml`, the 8 workflows with argv `http.extraHeader` sites (SEC-001), `scripts/gh_helpers.sh`, `.github/workflows/plan.yml`, `.github/workflows/test-and-mark-stable.yml`, `.github/workflows/sync_ai_labels.yml`, `.github/workflows/drift-audit.yml`, `.github/workflows/memory_maintenance.yml`, `scripts/unblock_judge.sh` | Medium |
 ## API Call Consolidation & Dead-Call Analysis (2026-12-30)
 
 ### Safety Tag Legend
@@ -758,7 +757,7 @@ The report's "GH API Call Audit" section found no 429s or retry storms in this w
 - **Calls involved:**
   - `scripts/review_autofix_step_evaluate_gate.sh:248-259`: gate job, step `evaluate`.
   - `scripts/review_autofix_step_post_merge_validate_dispatch.sh:60-74`: the `post-merge-validate-dispatch` job, which `needs: gate` (`review_autofix.yml:983-999`).
-- **Current → proposed call count:** 2 → 1 per merged PR when the gate's lookup succeeded with `[]` and the PR title or body is non-empty. That is the only state in which the job runs with an empty linked-issue cache; see the job condition at `review_autofix.yml:990` and the `definitely_empty` rule at `evaluate_gate.sh:260-264`.
+- **Current → proposed call count:** 2 → 1 per merged PR when the gate's lookup succeeded with `[]` and the PR title or body is non-empty. That state and a failed gate lookup are the two states in which the job runs with an empty linked-issue cache, and only the first is saved (a failed lookup still needs the live query); see the job condition at `review_autofix.yml:990` and the `definitely_empty` rule at `evaluate_gate.sh:260-264`.
 - **Endpoint:** `POST /graphql` with `pullRequest.closingIssuesReferences(first:50){nodes{number labels(first:100){nodes{name}}}}`. The query string and `--jq` are byte-for-byte the same at `evaluate_gate.sh:252-253` and `post_merge_validate_dispatch.sh:65-66`.
 - **Evidence:**
   ```bash
@@ -773,9 +772,9 @@ The report's "GH API Call Audit" section found no 429s or retry storms in this w
   The gate exports only the JSON (lines 3222-3224; job outputs at `review_autofix.yml:412-414`). The dispatch job therefore can't tell "known empty" from "lookup failed", so it re-queries in both cases.
 - **Prior verdict:** `analysis/recommendation-processing-report.md:1302` marked "reuse the linked-issue snapshot after merge" as already implemented. That verdict covers a non-empty cache and the both-empty skip. It does not cover the known-empty-with-text case, which `analysis/workflow-optimization-2026-10-17-3.md:719` and `analysis/workflow-optimization-2026-10-23-5.md:659-661` raised without a recorded verdict.
 - **Proposed fix:**
-  - In `evaluate_gate.sh`, next to line 3223, emit `post_merge_linked_issues_known=${post_merge_linked_issues_cache_known}`. The name was grepped: it appears only in `analysis/`, never in `scripts/` or `.github/`. Do not reuse the local variable name as the output name.
+  - In `evaluate_gate.sh`, next to line 3223, emit `post_merge_linked_issues_known=${post_merge_linked_issues_cache_known:-false}`. The `:-false` is required: the variable is assigned only inside the `POST_MERGE_DISPATCH=true` block (`evaluate_gate.sh:245-265`), and the script runs under `set -euo pipefail` (line 10), so a bare reference aborts every ordinary review run with "unbound variable". The name was grepped: it appears only in `analysis/`, never in `scripts/` or `.github/`. Do not reuse the local variable name as the output name.
   - In `review_autofix.yml`, add it to the gate `outputs:` block after line 414, and set `POST_MERGE_LINKED_ISSUES_KNOWN: ${{ needs.gate.outputs.post_merge_linked_issues_known }}` after line 999.
-  - Change `post_merge_validate_dispatch.sh:60` to `if [ "${issue_nodes_json}" = "[]" ] && [ "${POST_MERGE_LINKED_ISSUES_KNOWN:-false}" != "true" ]; then`. The `:-false` default follows CLAUDE.md §8.
+  - Change `post_merge_validate_dispatch.sh:60` to `if [ "${issue_nodes_json}" = "[]" ] && [ "${POST_MERGE_LINKED_ISSUES_KNOWN:-false}" != "true" ]; then`. The `:-false` default follows CLAUDE.md §4.
 - **Safety rationale:**
   - Both calls use `secrets.GH_PAT`, and the two jobs run one after the other, so no parallel job depends on either.
   - The gate's read at line 248 is plain `gh api` with no retry, so "known" is set only on success, and a failure still falls back to the live query.
@@ -783,7 +782,8 @@ The report's "GH API Call Audit" section found no 429s or retry storms in this w
 - **Downstream signal (verification):**
   1. Re-run `rg -n 'post_merge_linked_issues_known|POST_MERGE_LINKED_ISSUES_KNOWN' scripts .github` and confirm there are 0 hits.
   2. Confirm that `closingIssuesReferences` on an already-merged PR can't change between the gate and dispatch jobs, or accept that edge case in writing.
-  3. Measure `review_autofix.yml` with `wc -c` after the 2-line addition and confirm it stays under the 480,000-byte guard (CLAUDE.md §24).
+  3. Measure `review_autofix.yml` with `wc -c` after the 2-line addition and confirm it stays under the 480,000-byte guard (CLAUDE.md §27).
+  5. Run the gate with `POST_MERGE_DISPATCH=false` and confirm it exits 0 and writes `post_merge_linked_issues_known=false`.
   4. Add a test that an unset env var falls through to the live query.
 
 ### Dead Calls (DEAD-API-###)
