@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:1202-1206 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `_heal_identity_short` docstring says \"Live and state comparisons cut alike.\", but this is wrong: the live-vs-live comparison at line 1326 (`item_heal[0] == peer_heal[0]`) compares full 64-hex fingerprints and groups, and only the state-peer branch at lines 1313-1317 compares 12-hex prefixes.\n  WHY: Nothing fails at runtime because only a comment is wrong, but a maintainer who trusts the docstring could switch the live path to prefix comparison or treat the prefix-vs-full difference as a bug; all three reviewers rated it SEVERITY: NIT, so there was no disagreement, and the format has no NIT value, so it is listed as low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/issue_pr_audit.py:lines 1202-1206, the `_heal_identity_short` docstring: \"12-hex prefixes of a `_heal_identity` result, as kept in the state's `recent_titles` rows (#12600). Live and state comparisons cut alike.\" | severity=NIT | confidence=3\n  PROBLEM: The last sentence is wrong: two live heal issues are compared on their full 64-hex fingerprint and group at line 1326 (`same = item_heal[0] == peer_heal[0] or (bool(item_heal[1]) and item_heal[1] == peer_heal[1])`), and only the new state-peer branch at lines 1316-1317 cuts the item's identity to 12 hex before comparing.\n  WHY: Nothing breaks at runtime and a 48-bit prefix collision is negligible, but someone who trusts the docstring could change the live branch to compare prefixes or misread a prefix-vs-full difference. The suggested fix is a comment-only rewording.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/issue_pr_audit.py:`_heal_identity_short` docstring, lines 1202-1206 (\"Live and state comparisons cut alike.\") | severity=NIT | confidence=4\n  PROBLEM: The docstring is inaccurate: the live-vs-live comparison at line 1326 (`item_heal[0] == peer_heal[0]`) compares full-length fingerprints and groups, and only the new state-peer branch at lines 1316-1317 compares the 12-hex prefixes.\n  WHY: It does not fail at runtime, but the comment could lead a maintainer to assume both paths use prefix comparison.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/issue_pr_audit.py:`_heal_identity_short` docstring, lines 1202-1206 (\"Live and state comparisons cut alike.\"), contrasted with the live-peer branch at lines 1325-1326 and the state-peer branch at lines 1313-1317 | severity=NIT | confidence=4\n  PROBLEM: The docstring is factually wrong: the live comparison (`same = item_heal[0] == peer_heal[0] or ...`) compares full-length heal fingerprints and group ids, and only the new state-peer branch compares 12-hex prefixes via `_heal_identity_short`. The helper is only used on the state-peer path (call sites: lines 1050 and 1316).\n  WHY: There is no runtime failure because only a comment is wrong, but a maintainer could wrongly \"simplify\" the live path to prefix comparison or treat a prefix-vs-full difference as a bug. The suggested fix is to reword the docstring.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2180fbc40a44ba30fe7279406b3ebf4d00d4883a1b3d7c218c1777d141753ce7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12609,
+    "run_id": "52702752687",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52702752687",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230074425_e1e485c958",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12609,
+    "run_id": "52702752687"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T07:44:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
