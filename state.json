@@ -18,21 +18,20 @@
     {
       "github_issue": 12555,
       "head_branch": "ai/issue-12555",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52671875952",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52680609060",
       "issue_status": "done",
       "local_id": "p3-source-jobs",
       "phase": "ai:done",
-      "run_id": 52671875952,
+      "run_id": 52680609060,
       "run_status": "in_progress",
-      "started_at": "2026-12-30T03:33:16Z",
-      "substate": "StreamingTurn",
+      "started_at": "2026-12-30T04:39:29Z",
       "tracking_issue": 12405,
       "wave": 6,
-      "workflow": "Internal: AI Review & Autofix"
+      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T04:37:56Z",
+  "tick_at": "2026-12-30T04:48:00Z",
   "totals": {
     "deferred": 0,
     "running": 2,
