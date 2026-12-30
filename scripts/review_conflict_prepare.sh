@@ -1526,7 +1526,10 @@ if [ "${_resolver_allowlist_count}" -gt 0 ] \
           fi
         done
         ;;
-      *) _cag_reason="validator_unavailable" ;;
+      *)
+        echo "::warning::consumer activation gate list union: SUPPORT_SCRIPTS_DIR is unset or not absolute; the union is off."
+        _cag_reason="validator_unavailable"
+        ;;
     esac
   fi
   if [ -z "${_cag_reason}" ]; then
