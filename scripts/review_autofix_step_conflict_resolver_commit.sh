@@ -103,9 +103,13 @@ if [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] \
     source "${SUPPORT_SCRIPTS_DIR}/gh_helpers.sh" 2>/dev/null || true
   fi
   if declare -F gh_retry >/dev/null 2>&1; then
-    # A rate-limit wait over 60 s returns 75 at once (a read failure), so the
-    # read cannot outlast what is left of the step after a long resolver run.
-    review_conflict_resolve_pr_state="$(GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-60}" gh_retry gh pr view "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --json state --jq .state 2>/dev/null || true)"
+    # A rate-limit wait over 60 s returns 75 at once (a read failure), so no
+    # single rate-limit wait can eat the rest of the step after a long
+    # resolver run. This caps only rate-limit waits: other transient errors
+    # keep gh_retry's usual attempts and backoff, and the step's
+    # timeout-minutes remains the outer bound. gh_retry's stderr diagnostics
+    # stay in the step log (only stdout is captured as the state).
+    review_conflict_resolve_pr_state="$(GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-60}" gh_retry gh pr view "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --json state --jq .state || true)"
   fi
 fi
 case "${review_conflict_resolve_pr_state}" in

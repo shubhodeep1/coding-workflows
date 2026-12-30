@@ -9,7 +9,7 @@ it read the PR state once through gh_retry; an exact CLOSED or MERGED prints
 PR_CLOSED=true to GITHUB_ENV and exits 0. Every other result keeps the
 resolver's exit code.
 
-The fakes are shell functions defined ahead of the step body (FAKE_FUNCTIONS),
+The fakes are shell functions defined ahead of the step body (FAKE_GH_RETRY),
 not executables on PATH: the pre-push gate container mounts the temp dir
 noexec. The stub resolver is run with `bash <file>`, so it needs no exec bit.
 """
