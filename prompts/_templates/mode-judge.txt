@@ -65,6 +65,12 @@ Rules:
   purpose: their wave issue was closed as not planned, or the plan marks them
   superseded / do not implement. Do not report them as missing, re-delivered
   or incomplete, and do not add a `new_issues` entry for them.
+- Sub-issues listed in the `SUPERSEDED SUB-ISSUES` block
+  (`superseded_issue_fingerprints` in the tracking state, recorded after an
+  approved `supersede_with_base` integration-judge verdict) count as
+  delivered by the default branch: cite the entry's `by` value (commit SHA
+  or `#<pr>`). Do not report them as gaps, missing, re-delivered or
+  incomplete, and do not add a `new_issues` entry for them.
 - Before creating any `new_issues` entry, read the relevant files and
   confirm the gap is not already addressed — do not file issues for
   problems the merged code already handles.
