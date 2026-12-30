@@ -7524,6 +7524,8 @@ def test_deterministic_skip_merge_integration_pr_runs_no_merge_or_label_calls() 
 			'#!/bin/sh\nprintf "%s\\n" "$*" >> "$GH_CALLS"\n'
 			'case "$*" in *check-runs*) printf \'[{"check_runs":[{"name":"lint","status":"completed","conclusion":"success","details_url":""}]}]\' ;;\n'
 			f'  *compare/*) printf \'{{"ahead_by":0,"files":[]}}\' ;;\n'
+			# Issue #12533: the must-fix hold lists open issues; none match here.
+			'  "issue list"*) printf \'[]\' ;;\n'
 			# Open-PR guard (#10260): the PR read also carries an open, ready state.
 			f'  *pulls/42*) printf \'{{"state":"open","draft":false,"head":{{"sha":"{head_sha}"}},"base":{{"ref":"main"}}}}\' ;;\nesac\n',
 			encoding="utf-8",
