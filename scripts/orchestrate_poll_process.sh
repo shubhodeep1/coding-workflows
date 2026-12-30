@@ -25330,8 +25330,10 @@ mark_validation_complete() {
 
 Validation passed for \`${_mvc_hm_validated}\`, but the integration head moved to \`${_mvc_hm_current}\`; validating the new head."
 			fi
-			# No merge happens between validation_head_binding_resolve and the
-			# dispatch, so its head read is reused (no second ref read).
+			# This head read is reused for the dispatch (no second ref read)
+			# unless the #11710 gate in dispatch_validation_if_needed merges the
+			# default branch first; that merge clears this hint, so the head
+			# after the merge is recorded instead.
 			VALIDATION_HEAD_BINDING_DISPATCH_HINT="${_mvc_hm_current}"
 			local _mvc_hm_dispatch_rc=0
 			dispatch_validation_if_needed "${validation_cycle}" || _mvc_hm_dispatch_rc=$?
