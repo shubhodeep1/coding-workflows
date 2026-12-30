@@ -552,9 +552,14 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 	# workflow-optimization-2026-12-30 S2 (Refs #12631): the collector's
 	# slowest_step_unattributed_s (slowest step seconds minus the Claude
 	# duration). Kept only as a real non-negative int next to a valid
-	# slowest_step.
+	# slowest_step, and never above that step's own seconds (the collector
+	# computes max(0, seconds - claude), so a larger value was not its own).
 	unattributed_seconds = run.get("slowest_step_unattributed_s")
-	if "slowest_step" in view and type(unattributed_seconds) is int and unattributed_seconds >= 0:
+	if (
+		"slowest_step" in view
+		and type(unattributed_seconds) is int
+		and 0 <= unattributed_seconds <= view["slowest_step"]["seconds"]
+	):
 		view["slowest_step_unattributed_s"] = unattributed_seconds
 	# C1 in analysis/workflow-optimization-2026-12-23-3.md (Refs #11898): the
 	# collector rebuilds heal_prompt from allowlisted tokens

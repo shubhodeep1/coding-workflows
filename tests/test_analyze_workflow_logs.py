@@ -1425,7 +1425,8 @@ def test_normalized_run_view_passes_through_capacity_wait_and_unattributed():
 	many = {"capacity_wait": {f"ROLE_{chr(65 + i)}:deferred": 1 for i in range(cap + 4)}}
 	capped = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": many})
 	assert list(capped["engine_attempts"]["capacity_wait"]) == [f"ROLE_{chr(65 + i)}:deferred" for i in range(cap)]
-	for bad_seconds in (True, -1, "7966", 1.5, None):
+	# 8016 exceeds the slowest step's own 8015 seconds.
+	for bad_seconds in (True, -1, "7966", 1.5, None, 8016):
 		bad_view = analyzer._normalized_run_view(dict(run, slowest_step_unattributed_s=bad_seconds))
 		assert "slowest_step_unattributed_s" not in bad_view, bad_seconds
 	# Without a valid slowest_step the value is dropped.
