@@ -4,17 +4,31 @@
     {
       "github_issue": 12584,
       "head_branch": "ai/issue-12584",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52697646616",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52702343314",
       "issue_status": "done",
       "local_id": "unblock-invalid-verdict-name",
       "phase": "ai:done",
-      "run_id": 52697646616,
+      "run_id": 52702343314,
       "run_status": "in_progress",
-      "started_at": "2026-12-30T06:48:32Z",
-      "substate": "BuildingPrompt",
+      "started_at": "2026-12-30T07:22:05Z",
+      "substate": "InitializingSession",
       "tracking_issue": 12582,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12591,
+      "head_branch": "ai/issue-12591",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52703173263",
+      "issue_status": "done",
+      "local_id": "unblock-cancel-fixup-read-retry",
+      "phase": "ai:done",
+      "run_id": 52703173263,
+      "run_status": "in_progress",
+      "started_at": "2026-12-30T07:27:58Z",
+      "tracking_issue": 12588,
+      "wave": 1,
+      "workflow": "CI quick"
     },
     {
       "github_issue": 12592,
@@ -27,20 +41,25 @@
       "run_status": "in_progress",
       "started_at": "2026-12-30T07:04:15Z",
       "substate": "Succeeded",
+      "tokens": {
+        "input": 6,
+        "output": 1828,
+        "total": 1834
+      },
       "tracking_issue": 12588,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T07:25:09Z",
+  "tick_at": "2026-12-30T07:37:54Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 3,
     "tokens": {
-      "input": 0,
-      "output": 0,
-      "total": 0
+      "input": 6,
+      "output": 1828,
+      "total": 1834
     },
     "tracking_issues": 3
   },
@@ -92,9 +111,9 @@
       "integration_ahead_by": "0",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 2,
         "implementation_failed": 0,
-        "in_progress": 4,
+        "in_progress": 3,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
