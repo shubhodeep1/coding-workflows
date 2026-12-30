@@ -4244,10 +4244,15 @@ jobs:
               noop_login_resolved=true
               noop_trusted_login="$(gh_retry gh api user --jq .login 2>/dev/null || true)"
             fi
-            # The regex limits the login to letters, digits, '-' and a
-            # trailing [bot], which keeps it safe inside the jq string.
-            if ! [[ "${noop_trusted_login}" =~ ^[A-Za-z0-9](-?[A-Za-z0-9])*(\[bot\])?$ ]]; then
+            # The regex limits the login to letters, digits, '-', '_' (EMU
+            # logins) and a trailing [bot], which keeps it safe inside the
+            # jq string.
+            if [ -z "${noop_trusted_login}" ]; then
               echo "::warning::Pipeline login unavailable; ancestor no-op comments are not counted for #${ISSUE_NUMBER}."
+              break
+            fi
+            if ! [[ "${noop_trusted_login}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$ ]]; then
+              echo "::warning::Pipeline login failed validation; ancestor no-op comments are not counted for #${ISSUE_NUMBER}."
               break
             fi
             parent_has_noop="$(gh_retry gh api "repos/${REPO}/issues/${parent_num}/comments" --paginate \
@@ -4323,7 +4328,9 @@ jobs:
           # in caller repos, so only source label_helpers when available.
           if [ -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/label_helpers.sh" ]; then
             source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/label_helpers.sh"
-            ensure_label_exists "ai:implementation-failed" "${REPO}"
+            # Best-effort: the label may already exist, and the issue edit
+            # below is the call that applies it (set -e must not end here).
+            ensure_label_exists "ai:implementation-failed" "${REPO}" || true
           else
             gh_retry gh label create "ai:implementation-failed" --repo "${REPO}" \
               --color "e11d48" --description "Implementation produced no changes despite an approved plan — will be re-issued" \

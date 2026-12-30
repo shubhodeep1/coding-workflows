@@ -105,6 +105,8 @@ def test_labels_before_guarded_comment_post() -> None:
 		if '-f body="${noop_body}"' in line:
 			assert line.lstrip().startswith("if ! gh_retry gh api"), f"unguarded no-op POST: {line!r}"
 	assert "Could not post the no-op comment" in region
+	# A persistent label-create failure must not end the step under set -e.
+	assert 'ensure_label_exists "ai:implementation-failed" "${REPO}" || true' in region
 
 
 def test_threshold_clamp() -> None:
@@ -121,7 +123,7 @@ def test_marker_and_login_filter() -> None:
 	body = _run_body()
 	assert "<!-- ai:implement-noop:v1 issue=${ISSUE_NUMBER} -->" in body
 	assert "gh api user --jq .login" in body
-	assert r"^[A-Za-z0-9](-?[A-Za-z0-9])*(\[bot\])?$" in body
+	assert r"^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$" in body
 	assert '.user.login // \\"\\") == \\"${noop_trusted_login}\\"' in body
 	assert "contains(\\\"${noop_v1_marker}\\\")" in body
 	# Guard 2 headers keep their order and the step keeps its success-no-op marker.
@@ -329,7 +331,7 @@ def test_invalid_login_counts_nothing() -> None:
 		extra_env={"STUB_LOGIN": "evil user or true"},
 	)
 	assert proc.returncode == 0, proc.stdout + proc.stderr
-	assert "Pipeline login unavailable" in proc.stdout
+	assert "Pipeline login failed validation" in proc.stdout
 	assert not any(c.startswith("issue close") for c in calls), calls
 
 
@@ -340,5 +342,18 @@ def test_trusted_legacy_phrase_still_counts() -> None:
 		comments={99: [{"user": {"login": TRUSTED_LOGIN}, "body": "AI implementation Produced No Repository Changes"}]},
 	)
 	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert "Ancestor no-op count for #100: 1" in proc.stdout
+	assert any(c.startswith("issue close 100") for c in calls), calls
+
+
+def test_underscore_login_is_trusted() -> None:
+	proc, calls = _run_step(
+		threshold="1",
+		issues={100: "Re-issued from #99"},
+		comments={99: [{"user": {"login": "pipeline_bot"}, "body": "x <!-- ai:implement-noop:v1 issue=99 -->"}]},
+		extra_env={"STUB_LOGIN": "pipeline_bot"},
+	)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert "Pipeline login" not in proc.stdout
 	assert "Ancestor no-op count for #100: 1" in proc.stdout
 	assert any(c.startswith("issue close 100") for c in calls), calls
