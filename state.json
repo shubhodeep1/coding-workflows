@@ -22,6 +22,20 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
+      "github_issue": 12584,
+      "head_branch": "ai/issue-12584",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52705166350",
+      "issue_status": "done",
+      "local_id": "unblock-invalid-verdict-name",
+      "phase": "ai:done",
+      "run_id": 52705166350,
+      "run_status": "in_progress",
+      "started_at": "2026-12-30T07:42:08Z",
+      "tracking_issue": 12582,
+      "wave": 1,
+      "workflow": "CI [pr:12605] [delta]"
+    },
+    {
       "github_issue": 12591,
       "head_branch": "ai/issue-12591",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52703173264",
@@ -31,7 +45,7 @@
       "run_id": 52703173264,
       "run_status": "in_progress",
       "started_at": "2026-12-30T07:27:58Z",
-      "substate": "Succeeded",
+      "substate": "StreamingTurn",
       "tracking_issue": 12588,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
@@ -47,20 +61,54 @@
       "run_status": "in_progress",
       "started_at": "2026-12-30T07:35:08Z",
       "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1525,
+        "total": 1529
+      },
       "tracking_issue": 12588,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12593,
+      "head_branch": "ai/issue-12593",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52706161631",
+      "issue_status": "done",
+      "local_id": "resolver-step-expression-env",
+      "phase": "ai:done",
+      "run_id": 52706161631,
+      "run_status": "in_progress",
+      "started_at": "2026-12-30T07:49:11Z",
+      "substate": "Succeeded",
+      "tracking_issue": 12588,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12593,
+      "head_branch": "ai/issue-12593",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52706161703",
+      "issue_status": "done",
+      "local_id": "resolver-step-expression-env",
+      "phase": "ai:done",
+      "run_id": 52706161703,
+      "run_status": "in_progress",
+      "started_at": "2026-12-30T07:49:11Z",
+      "tracking_issue": 12588,
+      "wave": 1,
+      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T07:45:50Z",
+  "tick_at": "2026-12-30T08:00:10Z",
   "totals": {
     "deferred": 0,
-    "running": 3,
+    "running": 6,
     "tokens": {
-      "input": 4,
-      "output": 1681,
-      "total": 1685
+      "input": 8,
+      "output": 3206,
+      "total": 3214
     },
     "tracking_issues": 3
   },
@@ -112,9 +160,9 @@
       "integration_ahead_by": "0",
       "issue_counts": {
         "closed": 0,
-        "done": 2,
+        "done": 3,
         "implementation_failed": 0,
-        "in_progress": 3,
+        "in_progress": 2,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
