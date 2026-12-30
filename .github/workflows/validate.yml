@@ -152,6 +152,10 @@ jobs:
       # turns scheduled mode off. Scheduled mode runs no model phase and
       # reports through scripts/validate_scheduled_sink.sh.
       VALIDATE_SCHEDULED_MODE: ${{ github.event_name == 'schedule' && (inputs.tracking_issue == '' || inputs.tracking_issue == '0') && inputs.target_ref == '' && 'true' || 'false' }}
+      # Read-only GitHub App token switches (Refs #12405, issue #12556). Both
+      # ship off; see the fetch/cleanup steps below.
+      GH_APP_READ_ENABLED: ${{ vars.GH_APP_READ_ENABLED || 'false' }}
+      GH_RETRY_READ_ROUTING_ENABLED: ${{ vars.GH_RETRY_READ_ROUTING_ENABLED || 'false' }}
     steps:
       - name: Bootstrap GitHub API retry helper
         continue-on-error: true
@@ -760,6 +764,24 @@ jobs:
           echo "PROMPT_PRELUDE_REFACTOR_ENABLED=${{ vars.PROMPT_PRELUDE_REFACTOR_ENABLED || 'false' }}" >> "$GITHUB_ENV"
           echo "UNATTENDED_IDENTITY_REINJECT_ENABLED=${{ vars.UNATTENDED_IDENTITY_REINJECT_ENABLED || 'false' }}" >> "$GITHUB_ENV"
           WORKFLOW_SUPPORT_REF="${support_sha}" bash "${helper_stage_dir}/scripts/stage_workflow_support.sh" validate --manifest "${manifest_path}"
+      # Read-only GitHub App token (Refs #12405, Phase 3 step 9; issue #12556).
+      # Runs the helper only from the trusted support clone the step above
+      # exported as VALIDATE_HELPER_STAGE_DIR, never from the target checkout;
+      # a symlinked helper is refused. Its stdout is not captured, so the
+      # helper's ::add-mask:: reaches the runner. Never fails the job; it is a
+      # no-op until GH_APP_READ_ENABLED=true. The validation harness never
+      # sees the token folder (scripts/validation_harness_sandbox.sh, #12484).
+      - name: Fetch read-only GitHub App token
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          gh_app_read_helper="${VALIDATE_HELPER_STAGE_DIR:-}/scripts/gh_app_read_token.sh"
+          if [ -z "${VALIDATE_HELPER_STAGE_DIR:-}" ] || [ ! -f "${gh_app_read_helper}" ] || [ -L "${gh_app_read_helper}" ]; then
+            echo "::notice::gh_app_read_token.sh is not in the validate support checkout; the read-only GitHub App token is not fetched."
+            exit 0
+          fi
+          bash "${gh_app_read_helper}" fetch --scope own || true
+          exit 0
       - name: Stage trusted Claude engine support
         env:
           CLAUDE_ENGINE_SUPPORT_DEST: ${{ runner.temp }}/claude-engine-support
@@ -2189,6 +2211,20 @@ jobs:
         if: always() && steps.web_egress_upload_action.outcome == 'success'
         continue-on-error: true
         uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
+      # Last step: remove the read-only GitHub App token folder (Refs #12405,
+      # Phase 3 step 10; issue #12556). Same trusted helper path as the fetch.
+      - name: Clean up read-only GitHub App token
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          gh_app_read_helper="${VALIDATE_HELPER_STAGE_DIR:-}/scripts/gh_app_read_token.sh"
+          if [ -n "${VALIDATE_HELPER_STAGE_DIR:-}" ] && [ -f "${gh_app_read_helper}" ] && [ ! -L "${gh_app_read_helper}" ]; then
+            bash "${gh_app_read_helper}" cleanup || true
+          else
+            echo "::notice::gh_app_read_token.sh is not in the validate support checkout; nothing to clean up."
+          fi
+          exit 0
 
   heal-report:
     # Workflow failure heal (README "Runtime Validation Phase" > "Harness-owned

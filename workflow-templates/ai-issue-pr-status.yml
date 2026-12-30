@@ -8,6 +8,12 @@ permissions:
   issues: write
 jobs:
   status:
+    # The read-only GitHub App token fetch (Refs #12405) needs this job's OIDC
+    # token. The grant is job-scoped like internal-issue-pr-status.yml's, so a
+    # job added later does not inherit it; issues: write repeats the top level.
+    permissions:
+      issues: write
+      id-token: write
     uses: shubhodeep1/coding-workflows/.github/workflows/issue_pr_status.yml@stable
     # Least privilege: forward only the secrets the reusable workflow
     # declares, never inherit them all (consumer repos hold other secrets).
