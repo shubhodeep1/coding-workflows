@@ -4431,6 +4431,11 @@ jobs:
           # Work-in-progress cap (scripts/plan_base_ci_gate.sh). Empty = the helper's
           # default (PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT) in shubhodeep1/coding-workflows, 0 (off) elsewhere.
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          # Idle-PR exclusion and aged-hold release for the work-in-progress cap (#12602); empty = helper default.
+          PIPELINE_WIP_IDLE_PR_HOURS: ${{ vars.PIPELINE_WIP_IDLE_PR_HOURS || '' }}
+          PIPELINE_WIP_IDLE_PR_LABELS: ${{ vars.PIPELINE_WIP_IDLE_PR_LABELS || '' }}
+          PIPELINE_WIP_MAX_HOLD_HOURS: ${{ vars.PIPELINE_WIP_MAX_HOLD_HOURS || '' }}
+          PIPELINE_WIP_AGED_OVERFLOW: ${{ vars.PIPELINE_WIP_AGED_OVERFLOW || '' }}
           STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED: ${{ vars.STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           PLAN_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

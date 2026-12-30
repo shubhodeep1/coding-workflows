@@ -1710,6 +1710,64 @@ def test_merged_acceptance_unmet_uses_the_labels_at_close() -> None:
 	assert "merged_acceptance_unmet" not in ipa.waste_signals(added_later, {"events": events}, [], settings)
 
 
+_GATE_ZERO_BODY = "## Pre-push test gate\n\n- Status: passed\n- Failures caused by this change: 0\n- Inherited failures: 1\n"
+
+
+def _merged_unmet_pr(**fields) -> dict:
+	fields.setdefault("body", _GATE_ZERO_BODY)
+	return _item(pr=True, state="closed", closed_at=_iso(1), merged_at=_iso(1), labels=["ai:acceptance-unmet"], **fields)
+
+
+def test_merged_acceptance_unmet_exempts_green_zero_caused() -> None:
+	settings = _settings()
+	green = {"rollup": "SUCCESS"}
+	merged = _merged_unmet_pr()
+	assert merged["prepush_caused_failures"] == 0
+	signals = ipa.waste_signals(merged, green, [], settings)
+	assert "merged_acceptance_unmet" not in signals
+	assert signals == []
+	assert ipa.clean_category(merged, green, settings) == "human_pr_clean"
+	# The gate summary past the BODY_MAX * 2 cut still counts (parsed from the uncut body).
+	long_body = "x" * (ipa.BODY_MAX * 2 + 500) + "\n" + _GATE_ZERO_BODY
+	long_pr = _merged_unmet_pr(body=long_body)
+	assert "Failures caused by this change" not in long_pr["body"]
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(long_pr, green, [], settings)
+	# The pipeline login is trusted even without a trusted association.
+	pipeline = _merged_unmet_pr(author="pipeline-bot", association="NONE")
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(pipeline, green, [], _settings(pipeline_login="pipeline-bot"))
+	# An entry without the derived key falls back to parsing the (cut) body.
+	legacy = dict(merged)
+	legacy.pop("prepush_caused_failures")
+	assert "merged_acceptance_unmet" not in ipa.waste_signals(legacy, green, [], settings)
+
+
+def test_merged_acceptance_unmet_still_flags_unproven_merges() -> None:
+	settings = _settings()
+	merged = _merged_unmet_pr()
+	for rollup in ("FAILURE", "PENDING", "ERROR", "EXPECTED", ""):
+		assert "merged_acceptance_unmet" in ipa.waste_signals(merged, {"rollup": rollup}, [], settings), rollup
+	assert "merged_acceptance_unmet" in ipa.waste_signals(merged, None, [], settings)
+	green = {"rollup": "SUCCESS"}
+	caused = _merged_unmet_pr(body="## Pre-push test gate\n\n- Failures caused by this change: 2\n")
+	assert "merged_acceptance_unmet" in ipa.waste_signals(caused, green, [], settings)
+	no_line = _merged_unmet_pr(body="## Summary\n\nNo gate summary here.\n### Failures caused by this change\n")
+	assert no_line["prepush_caused_failures"] is None
+	assert "merged_acceptance_unmet" in ipa.waste_signals(no_line, green, [], settings)
+	unparsable = _merged_unmet_pr(body="- Failures caused by this change: unknown\n")
+	assert "merged_acceptance_unmet" in ipa.waste_signals(unparsable, green, [], settings)
+	two_lines = _merged_unmet_pr(body=_GATE_ZERO_BODY + "\n" + "- Failures caused by this change: 1\n")
+	assert two_lines["prepush_caused_failures"] == 1
+	assert "merged_acceptance_unmet" in ipa.waste_signals(two_lines, green, [], settings)
+	# A zero line quoted above the gate heading cannot stand in for a missing gate line.
+	quoted = _merged_unmet_pr(body="- Failures caused by this change: 0\n\n## Pre-push test gate\n\n- Status: fail\n")
+	assert quoted["prepush_caused_failures"] is None
+	assert "merged_acceptance_unmet" in ipa.waste_signals(quoted, green, [], settings)
+	untrusted = _merged_unmet_pr(author="mallory", association="NONE")
+	assert "merged_acceptance_unmet" in ipa.waste_signals(untrusted, green, [], _settings(pipeline_login="pipeline-bot"))
+	# D7: a redacted repository's body is never read, so the PR stays flagged.
+	assert "merged_acceptance_unmet" in ipa.waste_signals(merged, green, [], _settings(redacted_repo=True))
+
+
 def test_failure_label_skips_recovered_scheduled_validation_sink() -> None:
 	settings = _settings()
 	sink = "ai:scheduled-validation-failed"

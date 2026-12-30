@@ -792,3 +792,79 @@ def test_reviewer_under_cap_reports_a_numeric_or_unknown_peak() -> None:
 		# The cap is off, so the watchdog measures nothing.
 		assert attempt_lines[0].endswith(" peak_rss_mb=unknown"), attempt_lines[0]
 		assert result["state"]["PEAK"] == "unknown"
+
+
+# Issue #12623 (run 52715950551): the kernel OOM-killed a reviewer (exit 137,
+# no watchdog reason, 182s, far under its max wall time) and the attempt was
+# logged as failure_class=timeout. The log-only classifier now names it
+# external_kill; the retry classifier still returns timeout.
+def _result_class(tmp: Path, *args: str) -> str:
+	fn = _extract_shell_function(_script_text(), "reviewer_attempt_result_failure_class")
+	stderr_file = tmp / "stderr.txt"
+	stderr_file.write_text("", encoding="utf-8")
+	padded = list(args)
+	if len(padded) >= 3 and padded[2] == "<stderr>":
+		padded[2] = str(stderr_file)
+	proc = subprocess.run(
+		["bash", "-c", f'set -euo pipefail\n{fn}\nreviewer_attempt_result_failure_class "$@"\n', "classify", *padded],
+		capture_output=True,
+		text=True,
+		check=False,
+		timeout=30,
+	)
+	assert proc.returncode == 0, proc.stderr
+	return proc.stdout.strip()
+
+
+@pytest.mark.parametrize("wd_reason", ["", "none"])
+def test_exit_137_below_time_limit_without_watchdog_is_external_kill(tmp_path: Path, wd_reason: str) -> None:
+	assert _result_class(tmp_path, "137", wd_reason, "<stderr>", "", "182", "1500") == "external_kill"
+	assert _result_class(tmp_path, "137", wd_reason, "<stderr>", "none", "182", "1500") == "external_kill"
+
+
+@pytest.mark.parametrize(
+	("args", "expected"),
+	[
+		(("137", "", "<stderr>", "", "1500", "1500"), "timeout"),
+		(("137", "", "<stderr>", "", "1600", "1500"), "timeout"),
+		(("124", "", "<stderr>", "", "182", "1500"), "timeout"),
+		(("143", "", "<stderr>", "", "182", "1500"), "timeout"),
+		(("137", "memory_limit", "<stderr>", "", "182", "1500"), "memory_limit"),
+		(("137", "", "<stderr>", "killed", "182", "1500"), "stall_guard"),
+		(("137", "idle_timeout", "<stderr>", "", "182", "1500"), "timeout"),
+		(("137", "", "<stderr>", "", "", "1500"), "timeout"),
+		(("137", "", "<stderr>", "", "abc", "1500"), "timeout"),
+		(("137", "", "<stderr>", "", "1;id", "1500"), "timeout"),
+		(("137", "", "<stderr>", "", "182", ""), "timeout"),
+		(("137", "", "<stderr>", "", "182", "0"), "timeout"),
+		(("137", "", "<stderr>", ""), "timeout"),
+	],
+)
+def test_external_kill_attempt_stays_retryable_and_other_classes_keep_meaning(
+	tmp_path: Path, args: tuple[str, ...], expected: str
+) -> None:
+	assert _result_class(tmp_path, *args) == expected
+	fn = _extract_shell_function(_script_text(), "reviewer_classify_retryable_failure")
+	stderr_file = tmp_path / "retry_stderr.txt"
+	stderr_file.write_text("", encoding="utf-8")
+	proc = subprocess.run(
+		["bash", "-c", f'set -euo pipefail\n{fn}\nreviewer_classify_retryable_failure 137 "" "$1" ""\n', "retry", str(stderr_file)],
+		capture_output=True,
+		text=True,
+		check=False,
+		timeout=30,
+	)
+	assert proc.returncode == 0, proc.stderr
+	assert proc.stdout.strip() == "timeout"
+
+
+def test_failure_path_passes_duration_and_max_wall_to_result_classifier() -> None:
+	attempt = _extract_shell_function(_script_text(), "execute_reviewer_attempt")
+	retry = attempt.find('REVIEWER_ATTEMPT_RETRYABLE_CLASS="$(reviewer_classify_retryable_failure')
+	assert retry != -1
+	kill_duration = attempt.find('reviewer_attempt_kill_duration="${reviewer_attempt_result_duration}"', retry)
+	call = attempt.find('reviewer_attempt_result_class="$(reviewer_attempt_result_failure_class ', retry)
+	assert retry < kill_duration < call, (retry, kill_duration, call)
+	call_line = attempt[call : attempt.find("\n", call)]
+	assert '"${stall_state}" "${reviewer_attempt_kill_duration}" "${reviewer_max_wall:-}"' in call_line, call_line
+	assert 'local reviewer_attempt_kill_duration=""' in attempt

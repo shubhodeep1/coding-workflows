@@ -374,6 +374,58 @@ red_base_approval_hold_comment()
 #                                   always added to it (#11447). The cap
 #                                   itself has one off switch,
 #                                   PIPELINE_WIP_CAP=0.
+#   PIPELINE_WIP_IDLE_PR_HOURS      non-negative integer hours, default 24 when
+#                                   unset or empty; 0 turns idle-PR exclusion
+#                                   off (#12602). Any other value uses 24 with
+#                                   one ::warning::.
+#   PIPELINE_WIP_IDLE_PR_LABELS     comma-separated PR labels that mark a stuck
+#                                   PR, default
+#                                   `ai:review-blocked,ai:blocked,ai:needs-human`
+#                                   when blank (#12602).
+#   PIPELINE_WIP_MAX_HOLD_HOURS     non-negative integer hours, default 72 when
+#                                   unset or empty; 0 turns aged release off
+#                                   (#12602). Any other value uses 72 with one
+#                                   ::warning::.
+#   PIPELINE_WIP_AGED_OVERFLOW      non-negative integer, default 2 when unset
+#                                   or empty: an aged release may take in-flight
+#                                   up to PIPELINE_WIP_CAP + this value; 0 means
+#                                   free slots only, so no aged release (#12602).
+#                                   Any other value uses 2 with one ::warning::.
+#
+# Idle pull requests (#12602): an open same-repository `ai/issue-<N>` pull
+# request that carries a label from PIPELINE_WIP_IDLE_PR_LABELS and whose
+# `updated_at` is at least PIPELINE_WIP_IDLE_PR_HOURS old does not count as
+# in flight, and neither does an ai:implementing issue N behind it. Both
+# fields come from the open-pulls read already made. A missing, unparseable
+# or future `updated_at` keeps the PR counting (fail safe toward the legacy
+# count). Idle PRs stay in PIPELINE_WIP_OPEN_PR_CACHE, so the #11356 and
+# #12469 follow-up exemptions still see them, and an issue whose own PR is
+# idle still passes as already_in_flight.
+#
+# Aged holds (#12602): when in-flight has reached the cap, the oldest entry of
+# the held queue (the first `.queue` entry not in flight) whose hold time
+# (`held_at`) is at least PIPELINE_WIP_MAX_HOLD_HOURS old passes as
+# aged_release while in-flight is below PIPELINE_WIP_CAP +
+# PIPELINE_WIP_AGED_OVERFLOW. At most one aged release per process
+# (PIPELINE_WIP_AGED_RELEASE_ISSUE is a shell global, so each
+# orchestrate_poll_process.sh or plan.yml process of one tick can grant its
+# own, and the combined in-flight count can pass cap + overflow until implement
+# labels those issues ai:implementing or opens their pull requests); the check
+# reserves the slot itself (pipeline_wip_cap_note_start). Before granting it,
+# the check merges the ai:implementing listing into the in-flight set
+# (_pipeline_wip_cap_union_implementing; the in-flight read skips that listing
+# at the cap), so issues earlier releases approved count toward cap + overflow
+# once implement has labelled them; a failed read keeps the cap_reached hold.
+# A failed or truncated queue read
+# (queue null or queue_partial) never grants it, so the legacy cap_reached
+# hold applies. Priority-exempt issues keep counting toward in-flight. Queue
+# entries whose own PR is idle (PIPELINE_WIP_IDLE_CACHE) are skipped like
+# in-flight ones when the queue head and the entries ahead are counted. In
+# the poller, an aged release still goes through the #12365 stale-plan check
+# (_plan_wip_held_stale_replan): with the defaults (72 h hold, 48 h plan age)
+# the first aged release re-plans the issue, which keeps its queue place
+# through the stale-replan marker's held_at, and the fresh plan is approved
+# by a later aged release or free slot.
 #
 # Also never held (#11006): an issue that an open, trusted release-blocker
 # heal issue waits on (labels ai:workflow-heal + ai:waiting-on-dependency, a
@@ -402,7 +454,8 @@ red_base_approval_hold_comment()
 # Fail mode: every read fails open (no hold).
 #
 # GitHub API cost (§14): one open-pulls read; plus one ai:implementing issues
-# read only when the pulls alone are under the cap; plus one GraphQL call
+# read only when the pulls alone are under the cap, or (#12602), at or above
+# it, once per process when an aged release is about to be granted; plus one GraphQL call
 # (held queue + release-blocker dependencies, _pipeline_wip_cap_load_queue)
 # once the decision needs it; plus one comments read and one post only when
 # holding (the poller passes the comments it already has, so it skips the
@@ -410,15 +463,21 @@ red_base_approval_hold_comment()
 # (PIPELINE_WIP_IN_FLIGHT_CACHE, PIPELINE_WIP_QUEUE_CACHE) and adds each issue
 # it approves, so one tick cannot hand the same free slot to several issues.
 # The security follow-up check (#11356) and the in-flight follow-up check
-# (#12469) reuse the open-pulls read and add no call.
+# (#12469) reuse the open-pulls read and add no call. Idle-PR exclusion
+# (#12602) reuses the open-pulls read and aged release reuses the queue
+# GraphQL cache and the existing ai:implementing read: no new kind of call.
 #
 # Log line (stable prefix PIPELINE_WIP_CAP):
 #   PIPELINE_WIP_CAP outcome=<held|pass|skipped> issue=<n> in_flight=<n|unknown>
-#     cap=<n> reason=<token>
+#     cap=<n> reason=<token> [idle_excluded=<n>]
 #   reasons: disabled, input_invalid, priority_exempt, in_flight_lookup_failed,
 #   already_in_flight, cap_reached, slot_free, queue_waiting (held),
 #   release_blocker_dependency (skipped), security_followup_of_in_flight_pr
-#   (pass), followup_of_in_flight_pr (pass, #12469).
+#   (pass), followup_of_in_flight_pr (pass, #12469), aged_release (pass,
+#   #12602).
+#   idle_excluded=<n> (#12602) is appended last, only when the in-flight set
+#   was read in this check with PIPELINE_WIP_IDLE_PR_HOURS above 0; with the
+#   switch off the line is unchanged.
 #
 # Log line (stable prefix PIPELINE_WIP_CAP_EXEMPT, #11447), printed once per
 # process by pipeline_wip_cap_hold_check after the disabled and input checks:
@@ -493,6 +552,27 @@ PIPELINE_WIP_STALE_PLAN_AGE_HOURS="unknown"
 PIPELINE_WIP_STALE_PLAN_MAX_AGE="${PIPELINE_WIP_STALE_PLAN_DEFAULT_MAX_AGE}"
 # "true" once the invalid-value warning has been printed in this process.
 PIPELINE_WIP_STALE_PLAN_WARNED=""
+# Issue #12602: idle-PR exclusion and aged-hold release defaults.
+PIPELINE_WIP_IDLE_PR_DEFAULT_HOURS=24
+PIPELINE_WIP_IDLE_PR_DEFAULT_LABELS="ai:review-blocked,ai:blocked,ai:needs-human"
+PIPELINE_WIP_MAX_HOLD_DEFAULT_HOURS=72
+PIPELINE_WIP_AGED_OVERFLOW_DEFAULT=2
+# Idle PR count from the in-flight read ("" = not computed or switch off), the
+# idle issue numbers (JSON array, "" when not read), and the idle count for
+# the current check's log line.
+PIPELINE_WIP_IDLE_EXCLUDED=""
+PIPELINE_WIP_IDLE_CACHE=""
+PIPELINE_WIP_HOLD_IDLE_EXCLUDED=""
+# Issue granted the one aged release of this process ("" = none yet).
+PIPELINE_WIP_AGED_RELEASE_ISSUE=""
+# "true" once the ai:implementing listing is merged into
+# PIPELINE_WIP_IN_FLIGHT_CACHE in this process (#12602): at or above the cap
+# _pipeline_wip_cap_load_in_flight skips it, so an aged release reads it first.
+PIPELINE_WIP_IMPLEMENTING_READ=""
+# Space-separated variable names already warned about (one warning each).
+PIPELINE_WIP_STARVATION_WARNED=""
+# Value resolved by _pipeline_wip_cap_int_setting.
+PIPELINE_WIP_INT_SETTING_VALUE=""
 PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON='["ai:needs-human","ai:destructive-blocked","ai:scope-blocked","ai:workflow-heal-escalated","ai:owner-approval-required"]'
 
 # Shared jq definitions over REST-shaped comments ({id, created_at, body,
@@ -558,7 +638,57 @@ _pipeline_wip_cap_log()
 {
 	local wip_log_outcome="$1" wip_log_issue="$2"
 	[[ "${wip_log_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || wip_log_issue="none"
-	echo "PIPELINE_WIP_CAP outcome=${wip_log_outcome} issue=${wip_log_issue} in_flight=${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown} cap=${PIPELINE_WIP_HOLD_CAP:-0} reason=${PIPELINE_WIP_HOLD_REASON:-unknown}"
+	local wip_log_idle=""
+	# #12602: appended last, only when this check read the in-flight set with
+	# idle-PR exclusion on; otherwise the line is unchanged.
+	if [[ "${PIPELINE_WIP_HOLD_IDLE_EXCLUDED:-}" =~ ^[0-9]{1,6}$ ]]; then
+		wip_log_idle=" idle_excluded=${PIPELINE_WIP_HOLD_IDLE_EXCLUDED}"
+	fi
+	echo "PIPELINE_WIP_CAP outcome=${wip_log_outcome} issue=${wip_log_issue} in_flight=${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown} cap=${PIPELINE_WIP_HOLD_CAP:-0} reason=${PIPELINE_WIP_HOLD_REASON:-unknown}${wip_log_idle}"
+}
+
+# _pipeline_wip_cap_int_setting <var_name> <default> <max_digits> (#12602):
+# sets PIPELINE_WIP_INT_SETTING_VALUE to the non-negative integer in the named
+# variable (surrounding spaces ignored), or to <default> when it is unset or
+# empty. Any other value uses <default> and prints one
+# `::warning::<VAR> has an invalid value; using <default>.` on stderr per
+# variable per process. Must run in the caller's shell (not in $(...)) so the
+# warning is printed once. Always returns 0.
+_pipeline_wip_cap_int_setting()
+{
+	local wis_name="${1-}" wis_default="${2-0}" wis_digits="${3-6}" wis_raw=""
+	PIPELINE_WIP_INT_SETTING_VALUE="${wis_default}"
+	[[ "${wis_name}" =~ ^[A-Z_][A-Z0-9_]{0,63}$ ]] || return 0
+	[[ "${wis_digits}" =~ ^[1-9]$ ]] || wis_digits=6
+	wis_raw="${!wis_name-}"
+	wis_raw="${wis_raw#"${wis_raw%%[![:space:]]*}"}"
+	wis_raw="${wis_raw%"${wis_raw##*[![:space:]]}"}"
+	[ -n "${wis_raw}" ] || return 0
+	if [[ "${wis_raw}" =~ ^[0-9]{1,${wis_digits}}$ ]]; then
+		PIPELINE_WIP_INT_SETTING_VALUE="$(( 10#${wis_raw} ))"
+		return 0
+	fi
+	case " ${PIPELINE_WIP_STARVATION_WARNED} " in
+		*" ${wis_name} "*) ;;
+		*)
+			PIPELINE_WIP_STARVATION_WARNED="${PIPELINE_WIP_STARVATION_WARNED:+${PIPELINE_WIP_STARVATION_WARNED} }${wis_name}"
+			echo "::warning::${wis_name} has an invalid value; using ${wis_default}." >&2
+			;;
+	esac
+	return 0
+}
+
+# _pipeline_wip_cap_idle_labels_json (#12602): prints the idle-PR label list
+# (PIPELINE_WIP_IDLE_PR_LABELS, or the default when it holds only spaces and
+# commas) as a JSON array of trimmed, non-empty, unique strings built by jq
+# from raw input, so no label text reaches a jq filter. Prints nothing and
+# returns 1 when jq fails.
+_pipeline_wip_cap_idle_labels_json()
+{
+	local wil_raw="${PIPELINE_WIP_IDLE_PR_LABELS-}"
+	[ -n "${wil_raw//[[:space:],]/}" ] || wil_raw="${PIPELINE_WIP_IDLE_PR_DEFAULT_LABELS}"
+	printf '%s' "${wil_raw}" | jq -Rsc 'split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))
+		| reduce .[] as $l ([]; if any(.[]; . == $l) then . else . + [$l] end)' 2>/dev/null
 }
 
 # pipeline_wip_cap_value <repo>: prints the effective cap (0 = off).
@@ -820,22 +950,48 @@ _pipeline_wip_cap_inflight_followup()
 _pipeline_wip_cap_load_in_flight()
 {
 	local wip_load_repo="$1" wip_load_cap="$2" wip_load_pulls="" wip_load_issues="" wip_load_set=""
-	local wip_load_parsed="" wip_load_open_prs=""
+	local wip_load_parsed="" wip_load_open_prs="" wip_load_idle_hours="" wip_load_idle_labels="" wip_load_idle=""
 	[ -z "${PIPELINE_WIP_IN_FLIGHT_CACHE}" ] || return 0
+	# #12602: idle-PR exclusion inputs (0 hours = off, the legacy count).
+	_pipeline_wip_cap_int_setting PIPELINE_WIP_IDLE_PR_HOURS "${PIPELINE_WIP_IDLE_PR_DEFAULT_HOURS}" 6
+	wip_load_idle_hours="${PIPELINE_WIP_INT_SETTING_VALUE}"
+	[[ "${wip_load_idle_hours}" =~ ^[0-9]+$ ]] || wip_load_idle_hours="0"
+	wip_load_idle_labels="[]"
+	if [ "${wip_load_idle_hours}" -gt 0 ]; then
+		wip_load_idle_labels="$(_pipeline_wip_cap_idle_labels_json)" || wip_load_idle_labels=""
+		if ! printf '%s' "${wip_load_idle_labels}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+			# No usable label list: no PR can be idle (legacy count).
+			wip_load_idle_labels="[]"
+		fi
+	fi
 	if ! wip_load_pulls="$(_red_base_hold_gh_api "repos/${wip_load_repo}/pulls?state=open&per_page=100" 2>/dev/null)"; then
 		return 1
 	fi
 	# One jq pass: the in-flight issue numbers (unchanged) and, for the
 	# security follow-up exemption (#11356), the open same-repository PR numbers.
-	wip_load_parsed="$(printf '%s' "${wip_load_pulls}" | jq -c --arg repo "${wip_load_repo}" '
+	# #12602: an ai/issue-<N> PR with an idle label and an updated_at at least
+	# idle_hours old goes to `idle` instead of `in_flight` (open_prs unchanged).
+	wip_load_parsed="$(printf '%s' "${wip_load_pulls}" | jq -c --arg repo "${wip_load_repo}" \
+		--argjson idle_hours "${wip_load_idle_hours}" --argjson idle_labels "${wip_load_idle_labels}" '
+		def iso_epoch: if type != "string" or length > 64 then null
+			else ((sub("\\.[0-9]+"; "") | sub("[+-]00:00$"; "Z") | fromdateiso8601?) // null) end;
+		def idle_pr: $idle_hours > 0
+			and ([(.labels // [])[]? | (if type == "object" then .name else . end) | strings]
+				| any(. as $l | ($idle_labels | index($l)) != null))
+			and ((.updated_at | iso_epoch) as $t | $t != null and $t <= now and (now - $t) >= ($idle_hours * 3600));
 		if type != "array" then error("bad_listing") else . end
 		| if length >= 100 then error("truncated") else . end
 		| [.[] | select(type == "object")
 			| select(((.head.repo.full_name // "") | ascii_downcase) == ($repo | ascii_downcase))] as $same
-		| {in_flight: ([$same[] | (.head.ref // "") | select(test("^ai/issue-[1-9][0-9]{0,9}$")) | sub("^ai/issue-"; "") | tonumber]
-			| unique),
-			open_prs: ([$same[] | .number | numbers | select(. > 0 and . == floor)] | unique)}' 2>/dev/null | tail -n1)" || wip_load_parsed=""
+		| [$same[] | select((.head.ref // "") | test("^ai/issue-[1-9][0-9]{0,9}$"))
+			| {n: (.head.ref | sub("^ai/issue-"; "") | tonumber), idle: idle_pr}] as $ai
+		| ([$ai[] | select(.idle | not) | .n] | unique) as $busy
+		| {in_flight: $busy,
+			open_prs: ([$same[] | .number | numbers | select(. > 0 and . == floor)] | unique),
+			idle: (([$ai[] | select(.idle) | .n] | unique) - $busy)}' 2>/dev/null | tail -n1)" || wip_load_parsed=""
 	[ -n "${wip_load_parsed}" ] || return 1
+	wip_load_idle="$(printf '%s' "${wip_load_parsed}" | jq -c '.idle | if type == "array" then . else error("bad") end' 2>/dev/null)" || wip_load_idle=""
+	[ -n "${wip_load_idle}" ] || return 1
 	wip_load_set="$(printf '%s' "${wip_load_parsed}" | jq -c '.in_flight | if type == "array" then . else error("bad") end' 2>/dev/null)" || wip_load_set=""
 	wip_load_open_prs="$(printf '%s' "${wip_load_parsed}" | jq -c '.open_prs | if type == "array" then . else error("bad") end' 2>/dev/null)" || wip_load_open_prs=""
 	[ -n "${wip_load_set}" ] || return 1
@@ -844,13 +1000,22 @@ _pipeline_wip_cap_load_in_flight()
 			-f state=open -f labels=ai:implementing -F per_page=100 2>/dev/null)"; then
 			return 1
 		fi
-		wip_load_set="$(printf '%s' "${wip_load_issues}" | jq -c --argjson pulls "${wip_load_set}" '
+		# #12602: the issue behind an idle PR is not added back by its label.
+		wip_load_set="$(printf '%s' "${wip_load_issues}" | jq -c --argjson pulls "${wip_load_set}" --argjson idle "${wip_load_idle}" '
 			if type != "array" then error("bad_listing") else . end
-			| ($pulls + [.[] | select(type == "object") | select(.pull_request == null) | .number | numbers]) | unique' 2>/dev/null | tail -n1)" || wip_load_set=""
+			| (($pulls + [.[] | select(type == "object") | select(.pull_request == null) | .number | numbers]) - $idle) | unique' 2>/dev/null | tail -n1)" || wip_load_set=""
 		[ -n "${wip_load_set}" ] || return 1
+		PIPELINE_WIP_IMPLEMENTING_READ="true"
 	fi
 	PIPELINE_WIP_IN_FLIGHT_CACHE="${wip_load_set}"
 	PIPELINE_WIP_OPEN_PR_CACHE="${wip_load_open_prs}"
+	PIPELINE_WIP_IDLE_CACHE="${wip_load_idle}"
+	if [ "${wip_load_idle_hours}" -gt 0 ]; then
+		PIPELINE_WIP_IDLE_EXCLUDED="$(printf '%s' "${wip_load_idle}" | jq -r 'length' 2>/dev/null)" || PIPELINE_WIP_IDLE_EXCLUDED=""
+		[[ "${PIPELINE_WIP_IDLE_EXCLUDED}" =~ ^[0-9]+$ ]] || PIPELINE_WIP_IDLE_EXCLUDED=""
+	else
+		PIPELINE_WIP_IDLE_EXCLUDED=""
+	fi
 	return 0
 }
 
@@ -1173,6 +1338,68 @@ _pipeline_wip_cap_rb_dependency()
 	printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -e --argjson n "${wrb_issue}" '(.rb_deps // []) | index($n) != null' >/dev/null 2>&1
 }
 
+# _pipeline_wip_cap_aged_release_ok <issue_number> <cap> <in_flight> (#12602):
+# returns 0 when the issue may take this process's one aged release: aging is
+# on (PIPELINE_WIP_MAX_HOLD_HOURS above 0), in_flight is below cap +
+# PIPELINE_WIP_AGED_OVERFLOW, no other issue took the aged release in this
+# process, the full held queue is loaded (`.queue` is an array, not
+# queue_partial), and the issue is the first queue entry not in flight with a
+# held_at at least PIPELINE_WIP_MAX_HOLD_HOURS in the past. Returns 1
+# otherwise, including every parse error. Reads no GitHub data itself.
+_pipeline_wip_cap_aged_release_ok()
+{
+	local war_issue="${1-}" war_cap="${2-0}" war_others="${3-}" war_max="" war_overflow=""
+	[[ "${war_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+	[[ "${war_cap}" =~ ^[0-9]+$ ]] && [[ "${war_others}" =~ ^[0-9]+$ ]] || return 1
+	_pipeline_wip_cap_int_setting PIPELINE_WIP_MAX_HOLD_HOURS "${PIPELINE_WIP_MAX_HOLD_DEFAULT_HOURS}" 6
+	war_max="${PIPELINE_WIP_INT_SETTING_VALUE}"
+	[[ "${war_max}" =~ ^[0-9]+$ ]] && [ "${war_max}" -gt 0 ] || return 1
+	_pipeline_wip_cap_int_setting PIPELINE_WIP_AGED_OVERFLOW "${PIPELINE_WIP_AGED_OVERFLOW_DEFAULT}" 3
+	war_overflow="${PIPELINE_WIP_INT_SETTING_VALUE}"
+	[[ "${war_overflow}" =~ ^[0-9]+$ ]] || return 1
+	[ "${war_others}" -lt $((war_cap + war_overflow)) ] || return 1
+	if [ -n "${PIPELINE_WIP_AGED_RELEASE_ISSUE}" ] && [ "${PIPELINE_WIP_AGED_RELEASE_ISSUE}" != "${war_issue}" ]; then
+		return 1
+	fi
+	[ "${PIPELINE_WIP_QUEUE_STATE:-}" = "loaded" ] || return 1
+	printf '%s' "${PIPELINE_WIP_IN_FLIGHT_CACHE}" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
+	printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -e --argjson n "${war_issue}" --argjson inflight "${PIPELINE_WIP_IN_FLIGHT_CACHE}" \
+		--argjson idle "${PIPELINE_WIP_IDLE_CACHE:-[]}" --argjson max_hours "${war_max}" '
+		def iso_epoch: if type != "string" or length > 64 then null
+			else ((sub("\\.[0-9]+"; "") | sub("[+-]00:00$"; "Z") | fromdateiso8601?) // null) end;
+		.queue | if type != "array" then error("unavailable") else . end
+		| ([.[] | select(type == "object") | select(. as $e | (($inflight + $idle) | index($e.number)) == null)] | first) as $head
+		| $head != null and $head.number == $n
+			and (($head.held_at | iso_epoch) as $t | $t != null and $t <= now and (now - $t) >= ($max_hours * 3600))' >/dev/null 2>&1
+}
+
+# _pipeline_wip_cap_union_implementing <repo> (#12602): merges the open
+# ai:implementing issues (no pull request yet, minus PIPELINE_WIP_IDLE_CACHE)
+# into PIPELINE_WIP_IN_FLIGHT_CACHE unless this process already did. At or
+# above the cap _pipeline_wip_cap_load_in_flight skips that listing, so without
+# it an issue an earlier process or tick approved through aged_release, whose
+# pull request is not open yet, would not count toward cap + overflow. Same
+# call as the under-cap read, at most once per process, and only when an aged
+# release is about to be granted. Returns 1 (cache unchanged) on any failure.
+_pipeline_wip_cap_union_implementing()
+{
+	local wui_repo="${1-}" wui_issues="" wui_set=""
+	[ "${PIPELINE_WIP_IMPLEMENTING_READ:-}" != "true" ] || return 0
+	[[ "${wui_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+	printf '%s' "${PIPELINE_WIP_IN_FLIGHT_CACHE}" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
+	if ! wui_issues="$(_red_base_hold_gh_api -X GET "repos/${wui_repo}/issues" \
+		-f state=open -f labels=ai:implementing -F per_page=100 2>/dev/null)"; then
+		return 1
+	fi
+	wui_set="$(printf '%s' "${wui_issues}" | jq -c --argjson cached "${PIPELINE_WIP_IN_FLIGHT_CACHE}" --argjson idle "${PIPELINE_WIP_IDLE_CACHE:-[]}" '
+		if type != "array" then error("bad_listing") else . end
+		| ($cached + (([.[] | select(type == "object") | select(.pull_request == null) | .number | numbers]) - $idle)) | unique' 2>/dev/null | tail -n1)" || wui_set=""
+	[ -n "${wui_set}" ] || return 1
+	PIPELINE_WIP_IN_FLIGHT_CACHE="${wui_set}"
+	PIPELINE_WIP_IMPLEMENTING_READ="true"
+	return 0
+}
+
 # pipeline_wip_cap_hold_check <repo> <issue_number> <labels_json> [issue_body] [heal_route] [fresh]
 #
 # fresh (default false): `true` only when the caller knows the issue has just
@@ -1184,7 +1411,8 @@ _pipeline_wip_cap_rb_dependency()
 # line, and returns 0 to hold (cap_reached, queue_waiting) or 1 not to hold.
 # It never exits, and no error makes it return 0. A pass
 # reserves nothing; the caller calls pipeline_wip_cap_note_start once the
-# approval is certain.
+# approval is certain. The exception is aged_release (#12602): that pass
+# reserves its slot itself, so a process grants at most one.
 # shellcheck disable=SC2034 # the PIPELINE_WIP_HOLD_* globals are read by the caller.
 pipeline_wip_cap_hold_check()
 {
@@ -1196,6 +1424,7 @@ pipeline_wip_cap_hold_check()
 	PIPELINE_WIP_HOLD_IN_FLIGHT="unknown"
 	PIPELINE_WIP_HOLD_CAP="0"
 	PIPELINE_WIP_HOLD_QUEUED="0"
+	PIPELINE_WIP_HOLD_IDLE_EXCLUDED=""
 
 	wip_cap="$(pipeline_wip_cap_value "${wip_repo}")"
 	[[ "${wip_cap}" =~ ^[0-9]+$ ]] || wip_cap="0"
@@ -1221,7 +1450,10 @@ pipeline_wip_cap_hold_check()
 		_pipeline_wip_cap_log pass "${wip_issue}"
 		return 1
 	fi
-	if printf '%s' "${PIPELINE_WIP_IN_FLIGHT_CACHE}" | jq -e --argjson n "${wip_issue}" 'index($n) != null' >/dev/null 2>&1; then
+	PIPELINE_WIP_HOLD_IDLE_EXCLUDED="${PIPELINE_WIP_IDLE_EXCLUDED}"
+	# #12602: an issue whose own PR is idle is still work already in flight.
+	if printf '%s' "${PIPELINE_WIP_IN_FLIGHT_CACHE}" | jq -e --argjson n "${wip_issue}" --argjson idle "${PIPELINE_WIP_IDLE_CACHE:-[]}" \
+		'index($n) != null or ($idle | index($n)) != null' >/dev/null 2>&1; then
 		PIPELINE_WIP_HOLD_IN_FLIGHT="$(printf '%s' "${PIPELINE_WIP_IN_FLIGHT_CACHE}" | jq -r 'length' 2>/dev/null || echo unknown)"
 		PIPELINE_WIP_HOLD_REASON="already_in_flight"
 		_pipeline_wip_cap_log pass "${wip_issue}"
@@ -1262,6 +1494,22 @@ pipeline_wip_cap_hold_check()
 		return 1
 	fi
 	if [ "${wip_others}" -ge "${wip_cap}" ]; then
+		# #12602: the oldest held issue past PIPELINE_WIP_MAX_HOLD_HOURS takes
+		# one slot per process up to cap + PIPELINE_WIP_AGED_OVERFLOW. Before
+		# granting it, count the ai:implementing issues too (skipped at the cap
+		# by the in-flight read), so issues earlier aged releases approved that
+		# have no pull request yet fill the overflow; a failed read keeps the hold.
+		if [ "${wip_queue_loaded}" = "true" ] && _pipeline_wip_cap_aged_release_ok "${wip_issue}" "${wip_cap}" "${wip_others}" \
+			&& _pipeline_wip_cap_union_implementing "${wip_repo}" \
+			&& wip_others="$(printf '%s' "${PIPELINE_WIP_IN_FLIGHT_CACHE}" | jq -r 'length' 2>/dev/null | tail -n1)" \
+			&& [[ "${wip_others}" =~ ^[0-9]+$ ]] && PIPELINE_WIP_HOLD_IN_FLIGHT="${wip_others}" \
+			&& _pipeline_wip_cap_aged_release_ok "${wip_issue}" "${wip_cap}" "${wip_others}"; then
+			PIPELINE_WIP_AGED_RELEASE_ISSUE="${wip_issue}"
+			pipeline_wip_cap_note_start "${wip_issue}"
+			PIPELINE_WIP_HOLD_REASON="aged_release"
+			_pipeline_wip_cap_log pass "${wip_issue}"
+			return 1
+		fi
 		PIPELINE_WIP_HOLD_REASON="cap_reached"
 		_pipeline_wip_cap_log held "${wip_issue}"
 		return 0
@@ -1274,11 +1522,14 @@ pipeline_wip_cap_hold_check()
 		# own hold time) or a caller-declared fresh plan (newer than every
 		# hold). Any other issue missing from the page may be an older hold
 		# past the page, so it keeps the legacy decision (0 ahead).
-		wip_ahead="$(printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -r --argjson n "${wip_issue}" --argjson inflight "${PIPELINE_WIP_IN_FLIGHT_CACHE}" --arg fresh "${wip_fresh}" '
+		# #12602: an entry whose own PR is idle passes as already_in_flight, so
+		# it is not ahead either.
+		wip_ahead="$(printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -r --argjson n "${wip_issue}" --argjson inflight "${PIPELINE_WIP_IN_FLIGHT_CACHE}" \
+			--argjson idle "${PIPELINE_WIP_IDLE_CACHE:-[]}" --arg fresh "${wip_fresh}" '
 			(.queue // .queue_partial // []) as $q
 			| ([$q[] | select(.number == $n)] | first) as $self
 			| if .queue == null and $self == null and $fresh != "true" then 0 else
-				[$q[] | select(.number != $n) | select(. as $e | ($inflight | index($e.number)) == null)
+				[$q[] | select(.number != $n) | select(. as $e | (($inflight + $idle) | index($e.number)) == null)
 				| select($self == null or ([.held_at, .number] < [$self.held_at, $n]))] | length end' 2>/dev/null | tail -n1)" || wip_ahead=""
 		if [[ "${wip_ahead}" =~ ^[0-9]+$ ]] && [ $((wip_others + wip_ahead)) -ge "${wip_cap}" ]; then
 			PIPELINE_WIP_HOLD_QUEUED="${wip_ahead}"
