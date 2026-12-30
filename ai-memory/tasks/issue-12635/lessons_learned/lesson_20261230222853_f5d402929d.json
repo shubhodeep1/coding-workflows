@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-30T22:28:53Z",
+  "issue_number": 12635,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/cost_audit.py:603-607; cited_path=scripts/cost_audit.py; files_touched=changelog.d/wfopt-2026-12-30-collector-claude-cost-by-step.md, scripts/analyze_workflow_logs.py, scripts/collect_workflow_logs.py, tests/test_analyze_workflow_logs.py, tests/test_collect_workflow_logs.py.",
+  "phase": "review_autofix",
+  "pr_number": 12636,
+  "record_id": "lesson_20261230222853_f5d402929d",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/cost_audit.py",
+    "changelog.d/wfopt-2026-12-30-collector-claude-cost-by-step.md",
+    "scripts/analyze_workflow_logs.py",
+    "scripts/collect_workflow_logs.py",
+    "tests/test_analyze_workflow_logs.py",
+    "tests/test_collect_workflow_logs.py"
+  ]
+}
