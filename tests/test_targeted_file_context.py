@@ -1026,6 +1026,225 @@ def test_clamp_text_to_byte_budget_prefers_whole_lines() -> None:
 	assert clamped == "\u00e9"
 
 
+
+_SEMBLE_CAUSE_ENV_KEYS = (
+	"BASH_ENV",
+	"ENV",
+	"GITHUB_RUN_ATTEMPT",
+	"GITHUB_RUN_ID",
+	"RUNNER_TEMP",
+	"RUNTIME_DIR",
+	"SEMBLE_AVAILABLE",
+	"SEMBLE_BIN",
+	"SEMBLE_ENABLED",
+	"SEMBLE_INDEX_AVAILABLE",
+	"SEMBLE_INDEX_PATH",
+	"SEMBLE_LOG_CONTEXT",
+	"SEMBLE_BOOTSTRAP_MODE",
+	"SEMBLE_BOOTSTRAP_STATE_FILE",
+)
+
+
+def _shell_semble_fallback_cause(case_env: dict[str, str], cwd: Path) -> str:
+	shell_env = os.environ.copy()
+	for key in _SEMBLE_CAUSE_ENV_KEYS:
+		shell_env.pop(key, None)
+	shell_env["HOME"] = str(cwd)
+	# Point the default state path of semble_helpers.sh line 13 into the temp root.
+	shell_env["RUNTIME_DIR"] = str(cwd)
+	shell_env["PYTHONDONTWRITEBYTECODE"] = "1"
+	shell_env.update(case_env)
+	helpers = REPO_ROOT / "scripts" / "semble_helpers.sh"
+	result = subprocess.run(
+		["bash", "-c", f'source "{helpers}"; _semble_fallback_cause'],
+		cwd=cwd,
+		env=shell_env,
+		capture_output=True,
+		text=True,
+		check=False,
+	)
+	assert result.returncode == 0, result.stderr
+	return result.stdout.strip()
+
+
+def test_semble_fallback_cause_token_matches_shell_helper() -> None:
+	"""The Python token must equal `_semble_fallback_cause` in
+	scripts/semble_helpers.sh for every env / state-file combination, so
+	`semble_fallback_causes` in scripts/cost_audit.py counts both emitters
+	the same way."""
+	token = targeted_file_context_module._semble_fallback_cause_token
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		state_files = {
+			"failed": b"state=failed\n",
+			"failed_no_newline": b"state=failed",
+			"failed_crlf": b"state=failed\r\n",
+			"failedx": b"state=failedx\n",
+			"ok_then_failed": b"state=ok\nstate=failed\n",
+			"other_then_failed": b"index=/tmp/x\nstate=failed\n",
+			"empty": b"",
+		}
+		paths: dict[str, str] = {}
+		for name, content in state_files.items():
+			state_path = root / f"{name}.state"
+			state_path.write_bytes(content)
+			paths[name] = str(state_path)
+		(root / "state-dir").mkdir()
+		(root / "semble_bootstrap-4242-3.state").write_bytes(b"state=failed\n")
+		lazy = {"SEMBLE_ENABLED": "true", "SEMBLE_BOOTSTRAP_MODE": "lazy"}
+		cases: list[tuple[dict[str, str], str]] = [
+			({}, "disabled"),
+			({"SEMBLE_ENABLED": ""}, "disabled"),
+			({"SEMBLE_ENABLED": "TRUE"}, "disabled"),
+			({"SEMBLE_ENABLED": "false", "SEMBLE_BOOTSTRAP_MODE": "lazy"}, "disabled"),
+			({"SEMBLE_ENABLED": "true"}, "eager_not_ready"),
+			({"SEMBLE_ENABLED": "true", "SEMBLE_BOOTSTRAP_MODE": ""}, "eager_not_ready"),
+			({"SEMBLE_ENABLED": "true", "SEMBLE_BOOTSTRAP_MODE": "eager"}, "eager_not_ready"),
+			({"SEMBLE_ENABLED": "true", "SEMBLE_BOOTSTRAP_MODE": " lazy"}, "eager_not_ready"),
+			({"SEMBLE_ENABLED": "true", "SEMBLE_BOOTSTRAP_MODE": "bogus"}, "eager_not_ready"),
+			(dict(lazy), "unknown"),
+			({"SEMBLE_ENABLED": "true", "SEMBLE_BOOTSTRAP_MODE": "LAZY"}, "unknown"),
+			({"SEMBLE_ENABLED": "true", "SEMBLE_BOOTSTRAP_MODE": "Lazy", "SEMBLE_BOOTSTRAP_STATE_FILE": paths["failed"]}, "prior_bootstrap_failed"),
+			({**lazy, "SEMBLE_BOOTSTRAP_STATE_FILE": paths["failed"]}, "prior_bootstrap_failed"),
+			({**lazy, "SEMBLE_BOOTSTRAP_STATE_FILE": paths["failed_no_newline"]}, "prior_bootstrap_failed"),
+			({**lazy, "SEMBLE_BOOTSTRAP_STATE_FILE": paths["other_then_failed"]}, "prior_bootstrap_failed"),
+			({**lazy, "SEMBLE_BOOTSTRAP_STATE_FILE": paths["failed_crlf"]}, "unknown"),
+			({**lazy, "SEMBLE_BOOTSTRAP_STATE_FILE": paths["failedx"]}, "unknown"),
+			({**lazy, "SEMBLE_BOOTSTRAP_STATE_FILE": paths["ok_then_failed"]}, "unknown"),
+			({**lazy, "SEMBLE_BOOTSTRAP_STATE_FILE": paths["empty"]}, "unknown"),
+			({**lazy, "SEMBLE_BOOTSTRAP_STATE_FILE": str(root / "missing.state")}, "unknown"),
+			({**lazy, "SEMBLE_BOOTSTRAP_STATE_FILE": str(root / "state-dir")}, "unknown"),
+			({**lazy, "SEMBLE_BOOTSTRAP_STATE_FILE": ""}, "unknown"),
+			# Default state path derived from RUNTIME_DIR + GITHUB_RUN_ID + GITHUB_RUN_ATTEMPT.
+			({**lazy, "RUNTIME_DIR": str(root), "GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "3"}, "prior_bootstrap_failed"),
+			({**lazy, "RUNTIME_DIR": str(root), "GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "1"}, "unknown"),
+		]
+		seen_tokens: set[str] = set()
+		for case_env, expected in cases:
+			python_token = token(dict(case_env))
+			assert python_token == expected, (case_env, python_token, expected)
+			shell_token = _shell_semble_fallback_cause(case_env, root)
+			assert shell_token == python_token, (case_env, shell_token, python_token)
+			seen_tokens.add(python_token)
+		assert seen_tokens == {"disabled", "eager_not_ready", "prior_bootstrap_failed", "unknown"}
+
+
+def test_semble_fallback_cause_token_swallows_oserror() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		state_path = Path(tmp) / "state"
+		state_path.write_bytes(b"state=failed\n")
+		original_open = targeted_file_context_module.open if hasattr(targeted_file_context_module, "open") else None
+
+		def _raise_oserror(*args: object, **kwargs: object) -> object:
+			raise OSError("simulated-state-read-error")
+
+		targeted_file_context_module.open = _raise_oserror  # type: ignore[attr-defined]
+		try:
+			cause = targeted_file_context_module._semble_fallback_cause_token({
+				"SEMBLE_ENABLED": "true",
+				"SEMBLE_BOOTSTRAP_MODE": "lazy",
+				"SEMBLE_BOOTSTRAP_STATE_FILE": str(state_path),
+			})
+		finally:
+			if original_open is None:
+				del targeted_file_context_module.open  # type: ignore[attr-defined]
+			else:
+				targeted_file_context_module.open = original_open  # type: ignore[attr-defined]
+		assert cause == "unknown"
+
+
+def _run_overflow_with_semble_env(root: Path, semble_env: dict[str, str], **emit_kwargs: object) -> str:
+	saved = {key: os.environ.get(key) for key in ("SEMBLE_ENABLED", "SEMBLE_BOOTSTRAP_MODE", "SEMBLE_BOOTSTRAP_STATE_FILE")}
+	stderr = io.StringIO()
+	try:
+		for key in saved:
+			os.environ.pop(key, None)
+		os.environ.update(semble_env)
+		with contextlib.redirect_stderr(stderr):
+			context = emit_context(
+				["src/big.py"],
+				root,
+				max_bytes=100,
+				semble_query_text="q",
+				**emit_kwargs,  # type: ignore[arg-type]
+			)
+	finally:
+		for key, value in saved.items():
+			if value is None:
+				os.environ.pop(key, None)
+			else:
+				os.environ[key] = value
+	assert "would overflow total budget" in context
+	return stderr.getvalue()
+
+
+def test_overflow_binary_unavailable_fallback_logs_cause() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		(root / "src").mkdir()
+		(root / "src" / "big.py").write_text("x = 1\n" * 2000, encoding="utf-8")
+		state_path = root / "bootstrap.state"
+		state_path.write_text("state=failed\n", encoding="utf-8")
+		original_which = targeted_file_context_module.shutil.which
+		targeted_file_context_module.shutil.which = lambda *args, **kwargs: None
+		try:
+			telemetry = _run_overflow_with_semble_env(
+				root,
+				{},
+				semble_bin=None,
+				semble_index=str(root / ".semble-index"),
+			)
+			assert (
+				"SEMBLE_FALLBACK target=overflow file=src/big.py reason=binary-unavailable cause=disabled ms="
+				in telemetry
+			), telemetry
+			telemetry = _run_overflow_with_semble_env(
+				root,
+				{
+					"SEMBLE_ENABLED": "true",
+					"SEMBLE_BOOTSTRAP_MODE": "lazy",
+					"SEMBLE_BOOTSTRAP_STATE_FILE": str(state_path),
+				},
+				semble_bin=None,
+				semble_index=str(root / ".semble-index"),
+			)
+			assert (
+				"SEMBLE_FALLBACK target=overflow file=src/big.py reason=binary-unavailable cause=prior_bootstrap_failed ms="
+				in telemetry
+			), telemetry
+			assert "state=failed" not in telemetry
+		finally:
+			targeted_file_context_module.shutil.which = original_which
+
+
+def test_overflow_non_binary_fallback_has_no_cause() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		(root / "src").mkdir()
+		(root / "src" / "big.py").write_text("x = 1\n" * 2000, encoding="utf-8")
+		semble = root / "fake_semble.py"
+		_make_fake_semble_script(semble, stdout="chunk 1\n")
+		# index-unavailable: a resolvable binary but no index.
+		telemetry = _run_overflow_with_semble_env(
+			root,
+			{},
+			semble_bin=str(semble),
+			semble_index=None,
+		)
+		assert "SEMBLE_FALLBACK target=overflow file=src/big.py reason=index-unavailable" in telemetry, telemetry
+		assert "cause=" not in telemetry, telemetry
+		# Missing explicit binary path: OSError text reason, not binary-unavailable.
+		telemetry = _run_overflow_with_semble_env(
+			root,
+			{},
+			semble_bin=str(root / "missing_semble"),
+			semble_index=str(root / ".semble-index"),
+		)
+		assert "SEMBLE_FALLBACK target=overflow file=src/big.py" in telemetry, telemetry
+		assert "reason=binary-unavailable" not in telemetry, telemetry
+		assert "cause=" not in telemetry, telemetry
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0

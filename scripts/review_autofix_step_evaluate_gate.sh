@@ -1015,6 +1015,7 @@ validate_changed_files_syntax.sh validate_editor_audit.sh verify_integration_fin
 watchdog_helpers.sh web_egress_config.py web_egress_launch.sh workflow_failure_heal.py
 workflow_failure_heal_autofix_report.sh workspace_init.sh workspace_safety_check.sh
 write_codex_config.sh write_guard.sh write_opencode_config.sh
+activation_cross_repo.py review_workflow_pin_facts.py
 "
 gate_post_verdict_scripts="final_ci_overflow.sh ci_sync_quick.sh review_autofix_step_post_merge_validate_dispatch.sh"
 

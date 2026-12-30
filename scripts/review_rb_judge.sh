@@ -6529,12 +6529,25 @@ print(m.group(1) if m else "")
         else
           echo "Follow-up lineage: no Integration branch / Tracking issue metadata on parent #${FIRST_ISSUE:-?} and PR base ${PR_BASE_REF:-?} is not an orchestrator integration branch; follow-up will resolve to the default branch."
         fi
+        # With no linked issue the footer names the source PR itself, like the
+        # close_and_reissue `- Replaces:` line (#11465): the origin-chain guard
+        # reads the PR's author through the issues API instead of refusing an
+        # empty `- Parent issue:` line as origin_unverified (#12544). With
+        # FIRST_ISSUE set the line is unchanged. A value that is not a positive
+        # number keeps today's empty line, which the guard still refuses.
+        RB_FOLLOWUP_PARENT_NUM="${FIRST_ISSUE:-${PR_NUMBER}}"
+        if ! [[ "${RB_FOLLOWUP_PARENT_NUM}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+          RB_FOLLOWUP_PARENT_NUM=""
+        fi
+        if [ -z "${FIRST_ISSUE}" ] && [ -n "${RB_FOLLOWUP_PARENT_NUM}" ]; then
+          echo "Follow-up names PR #${RB_FOLLOWUP_PARENT_NUM} as its parent because the PR has no linked issue."
+        fi
         FULL_FOLLOWUP_BODY="${FOLLOWUP_BODY}
 
 ---
 **Merge-with-followup metadata**
 - Source PR: #${PR_NUMBER} (review-blocked judge merged with deferred gap tracked here)
-- Parent issue: ${FIRST_ISSUE:+#${FIRST_ISSUE}}
+- Parent issue: ${RB_FOLLOWUP_PARENT_NUM:+#${RB_FOLLOWUP_PARENT_NUM}}
 - Type: review-blocked-followup${RB_FOLLOWUP_LINEAGE_LINES}"
 
         # Apply ai:clarification immediately at creation time so the

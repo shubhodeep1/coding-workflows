@@ -95,6 +95,78 @@ _memory_stderr_category()
 	return 0
 }
 
+_memory_clone_detail_category()
+{
+	# Sub-classify a failed force-tick ai-memory clone from its captured
+	# stderr into one fixed token. Never prints the file's content: clone
+	# stderr can carry remote URLs or tokens. First match wins, in the order
+	# none, auth, not_found, network, disk, shallow, other.
+	local clone_err_path="${1:-}"
+
+	if [[ -z "${clone_err_path}" ]] || [[ ! -s "${clone_err_path}" ]]; then
+		printf 'none\n'
+		return 0
+	fi
+	# 401/403 count only in an HTTP/error-status context, as in
+	# _memory_stderr_category.
+	if LC_ALL=C grep -qE 'Authentication failed|([Ee]rror|[Hh][Tt][Tt][Pp][/0-9.]*|[Ss]tatus|code)[: ]*40[13]([^0-9]|$)|(^|[^0-9])(401 [Uu]nauthorized|403 [Ff]orbidden)|could not read Username' "${clone_err_path}" 2>/dev/null; then
+		printf 'auth\n'
+	elif LC_ALL=C grep -qE 'Remote branch .* not found|Repository not found|does not appear to be a git repository' "${clone_err_path}" 2>/dev/null; then
+		printf 'not_found\n'
+	elif LC_ALL=C grep -qE 'Could not resolve host|timed out|Connection reset|early EOF|unexpected disconnect|RPC failed' "${clone_err_path}" 2>/dev/null; then
+		printf 'network\n'
+	elif LC_ALL=C grep -qE 'No space left on device' "${clone_err_path}" 2>/dev/null; then
+		printf 'disk\n'
+	elif LC_ALL=C grep -qiE 'shallow' "${clone_err_path}" 2>/dev/null; then
+		printf 'shallow\n'
+	else
+		printf 'other\n'
+	fi
+	return 0
+}
+
+_memory_force_tick_clone_memory_branch()
+{
+	# Clone the ai-memory branch for force-tick-get/put. Stdout goes to
+	# /dev/null. Stderr is captured in a mktemp file only to classify it with
+	# _memory_clone_detail_category; it is never forwarded to the log (unlike
+	# _memory_record_with_failure_telemetry), because clone stderr has always
+	# been hidden and can carry token-bearing remote URLs. The temp file is
+	# removed on every path. On success returns 0 and prints nothing. On
+	# failure returns 1 and prints one allowlisted token; `unavailable` when
+	# the capture file could not be created (stderr then goes to /dev/null).
+	local clone_branch="${1:?branch required}"
+	local clone_remote="${2:?remote url required}"
+	local clone_dest="${3:?destination required}"
+	local clone_err_file=""
+	local clone_detail="unavailable"
+
+	clone_err_file="$(mktemp 2>/dev/null)" || clone_err_file=""
+	if [[ -n "${clone_err_file}" ]] && [[ -f "${clone_err_file}" ]]; then
+		if git clone --quiet --depth 1 --branch "${clone_branch}" "${clone_remote}" "${clone_dest}" >/dev/null 2>"${clone_err_file}"; then
+			rm -f "${clone_err_file}" || true
+			return 0
+		fi
+		clone_detail="$(_memory_clone_detail_category "${clone_err_file}")" || clone_detail="other"
+		rm -f "${clone_err_file}" || true
+	else
+		if git clone --quiet --depth 1 --branch "${clone_branch}" "${clone_remote}" "${clone_dest}" >/dev/null 2>&1; then
+			return 0
+		fi
+		clone_detail="unavailable"
+	fi
+
+	case "${clone_detail}" in
+		none|auth|not_found|network|disk|shallow|other|unavailable)
+			;;
+		*)
+			clone_detail="other"
+			;;
+	esac
+	printf '%s\n' "${clone_detail}"
+	return 1
+}
+
 _memory_record_with_failure_telemetry()
 {
 	# Shared fail-open body for memory_record_run_event and
@@ -1024,10 +1096,18 @@ memory_force_tick_get()
 	fi
 
 	tmp_dir="$(mktemp -d)"
-	if ! git clone --quiet --depth 1 --branch "${memory_branch}" "${remote_url}" "${tmp_dir}" >/dev/null 2>&1; then
+	local clone_detail=""
+	if ! clone_detail="$(_memory_force_tick_clone_memory_branch "${memory_branch}" "${remote_url}" "${tmp_dir}")"; then
 		rm -rf "${tmp_dir}"
+		case "${clone_detail}" in
+			none|auth|not_found|network|disk|shallow|other|unavailable)
+				;;
+			*)
+				clone_detail="other"
+				;;
+		esac
 		_memory_warn "force-tick-get failed to clone ${memory_branch} (fail-open)"
-		_memory_telemetry '{"op":"force-tick-get","ok":false,"fail_open":true,"source":"shell","stderr_category":"clone_failed"}' >&2
+		_memory_telemetry "$(printf '{"op":"force-tick-get","ok":false,"fail_open":true,"source":"shell","stderr_category":"clone_failed","clone_detail":"%s"}' "${clone_detail}")" >&2
 		echo '{"ok": false, "enabled": true, "hit": false, "record": null}'
 		return 0
 	fi
@@ -1140,10 +1220,18 @@ memory_force_tick_put()
 	fi
 
 	tmp_dir="$(mktemp -d)"
-	if ! git clone --quiet --depth 1 --branch "${memory_branch}" "${remote_url}" "${tmp_dir}" >/dev/null 2>&1; then
+	local clone_detail=""
+	if ! clone_detail="$(_memory_force_tick_clone_memory_branch "${memory_branch}" "${remote_url}" "${tmp_dir}")"; then
 		rm -rf "${tmp_dir}"
+		case "${clone_detail}" in
+			none|auth|not_found|network|disk|shallow|other|unavailable)
+				;;
+			*)
+				clone_detail="other"
+				;;
+		esac
 		_memory_warn "force-tick-put failed to clone ${memory_branch} (fail-open)"
-		_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell","stderr_category":"clone_failed"}' >&2
+		_memory_telemetry "$(printf '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell","stderr_category":"clone_failed","clone_detail":"%s"}' "${clone_detail}")" >&2
 		echo '{"ok": false, "enabled": true, "stored": false, "record": null}'
 		return 0
 	fi
