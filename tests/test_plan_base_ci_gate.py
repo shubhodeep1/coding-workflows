@@ -2454,3 +2454,26 @@ def test_wip_cap_starvation_vars_wired_in_workflows() -> None:
 		for block in blocks:
 			for name in names:
 				assert block.get(name) == "${{ vars." + name + " || '' }}", (path, name)
+
+
+def test_wip_cap_aged_release_counts_implementing_issues_above_the_cap() -> None:
+	"""#12602 review: at the cap the in-flight read skips ai:implementing, so an aged release reads it first."""
+	snippet = _wip_check_issue(123) + 'echo "set=${PIPELINE_WIP_IN_FLIGHT_CACHE}"\n'
+	queue = _gql(held=(_aged_node(123, 100),))
+	implementing_call = "api -X GET repos/owner/repo/issues -f state=open -f labels=ai:implementing -F per_page=100"
+	# Issues earlier aged releases approved (labelled ai:implementing, no PR yet) fill cap + overflow.
+	full = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2, 3), implementing=[{"number": 5}])
+	assert "rc[123]=0 reason=cap_reached" in full.stdout, full.stdout
+	assert "PIPELINE_WIP_CAP outcome=held issue=123 in_flight=4 cap=2 reason=cap_reached" in full.stdout, full.stdout
+	assert _wip_calls(full).count(implementing_call) == 1
+	# One below cap + overflow: released, and the merged set is kept.
+	one = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2), implementing=[{"number": 5}])
+	assert "rc[123]=1 reason=aged_release" in one.stdout, one.stdout
+	assert "in_flight=3 cap=2 reason=aged_release" in one.stdout, one.stdout
+	assert "set=[1,2,5,123]" in one.stdout
+	# A failed ai:implementing read keeps the legacy hold.
+	failed = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2), env={"IMPLEMENTING_FAIL": "true"})
+	assert "rc[123]=0 reason=cap_reached" in failed.stdout, failed.stdout
+	# No aged candidate: no extra read at the cap.
+	young = _queue_helper(snippet, graphql=_gql(held=(_aged_node(123, 10),)), pulls=_pulls(1, 2))
+	assert implementing_call not in _wip_calls(young)

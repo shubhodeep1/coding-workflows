@@ -409,9 +409,14 @@ red_base_approval_hold_comment()
 # PIPELINE_WIP_AGED_OVERFLOW. At most one aged release per process
 # (PIPELINE_WIP_AGED_RELEASE_ISSUE is a shell global, so each
 # orchestrate_poll_process.sh or plan.yml process of one tick can grant its
-# own, and the combined in-flight count can briefly pass cap + overflow until
-# the next tick reads the new pull requests); the check reserves the slot
-# itself (pipeline_wip_cap_note_start). A failed or truncated queue read
+# own, and the combined in-flight count can pass cap + overflow until implement
+# labels those issues ai:implementing or opens their pull requests); the check
+# reserves the slot itself (pipeline_wip_cap_note_start). Before granting it,
+# the check merges the ai:implementing listing into the in-flight set
+# (_pipeline_wip_cap_union_implementing; the in-flight read skips that listing
+# at the cap), so issues earlier releases approved count toward cap + overflow
+# once implement has labelled them; a failed read keeps the cap_reached hold.
+# A failed or truncated queue read
 # (queue null or queue_partial) never grants it, so the legacy cap_reached
 # hold applies. Priority-exempt issues keep counting toward in-flight. Queue
 # entries whose own PR is idle (PIPELINE_WIP_IDLE_CACHE) are skipped like
@@ -449,7 +454,8 @@ red_base_approval_hold_comment()
 # Fail mode: every read fails open (no hold).
 #
 # GitHub API cost (§14): one open-pulls read; plus one ai:implementing issues
-# read only when the pulls alone are under the cap; plus one GraphQL call
+# read only when the pulls alone are under the cap, or (#12602), at or above
+# it, once per process when an aged release is about to be granted; plus one GraphQL call
 # (held queue + release-blocker dependencies, _pipeline_wip_cap_load_queue)
 # once the decision needs it; plus one comments read and one post only when
 # holding (the poller passes the comments it already has, so it skips the
@@ -459,7 +465,7 @@ red_base_approval_hold_comment()
 # The security follow-up check (#11356) and the in-flight follow-up check
 # (#12469) reuse the open-pulls read and add no call. Idle-PR exclusion
 # (#12602) reuses the open-pulls read and aged release reuses the queue
-# GraphQL cache: no new call.
+# GraphQL cache and the existing ai:implementing read: no new kind of call.
 #
 # Log line (stable prefix PIPELINE_WIP_CAP):
 #   PIPELINE_WIP_CAP outcome=<held|pass|skipped> issue=<n> in_flight=<n|unknown>
@@ -559,6 +565,10 @@ PIPELINE_WIP_IDLE_CACHE=""
 PIPELINE_WIP_HOLD_IDLE_EXCLUDED=""
 # Issue granted the one aged release of this process ("" = none yet).
 PIPELINE_WIP_AGED_RELEASE_ISSUE=""
+# "true" once the ai:implementing listing is merged into
+# PIPELINE_WIP_IN_FLIGHT_CACHE in this process (#12602): at or above the cap
+# _pipeline_wip_cap_load_in_flight skips it, so an aged release reads it first.
+PIPELINE_WIP_IMPLEMENTING_READ=""
 # Space-separated variable names already warned about (one warning each).
 PIPELINE_WIP_STARVATION_WARNED=""
 # Value resolved by _pipeline_wip_cap_int_setting.
@@ -995,6 +1005,7 @@ _pipeline_wip_cap_load_in_flight()
 			if type != "array" then error("bad_listing") else . end
 			| (($pulls + [.[] | select(type == "object") | select(.pull_request == null) | .number | numbers]) - $idle) | unique' 2>/dev/null | tail -n1)" || wip_load_set=""
 		[ -n "${wip_load_set}" ] || return 1
+		PIPELINE_WIP_IMPLEMENTING_READ="true"
 	fi
 	PIPELINE_WIP_IN_FLIGHT_CACHE="${wip_load_set}"
 	PIPELINE_WIP_OPEN_PR_CACHE="${wip_load_open_prs}"
@@ -1362,6 +1373,33 @@ _pipeline_wip_cap_aged_release_ok()
 			and (($head.held_at | iso_epoch) as $t | $t != null and $t <= now and (now - $t) >= ($max_hours * 3600))' >/dev/null 2>&1
 }
 
+# _pipeline_wip_cap_union_implementing <repo> (#12602): merges the open
+# ai:implementing issues (no pull request yet, minus PIPELINE_WIP_IDLE_CACHE)
+# into PIPELINE_WIP_IN_FLIGHT_CACHE unless this process already did. At or
+# above the cap _pipeline_wip_cap_load_in_flight skips that listing, so without
+# it an issue an earlier process or tick approved through aged_release, whose
+# pull request is not open yet, would not count toward cap + overflow. Same
+# call as the under-cap read, at most once per process, and only when an aged
+# release is about to be granted. Returns 1 (cache unchanged) on any failure.
+_pipeline_wip_cap_union_implementing()
+{
+	local wui_repo="${1-}" wui_issues="" wui_set=""
+	[ "${PIPELINE_WIP_IMPLEMENTING_READ:-}" != "true" ] || return 0
+	[[ "${wui_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+	printf '%s' "${PIPELINE_WIP_IN_FLIGHT_CACHE}" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
+	if ! wui_issues="$(_red_base_hold_gh_api -X GET "repos/${wui_repo}/issues" \
+		-f state=open -f labels=ai:implementing -F per_page=100 2>/dev/null)"; then
+		return 1
+	fi
+	wui_set="$(printf '%s' "${wui_issues}" | jq -c --argjson cached "${PIPELINE_WIP_IN_FLIGHT_CACHE}" --argjson idle "${PIPELINE_WIP_IDLE_CACHE:-[]}" '
+		if type != "array" then error("bad_listing") else . end
+		| ($cached + (([.[] | select(type == "object") | select(.pull_request == null) | .number | numbers]) - $idle)) | unique' 2>/dev/null | tail -n1)" || wui_set=""
+	[ -n "${wui_set}" ] || return 1
+	PIPELINE_WIP_IN_FLIGHT_CACHE="${wui_set}"
+	PIPELINE_WIP_IMPLEMENTING_READ="true"
+	return 0
+}
+
 # pipeline_wip_cap_hold_check <repo> <issue_number> <labels_json> [issue_body] [heal_route] [fresh]
 #
 # fresh (default false): `true` only when the caller knows the issue has just
@@ -1457,8 +1495,15 @@ pipeline_wip_cap_hold_check()
 	fi
 	if [ "${wip_others}" -ge "${wip_cap}" ]; then
 		# #12602: the oldest held issue past PIPELINE_WIP_MAX_HOLD_HOURS takes
-		# one slot per process up to cap + PIPELINE_WIP_AGED_OVERFLOW.
-		if [ "${wip_queue_loaded}" = "true" ] && _pipeline_wip_cap_aged_release_ok "${wip_issue}" "${wip_cap}" "${wip_others}"; then
+		# one slot per process up to cap + PIPELINE_WIP_AGED_OVERFLOW. Before
+		# granting it, count the ai:implementing issues too (skipped at the cap
+		# by the in-flight read), so issues earlier aged releases approved that
+		# have no pull request yet fill the overflow; a failed read keeps the hold.
+		if [ "${wip_queue_loaded}" = "true" ] && _pipeline_wip_cap_aged_release_ok "${wip_issue}" "${wip_cap}" "${wip_others}" \
+			&& _pipeline_wip_cap_union_implementing "${wip_repo}" \
+			&& wip_others="$(printf '%s' "${PIPELINE_WIP_IN_FLIGHT_CACHE}" | jq -r 'length' 2>/dev/null | tail -n1)" \
+			&& [[ "${wip_others}" =~ ^[0-9]+$ ]] && PIPELINE_WIP_HOLD_IN_FLIGHT="${wip_others}" \
+			&& _pipeline_wip_cap_aged_release_ok "${wip_issue}" "${wip_cap}" "${wip_others}"; then
 			PIPELINE_WIP_AGED_RELEASE_ISSUE="${wip_issue}"
 			pipeline_wip_cap_note_start "${wip_issue}"
 			PIPELINE_WIP_HOLD_REASON="aged_release"
