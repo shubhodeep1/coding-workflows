@@ -5,13 +5,26 @@
   "entry_id": "processed_command_12635_8235445959_approved",
   "issue_number": 12635,
   "metadata": {
+    "branch": "ai/issue-12635",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-30-collector-claude-cost-by-step.md",
+      "scripts/analyze_workflow_logs.py",
+      "scripts/collect_workflow_logs.py",
+      "tests/test_analyze_workflow_logs.py",
+      "tests/test_collect_workflow_logs.py"
+    ],
+    "issue_number": 12635,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12635",
+    "pr_number": 12636,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12636",
+    "run_attempt": "1",
+    "run_id": "52845210328",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52845210328"
   },
   "run_attempt": 1,
   "run_id": "52845210328",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-30T21:40:56Z",
+  "status": "completed",
+  "timestamp": "2026-12-30T21:48:28Z",
   "workflow": "implement"
 }
