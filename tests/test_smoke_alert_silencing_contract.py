@@ -69,7 +69,9 @@ EXPECTED_STEP_DECLARATIONS = {
 	# WARNING (close failed, or ai:closed/comment missing) or DEBUG alert.
 	# 8 adds "Re-file heal decision outside heal scope" (#11636), which sends
 	# one WARNING (create/close failed, ai:closed/comment missing) or DEBUG alert.
-	"plan.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 8,
+	# 9 adds "Re-file out-of-scope heal plan" (#12597), which sends one
+	# WARNING (create/close failed, ai:closed/comment missing) or DEBUG alert.
+	"plan.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 9,
 	# 3 = two notification steps + "Hand off CI-triage issue whose PR is no
 	# longer open" (#7540), which sends one WARNING or DEBUG alert.
 	# 4 adds "Hand off issue whose PR base branch disappeared" (#10872), which

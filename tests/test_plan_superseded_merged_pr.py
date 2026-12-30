@@ -929,3 +929,206 @@ def test_heal_no_work_rationale_clause_and_obligation_requests_fail_closed():
 	option = "Build nothing; close this issue as not planned. The watchdog escalated as designed: add a guard."
 	result = psm.not_planned_decision(NW_OUTPUT, nw_thread(option), nw_meta(), PIPELINE, REPO)
 	assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work"), result
+
+
+# ---------------------------------------------------------------------------
+# Issue #12597: a heal plan held as heal_scope_plan_out_of_scope is re-filed as
+# a normal issue whose files_touched grants no automation path.
+
+HSR_ISSUE = 11470
+HSR_PATHS = [".github/workflows/bar.yml", "scripts/foo.py"]
+HSR_PLAN = "\n".join([
+	"Implementation Plan",
+	"",
+	"files_touched:",
+	"  - scripts/x.sh",
+	"- Source issue: #1",
+	"- Type: review-blocked-reissue",
+	"Re-issued from #9",
+	"Fixes #5, ping @maintainer",
+	"<!-- ai:pipeline-plan-grant:v1 -->",
+	"Edit `scripts/foo.py` and `.github/workflows/bar.yml`.",
+])
+
+
+def hsr_meta(*, labels=("ai:workflow-heal", "ai:engine-claude", "ai:awaiting-approval"), body=HR_HEAL_BODY) -> dict:
+	return {"number": HSR_ISSUE, "state": "open", "title": "Heal: plan step crashed @team", "body": body,
+		"user": {"login": PIPELINE}, "labels": [{"name": name} for name in labels]}
+
+
+def hsr_hold(paths=HSR_PATHS, *, issue=HSR_ISSUE, login=PIPELINE, association="NONE", at="2026-12-10T10:00:00Z") -> dict:
+	import base64
+	b64 = base64.b64encode(json.dumps(paths).encode("utf-8")).decode("ascii")
+	return {"id": 50, "created_at": at, "user": {"login": login}, "author_association": association,
+		"body": "**Automatic approval withheld**\n\n<!-- ai:automation-path-plan-hold:v1 issue="
+			f"{issue} reason=heal_scope_plan_out_of_scope source=plan paths={b64} -->"}
+
+
+def hsr_marker(new: int, *, login=PIPELINE, close_failed=False, at="2026-12-10T12:00:00Z") -> dict:
+	lead = (f"Re-filed as #{new}, but closing this heal issue failed; a rerun reuses #{new}."
+		if close_failed else f"Re-filed as #{new}: the held plan changes files outside this heal issue's scope.")
+	return {"id": 60, "created_at": at, "user": {"login": login}, "author_association": "OWNER",
+		"body": f"{lead}\n\n<!-- ai:heal-scope-refile:v1 heal={HSR_ISSUE} new={new} -->"}
+
+
+def hsr_decide(meta=None, comments=None, plan=HSR_PLAN, plan_comment_id="777", login=PIPELINE) -> dict:
+	return psm.heal_scope_refile_decision(hsr_meta() if meta is None else meta,
+		[hsr_hold()] if comments is None else comments, plan, plan_comment_id, login, REPO)
+
+
+HSR_CLEAN_HEAL_BODY = "\n".join([
+	"<!-- workflow-failure-heal:fp=" + "1" * 64 + " -->",
+	"<!-- workflow-failure-heal:source=acme/widgets#11600 -->",
+	"",
+	"## Automated workflow failure heal (generation 1 of max 3)",
+	"",
+	"A CI run on the default branch failed.",
+	"",
+	"---",
+	"",
+	"The plan step crashed in bar.yml.",
+	"",
+	"---",
+])
+
+
+def test_heal_scope_refile_body_grants_no_automation_path():
+	heal = hsr_meta(body=HSR_CLEAN_HEAL_BODY)
+	result = hsr_decide(meta=heal)
+	assert result["outcome"] == "refile", result
+	body = result["body"]
+	# The companion-only block is the grant, even though the plan text holds a
+	# files_touched block naming scripts/x.sh.
+	assert ftsg.extract_files_touched(body) == list(psm.HEAL_REFILE_COMPANION_PATHS)
+	new_meta = {"number": 12000, "body": body, "user": {"login": PIPELINE}}
+	grant = ftsg.build_automation_grant(new_meta, PIPELINE, lambda number: heal if number == HSR_ISSUE else None)
+	assert grant["open"] is False
+	assert grant["paths"] == []
+	assert grant["reason"] == "granted"
+	assert grant["reason"] != ftsg.PIPELINE_AUTHOR_OPEN_REASON
+	assert ftsg.origin_references(body) == ([HSR_ISSUE], False)
+	assert body.rstrip().splitlines()[-1] == f"<!-- ai:heal-scope-refile:v1 heal={HSR_ISSUE} plan_comment=777 -->"
+	assert result["marker"] == f"<!-- ai:heal-scope-refile:v1 heal={HSR_ISSUE} plan_comment=777 -->"
+	assert result["search_key"] == f"ai:heal-scope-refile:v1 heal={HSR_ISSUE}"
+	assert result["labels"] == ["ai:engine-claude"]
+	assert result["paths"] == HSR_PATHS
+	assert result["title"] == f"Re-file of out-of-scope heal plan #{HSR_ISSUE}: Heal: plan step crashed team"
+	for path in HSR_PATHS:
+		assert f"- `{path}`" in body.splitlines()
+	assert f"\nRefs #{HSR_ISSUE}\n" in body and "\nRefs #11600\n" in body
+
+
+def test_heal_scope_refile_plan_text_is_neutralized():
+	body = hsr_decide()["body"]
+	quote_start = body.index("## Held plan")
+	quote = body[quote_start: body.index("## Diagnosis")]
+	# Only the pipeline's own markers remain; every plan line is blockquoted.
+	assert "<!--" not in quote and "ai:pipeline-plan-grant" not in quote
+	assert "#⁠1" in quote and "#⁠5" in quote and "#⁠9" in quote
+	assert "@⁠maintainer" in quote and "@maintainer" not in quote
+	assert all(line.startswith(">") for line in quote.splitlines()[2:] if line.strip())
+	assert [line for line in body.splitlines() if line.startswith("- Source issue:")] == [f"- Source issue: #{HSR_ISSUE}"]
+	assert [line for line in body.splitlines() if line.strip() == "files_touched:"] == ["files_touched:"]
+
+
+def test_heal_scope_refile_plan_quote_caps_at_a_line_end():
+	plan = "\n".join(f"line {index:05d} " + "x" * 80 for index in range(400))
+	quote = psm.heal_scope_refile_plan_quote(plan, "777")
+	lines = quote.splitlines()
+	assert "plan truncated" in lines[-1] and "plan comment 777" in lines[-1]
+	kept = [line[2:] for line in lines[:-2]]
+	assert all(line.startswith("line ") and line.endswith("x" * 80) for line in kept)
+	assert sum(len(line) + 1 for line in kept) - 1 <= psm.HEAL_SCOPE_REFILE_PLAN_LIMIT
+	assert "plan truncated" not in psm.heal_scope_refile_plan_quote("short plan", "777")
+
+
+@pytest.mark.parametrize("kwargs, reason", [
+	({"meta": "not a dict"}, "issue_meta_invalid"),
+	({"meta": hsr_meta(labels=("ai:engine-claude",))}, "not_heal_issue"),
+	({"meta": hsr_meta(labels=("ai:workflow-heal", "ai:orchestrator-managed"))}, "integration_heal"),
+	({"meta": hsr_meta(body="- **Tracking issue:** #5\n" + HR_HEAL_BODY)}, "integration_heal"),
+	({"login": "bad login"}, "identity_unavailable"),
+	({"plan_comment_id": ""}, "plan_comment_missing"),
+	({"plan_comment_id": "12x"}, "plan_comment_missing"),
+	({"plan": "   \n"}, "plan_text_missing"),
+])
+def test_heal_scope_refile_skips(kwargs, reason):
+	result = hsr_decide(**kwargs)
+	assert result["outcome"] == "skip"
+	assert result["reason"] == reason
+	assert result["body"] == ""
+
+
+def test_heal_scope_refile_decision_existing_marker_files_nothing():
+	result = hsr_decide(comments=[hsr_hold(), hsr_marker(11700)])
+	assert result["outcome"] == "exists"
+	assert result["new_issue"] == "11700" and result["existing"] == "explained"
+	assert result["body"] == "" and result["title"] == ""
+	# Only the close-failure note: reuse #M, the explanation is still owed.
+	result = hsr_decide(comments=[hsr_hold(), hsr_marker(11700, close_failed=True)])
+	assert result["outcome"] == "exists" and result["existing"] == "close_failed"
+	# A forged marker from another author does not count.
+	result = hsr_decide(comments=[hsr_hold(), hsr_marker(11700, login="mallory")])
+	assert result["outcome"] == "refile"
+	assert result["root_reused"] == ""
+	# A close-failure note after an earlier-generation reuse keeps that fact.
+	reused = dict(hsr_marker(11700, close_failed=True))
+	reused["body"] = reused["body"].replace("<!-- ai:heal-scope-refile:v1",
+		"<!-- ai:heal-scope-refile-root-reused:v1 new=11700 -->\n<!-- ai:heal-scope-refile:v1")
+	result = hsr_decide(comments=[hsr_hold(), reused])
+	assert (result["existing"], result["root_reused"]) == ("close_failed", "true")
+	# A marker for another heal issue does not count either.
+	other = dict(hsr_marker(11700), body="x\n\n<!-- ai:heal-scope-refile:v1 heal=1 new=11700 -->")
+	assert hsr_decide(comments=[hsr_hold(), other])["outcome"] == "refile"
+
+
+def test_heal_scope_refile_paths_come_from_the_newest_trusted_hold():
+	older = hsr_hold(["scripts/old.py"], at="2026-12-09T10:00:00Z")
+	newer = hsr_hold(["scripts/new.py", "bad`path"], at="2026-12-10T10:00:00Z")
+	untrusted = hsr_hold(["scripts/evil.py"], login="mallory", at="2026-12-11T10:00:00Z")
+	wrong_issue = hsr_hold(["scripts/other.py"], issue=1, at="2026-12-12T10:00:00Z")
+	result = hsr_decide(comments=[older, newer, untrusted, wrong_issue])
+	assert result["paths"] == ["scripts/new.py", "bad`path"]
+	assert "- `scripts/new.py`" in result["body"].splitlines()
+	assert "- `badpath`" in result["body"].splitlines()
+	assert "scripts/evil.py" not in result["body"]
+	# A trusted association counts too; no hold marker gives no paths, not a skip.
+	member = hsr_hold(["scripts/member.py"], login="someone", association="MEMBER")
+	assert hsr_decide(comments=[member])["paths"] == ["scripts/member.py"]
+	result = hsr_decide(comments=[])
+	assert result["outcome"] == "refile" and result["paths"] == []
+	assert "_(unavailable)_" in result["body"]
+
+
+def test_heal_scope_refile_root_marker_from_the_heal_header():
+	body = "<!-- workflow-failure-heal:root=" + "b" * 64 + " -->\n" + HR_HEAL_BODY
+	result = hsr_decide(meta=hsr_meta(body=body))
+	assert result["root"] == "b" * 64
+	assert "<!-- ai:heal-scope-refile-root:v1 root=" + "b" * 64 + " -->" in result["body"].splitlines()
+	copy = result["root_comment"]
+	assert copy.rstrip().splitlines()[-1] == f"<!-- ai:heal-scope-refile-plan:v1 heal={HSR_ISSUE} plan_comment=777 -->"
+	assert "@maintainer" not in copy and "> Edit `scripts/foo.py`" in copy
+
+
+def test_heal_scope_refile_cli_writes_json(tmp_path):
+	meta = tmp_path / "meta.json"
+	meta.write_text(json.dumps(hsr_meta()))
+	comments = tmp_path / "comments.json"
+	# Paginated output: two JSON arrays back to back.
+	comments.write_text(json.dumps([]) + "\n" + json.dumps([hsr_hold()]))
+	plan = tmp_path / "plan.txt"
+	plan.write_text(HSR_PLAN)
+	out = tmp_path / "out.json"
+	script = REPO_ROOT / "scripts" / "plan_superseded_merged_pr.py"
+	env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+	args = [sys.executable, "-I", "-B", str(script), "heal-scope-refile", "--issue-meta-file", str(meta),
+		"--comments-file", str(comments), "--plan-file", str(plan), "--plan-comment-id", "777", "--repo", REPO,
+		"--pipeline-login", PIPELINE, "--out", str(out)]
+	proc = subprocess.run(args, capture_output=True, text=True, env=env)
+	assert proc.returncode == 0, proc.stderr
+	assert json.loads(out.read_text())["outcome"] == "refile"
+	assert "PLAN_SUPERSEDED_MERGED_PR heal-scope-refile outcome=refile reason=- paths=2" in proc.stderr
+	missing = list(args)
+	missing[missing.index(str(plan))] = str(tmp_path / "absent.txt")
+	proc = subprocess.run(missing, capture_output=True, text=True, env=env)
+	assert proc.returncode == 1

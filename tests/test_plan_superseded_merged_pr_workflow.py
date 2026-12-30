@@ -1429,3 +1429,323 @@ def test_heal_refile_step_rerun_after_close_failure_posts_the_explanation(tmp_pa
 	assert body.startswith("body=Re-filed as #11700:") and "HEAL_REFILE_ENABLED" in body
 	assert "outcome=closed" in github_output.splitlines()
 	assert "HEAL_REFILE issue=11633 new=11700 outcome=exists reason=- comment=posted" in output
+
+
+# ---------------------------------------------------------------------------
+# Issue #12597: "Re-file out-of-scope heal plan" files one normal issue for a
+# heal plan held as heal_scope_plan_out_of_scope, then closes the heal issue.
+
+HSR_STEP = "Re-file out-of-scope heal plan"
+HSR_ISSUE = "11470"
+HSR_PLAN = "Implementation Plan\n\nfiles_touched:\n  - scripts/x.sh\nEdit `scripts/foo.py`.\n"
+
+
+def _hsr_hold() -> dict:
+	import base64
+	b64 = base64.b64encode(json.dumps(["scripts/foo.py"]).encode("utf-8")).decode("ascii")
+	return {"id": 50, "created_at": "2026-12-10T10:00:00Z", "user": {"login": PIPELINE}, "author_association": "NONE",
+		"body": "**Automatic approval withheld**\n\n<!-- ai:automation-path-plan-hold:v1 issue="
+			f"{HSR_ISSUE} reason=heal_scope_plan_out_of_scope source=plan paths={b64} -->"}
+
+
+def _hsr_marker(new="11700", *, close_failed=False) -> dict:
+	lead = (f"Re-filed as #{new}, but closing this heal issue failed; a rerun reuses #{new}."
+		if close_failed else f"Re-filed as #{new}: the held plan changes files outside this heal issue's scope.")
+	return {"id": 60, "created_at": "2026-12-10T12:00:00Z", "user": {"login": PIPELINE}, "author_association": "OWNER",
+		"body": f"{lead}\n\n<!-- ai:heal-scope-refile:v1 heal={HSR_ISSUE} new={new} -->"}
+
+
+def _run_hsr_step(tmp_path: Path, *, comments=None, labels=("ai:workflow-heal", "ai:engine-claude"), search=None,
+	env_extra=None, heal_body=HR_HEAL_BODY):
+	work = tmp_path / "work"
+	work.mkdir(exist_ok=True)
+	support = work / ".codex-workflow-src" / "scripts"
+	support.mkdir(parents=True, exist_ok=True)
+	for name in ("plan_superseded_merged_pr.py", "files_touched_scope_guard.py", "auto_decisions.py"):
+		shutil.copy2(REPO_ROOT / "scripts" / name, support / name)
+	bin_dir = tmp_path / "bin"
+	bin_dir.mkdir(exist_ok=True)
+	gh = bin_dir / "gh"
+	gh.write_text(HR_FAKE_GH)
+	gh.chmod(0o755)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	meta = runtime / "issue_meta.json"
+	meta.write_text(json.dumps({"number": int(HSR_ISSUE), "state": "open", "title": "Heal: plan step crashed",
+		"body": heal_body, "user": {"login": PIPELINE}, "labels": [{"name": name} for name in labels]}))
+	fresh = runtime / "fresh_comments.json"
+	fresh.write_text(json.dumps([_hsr_hold()] if comments is None else comments))
+	search_file = runtime / "search.json"
+	search_file.write_text(json.dumps({"items": search or []}))
+	plan_file = runtime / "codex_output.txt"
+	plan_file.write_text(HSR_PLAN)
+	github_output = tmp_path / "github_output"
+	github_output.write_text("")
+	log = tmp_path / "gh.log"
+	created_body = tmp_path / "created_body.md"
+	env = {
+		"PATH": f"{bin_dir}:/usr/local/bin:/usr/bin:/bin",
+		"HOME": str(tmp_path),
+		"GH_LOG": str(log), "FAKE_LOGIN": PIPELINE, "FAKE_FRESH_COMMENTS": str(fresh),
+		"FAKE_SEARCH": str(search_file), "FAKE_CREATED_BODY": str(created_body),
+		"GITHUB_OUTPUT": str(github_output), "RUNTIME_DIR": str(runtime),
+		"ISSUE_META_FILE": str(meta), "CODEX_OUTPUT_FILE": str(plan_file), "PLAN_COMMENT_ID": "777",
+		"ISSUE_NUMBER": HSR_ISSUE, "REPO_SLUG": REPO, "HEAL_SCOPE_REFILE_ENABLED": "true",
+		"PYTHONDONTWRITEBYTECODE": "1",
+	}
+	env.update(env_extra or {})
+	proc = subprocess.run(["bash", "-c", _step_run(HSR_STEP)], cwd=str(work), env=env, text=True,
+		capture_output=True, timeout=120)
+	calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+	created = created_body.read_text() if created_body.exists() else ""
+	return proc, calls, github_output.read_text(), created
+
+
+def _hsr_comment_posts(calls: list[list[str]]) -> list[str]:
+	return [call[call.index("-f") + 1] for call in calls
+		if call[0] == "api" and "-f" in call and call[1].endswith(f"/issues/{HSR_ISSUE}/comments")]
+
+
+def test_heal_scope_refile_step_order_and_gating():
+	names = _step_names()
+	assert names.index(HSR_STEP) == names.index("Auto-approve clear plan") + 1
+	assert names.index(HSR_STEP) < names.index("Telegram plan notification")
+	block = "\n".join(_step_block(HSR_STEP))
+	assert "        id: heal_scope_refile" in block
+	assert "        continue-on-error: true" in block
+	assert ("        if: env.SKIP_PLAN != 'true' && "
+		"steps.auto_approve.outputs.auto_approve_hold_reason == 'heal_scope_plan_out_of_scope'") in block
+	assert "HEAL_SCOPE_REFILE_ENABLED: ${{ vars.HEAL_SCOPE_REFILE_ENABLED || 'true' }}" in block
+	assert "GH_TOKEN: ${{ secrets.GH_PAT }}" in block
+	body = _step_run(HSR_STEP)
+	assert "${{" not in body
+	assert 'python3 -I -B "${helper}" heal-scope-refile' in body
+	assert ".codex-workflow-src/scripts/plan_superseded_merged_pr.py" in body
+	assert '"${HEAL_SCOPE_REFILE_ENABLED:-true}"' in body
+	assert "ai:not-planned-decision" not in body
+	notify = "\n".join(_step_block("Telegram plan notification"))
+	assert "steps.heal_scope_refile.outputs.outcome != 'closed'" in notify
+
+
+def test_heal_scope_refile_step_files_once_and_closes(tmp_path):
+	proc, calls, github_output, created = _run_hsr_step(tmp_path)
+	output = proc.stdout + proc.stderr
+	assert proc.returncode == 0, output
+	writes = _hr_writes(calls)
+	assert _hr_is_create(writes[0])
+	assert "labels[]=ai:engine-claude" in writes[0]
+	assert writes[1][:2] == ["issue", "close"] and writes[1][writes[1].index("--reason") + 1] == "not planned"
+	assert writes[2][:2] == ["issue", "edit"] and "ai:closed" in writes[2] and "ai:awaiting-approval" in writes[2]
+	assert not any("ai:not-planned-decision" in arg for call in writes for arg in call)
+	posts = _hsr_comment_posts(calls)
+	assert len(posts) == 1 and len(writes) == 4
+	assert posts[0].startswith("body=Re-filed as #11700:") and "HEAL_SCOPE_REFILE_ENABLED" in posts[0]
+	assert posts[0].rstrip().endswith(f"<!-- ai:heal-scope-refile:v1 heal={HSR_ISSUE} new=11700 -->")
+	searches = [call for call in calls if "search/issues" in call]
+	assert len(searches) == 1 and any(f"heal={HSR_ISSUE}" in arg for arg in searches[0])
+	assert calls.index(searches[0]) < calls.index(writes[0])
+	assert created.rstrip().splitlines()[-1] == f"<!-- ai:heal-scope-refile:v1 heal={HSR_ISSUE} plan_comment=777 -->"
+	assert "> Edit `scripts/foo.py`." in created
+	assert "files_touched:\n  - tests/**\n  - changelog.d/*\n  - agents.d/*\n" in created
+	assert "- `scripts/foo.py`" in created.splitlines()
+	lines = github_output.splitlines()
+	assert "outcome=closed" in lines and "new_issue=11700" in lines
+	assert f"HEAL_SCOPE_REFILE issue={HSR_ISSUE} new=11700 outcome=filed reason=- comment=posted" in output
+
+
+def test_heal_scope_refile_step_rerun_with_marker_files_nothing(tmp_path):
+	proc, calls, github_output, _created = _run_hsr_step(tmp_path, comments=[_hsr_hold(), _hsr_marker()])
+	output = proc.stdout + proc.stderr
+	assert proc.returncode == 0, output
+	assert not [call for call in calls if "search/issues" in call or _hr_is_create(call)]
+	assert _hsr_comment_posts(calls) == []
+	assert "outcome=closed" in github_output.splitlines()
+	assert f"HEAL_SCOPE_REFILE issue={HSR_ISSUE} new=11700 outcome=exists reason=- comment=present" in output
+
+
+def test_heal_scope_refile_step_search_hit_files_nothing(tmp_path):
+	hit = {"number": 11701, "state": "closed", "user": {"login": PIPELINE},
+		"body": f"x\n\n<!-- ai:heal-scope-refile:v1 heal={HSR_ISSUE} plan_comment=1 -->"}
+	proc, calls, github_output, _created = _run_hsr_step(tmp_path, search=[hit])
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert not [call for call in calls if _hr_is_create(call)]
+	assert "new_issue=11701" in github_output.splitlines()
+	# A hit by another author, or a PR, is ignored.
+	for index, bad in enumerate((dict(hit, user={"login": "mallory"}), dict(hit, pull_request={}))):
+		run_dir = tmp_path / f"bad{index}"
+		run_dir.mkdir()
+		_proc, calls, _github_output, _created = _run_hsr_step(run_dir, search=[bad])
+		assert [call for call in calls if _hr_is_create(call)]
+
+
+def test_heal_scope_refile_step_switch_off_makes_no_calls(tmp_path):
+	proc, calls, github_output, _created = _run_hsr_step(tmp_path, env_extra={"HEAL_SCOPE_REFILE_ENABLED": "Off"})
+	assert proc.returncode == 0
+	assert calls == []
+	assert "outcome=skipped" in github_output.splitlines()
+	assert f"HEAL_SCOPE_REFILE issue={HSR_ISSUE} new=- outcome=skipped reason=disabled" in proc.stdout
+
+
+def test_heal_scope_refile_step_create_failure_closes_nothing(tmp_path):
+	proc, calls, github_output, _created = _run_hsr_step(tmp_path, env_extra={"FAKE_CREATE_FAIL": "1"})
+	assert proc.returncode == 0
+	assert not [call for call in calls if call[:2] in (["issue", "edit"], ["issue", "close"])]
+	assert _hsr_comment_posts(calls) == []
+	assert "outcome=failed" in github_output.splitlines()
+	assert f"HEAL_SCOPE_REFILE issue={HSR_ISSUE} new=- outcome=failed reason=create_failed" in proc.stdout
+
+
+def test_heal_scope_refile_step_search_failure_writes_nothing(tmp_path):
+	proc, calls, github_output, _created = _run_hsr_step(tmp_path, env_extra={"FAKE_SEARCH_FAIL": "1"})
+	assert proc.returncode == 0
+	assert _hr_writes(calls) == []
+	assert "outcome=skipped" in github_output.splitlines()
+	assert "reason=search_failed" in proc.stdout
+
+
+def test_heal_scope_refile_step_close_failure_then_rerun(tmp_path):
+	run_dir = tmp_path / "first"
+	run_dir.mkdir()
+	proc, calls, github_output, _created = _run_hsr_step(run_dir, env_extra={"FAKE_CLOSE_FAIL": "1"})
+	assert proc.returncode == 0
+	lines = github_output.splitlines()
+	assert "outcome=failed" in lines and "outcome=closed" not in lines and "new_issue=11700" in lines
+	assert f"HEAL_SCOPE_REFILE issue={HSR_ISSUE} new=11700 outcome=failed reason=close_failed" in proc.stdout
+	posts = _hsr_comment_posts(calls)
+	assert len(posts) == 1 and "closing this heal issue failed" in posts[0]
+	assert posts[0].rstrip().splitlines()[-1] == f"<!-- ai:heal-scope-refile:v1 heal={HSR_ISSUE} new=11700 -->"
+	# The rerun reuses #11700 and posts the explanation once the close works.
+	run_dir = tmp_path / "rerun"
+	run_dir.mkdir()
+	proc, calls, github_output, _created = _run_hsr_step(run_dir,
+		comments=[_hsr_hold(), _hsr_marker(close_failed=True)])
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert not [call for call in calls if "search/issues" in call or _hr_is_create(call)]
+	posts = _hsr_comment_posts(calls)
+	assert len(posts) == 1 and posts[0].startswith("body=Re-filed as #11700:")
+	assert "outcome=closed" in github_output.splitlines()
+
+
+def test_heal_scope_refile_step_non_heal_issue_untouched(tmp_path):
+	proc, calls, github_output, _created = _run_hsr_step(tmp_path, labels=("ai:engine-claude",))
+	assert proc.returncode == 0
+	assert _hr_writes(calls) == []
+	assert not [call for call in calls if "search/issues" in call]
+	assert "outcome=skipped" in github_output.splitlines()
+	assert f"HEAL_SCOPE_REFILE issue={HSR_ISSUE} new=- outcome=skipped reason=not_heal_issue" in proc.stdout
+
+
+def test_heal_scope_refile_step_without_helper_skips(tmp_path):
+	proc, calls, github_output, _created = _run_hsr_step(tmp_path)
+	shutil.rmtree(tmp_path / "work" / ".codex-workflow-src")
+	(tmp_path / "gh.log").unlink()
+	proc = subprocess.run(["bash", "-c", _step_run(HSR_STEP)], cwd=str(tmp_path / "work"), text=True,
+		capture_output=True, timeout=60, env={"PATH": "/usr/bin:/bin", "ISSUE_NUMBER": HSR_ISSUE,
+			"GITHUB_OUTPUT": str(tmp_path / "github_output"), "HEAL_SCOPE_REFILE_ENABLED": "true"})
+	assert proc.returncode == 0
+	assert not (tmp_path / "gh.log").exists()
+	assert f"HEAL_SCOPE_REFILE issue={HSR_ISSUE} new=- outcome=skipped reason=helper_missing" in proc.stdout
+
+
+def test_heal_scope_refile_step_root_hit_reused_only_when_it_covers_the_plan_paths(tmp_path):
+	root = "c" * 64
+	heal_body = f"<!-- workflow-failure-heal:root={root} -->\n" + HR_HEAL_BODY
+	root_line = f"<!-- ai:heal-scope-refile-root:v1 root={root} -->"
+	covering = {"number": 11702, "state": "open", "user": {"login": PIPELINE},
+		"body": f"x\n\n- `scripts/foo.py`\n\n{root_line}\n<!-- ai:heal-scope-refile:v1 heal=11000 plan_comment=1 -->"}
+	proc, calls, github_output, _created = _run_hsr_step(tmp_path, search=[covering], heal_body=heal_body)
+	output = proc.stdout + proc.stderr
+	assert proc.returncode == 0, output
+	assert not [call for call in calls if _hr_is_create(call)]
+	assert len([call for call in calls if "search/issues" in call]) == 2
+	assert "new_issue=11702" in github_output.splitlines()
+	posts = _hsr_comment_posts(calls)
+	assert len(posts) == 1 and posts[0].startswith("body=Re-filed as #11702:")
+	assert "earlier heal generation" in posts[0] and "held plan was added to #11702 as a comment" in posts[0]
+	assert "The new issue carries the held plan" not in posts[0]
+	# The held plan is copied onto #11702 before the heal issue is closed.
+	copies = [call for call in calls if call[0] == "api" and call[1] == f"repos/{REPO}/issues/11702/comments"]
+	assert len(copies) == 1 and calls.index(copies[0]) < calls.index(next(c for c in calls if c[:2] == ["issue", "close"]))
+	copy = (tmp_path / "runtime" / "plan_heal_scope_refile_root_comment.md").read_text()
+	assert "> Edit `scripts/foo.py`." in copy
+	assert copy.rstrip().splitlines()[-1] == f"<!-- ai:heal-scope-refile-plan:v1 heal={HSR_ISSUE} plan_comment=777 -->"
+	assert f"HEAL_SCOPE_REFILE issue={HSR_ISSUE} new=11702 outcome=exists reason=- comment=posted" in output
+	# An open root hit that does not list this plan's out-of-scope files is not
+	# reused: a new re-file carrying this plan is created.
+	run_dir = tmp_path / "uncovered"
+	run_dir.mkdir()
+	other = dict(covering, body=covering["body"].replace("scripts/foo.py", "scripts/other.py"))
+	proc, calls, github_output, created = _run_hsr_step(run_dir, search=[other], heal_body=heal_body)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert [call for call in calls if _hr_is_create(call)]
+	assert "new_issue=11700" in github_output.splitlines()
+	assert root_line in created.splitlines()
+	posts = _hsr_comment_posts(calls)
+	assert len(posts) == 1 and "The new issue carries the held plan" in posts[0]
+
+
+def test_heal_scope_refile_step_root_hit_copy_failure_files_a_new_refile(tmp_path):
+	root = "d" * 64
+	heal_body = f"<!-- workflow-failure-heal:root={root} -->\n" + HR_HEAL_BODY
+	covering = {"number": 11702, "state": "open", "user": {"login": PIPELINE},
+		"body": f"x\n\n- `scripts/foo.py`\n\n<!-- ai:heal-scope-refile-root:v1 root={root} -->"}
+	proc, calls, github_output, created = _run_hsr_step(tmp_path, search=[covering], heal_body=heal_body,
+		env_extra={"FAKE_COMMENT_FAIL": "1"})
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert [call for call in calls if _hr_is_create(call)]
+	assert "new_issue=11700" in github_output.splitlines()
+	assert "> Edit `scripts/foo.py`." in created
+
+
+def test_heal_scope_refile_step_root_reuse_close_failure_rerun_keeps_wording(tmp_path):
+	root = "e" * 64
+	heal_body = f"<!-- workflow-failure-heal:root={root} -->\n" + HR_HEAL_BODY
+	covering = {"number": 11702, "state": "open", "user": {"login": PIPELINE},
+		"body": f"x\n\n- `scripts/foo.py`\n\n<!-- ai:heal-scope-refile-root:v1 root={root} -->"}
+	run_dir = tmp_path / "first"
+	run_dir.mkdir()
+	proc, calls, _github_output, _created = _run_hsr_step(run_dir, search=[covering], heal_body=heal_body,
+		env_extra={"FAKE_CLOSE_FAIL": "1"})
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	posts = _hsr_comment_posts(calls)
+	assert len(posts) == 1
+	note = posts[0][len("body="):]
+	assert note.rstrip().splitlines()[-2:] == ["<!-- ai:heal-scope-refile-root-reused:v1 new=11702 -->",
+		f"<!-- ai:heal-scope-refile:v1 heal={HSR_ISSUE} new=11702 -->"]
+	marker = dict(_hsr_marker("11702", close_failed=True), body=note)
+	run_dir = tmp_path / "rerun"
+	run_dir.mkdir()
+	proc, calls, github_output, _created = _run_hsr_step(run_dir, comments=[_hsr_hold(), marker],
+		heal_body=heal_body)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert not [call for call in calls if "search/issues" in call or _hr_is_create(call)]
+	posts = _hsr_comment_posts(calls)
+	assert len(posts) == 1 and "earlier heal generation" in posts[0]
+	assert "The new issue carries the held plan" not in posts[0]
+	assert "outcome=closed" in github_output.splitlines()
+
+
+def test_heal_scope_refile_step_root_hit_lost_copy_response_reuses_the_refile(tmp_path):
+	# The copy POST "fails" but GitHub accepted it: the one read of #M finds the
+	# pipeline-login copy marker, so no second re-file is created.
+	root = "f" * 64
+	heal_body = f"<!-- workflow-failure-heal:root={root} -->\n" + HR_HEAL_BODY
+	covering = {"number": 11702, "state": "open", "user": {"login": PIPELINE},
+		"body": f"x\n\n- `scripts/foo.py`\n\n<!-- ai:heal-scope-refile-root:v1 root={root} -->"}
+	copy = {"id": 70, "created_at": "2026-12-10T11:00:00Z", "user": {"login": PIPELINE}, "author_association": "OWNER",
+		"body": f"> plan\n\n<!-- ai:heal-scope-refile-plan:v1 heal={HSR_ISSUE} plan_comment=777 -->"}
+	proc, calls, github_output, _created = _run_hsr_step(tmp_path, comments=[_hsr_hold(), copy], search=[covering],
+		heal_body=heal_body, env_extra={"FAKE_COMMENT_FAIL": "1"})
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert not [call for call in calls if _hr_is_create(call)]
+	assert [call for call in calls if "--paginate" in call and f"repos/{REPO}/issues/11702/comments?per_page=100" in call]
+	assert "new_issue=11702" in github_output.splitlines()
+	# The same marker from another author does not count.
+	run_dir = tmp_path / "forged"
+	run_dir.mkdir()
+	forged = dict(copy, user={"login": "mallory"})
+	proc, calls, github_output, _created = _run_hsr_step(run_dir, comments=[_hsr_hold(), forged], search=[covering],
+		heal_body=heal_body, env_extra={"FAKE_COMMENT_FAIL": "1"})
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert [call for call in calls if _hr_is_create(call)]
+	assert "may have been posted to #11702" in proc.stdout + proc.stderr
