@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "collect_workflow_logs.py is repeatedly extended by workflow-optimization (wfopt) follow-up issues. These add failure classification, such as runner-setup-failed and preflight root-failure detection, together with tests in test_collect_workflow_logs.py.",
   "timestamps": {
     "created_at": "2026-12-30T04:19:06Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-30T04:19:53Z",
     "superseded_at": null
   }
 }
