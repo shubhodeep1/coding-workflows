@@ -5332,6 +5332,8 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
+          type gh_retry &>/dev/null || gh_retry() { "$@"; }
 
           PR_URL="${{ steps.create_pr.outputs.pr_url }}"
           PR_NUMBER="$(printf '%s\n' "${PR_URL}" | sed -E 's#.*/pull/([0-9]+).*#\1#')"
@@ -5341,9 +5343,23 @@ jobs:
 
           PR_HEAD_REF=""
           if [ -n "${PR_NUMBER}" ]; then
-            _pr_view_json="$(gh pr view "${PR_NUMBER}" --repo "${{ github.repository }}" --json headRefName,files 2>/dev/null || echo '{}')"
-            PR_HEAD_REF="$(echo "${_pr_view_json}" | jq -r '.headRefName // ""')"
-            echo "${_pr_view_json}" | jq -r '.files[].path' > "${CHANGED_FILES_FILE}" || true
+            PR_HEAD_REF="$(gh_retry gh pr view "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --json headRefName --jq '.headRefName // ""' 2>/dev/null || true)"
+            # §14: audited call = this step's own former
+            # `gh pr view --json headRefName,files`; its `files` connection can
+            # stop at 100 entries, so the list now comes from the paginated REST
+            # pulls/{n}/files read (the pattern `_gh_pr_cache_fetch` uses in
+            # scripts/gh_helpers.sh). One API call becomes two on success (this
+            # read is one call per 100 files). A failed read fails open to the
+            # `git show` fallback below; the temp file keeps a read that fails
+            # after page 1 from leaving a partial list behind.
+            _pr_files_tmp="$(mktemp "${RUNNER_TEMP:-/tmp}/pr_changed_files.XXXXXX")"
+            if gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[].filename' > "${_pr_files_tmp}"; then
+              mv "${_pr_files_tmp}" "${CHANGED_FILES_FILE}"
+            else
+              echo "::warning::Paginated PR files read failed for PR #${PR_NUMBER}; falling back to git show"
+              rm -f "${_pr_files_tmp}"
+              : > "${CHANGED_FILES_FILE}"
+            fi
           else
             : > "${CHANGED_FILES_FILE}"
           fi
