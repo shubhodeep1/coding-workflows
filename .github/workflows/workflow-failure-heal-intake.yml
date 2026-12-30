@@ -773,7 +773,9 @@ jobs:
       TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
       TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
       # Read-only GitHub App switches (#12555); kept in step with the intake job's
-      # env. This job fetches no App token, so the gh helpers keep their PAT path.
+      # env. This job fetches no App token, so the App step of gh_read is inert here;
+      # with GH_RETRY_READ_ROUTING_ENABLED=true, gh_retry still sends same-repo reads
+      # through gh_read, which tries the job token (GH_READ_TOKEN) before GH_PAT.
       GH_APP_READ_ENABLED: ${{ vars.GH_APP_READ_ENABLED || 'false' }}
       GH_RETRY_READ_ROUTING_ENABLED: ${{ vars.GH_RETRY_READ_ROUTING_ENABLED || 'false' }}
     steps:
