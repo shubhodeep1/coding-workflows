@@ -978,10 +978,43 @@ def test_delivered_check_isolates_unresolvable_number() -> None:
 	assert any(line.startswith("ISSUE_PR_AUDIT_ACT op=delivered_check refs=51 ") and line.endswith("outcome=ok") for line in logs)
 
 
-def test_delivered_check_split_stops_when_both_halves_fail() -> None:
+def test_delivered_check_stops_on_http_error() -> None:
+	"""An HTTP status is a service failure, not an unresolvable number: no split."""
 	transport = FakeTransport()
 	transport.graphql_payload = ApiError("gh_api_failed status=502")
 	logs: list[str] = []
 	assert act.fetch_delivered(transport, HOST, list(range(1, 11)), log=logs.append) is None
-	assert len(transport.graphql_queries) == 3
-	assert "ISSUE_PR_AUDIT_ACT op=delivered_check refs=10 queries=3 outcome=failed" in logs
+	assert len(transport.graphql_queries) == 1
+	assert "ISSUE_PR_AUDIT_ACT op=delivered_check refs=10 queries=1 outcome=failed" in logs
+
+
+def test_delivered_check_two_bad_numbers_in_different_halves() -> None:
+	"""Review fix: bad numbers in both halves of batch 1 neither fail the check nor starve batch 2."""
+	merged = [_xref(_pr(90, "2026-11-30T10:00:00Z"), "2026-11-30T09:00:00Z")]
+	transport = _NotFoundTransport({7, 40}, {77: merged, 13: merged})
+	logs: list[str] = []
+	found = act.fetch_delivered(transport, HOST, list(range(1, 101)), log=logs.append)
+	assert found is not None and 7 not in found and 40 not in found
+	assert set(range(51, 101)) <= set(found) and found[77][0]["pr"] == 90 and found[13][0]["pr"] == 90
+	assert len(transport.graphql_queries) <= act.DELIVERED_QUERY_MAX_READS
+	assert any(line.startswith("ISSUE_PR_AUDIT_ACT op=delivered_check refs=100 ") and line.endswith("outcome=ok") for line in logs)
+
+
+def test_delivered_check_unknown_failures_stay_within_read_budget() -> None:
+	transport = FakeTransport()
+	transport.graphql_payload = ApiError("gh_api_failed status=unknown")
+	logs: list[str] = []
+	assert act.fetch_delivered(transport, HOST, list(range(1, 51)), log=logs.append) is None
+	assert len(transport.graphql_queries) == act.DELIVERED_QUERY_MAX_READS
+	assert f"ISSUE_PR_AUDIT_ACT op=delivered_check refs=50 queries={act.DELIVERED_QUERY_MAX_READS} outcome=failed" in logs
+
+
+def test_delivered_check_stops_splitting_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+	"""Review fix: a slow (hung) first read is not followed by split reads."""
+	monkeypatch.setattr(act, "DELIVERED_QUERY_MAX_SECONDS", -1)
+	transport = FakeTransport()
+	transport.graphql_payload = ApiError("gh_api_failed status=unknown")
+	logs: list[str] = []
+	assert act.fetch_delivered(transport, HOST, list(range(1, 51)), log=logs.append) is None
+	assert len(transport.graphql_queries) == 1
+	assert "ISSUE_PR_AUDIT_ACT op=delivered_check refs=50 queries=1 outcome=failed" in logs

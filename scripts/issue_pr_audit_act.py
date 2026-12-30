@@ -70,8 +70,12 @@ GitHub API budget (CLAUDE.md §14), per run
   50 aliases a call), when every number resolves; 0 when no candidate plan
   is from an older report or has evidence in this repository. A number that
   does not resolve (NOT_FOUND) fails its whole call, so a failed batch is
-  halved until that number is isolated, within ``DELIVERED_QUERY_MAX_READS``
-  (16) reads a run in all; the split stops where both halves fail. A plan is ``delivered`` when a merged
+  halved until that number is isolated. Every batch is read once before any
+  split, so a bad number never keeps a later batch unread; the splits stop at
+  ``DELIVERED_QUERY_MAX_READS`` (16) reads a run in all, when no read may start
+  ``DELIVERED_QUERY_MAX_SECONDS`` (120) after the first, or at a read that
+  fails with an HTTP status (a service failure, not a bad number: GraphQL
+  NOT_FOUND comes with HTTP 200). A plan is ``delivered`` when a merged
   pull request of this repository, not a generated chore branch and not the
   evidence item itself, merged after the report's ``window_end`` (start of
   the next UTC day when the marker lacks it) and referenced the item no
@@ -114,6 +118,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Callable
@@ -154,6 +159,10 @@ DELIVERED_QUERY_MAX_REFS = 100
 # Read budget including the splits that isolate an unresolvable number (one bad
 # number in a 50-number batch costs 1 + 2 * 6 = 13 reads).
 DELIVERED_QUERY_MAX_READS = 16
+# Wall-clock budget: no read starts this long after the check began, so a hung
+# GraphQL endpoint (GhTransport retries a 120 s timeout 3 times) ends the check
+# inside the step's 10-minute timeout instead of splitting on.
+DELIVERED_QUERY_MAX_SECONDS = 120
 REPORT_WINDOW_END_RE = re.compile(r"\bwindow_end=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z)(?=\s)")
 HOST_ITEM_URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/([0-9]{1,9})$")
 _DELIVERED_PR_FIELDS = "number merged mergedAt headRefName repository { nameWithOwner }"
@@ -418,10 +427,12 @@ def fetch_delivered(transport: Any, host: str, wanted: Any, log: Callable[[str],
 	"""``{evidence number: [merged PR entries]}`` for up to ``DELIVERED_QUERY_MAX_REFS`` numbers; None on failure.
 
 	``wanted`` is an iterable of evidence numbers (a dict iterates its keys).
-	Numbers past the cap are not queried and their plans file as before. A
-	failed batch is halved until the unresolvable number is isolated, within
-	``DELIVERED_QUERY_MAX_READS`` reads; a number left unanswered has no
-	entries, so its plan files as before.
+	Numbers past the cap are not queried and their plans file as before. Each
+	batch is read once; a failed batch is then halved until every unresolvable
+	number is isolated, within ``DELIVERED_QUERY_MAX_READS`` reads and
+	``DELIVERED_QUERY_MAX_SECONDS``; a read failing with an HTTP status stops
+	all further reads. A number left unanswered has no entries, so its plan
+	files as before.
 	"""
 	numbers = [int(number) for number in dict.fromkeys(wanted)][:DELIVERED_QUERY_MAX_REFS]
 	if not numbers:
@@ -429,15 +440,27 @@ def fetch_delivered(transport: Any, host: str, wanted: Any, log: Callable[[str],
 		return {}
 	found: dict[int, list[dict[str, Any]]] = {}
 	queries = 0
+	deadline = time.monotonic() + DELIVERED_QUERY_MAX_SECONDS
+	transport_failed = False
+
+	def can_read() -> bool:
+		if transport_failed or queries >= DELIVERED_QUERY_MAX_READS:
+			return False
+		return queries == 0 or time.monotonic() <= deadline
 
 	def read(batch: list[int]) -> bool:
-		nonlocal queries
-		if queries >= DELIVERED_QUERY_MAX_READS:
+		nonlocal queries, transport_failed
+		if not can_read():
 			return False
 		queries += 1
 		try:
 			payload = transport.graphql(build_delivered_query(host, batch))
-		except ipa.ApiError:
+		except ipa.ApiError as exc:
+			# An unknown number is a GraphQL NOT_FOUND error (HTTP 200, so
+			# status=unknown) and gh exits non-zero for the whole query; an HTTP
+			# status means the service failed, and no split can help.
+			if re.search(r"\bstatus=[0-9]{3}\b", str(exc)):
+				transport_failed = True
 			return False
 		if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
 			raise ValueError("payload has no data")
@@ -449,27 +472,24 @@ def fetch_delivered(transport: Any, host: str, wanted: Any, log: Callable[[str],
 		return True
 
 	def isolate(batch: list[int]) -> None:
-		# GitHub answers an unknown number with a NOT_FOUND error and gh exits
-		# non-zero for the whole query: halve the failed batch to isolate it.
-		# Both halves failing looks like a transport error, so the split stops
-		# there (and, before any read answered, the whole check fails as before).
-		if len(batch) < 2:
+		# Halve a failed batch until each unresolvable number is alone. Both
+		# halves failing can mean one bad number in each, so both are split
+		# further; the read and time budgets bound a failure that is not a
+		# bad number.
+		if len(batch) < 2 or not can_read():
 			return
 		halves = [batch[:len(batch) // 2], batch[len(batch) // 2:]]
 		results = [read(half) for half in halves]
-		if not any(results):
-			if not found:
-				raise ipa.ApiError("gh_api_failed status=split_failed")
-			return
 		for half, ok in zip(halves, results):
 			if not ok:
 				isolate(half)
 
 	try:
-		for start in range(0, len(numbers), DELIVERED_QUERY_BATCH):
-			batch = numbers[start:start + DELIVERED_QUERY_BATCH]
-			if not read(batch):
-				isolate(batch)
+		batches = [numbers[start:start + DELIVERED_QUERY_BATCH] for start in range(0, len(numbers), DELIVERED_QUERY_BATCH)]
+		# Every batch gets its own read before any split spends the budget.
+		failed = [batch for batch in batches if not read(batch)]
+		for batch in failed:
+			isolate(batch)
 		if not found:
 			raise ipa.ApiError("gh_api_failed status=no_answer")
 	except (ipa.ApiError, KeyError, TypeError, ValueError):
