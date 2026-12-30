@@ -508,7 +508,8 @@ def test_applied_decision_is_closed_with_pr_link(monkeypatch: pytest.MonkeyPatch
 	state = {
 		"audit": {"result": _result(applied_decisions=[{"path": "docs/plans/a.md", "issue": 99}])},
 		"collect": {"decision_issues": {"docs/plans/a.md": {"number": 3, "comments": 1}}, "answers": ["docs/plans/a.md"]},
-		"apply": {"pr_number": "12"},
+		# Issue #12598: the PR is named only when it edited the plan.
+		"apply": {"pr_number": "12", "edited_plans": ["docs/plans/a.md"]},
 	}
 	out = pa.run_decisions("o/r", state)
 	assert out["closed"] == [3]
@@ -1925,3 +1926,201 @@ def test_skip_report_keeps_unheaded_lines_after_waiting_projects(monkeypatch: py
 	skip = [b["body"] for m, p, b in fake.calls if m == "PATCH"][-1]
 	assert "## Waiting projects" not in skip and "- #5 project five" not in skip
 	assert "Maintenance PR: " in skip and "Project started: " in skip and "<summary>Audit report</summary>" in skip
+
+
+# ---------------------------------------------------------------- decision re-ask guard (#12598)
+
+def _git_out(work: Path, *args: str) -> str:
+	return subprocess.run(["git", "-C", str(work), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _recent(head: str, before: str = "", after: str = "", pr: str = "", issue: int = 11818) -> dict[str, Any]:
+	return {"issue": issue, "pr": pr, "closed_at": pa._iso(NOW - dt.timedelta(hours=1)), "blob_before": before, "blob_after": after, "head_blob": head}
+
+
+def _reask_state(entry: dict[str, Any] | None) -> dict[str, Any]:
+	return {
+		"audit": {"result": _result(needs_decision=[{"path": "docs/plans/a.md", "questions": "Q1: which? A) x B) y"}])},
+		"collect": {"decision_issues": {}, "recent_applied": {"docs/plans/a.md": entry} if entry else {}},
+	}
+
+
+def _issue_posts(fake: FakeGh) -> list[Any]:
+	return [b for m, p, b in fake.calls if m == "POST" and p == "repos/o/r/issues"]
+
+
+def test_recently_applied_unchanged_plan_is_not_reasked(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_decisions("o/r", _reask_state(_recent("b" * 40, before="a" * 40, after="b" * 40, pr="12")))
+	assert _issue_posts(fake) == [] and fake.calls == []
+	assert out["suppressed"] == ["docs/plans/a.md"] and out["opened"] == {}
+	assert "PLAN_AUTOPILOT_DECISION outcome=skip reason=recently_applied plan=docs/plans/a.md issue=11818" in capsys.readouterr().out
+
+
+def test_recently_applied_changed_or_expired_plan_is_reasked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_decisions("o/r", _reask_state(_recent("c" * 40, before="a" * 40, after="b" * 40, pr="12")))
+	assert len(_issue_posts(fake)) == 1 and out["suppressed"] == []
+	assert not any(p.startswith("repos/o/r/pulls") for _m, p, _b in fake.calls)
+	assert "PLAN_AUTOPILOT_DECISION outcome=open reason=plan_changed plan=docs/plans/a.md issue=11818" in capsys.readouterr().out
+	# An unknown blob (no workdir, archived plan) asks again as before.
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	assert pa.run_decisions("o/r", _reask_state(_recent("", after="b" * 40)))["suppressed"] == [] and len(_issue_posts(fake)) == 1
+	# Collect drops records outside the window, and every record with a window of 0.
+	record = {"issue": 7, "pr": "", "closed_at": pa._iso(NOW - dt.timedelta(hours=73)), "blob_before": "", "blob_after": "b" * 40}
+	fresh = dict(record, closed_at=pa._iso(NOW - dt.timedelta(hours=1)))
+	prior = {pa.RECENT_APPLIED_KEY: {"docs/plans/a.md": record, "docs/plans/b.md": fresh}}
+	kept = pa.recent_applied_for_collect(prior, None, NOW, 72)
+	assert list(kept) == ["docs/plans/b.md"] and kept["docs/plans/b.md"]["head_blob"] == ""
+	assert pa.recent_applied_for_collect(prior, None, NOW, 0) == {}
+	# Malformed or forged records never reach git or the API.
+	bad = {
+		"docs/plans/../x.md": fresh,
+		"docs/plans/c.md": dict(fresh, pr="1; rm"),
+		"docs/plans/d.md": dict(fresh, blob_after="HEAD"),
+		"docs/plans/e.md": dict(fresh, issue="7"),
+		"docs/plans/f.md": dict(fresh, closed_at=pa._iso(NOW + dt.timedelta(days=30))),
+	}
+	assert pa.recent_applied_for_collect({pa.RECENT_APPLIED_KEY: bad}, None, NOW, 72) == {}
+
+
+def test_reask_when_audit_base_predates_applying_pr(monkeypatch: pytest.MonkeyPatch) -> None:
+	entry = _recent("a" * 40, before="a" * 40, after="b" * 40, pr="12")
+	for route, expect_skip in (({"merged_at": "2026-11-25T10:00:00Z", "state": "closed"}, True), ({"merged_at": None, "state": "closed"}, False), (pa.ReadError("boom"), False)):
+		fake = FakeGh({"GET repos/o/r/pulls/12": route})
+		monkeypatch.setattr(pa, "gh_api", fake)
+		state = _reask_state(entry)
+		# Two needs_decision items on the same applying PR read it once.
+		state["collect"]["recent_applied"]["docs/plans/b.md"] = dict(entry, issue=11825)
+		state["audit"]["result"]["needs_decision"].append({"path": "docs/plans/b.md", "questions": "Q1: which? A) x B) y"})
+		out = pa.run_decisions("o/r", state)
+		pr_reads = [c for c in fake.calls if c[0] == "GET" and c[1] == "repos/o/r/pulls/12"]
+		assert len(pr_reads) == 1
+		if expect_skip:
+			assert out["suppressed"] == ["docs/plans/a.md", "docs/plans/b.md"] and _issue_posts(fake) == []
+		else:
+			assert out["suppressed"] == [] and len(_issue_posts(fake)) == 2
+
+
+def test_applied_close_comment_names_pr_only_when_it_edited_the_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	work = _git_repo(tmp_path)
+	base = _git_out(work, "rev-parse", "HEAD")
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+
+	def state(edited: list[str]) -> dict[str, Any]:
+		return {
+			"audit": {"result": _result(applied_decisions=[{"path": "docs/plans/a.md", "issue": 3}])},
+			"collect": {"decision_issues": {"docs/plans/a.md": {"number": 3, "comments": 1}}, "answers": ["docs/plans/a.md"], "input": {"head_sha": base}},
+			"apply": {"pr_number": "12", "edited_plans": edited},
+		}
+
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_decisions("o/r", state([]), work)
+	bodies = [b["body"] for m, p, b in fake.calls if m == "POST" and p == "repos/o/r/issues/3/comments"]
+	assert len(bodies) == 1 and "#12" not in bodies[0] and "no change to this plan's file" in bodies[0]
+	record = out["applied"]["docs/plans/a.md"]
+	blob = _git_out(work, "rev-parse", "HEAD:docs/plans/a.md")
+	assert record == {"issue": 3, "pr": "", "closed_at": pa._iso(NOW), "blob_before": blob, "blob_after": blob}
+	# The maintenance commit edited the plan: the PR is named and recorded.
+	(work / "docs" / "plans" / "a.md").write_text("# Plan a.md\n\nRefreshed.\n", encoding="utf-8")
+	_git_out(work, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-am", "refresh")
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_decisions("o/r", state(["docs/plans/a.md"]), work)
+	assert any(m == "POST" and p == "repos/o/r/issues/3/comments" and "#12" in b["body"] for m, p, b in fake.calls)
+	record = out["applied"]["docs/plans/a.md"]
+	assert record["pr"] == "12" and record["blob_before"] == blob and record["blob_after"] == _git_out(work, "rev-parse", "HEAD:docs/plans/a.md") != blob
+
+
+def test_next_state_keeps_and_prunes_recent_applied_decisions(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.DECISION_REASK_ENV, raising=False)
+	def rec(hours_ago: float, issue: int = 5) -> dict[str, Any]:
+		return {"issue": issue, "pr": "", "closed_at": pa._iso(NOW - dt.timedelta(hours=hours_ago)), "blob_before": "", "blob_after": "b" * 40}
+	prior = {pa.RECENT_APPLIED_KEY: {"docs/plans/a.md": rec(80), "docs/plans/b.md": rec(10, 4), "docs/plans/c.md": rec(5)}, "decision_issues": {}}
+	state = {"gate": {"prior_state": prior}, "decisions": {"applied": {"docs/plans/b.md": rec(0, 9)}}, "error": {"stage": "dispatch", "reason": "x"}}
+	data = pa.next_state(state, NOW)
+	kept = data[pa.RECENT_APPLIED_KEY]
+	assert sorted(kept) == ["docs/plans/b.md", "docs/plans/c.md"] and kept["docs/plans/b.md"]["issue"] == 9
+	# The marker round-trips the records.
+	assert pa.parse_state_marker(pa.render_state_marker(data))[pa.RECENT_APPLIED_KEY] == kept
+	many = {f"docs/plans/p{i:03d}.md": rec(i / 10, i + 1) for i in range(60)}
+	data = pa.next_state({"gate": {"prior_state": {pa.RECENT_APPLIED_KEY: many}}, "decisions": {"applied": {}}}, NOW)
+	assert len(data[pa.RECENT_APPLIED_KEY]) == pa.RECENT_APPLIED_MAX and "docs/plans/p000.md" in data[pa.RECENT_APPLIED_KEY] and "docs/plans/p059.md" not in data[pa.RECENT_APPLIED_KEY]
+	monkeypatch.setenv(pa.DECISION_REASK_ENV, "0")
+	assert pa.RECENT_APPLIED_KEY not in pa.next_state(state, NOW)
+	# No decisions stage: the prior records are left as they were.
+	assert pa.next_state({"gate": {"prior_state": prior}}, NOW)[pa.RECENT_APPLIED_KEY] == prior[pa.RECENT_APPLIED_KEY]
+
+
+def test_decision_reask_hours_validation(capsys: pytest.CaptureFixture[str]) -> None:
+	assert pa.decision_reask_hours_from_env("0") == 0
+	assert pa.decision_reask_hours_from_env("720") == 720
+	assert pa.decision_reask_hours_from_env("") == 72 and pa.decision_reask_hours_from_env(None) == 72
+	assert capsys.readouterr().out == ""
+	assert pa.decision_reask_hours_from_env("721") == 72
+	assert pa.decision_reask_hours_from_env("abc") == 72
+	assert pa.decision_reask_hours_from_env("07") == 72
+	assert "::warning::PLAN_AUTOPILOT_DECISION_REASK_HOURS is invalid (configured='abc'; must be an integer 0-720); using 72." in capsys.readouterr().out
+
+
+def test_plan_blob_reads_committed_blob(tmp_path: Path) -> None:
+	work = _git_repo(tmp_path)
+	head = _git_out(work, "rev-parse", "HEAD")
+	blob = _git_out(work, "rev-parse", "HEAD:docs/plans/a.md")
+	assert pa._plan_blob(work, "HEAD", "docs/plans/a.md") == blob
+	assert pa._plan_blob(work, head, "docs/plans/a.md") == blob
+	assert pa._plan_blob(work, "HEAD", "docs/plans/missing.md") == ""
+	assert pa._plan_blob(work, "main", "docs/plans/a.md") == ""
+	assert pa._plan_blob(work, "f" * 40, "docs/plans/a.md") == ""
+	assert pa._plan_blob(work, "HEAD", "README.md") == ""
+	assert pa._plan_blob(None, "HEAD", "docs/plans/a.md") == ""
+	assert pa._plan_blob(tmp_path / "nope", "HEAD", "docs/plans/a.md") == ""
+
+
+def test_closed_decision_records_survive_a_later_write_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+	# Issue #12598: a ReadError after one issue closed keeps that issue's record.
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	fake = FakeGh({"POST repos/o/r/issues/4/comments": pa.ReadError("boom")})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	state = {
+		"audit": {"result": _result(applied_decisions=[{"path": "docs/plans/a.md", "issue": 3}, {"path": "docs/plans/b.md", "issue": 4}])},
+		"collect": {"decision_issues": {"docs/plans/a.md": {"number": 3, "comments": 1}, "docs/plans/b.md": {"number": 4, "comments": 1}}, "answers": ["docs/plans/a.md", "docs/plans/b.md"]},
+		"apply": {},
+	}
+	sink: dict[str, Any] = {}
+	with pytest.raises(pa.ReadError):
+		pa.run_decisions("o/r", state, None, sink)
+	assert list(sink) == ["docs/plans/a.md"] and sink["docs/plans/a.md"]["issue"] == 3
+	data = pa.next_state({"gate": {"prior_state": {}}, "decisions": {"applied": sink}, "error": {"stage": "decisions", "reason": "write_failed"}}, NOW)
+	assert list(data[pa.RECENT_APPLIED_KEY]) == ["docs/plans/a.md"]
+
+
+def test_recent_applied_records_keep_the_marker_under_its_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.DECISION_REASK_ENV, raising=False)
+	monkeypatch.setattr(pa, "RECENT_APPLIED_MARKER_MAX_CHARS", 1500)
+	many = {f"docs/plans/p{i:03d}.md": {"issue": i + 1, "pr": "", "closed_at": pa._iso(NOW - dt.timedelta(hours=i / 10)), "blob_before": "", "blob_after": "b" * 40} for i in range(20)}
+	data = pa.next_state({"gate": {"prior_state": {pa.RECENT_APPLIED_KEY: many}}, "decisions": {"applied": {}}}, NOW)
+	kept = data[pa.RECENT_APPLIED_KEY]
+	assert 0 < len(kept) < 20 and "docs/plans/p000.md" in kept and "docs/plans/p019.md" not in kept
+	assert len(pa.render_state_marker(data)) <= 1500
+
+
+def test_record_kept_when_close_response_is_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+	# Issue #12598: a close PATCH that raises (the response may be lost after
+	# GitHub accepted it) still leaves the record for report to persist.
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	fake = FakeGh({"PATCH repos/o/r/issues/3": pa.ReadError("timeout")})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	state = {
+		"audit": {"result": _result(applied_decisions=[{"path": "docs/plans/a.md", "issue": 3}])},
+		"collect": {"decision_issues": {"docs/plans/a.md": {"number": 3, "comments": 1}}, "answers": ["docs/plans/a.md"]},
+		"apply": {},
+	}
+	sink: dict[str, Any] = {}
+	with pytest.raises(pa.ReadError):
+		pa.run_decisions("o/r", state, None, sink)
+	assert list(sink) == ["docs/plans/a.md"] and sink["docs/plans/a.md"]["issue"] == 3

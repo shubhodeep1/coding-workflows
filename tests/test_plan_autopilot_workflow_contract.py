@@ -92,6 +92,8 @@ def test_enable_variable_defaults_off() -> None:
 	assert "vars.PLAN_AUTOPILOT_ENABLED == 'true'" in text
 	assert "vars.PLAN_AUTOPILOT_ENABLED ||" not in text
 	assert "PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS: ${{ vars.PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS || '24' }}" in text
+	# Issue #12598: the decision re-ask window; the script defaults to 72 too.
+	assert "PLAN_AUTOPILOT_DECISION_REASK_HOURS: ${{ vars.PLAN_AUTOPILOT_DECISION_REASK_HOURS || '72' }}" in _job("plan_autopilot")
 	assert "PLAN_AUTOPILOT_CODEX_MODEL: ${{ vars.PLAN_AUTOPILOT_CODEX_MODEL || '' }}" in _job("plan_autopilot")
 	# Issue #10848: auto-decide defaults on; job-level env reaches collect and decisions.
 	assert "PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED: ${{ vars.PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED || 'true' }}" in _job("plan_autopilot")
