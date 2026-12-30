@@ -72,7 +72,8 @@ Order
    step (``needs_action`` reason ``cycle_cap``). ``fix_issue`` places a hold
    on the fix named by ``cause`` (an ``AUD-###`` through ``act-issues.json``,
    else through the digest's ``audit_fix_markers``; a listed issue URL as
-   given; the fix must be in the item's repository or the host).
+   given; the fix must be in the item's repository or the host, and never the
+   item itself: that is refused as ``fix_is_item``).
    ``operator_step`` upserts the tracker entry ``audit-<n>``
    (``scripts/operator_step_issue.py upsert``) and posts the ``state=done``
    marker. ``approval_step`` upserts ``approve-<n>`` with script-written text
@@ -766,6 +767,12 @@ class ItemsRun:
 			if fix.partition("#")[0].lower() not in (str(entry["repo"]).lower(), self.host.lower()):
 				self.hold_log(entry, fix, "skipped", "fix_out_of_scope")
 				self.record(entry, "fix_issue", "skipped", "fix_out_of_scope")
+				return False
+			if fix.lower() == f"{entry['repo']}#{entry['number']}".lower():
+				# A hold on the item itself could never be met: the item would wait for
+				# its own merge while the unblock judge skips it.
+				self.hold_log(entry, fix, "skipped", "fix_is_item")
+				self.record(entry, "fix_issue", "skipped", "fix_is_item")
 				return False
 		return True
 
