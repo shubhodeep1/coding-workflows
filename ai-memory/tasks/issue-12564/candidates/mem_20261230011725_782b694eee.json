@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12564,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12564\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12566\",\"pr_number\":12566,\"branch\":\"ai/issue-12564\",\"run_id\":\"52649953487\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52649953487\",\"changed_files\":[\"agents.d/12564-fix-merge-code-gaps-entry.md\",\"changelog.d/12564-fix-merge-code-gaps-entry.md\",\"scripts/activation_verify.sh\",\"tests/test_activation_verify.py\"]}",
+  "fingerprint": "35e021136813ba409debab9e15419aea4597c0f617022d1772198855fd21acf6",
+  "lineage": {
+    "issue_number": 12564,
+    "parent_ids": [],
+    "pr_number": 12566,
+    "run_id": "52649953487",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52649953487",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12566"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261230011725_782b694eee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12564,
+    "level": "run",
+    "pr_number": 12566,
+    "run_id": "52649953487"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12564: https://github.com/shubhodeep1/coding-workflows/pull/12566",
+  "timestamps": {
+    "created_at": "2026-12-30T01:17:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
