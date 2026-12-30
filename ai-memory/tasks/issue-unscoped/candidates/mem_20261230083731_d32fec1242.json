@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_autopilot.py:2488-2500, 2524-2530 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The applied-decision record is added to applied_sink only after the GitHub PATCH that closes the issue returns successfully, so a close that succeeds but loses its response leaves no record.\n  WHY: gh_api can raise ReadError on a subprocess timeout or another request failure; if GitHub accepted the close PATCH but the response was lost, cmd_decisions has no partial record to save, the report can update the status issue without it, and a later audit can open the decision issue again (the reviewer rated it MAJOR, mapped here to high; the other three reviewers reported no findings).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_autopilot.py:2488-2500, 2524-2530 | severity=MAJOR | confidence=4\n  PROBLEM: The applied-decision record is added to applied_sink only after the GitHub PATCH that closes the issue returns successfully.\n  WHY: gh_api can raise ReadError on a subprocess timeout or other request failure. If GitHub accepted the close PATCH but the response was lost, execution exits before adding the record. cmd_decisions then has no partial record to preserve; the report can update the status issue without it, and a later audit can open the decision issue again.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b0709c629c481f2cdf2b1b9b5fc068c86bd574b4cb621a4f526cedeba395bf3e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12614,
+    "run_id": "52709784913",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52709784913",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230083731_d32fec1242",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12614,
+    "run_id": "52709784913"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-30T08:37:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
