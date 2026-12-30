@@ -1,0 +1,74 @@
+{
+  "deferred": [],
+  "running": [
+    {
+      "github_issue": 12635,
+      "head_branch": "ai/issue-12635",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52850252583",
+      "issue_status": "done",
+      "local_id": "collector-claude-cost-by-step",
+      "phase": "ai:done",
+      "run_id": 52850252583,
+      "run_status": "in_progress",
+      "started_at": "2026-12-30T22:10:20Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1961,
+        "total": 1965
+      },
+      "tracking_issue": 12588,
+      "wave": 5,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12635,
+      "head_branch": "ai/issue-12635",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52853546446",
+      "issue_status": "done",
+      "local_id": "collector-claude-cost-by-step",
+      "phase": "ai:done",
+      "run_id": 52853546446,
+      "run_status": "in_progress",
+      "started_at": "2026-12-30T22:31:04Z",
+      "tracking_issue": 12588,
+      "wave": 5,
+      "workflow": "CI [pr:12636] [delta]"
+    }
+  ],
+  "schema_version": "state_snapshot.v1",
+  "tick_at": "2026-12-30T23:15:14Z",
+  "totals": {
+    "deferred": 0,
+    "running": 2,
+    "tokens": {
+      "input": 4,
+      "output": 1961,
+      "total": 1965
+    },
+    "tracking_issues": 1
+  },
+  "tracking_issues": [
+    {
+      "current_wave": 5,
+      "integration_ahead_by": "11",
+      "issue_counts": {
+        "closed": 0,
+        "done": 1,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12588,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-30.md",
+      "total_waves": 6,
+      "wave_complete": false
+    }
+  ]
+}
