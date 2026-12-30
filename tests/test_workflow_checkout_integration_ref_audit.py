@@ -374,6 +374,10 @@ def _run_refctx_core(workflow_name: str, mode: str, routing: str | None, extra_e
 			"GITHUB_RUN_ID": "1",
 			"GITHUB_RUN_ATTEMPT": "1",
 			"GH_TOKEN": "x",
+			# The plan.yml / clarify.yml refctx bodies read the runner defaults
+			# (Refs #12593); same values _refctx_run_body substitutes elsewhere.
+			"GITHUB_REPOSITORY": "consumer/repo",
+			"GITHUB_SHA": "a" * 40,
 			"RETARGET_DEFAULT_BRANCH": "main",
 			"FAKE_GIT_MODE": mode,
 			"FAKE_GIT_STATE": str(tmp_path / "clone_count"),
