@@ -1213,6 +1213,12 @@ def _main_heal_refile(args: argparse.Namespace) -> int:
 # does the reads and writes.
 HEAL_SCOPE_REFILE_MARKER_PREFIX = "<!-- ai:heal-scope-refile:v1"
 HEAL_SCOPE_REFILE_ROOT_MARKER_PREFIX = "<!-- ai:heal-scope-refile-root:v1"
+# The close-failure note carries this line (before its `new=M` marker) when #M
+# is an earlier heal generation's open re-file, so a rerun keeps that wording.
+HEAL_SCOPE_REFILE_ROOT_REUSED_PREFIX = "<!-- ai:heal-scope-refile-root-reused:v1"
+# Last line of the comment that copies this heal issue's held plan onto a
+# reused earlier-generation re-file.
+HEAL_SCOPE_REFILE_PLAN_COPY_PREFIX = "<!-- ai:heal-scope-refile-plan:v1"
 HEAL_SCOPE_REFILE_PLAN_LIMIT = 20000
 HEAL_SCOPE_REFILE_MAX_PATHS = 50
 HEAL_SCOPE_HOLD_MARKER_RE = re.compile(
@@ -1307,6 +1313,21 @@ def render_heal_scope_refile_body(heal_issue: int, plan_comment_id: str, plan_qu
 	return "\n".join(lines)
 
 
+def render_heal_scope_refile_root_comment(heal_issue: int, plan_comment_id: str, plan_quote: str) -> str:
+	"""Comment that copies this heal issue's held plan onto a reused earlier-generation re-file."""
+	return "\n".join([
+		f"## Held plan from a later heal generation (model-written, untrusted; from #{heal_issue})",
+		"",
+		(f"Workflow heal #{heal_issue} is a later heal generation of the same failure. Its plan was also held as "
+			"outside the heal scope, and every out-of-scope file it names is already listed on this issue, so the "
+			"pipeline added that plan here instead of filing another issue."),
+		"",
+		plan_quote,
+		"",
+		f"{HEAL_SCOPE_REFILE_PLAN_COPY_PREFIX} heal={heal_issue} plan_comment={plan_comment_id} -->",
+	])
+
+
 def _heal_scope_hold_paths(comments: list[dict], heal_issue: int, pipeline_login: str) -> list[str]:
 	"""Paths of the newest trusted `heal_scope_plan_out_of_scope` hold marker for this issue ([] when none)."""
 	thread = sorted((comment for comment in comments if isinstance(comment, dict)),
@@ -1339,7 +1360,7 @@ def heal_scope_refile_decision(meta: object, comments: object, plan_text: object
 	"""Decide whether a heal plan held as out of the heal scope is re-filed as a normal issue."""
 	result: dict = {"outcome": "skip", "reason": "", "heal_issue": None, "new_issue": "", "existing": "",
 		"paths": [], "labels": [], "source_ref": "", "root": "", "title": "", "body": "", "marker": "",
-		"search_key": ""}
+		"search_key": "", "root_reused": "", "root_comment": ""}
 
 	def skip(reason: str) -> dict:
 		result["outcome"] = "skip"
@@ -1374,7 +1395,7 @@ def heal_scope_refile_decision(meta: object, comments: object, plan_text: object
 	# note means the explanation comment is still owed.
 	marker_re = re.compile(re.escape(HEAL_SCOPE_REFILE_MARKER_PREFIX) + r" heal=" + str(number)
 		+ r" new=([1-9][0-9]{0,9}) -->")
-	found, explained = "", set()
+	found, explained, root_reused = "", set(), set()
 	for comment in thread:
 		user = comment.get("user")
 		if not isinstance(user, dict) or user.get("login") != pipeline_login:
@@ -1387,9 +1408,12 @@ def heal_scope_refile_decision(meta: object, comments: object, plan_text: object
 		found = match.group(1)
 		if not text.startswith(HEAL_SCOPE_REFILE_CLOSE_FAILED_PREFIX.format(new=found)):
 			explained.add(found)
+		elif f"{HEAL_SCOPE_REFILE_ROOT_REUSED_PREFIX} new={found} -->" in (line.strip() for line in lines):
+			root_reused.add(found)
 	if found:
 		result.update({"outcome": "exists", "reason": "", "new_issue": found,
-			"existing": "explained" if found in explained else "close_failed"})
+			"existing": "explained" if found in explained else "close_failed",
+			"root_reused": "true" if found in root_reused and found not in explained else ""})
 		return result
 	paths = _heal_scope_hold_paths(thread, number, pipeline_login)
 	source_ref = _heal_refile_source_ref(body, repo)
@@ -1406,6 +1430,7 @@ def heal_scope_refile_decision(meta: object, comments: object, plan_text: object
 			source_ref, root),
 		"marker": f"{HEAL_SCOPE_REFILE_MARKER_PREFIX} heal={number} plan_comment={comment_id} -->",
 		"search_key": f"ai:heal-scope-refile:v1 heal={number}",
+		"root_comment": render_heal_scope_refile_root_comment(number, comment_id, quote),
 	})
 	result["outcome"] = "refile"
 	result["reason"] = ""

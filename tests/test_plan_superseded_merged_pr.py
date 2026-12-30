@@ -1070,6 +1070,13 @@ def test_heal_scope_refile_decision_existing_marker_files_nothing():
 	# A forged marker from another author does not count.
 	result = hsr_decide(comments=[hsr_hold(), hsr_marker(11700, login="mallory")])
 	assert result["outcome"] == "refile"
+	assert result["root_reused"] == ""
+	# A close-failure note after an earlier-generation reuse keeps that fact.
+	reused = dict(hsr_marker(11700, close_failed=True))
+	reused["body"] = reused["body"].replace("<!-- ai:heal-scope-refile:v1",
+		"<!-- ai:heal-scope-refile-root-reused:v1 new=11700 -->\n<!-- ai:heal-scope-refile:v1")
+	result = hsr_decide(comments=[hsr_hold(), reused])
+	assert (result["existing"], result["root_reused"]) == ("close_failed", "true")
 	# A marker for another heal issue does not count either.
 	other = dict(hsr_marker(11700), body="x\n\n<!-- ai:heal-scope-refile:v1 heal=1 new=11700 -->")
 	assert hsr_decide(comments=[hsr_hold(), other])["outcome"] == "refile"
@@ -1098,6 +1105,9 @@ def test_heal_scope_refile_root_marker_from_the_heal_header():
 	result = hsr_decide(meta=hsr_meta(body=body))
 	assert result["root"] == "b" * 64
 	assert "<!-- ai:heal-scope-refile-root:v1 root=" + "b" * 64 + " -->" in result["body"].splitlines()
+	copy = result["root_comment"]
+	assert copy.rstrip().splitlines()[-1] == f"<!-- ai:heal-scope-refile-plan:v1 heal={HSR_ISSUE} plan_comment=777 -->"
+	assert "@maintainer" not in copy and "> Edit `scripts/foo.py`" in copy
 
 
 def test_heal_scope_refile_cli_writes_json(tmp_path):
