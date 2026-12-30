@@ -4435,6 +4435,10 @@ reviewer_attempt_result_failure_class() {
   local wd_reason="${2:-}"
   local stderr_file="${3:-}"
   local stall_state="${4:-}"
+  # #12623: optional 5th/6th args, the attempt's duration and its own time
+  # limit (seconds). Empty or non-numeric means unknown and keeps `timeout`.
+  local duration_secs="${5:-}"
+  local limit_secs="${6:-}"
   local has_stderr=false
   local no_text=false
   local malformed=false
@@ -4479,6 +4483,19 @@ reviewer_attempt_result_failure_class() {
       printf 'tool_repeat\n'; return 0
       ;;
   esac
+  # #12623 (run 52715950551): the kernel OOM-killed a reviewer (exit 137) with
+  # no watchdog reason, no stall kill and well under its max wall time; that
+  # is not a timeout. Log-only: the retry class stays `timeout`. An unknown
+  # duration or limit keeps the rc-based `timeout` below.
+  if [ "${cmd_rc}" = "137" ] \
+    && { [ -z "${wd_reason}" ] || [ "${wd_reason}" = "none" ]; } \
+    && [ "${stall_state}" != "killed" ] \
+    && [[ "${duration_secs}" =~ ^[0-9]{1,12}$ ]] \
+    && [[ "${limit_secs}" =~ ^[0-9]{1,12}$ ]] \
+    && [ $(( 10#${limit_secs} )) -gt 0 ] \
+    && [ $(( 10#${duration_secs} )) -lt $(( 10#${limit_secs} )) ]; then
+    printf 'external_kill\n'; return 0
+  fi
   case "${cmd_rc}" in
     124|137|142|143)
       printf 'timeout\n'; return 0
@@ -4725,6 +4742,7 @@ execute_reviewer_attempt() {
   local reviewer_attempt_result_class=""
   local reviewer_attempt_result_end=""
   local reviewer_attempt_result_duration=0
+  local reviewer_attempt_kill_duration=""
   local reviewer_attempt_result_text=""
   local reviewer_attempt_result_output_bytes=0
 
@@ -5222,12 +5240,16 @@ execute_reviewer_attempt() {
   fi
 
   REVIEWER_ATTEMPT_RETRYABLE_CLASS="$(reviewer_classify_retryable_failure "${cmd_rc}" "${wd_reason}" "${tmp_stderr}" "${stall_state}" || true)"
-  reviewer_attempt_result_class="$(reviewer_attempt_result_failure_class "${cmd_rc}" "${wd_reason}" "${tmp_stderr}" "${stall_state}" 2>/dev/null || echo exit_nonzero)"
   reviewer_attempt_result_end="$(date +%s 2>/dev/null || echo 0)"
   reviewer_attempt_result_duration=0
+  # #12623: reviewer_attempt_kill_duration stays empty when the clock read
+  # fails, so the classifier keeps `timeout` instead of a fake `external_kill`.
+  reviewer_attempt_kill_duration=""
   if [[ "${start_time:-}" =~ ^[0-9]+$ ]] && [[ "${reviewer_attempt_result_end}" =~ ^[0-9]+$ ]] && [ "${reviewer_attempt_result_end}" -ge "${start_time}" ]; then
     reviewer_attempt_result_duration=$(( reviewer_attempt_result_end - start_time ))
+    reviewer_attempt_kill_duration="${reviewer_attempt_result_duration}"
   fi
+  reviewer_attempt_result_class="$(reviewer_attempt_result_failure_class "${cmd_rc}" "${wd_reason}" "${tmp_stderr}" "${stall_state}" "${reviewer_attempt_kill_duration}" "${reviewer_max_wall:-}" 2>/dev/null || echo exit_nonzero)"
   reviewer_attempt_result_text="$(reviewer_attempt_result_line "${output_prefix:-}" "${safe_name:-}" "${attempt_number:-}" "${effective_model:-}" "${cmd_rc}" "${reviewer_attempt_result_duration}" "${wd_reason}" "${stall_state}" "${reviewer_attempt_result_class}" "${reviewer_attempt_result_output_bytes}" "${REVIEWER_ATTEMPT_PEAK_RSS_MB:-unknown}" 2>/dev/null || true)"
   if [ -n "${reviewer_attempt_result_text}" ]; then
     if [ -n "${log_file:-}" ]; then
