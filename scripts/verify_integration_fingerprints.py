@@ -79,6 +79,13 @@ Inputs:
   Optional flag ``--compare-against-baseline <in>`` — compare mode.
   Optional env INTEGRATION_BRANCH_NAME — included in the summary line
   for operator log readability.
+  Optional env INTEGRATION_SUPERSEDED_ISSUES_FILE (default empty: no
+  sub-issue is superseded) — path to a ``{"<issue>": {"by": "<sha|#pr>"}}``
+  JSON file written by ``scripts/review_conflict_prepare.sh`` from the
+  orchestrator state field ``superseded_issue_fingerprints`` (Refs #11872
+  plan D2). Listed sub-issues are skipped, one
+  ``INTEGRATION_FINGERPRINT_SUPERSEDED issue=<n> by=<sha|#pr>`` line per
+  skipped issue goes to stderr, and an unreadable file supersedes nothing.
 
 This script is referenced by `.github/workflows/review_autofix.yml` in
 the conflict-resolver step (post-codex, pre-commit). The resolver
@@ -2854,6 +2861,71 @@ def compare_against_baseline(
 	return 0
 
 
+_SUPERSEDED_ISSUES_ENV = "INTEGRATION_SUPERSEDED_ISSUES_FILE"
+_SUPERSEDED_ISSUE_KEY_RE = re.compile(r"\A[1-9][0-9]*\Z")
+_SUPERSEDED_BY_RE = re.compile(r"\A(?:[0-9a-f]{40}|#[0-9]+)\Z")
+
+
+def _load_superseded_issues() -> dict[str, str]:
+	"""Return ``{issue: by}`` for sub-issues an approved supersede verdict replaced.
+
+	Refs #11872 plan D2. Unset or empty env means none (no output). An
+	unreadable or non-object file logs one warning and supersedes nothing;
+	an entry failing the poller's key/``by`` rules is ignored, so its
+	fingerprints stay enforced.
+	"""
+	path = os.environ.get(_SUPERSEDED_ISSUES_ENV, "")
+	if not path:
+		return {}
+	try:
+		with open(path, encoding="utf-8") as fh:
+			raw = json.load(fh)
+	except (OSError, ValueError) as exc:
+		reason = _sanitize_log_label(type(exc).__name__)
+		print(
+			f"::warning::verify_integration_fingerprints: superseded issues file unreadable ({reason}); no issue treated as superseded.",
+			flush=True,
+			file=sys.stderr,
+		)
+		return {}
+	if not isinstance(raw, dict):
+		print(
+			"::warning::verify_integration_fingerprints: superseded issues file unreadable (not a JSON object); no issue treated as superseded.",
+			flush=True,
+			file=sys.stderr,
+		)
+		return {}
+	superseded: dict[str, str] = {}
+	for key, value in raw.items():
+		if not isinstance(key, str) or not _SUPERSEDED_ISSUE_KEY_RE.match(key):
+			continue
+		if not isinstance(value, dict):
+			continue
+		by = value.get("by")
+		if not isinstance(by, str) or not _SUPERSEDED_BY_RE.match(by):
+			continue
+		superseded[key] = by
+	return superseded
+
+
+def _drop_superseded_issues(data: dict[str, Any], superseded: dict[str, str]) -> dict[str, Any]:
+	"""Return ``data`` without superseded issues, logging one line per skipped issue.
+
+	The line is printed for every superseded issue, even when
+	review_conflict_prepare.sh already removed its fingerprints. It goes to
+	stderr so list mode keeps its "file paths ONLY" stdout contract.
+	"""
+	if not superseded:
+		return data
+	for key in sorted(superseded, key=int):
+		print(
+			f"INTEGRATION_FINGERPRINT_SUPERSEDED issue={key} by={superseded[key]}",
+			flush=True,
+			file=sys.stderr,
+		)
+	return {key: value for key, value in data.items() if key not in superseded}
+
+
 def main(argv: list[str] | None = None) -> int:
 	args = list(sys.argv[1:] if argv is None else argv)
 
@@ -3055,6 +3127,9 @@ def main(argv: list[str] | None = None) -> int:
 		print(f"::warning::{err}; skipping verification.", flush=True, file=sys.stderr)
 		return 2
 	assert data is not None  # for type narrowing
+	# Refs #11872 plan D2: sub-issues an approved supersede verdict replaced
+	# are not enforced; everything else is verified as before.
+	data = _drop_superseded_issues(data, _load_superseded_issues())
 
 	if baseline_out_path is not None:
 		return capture_baseline_state(data, baseline_out_path, branch, ref=ref, evolution_ref=evolution_ref)

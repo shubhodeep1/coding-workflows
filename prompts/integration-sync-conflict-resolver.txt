@@ -197,3 +197,4 @@ Self-check:
 Notes:
 - brief explanation if any resolution required choosing one side
 - brief explanation if any resolution required synthesizing a new hunk
+[[SUPERSEDED_SECTION_BEGIN]]=== SUPERSEDED SUB-ISSUES === An approved integration-judge verdict replaced the intent of the sub-issues listed below with the default branch's design; each line cites the default-branch commit or pull request (the "by" value) that superseded it. Their fingerprints were removed from INTENT FINGERPRINTS and are not checked by the verifier. On every hunk that belongs to one of these sub-issues, take the default branch's side and cite its "by" value in Notes. Still resolve every other conflict normally, and keep every other merged sub-issue's intent and fingerprints intact.[[SUPERSEDED_SUB_ISSUES_LIST]][[SUPERSEDED_SECTION_END]]

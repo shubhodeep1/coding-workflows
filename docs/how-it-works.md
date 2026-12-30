@@ -81,6 +81,8 @@ Review and error branches
 
 Other live contract labels support recovery, diagnostics, or side channels rather than the main happy path above, including `ai:validation-fixing`, `ai:validation-recovery`, `ai:needs-human`, `ai:resolver-escalated`, `ai:harness-broken`, and per-phase failure labels such as `ai:clarify-failed`, `ai:plan-failed`, `ai:review-autofix-failed`, and `ai:validate-failed`.
 
+The orchestrator's integration supersede gate (Refs #11872 plan D2, switch `INTEGRATION_JUDGE_SUPERSEDE_ENABLED`, default `false`) adds two tracking-issue labels: `ai:supersede-pending` means an integration-judge `supersede_with_base` verdict is waiting for approval, and `ai:supersede-approved` is a label approval of that verdict, bound to the current final-PR head; the poller removes both once the verdict is approved or voided.
+
 ## Command vocabulary
 
 | Command / surface | Where it appears | Consumed by | Transition or effect | Idempotency / dedupe key |
@@ -96,6 +98,7 @@ Other live contract labels support recovery, diagnostics, or side channels rathe
 | `[ai-merge-resolve]` | Commit subject on the PR branch | `scripts/review_conflict_resolve.sh` and `.github/workflows/review_autofix.yml` | Records conflict-resolution output, then re-runs reviewer coverage on the resolved PR head. | `AUTOFIX_RESOLVER_RETRY_STATE_V1` persisted in the PR body, keyed by PR head SHA plus the normalized failure signature. |
 | `[force-review]` | PR title | `.github/workflows/review_autofix.yml` | Bypasses the deterministic review-skip gate so the full review/autofix path runs instead of labeling the PR `ai:review-skipped`. | Presence of the literal `[force-review]` title token at gate time. |
 | `force-review` | PR label | `.github/workflows/review_autofix.yml` | Same deterministic-skip bypass as the title token. | Presence of the `force-review` label at gate time. |
+| `/approve-supersede <head-sha>` | Tracking-issue comment whose whole trimmed body is the command, by an OWNER/MEMBER/COLLABORATOR non-bot author | `scripts/orchestrate_poll_process.sh` (`_integration_supersede_check_approval`) | Approves the pending integration-judge `supersede_with_base` verdict for the final-PR head it names: records `superseded_issue_fingerprints`, posts the resolver guidance and dispatches the resolver. Acts only with `INTEGRATION_JUDGE_SUPERSEDE_ENABLED=true`. | The approval binds to the final-PR head; a moved head voids the verdict and asks for re-approval, and existing `superseded_issue_fingerprints` entries are kept. |
 
 There is no checked-in unbracketed `force-review` PR-title consumer on this ref; the live title token is `[force-review]`.
 
