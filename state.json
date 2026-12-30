@@ -60,20 +60,6 @@
     {
       "github_issue": 12583,
       "head_branch": "ai/issue-12583",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52692940943",
-      "issue_status": "done",
-      "local_id": "collector-validation-durations",
-      "phase": "ai:done",
-      "run_id": 52692940943,
-      "run_status": "in_progress",
-      "started_at": "2026-12-30T06:14:03Z",
-      "tracking_issue": 12582,
-      "wave": 1,
-      "workflow": "CI quick"
-    },
-    {
-      "github_issue": 12583,
-      "head_branch": "ai/issue-12583",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52692941185",
       "issue_status": "done",
       "local_id": "collector-validation-durations",
@@ -81,17 +67,17 @@
       "run_id": 52692941185,
       "run_status": "in_progress",
       "started_at": "2026-12-30T06:14:03Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
       "tracking_issue": 12582,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T06:26:54Z",
+  "tick_at": "2026-12-30T06:35:09Z",
   "totals": {
     "deferred": 0,
-    "running": 6,
+    "running": 5,
     "tokens": {
       "input": 0,
       "output": 0,
