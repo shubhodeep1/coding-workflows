@@ -52,12 +52,27 @@ token on its `/answer` line) must pick the RECOMMENDED option; and the
 option's own text must say no work is built. Outcome `not_planned` carries
 the issue comment to post; anything else is outcome `plan` with a reason, and
 the workflow keeps today's blocked path (fail closed). No GitHub API calls.
+Issue #12543: on an `ai:workflow-heal` issue (not orchestrator-routed) an
+option that fails only the work-word check still closes when its no-work
+phrase stands in its own sentence, every sentence with a work word is
+descriptive (no imperative, no reader/this-issue address, no own number), it
+has no re-file wording, the question, option and rationale have no
+outside-the-heal-scope wording, and the answer's own RATIONALE entry for the
+question (never the picked-option fallback) says plainly that nothing is to be
+built and asks for no work in any sentence or `;` clause (no obligation or
+re-file wording, no imperative work clause).
 
 heal-refile (issue #11636) runs after not-planned refused with
 `option_not_no_work`. It reuses every not-planned check, then requires the
 `ai:workflow-heal` label, no orchestrator/integration routing, an option that
 still says close or build nothing, and exact repo file paths in the picked
-option or its rationale. Outcome `refile` carries the new issue's title, body
+option or its rationale. It skips with `decision_no_work` when the answer's
+own RATIONALE entry for that question says nothing is to be built (same check
+as the close) and there is no re-file wording in the option and no
+outside-the-heal-scope wording in the question, option or rationale, and with `no_refile_statement` unless the option has re-file wording or the
+question, option or rationale says the fix lies outside the heal scope (#12543).
+Paths under `analysis/`, and paths followed by an audit-report line reference,
+are evidence and never scope. Outcome `refile` carries the new issue's title, body
 (files_touched first, `- Source issue: #N` footer, `<!-- ai:heal-refile:v1
 source=N -->` last) and engine label; anything else is `skip` with a reason.
 No GitHub API calls.
@@ -484,6 +499,237 @@ NO_WORK_ASKS_FOR_WORK_RE = re.compile(
 	re.IGNORECASE,
 )
 
+# Issue #12543: a workflow-heal decision of "build nothing" whose option
+# explanation carries a descriptive work word ("... writes a `- Replaces:`
+# footer") was refused above and then re-filed as new work. These patterns
+# let the not-planned close accept such an option on a heal issue only, and
+# let heal-refile require an actual re-file statement.
+# Re-file / new-issue wording in the picked option.
+HEAL_REFILE_STATEMENT_RE = re.compile(
+	r"\bre-?fil(?:e|es|ed|ing)\b"
+	r"|\b(?:new|separate|follow-?up|another)\s+issue\b"
+	r"|\bopen\s+a\s+new\s+one\b"
+	r"|\bfile\s+a\s+(?:new|separate)\s+issue\b",
+	re.IGNORECASE,
+)
+# "The fix lies outside the heal scope" (the #11633 form), in the question,
+# the option or that question's rationale.
+HEAL_REFILE_OUTSIDE_SCOPE_RE = re.compile(
+	r"\b(?:outside|beyond)\s+(?:of\s+)?(?:(?:the|this|its|that)\s+)?(?:(?:heal\s+)?issue(?:'s|\u2019s)?\s+)?"
+	r"(?:heal(?:'s|\u2019s)?\s+)?scope\b"
+	r"|\bout\s+of\s+(?:the\s+)?(?:heal\s+)?scope\b"
+	r"|\bnot\s+in\s+(?:the\s+)?heal\s+scope\b",
+	re.IGNORECASE,
+)
+# The rationale says plainly that nothing is to be built.
+DECISION_NO_WORK_RATIONALE_RE = re.compile(
+	r"\bno\s+code\s+changes?\b"
+	r"|\bbuild\s+nothing\b"
+	r"|\bnothing\s+to\s+(?:build|fix|change)\b"
+	r"|\b(?:works|worked|working|escalated|behaves|behaved)\s+as\s+designed\b",
+	re.IGNORECASE,
+)
+# A rationale match is dropped when one of the up to 3 words before it negates it.
+_DECISION_NEGATION_WORD_RE = re.compile(r"^(?:not|never|\w+n['\u2019]t)$", re.IGNORECASE)
+_DECISION_WORD_RE = re.compile(r"[A-Za-z]+(?:['\u2019][A-Za-z]+)?")
+# `;` does not split: "Build nothing; close this issue as not planned." is one sentence.
+_DECISION_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+# Clause boundaries inside a sentence, for the work-request checks only: `;`,
+# `,`, a colon followed by whitespace (so `report.md:161` stays whole), a
+# spaced hyphen, or an en/em dash. Splitting more only refuses more (fail closed).
+_DECISION_CLAUSE_SPLIT_RE = re.compile(r"[;,]\s*|:\s+|\s+-\s+|\s*[\u2013\u2014]\s*")
+# A sentence with a work word is an instruction when it addresses the reader
+# or this issue.
+_DECISION_INSTRUCTION_RE = re.compile(
+	r"\b(?:should|must|needs?\s+to|has\s+to|have\s+to|please|let['\u2019]s|we|you|this\s+issue|this\s+heal|here)\b",
+	re.IGNORECASE,
+)
+# A sentence that opens with one of these words (or a work verb) is imperative.
+_DECISION_IMPERATIVE_LEAD_WORDS = frozenset((
+	"and", "then", "also", "please", "instead", "open", "file", "track", "make", "set", "use", "run", "do",
+	"start", "introduce", "ensure", "let", "close", "closing",
+))
+_DECISION_LEAD_STRIP_RE = re.compile(r"^(?:[\s\-*+>\"'`(\[]|\d+[.)])+")
+# A rationale sentence with a work word asks for work when it carries an obligation.
+_DECISION_RATIONALE_WORK_ASK_RE = re.compile(
+	r"\b(?:should|must|needs?\s+to|has\s+to|have\s+to|ought\s+to|please|let['\u2019]s)\b",
+	re.IGNORECASE,
+)
+# A path cited as evidence: an audit-report line reference right after it.
+HEAL_REFILE_AUDIT_LINE_REF_RE = re.compile(r"(?:analysis/)?issue-pr-audit-\d{4}-\d{2}-\d{2}(?:-\d+)?\.md:\d+")
+HEAL_REFILE_EVIDENCE_DIR = "analysis/"
+
+
+def _decision_rationale(questions_text: str, answer_body: str, qid: str) -> str:
+	"""The answer's rationale for qid (auto_decisions falls back to the picked option text)."""
+	try:
+		import auto_decisions  # noqa: PLC0415
+	except ImportError:
+		return ""
+	parsed = auto_decisions.from_answers(questions_text, _answer_text(answer_body))
+	return next((str(item.get("why") or "") for item in parsed.get("decisions", [])
+		if isinstance(item, dict) and item.get("qid") == qid), "")
+
+
+def _decision_explicit_rationale(answer_body: str, qid: str) -> str:
+	"""The answer's own RATIONALE entry for qid, without the picked-option fallback.
+
+	`auto_decisions.from_answers` fills `why` with the picked option's text when
+	the answer has no rationale for qid, so a "Build nothing" option would
+	satisfy the no-work rationale check by itself. The no-work checks read only
+	this explicit entry; a missing one is "" (fail closed).
+	"""
+	try:
+		import auto_decisions  # noqa: PLC0415
+	except ImportError:
+		return ""
+	_picks, rationales, _setup = auto_decisions._answer_sections(_answer_text(answer_body))
+	return str(rationales.get(qid) or "").strip()
+
+
+def _decision_question_text(questions_text: str, qid: str) -> str:
+	"""The question text for qid ("" when it cannot be read)."""
+	try:
+		import auto_decisions  # noqa: PLC0415
+	except ImportError:
+		return ""
+	questions, _order = auto_decisions._question_blocks(questions_text)
+	question = questions.get(qid) if isinstance(questions, dict) else None
+	return str(question.get("question") or "") if isinstance(question, dict) else ""
+
+
+def _rationale_says_no_work(rationale: str) -> bool:
+	"""True when the rationale has an un-negated plain no-work statement and asks for no work."""
+	text = rationale if isinstance(rationale, str) else ""
+	# A rationale that also asks for work ("... as designed, but we must add a
+	# check") does not say plainly that nothing is to be built (fail closed).
+	# Each clause (`;`, `,`, `: `, dash) is checked on its own ("... as designed;
+	# add a guard.", "... as designed: add a guard."), and obligation or re-file
+	# wording refuses a clause even without a listed work word ("we should file a
+	# new issue to harden ...").
+	clauses = [clause for sentence in _DECISION_SENTENCE_SPLIT_RE.split(text)
+		for clause in _DECISION_CLAUSE_SPLIT_RE.split(sentence)]
+	for part in clauses:
+		if _DECISION_RATIONALE_WORK_ASK_RE.search(part) or HEAL_REFILE_STATEMENT_RE.search(part):
+			return False
+		if not part or not NO_WORK_ASKS_FOR_WORK_RE.search(part):
+			continue
+		lead = _DECISION_WORD_RE.match(_DECISION_LEAD_STRIP_RE.sub("", part))
+		lead_word = lead.group(0) if lead else ""
+		if lead_word.lower() in _DECISION_IMPERATIVE_LEAD_WORDS or (lead_word and NO_WORK_ASKS_FOR_WORK_RE.fullmatch(lead_word)):
+			return False
+	for match in DECISION_NO_WORK_RATIONALE_RE.finditer(text):
+		before = _DECISION_WORD_RE.findall(text[max(0, match.start() - 80): match.start()])[-3:]
+		if any(_DECISION_NEGATION_WORD_RE.match(word) for word in before):
+			continue
+		return True
+	return False
+
+
+def _has_refile_statement(question_text: str, option_text: str, rationale: str) -> bool:
+	"""Re-file wording in the option, or outside-the-heal-scope wording anywhere in the decision."""
+	if HEAL_REFILE_STATEMENT_RE.search(option_text or ""):
+		return True
+	return any(HEAL_REFILE_OUTSIDE_SCOPE_RE.search(text or "") for text in (question_text, option_text, rationale))
+
+
+def _sentence_is_instruction(sentence: str, issue_number: int) -> bool:
+	lead_text = _DECISION_LEAD_STRIP_RE.sub("", sentence)
+	lead = _DECISION_WORD_RE.match(lead_text)
+	if lead is None:
+		# No readable first word: treat as an instruction (fail closed).
+		return True
+	word = lead.group(0)
+	if word.lower() in _DECISION_IMPERATIVE_LEAD_WORDS or NO_WORK_ASKS_FOR_WORK_RE.fullmatch(word):
+		return True
+	if _DECISION_INSTRUCTION_RE.search(sentence):
+		return True
+	# A work clause after `,`, `: ` or a dash that opens with an imperative
+	# ("The watchdog escalated as designed: add a guard.") is an instruction too.
+	for clause in _DECISION_CLAUSE_SPLIT_RE.split(sentence):
+		if not NO_WORK_ASKS_FOR_WORK_RE.search(clause):
+			continue
+		clause_lead = _DECISION_WORD_RE.match(_DECISION_LEAD_STRIP_RE.sub("", clause))
+		clause_word = clause_lead.group(0) if clause_lead else ""
+		if clause_word.lower() in _DECISION_IMPERATIVE_LEAD_WORDS or (
+			clause_word and NO_WORK_ASKS_FOR_WORK_RE.fullmatch(clause_word)):
+			return True
+	return bool(re.search(r"#\u2060?" + str(issue_number) + r"(?![0-9])", sentence))
+
+
+def _option_no_work_sentence_safe(option_text: str, issue_number: object) -> bool:
+	"""Whether a refused option still states "build nothing" safely (#12543); False on any doubt.
+
+	(a) the whole option has the bounded no-work phrase, not negated or
+	qualified, so only a work word caused the refusal; (b) it has no re-file
+	wording; (c) one sentence has the no-work phrase and no work word; (d)
+	every sentence with a work word is descriptive: it does not open with an
+	imperative, address the reader or this issue, or name this issue's number,
+	and it is not itself the no-work sentence.
+	"""
+	if isinstance(issue_number, bool) or not isinstance(issue_number, int) or issue_number <= 0:
+		return False
+	text = option_text if isinstance(option_text, str) else ""
+	if not NO_WORK_RE.search(text) or NO_WORK_NEGATED_RE.search(text) or NO_WORK_QUALIFIED_RE.search(text):
+		return False
+	if HEAL_REFILE_STATEMENT_RE.search(text):
+		return False
+	sentences = [part.strip() for part in _DECISION_SENTENCE_SPLIT_RE.split(text) if part and part.strip()]
+	if not any(NO_WORK_RE.search(part) and not NO_WORK_ASKS_FOR_WORK_RE.search(part) for part in sentences):
+		return False
+	for part in sentences:
+		if not NO_WORK_ASKS_FOR_WORK_RE.search(part):
+			continue
+		if NO_WORK_RE.search(part) or _sentence_is_instruction(part, issue_number):
+			return False
+	return True
+
+
+def _heal_no_work_close_allowed(meta: dict, labels: set[str], option_text: str, questions_text: str,
+	answer_body: str, qid: str) -> bool:
+	"""The heal-only exception to option_not_no_work (#12543); False on any doubt."""
+	if HEAL_LABEL not in labels or HEAL_REFILE_MANAGED_LABEL in labels:
+		return False
+	if HEAL_REFILE_ROUTING_LINE_RE.search(_body(meta)):
+		return False
+	if not _option_no_work_sentence_safe(option_text, meta.get("number")):
+		return False
+	# Re-file or outside-the-heal-scope wording anywhere in the decision wins:
+	# heal-refile handles it instead of a close.
+	if _has_refile_statement(_decision_question_text(questions_text, qid), option_text,
+		_decision_rationale(questions_text, answer_body, qid)):
+		return False
+	return _rationale_says_no_work(_decision_explicit_rationale(answer_body, qid))
+
+
+def _heal_refile_scope_paths(texts: list[str]) -> list[str]:
+	"""ftsg.refile_scope_candidates without paths cited only as evidence (#12543).
+
+	Drops every path under `analysis/`, and a path whose every literal
+	occurrence is followed (within 4 characters of whitespace, `(`, `,` or a
+	backtick) by an audit-report line reference. A path with no literal
+	occurrence is kept.
+	"""
+	kept: list[str] = []
+	for path in ftsg.refile_scope_candidates(texts):
+		if path.startswith(HEAL_REFILE_EVIDENCE_DIR):
+			continue
+		occurrence_re = re.compile(r"(?<![A-Za-z0-9_./-])(?:\./)?" + re.escape(path) + r"(?![A-Za-z0-9_/-])")
+		cited_re = re.compile(r"[\s(,`]{0,4}" + HEAL_REFILE_AUDIT_LINE_REF_RE.pattern)
+		occurrences = 0
+		cited = 0
+		for text in texts:
+			if not isinstance(text, str):
+				continue
+			for match in occurrence_re.finditer(text):
+				occurrences += 1
+				if cited_re.match(text, match.end()):
+					cited += 1
+		if occurrences and cited == occurrences:
+			continue
+		kept.append(path)
+	return kept
+
 
 def _comments_from_text(text: str) -> list[dict]:
 	"""Flatten paginated comment output (one or more JSON arrays) to comments."""
@@ -652,7 +898,12 @@ def not_planned_decision(output_text: str, comments: object, meta: object, pipel
 			"question": question, "option_text": option_text, "questions_text": questions_text, "auto": auto})
 	if (not NO_WORK_RE.search(option_text) or NO_WORK_NEGATED_RE.search(option_text)
 		or NO_WORK_QUALIFIED_RE.search(option_text) or NO_WORK_ASKS_FOR_WORK_RE.search(option_text)):
-		return done("option_not_no_work")
+		# Issue #12543: on a workflow-heal issue only, a "build nothing" option
+		# whose work word sits in a descriptive sentence, with a rationale that
+		# says no code change, closes as not planned. Anything else keeps the
+		# refusal (and heal-refile or the blocked path after it).
+		if not _heal_no_work_close_allowed(meta, labels, option_text, questions_text, answer_body, qid):
+			return done("option_not_no_work")
 	answer_id = answer.get("id")
 	if isinstance(answer_id, bool) or not isinstance(answer_id, int) or answer_id <= 0:
 		# The workflow re-checks this id against a fresh read before closing.
@@ -706,7 +957,9 @@ def _main_not_planned(args: argparse.Namespace) -> int:
 # Issue #11636: a workflow-heal issue whose answered decision is "build nothing
 # here, close as not planned and re-file the fix" names files outside its heal
 # scope. not_planned_decision refuses that option (option_not_no_work, it asks
-# for work); this re-files the work as a normal issue instead. No API calls:
+# for work); this re-files the work as a normal issue instead, only when the
+# decision says the fix belongs outside this issue (#12543: skip reasons
+# `decision_no_work` and `no_refile_statement`). No API calls:
 # plan.yml's "Re-file heal decision outside heal scope" step does the reads
 # and writes.
 HEAL_REFILE_MARKER_PREFIX = "<!-- ai:heal-refile:v1"
@@ -860,8 +1113,20 @@ def heal_refile_decision(output_text: str, comments: object, meta: object, pipel
 	import auto_decisions  # noqa: PLC0415  (loaded by not_planned_decision already)
 	parsed = auto_decisions.from_answers(context["questions_text"], _answer_text(context["answer_body"]))
 	decisions = [item for item in parsed.get("decisions", []) if isinstance(item, dict)]
-	rationale = next((str(item.get("why") or "") for item in decisions if item.get("qid") == context["qid"]), "")
-	paths = ftsg.refile_scope_candidates([rationale, option_text])
+	rationale = _decision_rationale(context["questions_text"], context["answer_body"], context["qid"])
+	question = context.get("question") if isinstance(context.get("question"), dict) else {}
+	question_text = str(question.get("question") or "")
+	# Issue #12543: a plain no-work rationale with no re-file wording in the
+	# option is a no-work decision, never new work; and a re-file needs the
+	# decision to say the fix belongs outside this issue.
+	# Only the answer's own rationale entry counts here (never the picked-option
+	# fallback), and re-file or outside-the-heal-scope wording wins over it.
+	if (_rationale_says_no_work(_decision_explicit_rationale(context["answer_body"], context["qid"]))
+		and not _has_refile_statement(question_text, option_text, rationale)):
+		return skip("decision_no_work")
+	if not _has_refile_statement(question_text, option_text, rationale):
+		return skip("no_refile_statement")
+	paths = _heal_refile_scope_paths([rationale, option_text])
 	if not paths:
 		return skip("no_paths")
 	if len(paths) > HEAL_REFILE_MAX_PATHS:
