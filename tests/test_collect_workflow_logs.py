@@ -5972,6 +5972,22 @@ def test_engine_attempts_reviewer_memory_limit_models():
 	assert "engine_attempts" not in report["runs"][0]
 
 
+def test_engine_attempts_counts_reviewer_external_kill():
+	# Issue #12623 (run 52715950551): a reviewer the system killed (exit 137,
+	# no watchdog reason, under its time limit) is logged as external_kill.
+	line = (
+		"REVIEWER_ATTEMPT_RESULT pass=pass1 slot=z-ai_glm-5_3-flash attempt=1 model=z-ai/glm-5.3-flash "
+		"exit_code=137 duration_secs=182 wd_reason=none stall_state=none failure_class=external_kill "
+		"output_bytes=304 peak_rss_mb=5368"
+	)
+	match = collector.REVIEWER_ATTEMPT_RESULT_LINE.fullmatch(line)
+	assert match is not None
+	assert match.group("failure_class") == "external_kill"
+	parsed = collector._engine_attempts_from_full_logs([{"step_name": "s", "content": f"2026-12-30T10:00:00Z {line}\n"}])
+	assert parsed == {"reviewer": {"external_kill": 1}}
+	assert "reviewer_memory_limit_models" not in parsed
+
+
 def test_cached_engine_attempts_reviewer_memory_limit_models():
 	assert collector.ENGINE_ATTEMPTS_MAPS[:2] == ("claude", "reviewer")
 	cached_value = {
