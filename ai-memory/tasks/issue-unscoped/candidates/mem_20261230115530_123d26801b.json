@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: C1 in the 12-23 optimization report: append `warnings=<tokens>` to unavailable `REVIEWER_FINDINGS` lines and add a matching optional group in `REVIEWER_FINDINGS_LINE`, so the tokens are collected into `reviewer_findings[].warnings`\n  expected_change_site: `scripts/review_findings_record.py:emit_reviewer_findings_lines` and `scripts/collect_workflow_logs.py:REVIEWER_FINDINGS_LINE` / `_reviewer_findings_from_full_logs`\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: neither file is in the diff, the unavailable `REVIEWER_FINDINGS` emitter at `scripts/review_findings_record.py:794-800` does not append warnings, the collector regex at `scripts/collect_workflow_logs.py:276-282` does not parse them. Disagreement: anthropic_claude-sonnet-5_5 (confidence 2) treated it as a documented already-implemented decision, because `REVIEW_FINDINGS_RECORD` already prints `warnings=`. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash also judged it a documented decision and reported no gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP: C1 in the 12-23 doc asks for `warnings=` on the unavailable `REVIEWER_FINDINGS` line and a matching optional group in `REVIEWER_FINDINGS_LINE`.\n  Requirement: C1 in the 12-23 doc asks for `warnings=` on the unavailable `REVIEWER_FINDINGS` line and a matching optional group in `REVIEWER_FINDINGS_LINE`.\n  Expected change site: `scripts/review_findings_record.py` and `scripts/collect_workflow_logs.py` (`REVIEWER_FINDINGS_LINE`).\n  Evidence of absence: neither file is in the diff. The new processing-report row records C1 as already-implemented in substance, because the `REVIEW_FINDINGS_RECORD:` outcome line already prints `warnings=`. That is a documented decision in the PR, not an omission.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: C1 in the source optimization report calls for appending `warnings=<tokens>` to unavailable `REVIEWER_FINDINGS` lines and collecting those tokens into `reviewer_findings[].warnings`.\n  Requirement: C1 in the source optimization report calls for appending `warnings=<tokens>` to unavailable `REVIEWER_FINDINGS` lines and collecting those tokens into `reviewer_findings[].warnings`.\n  Expected change site: `scripts/review_findings_record.py:emit_reviewer_findings_lines` and `scripts/collect_workflow_logs.py:REVIEWER_FINDINGS_LINE` / `_reviewer_findings_from_full_logs`.\n  Evidence of absence: the processing report marks C1 \"already-implemented\" because `REVIEW_FINDINGS_RECORD` logs `warnings=`, but that is a separate log line. The unavailable `REVIEWER_FINDINGS` emitter at `scripts/review_findings_record.py:794-800` does not append the warnings, and the collector regex at `scripts/collect_workflow_logs.py:276-282` does not parse or store them.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dcb143438170239b2d87cfd12ca5cd8e75f4e7fcbeae683546fee1e40fce25d4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12608,
+    "run_id": "52739694891",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52739694891",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230115530_123d26801b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12608,
+    "run_id": "52739694891"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T11:55:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
