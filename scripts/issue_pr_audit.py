@@ -171,6 +171,9 @@ ACCEPTANCE_UNMET_LABEL = "ai:acceptance-unmet"
 # "- Failures caused by this change: <n>". The "### Failures caused by this
 # change" heading of the same summary does not match (no "- " and no ":<n>").
 PREPUSH_CAUSED_FAILURES_LINE_RE = re.compile(r"^[ \t]*- Failures caused by this change:[ \t]*([0-9]{1,9})[ \t]*\r?$", re.MULTILINE)
+# The "## Pre-push test gate" heading write_summary puts above that line. Text
+# before it (for example issue-derived "Auto-decisions") is not searched.
+PREPUSH_GATE_HEADING_RE = re.compile(r"^## Pre-push test gate[ \t]*\r?$", re.MULTILINE)
 # Marker prefix of a review-loop follow-up issue (scripts/review_apply_fixes.sh).
 UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
 # AUD-002 (#11924): whole-line body markers of issue-creating automations that
@@ -724,9 +727,16 @@ def _caused_failure_count(body: str) -> int | None:
 	"""Largest ``- Failures caused by this change: <n>`` count in ``body``, else ``None`` (AUD-005, #12596).
 
 	The largest count wins, so one non-zero gate summary among several keeps
-	the PR flagged (fails toward flagging).
+	the PR flagged (fails toward flagging). Only the text after the first
+	``## Pre-push test gate`` heading is searched, so a quoted line earlier in
+	the body cannot stand in for a missing gate summary; without that heading
+	the whole body is searched.
 	"""
-	counts = [int(value) for value in PREPUSH_CAUSED_FAILURES_LINE_RE.findall(body or "")]
+	text = body or ""
+	heading = PREPUSH_GATE_HEADING_RE.search(text)
+	if heading:
+		text = text[heading.end():]
+	counts = [int(value) for value in PREPUSH_CAUSED_FAILURES_LINE_RE.findall(text)]
 	return max(counts) if counts else None
 
 
@@ -1292,7 +1302,8 @@ def _acceptance_unmet_exempt(item: dict[str, Any], detail: dict[str, Any] | None
 	item's body never shapes its public signals); the author is trusted (the
 	body is author-controlled, so anyone could type the gate line); the check
 	rollup is exactly ``SUCCESS``; and the pre-push gate's caused-failure count
-	is ``0``. A missing or unparsable line, any other rollup, or a missing
+	is ``0``. The rollup is the last commit's, read at audit time like
+	``merged_checks_failing`` (AUD-003), not at merge time. A missing or unparsable line, any other rollup, or a missing
 	detail keeps the flag.
 	"""
 	if settings.get("redacted_repo"):
@@ -1483,7 +1494,12 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		# Redacted repositories never get the exemption (D7). Accepted risk: a
 		# failure behind a green rollup that the gate did not count as caused (for
 		# example an inherited one) is no longer flagged; the clean sample still
-		# covers these merges.
+		# covers these merges. The rollup is read at audit time from the last
+		# commit (see AUD-003 above), not at merge time: reading the merge-time
+		# rollup would need a new API call, which the fix plan rules out. So a
+		# red merge whose checks were re-run green before the audit is also
+		# exempt (accepted false negative), and a green merge re-run red stays
+		# flagged.
 		if item["is_pr"] and merged_at is not None and ACCEPTANCE_UNMET_LABEL in close_labels \
 			and not _acceptance_unmet_exempt(item, detail, settings):
 			signals.append("merged_acceptance_unmet")

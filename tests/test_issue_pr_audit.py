@@ -1758,6 +1758,10 @@ def test_merged_acceptance_unmet_still_flags_unproven_merges() -> None:
 	two_lines = _merged_unmet_pr(body=_GATE_ZERO_BODY + "\n" + "- Failures caused by this change: 1\n")
 	assert two_lines["prepush_caused_failures"] == 1
 	assert "merged_acceptance_unmet" in ipa.waste_signals(two_lines, green, [], settings)
+	# A zero line quoted above the gate heading cannot stand in for a missing gate line.
+	quoted = _merged_unmet_pr(body="- Failures caused by this change: 0\n\n## Pre-push test gate\n\n- Status: fail\n")
+	assert quoted["prepush_caused_failures"] is None
+	assert "merged_acceptance_unmet" in ipa.waste_signals(quoted, green, [], settings)
 	untrusted = _merged_unmet_pr(author="mallory", association="NONE")
 	assert "merged_acceptance_unmet" in ipa.waste_signals(untrusted, green, [], _settings(pipeline_login="pipeline-bot"))
 	# D7: a redacted repository's body is never read, so the PR stays flagged.
