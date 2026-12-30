@@ -772,6 +772,10 @@ jobs:
       TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
       TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
       TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+      # Read-only GitHub App switches (#12555); kept in step with the intake job's
+      # env. This job fetches no App token, so the gh helpers keep their PAT path.
+      GH_APP_READ_ENABLED: ${{ vars.GH_APP_READ_ENABLED || 'false' }}
+      GH_RETRY_READ_ROUTING_ENABLED: ${{ vars.GH_RETRY_READ_ROUTING_ENABLED || 'false' }}
     steps:
       - name: Record GH_PAT budget at recovery scan start
         env:
