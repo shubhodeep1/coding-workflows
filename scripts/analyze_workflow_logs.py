@@ -89,6 +89,15 @@ IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
 # Refs #11898).
 HEAL_PROMPT_BYTES_MAX = 999_999_999_999
 HEAL_PROMPT_RUNS_MAX = 9999
+# Mirrors VALIDATION_DURATIONS_PHASE_MAX_KEYS in scripts/collect_workflow_logs.py
+# (same reason as above; parity test in tests/test_analyze_workflow_logs.py,
+# Refs #12583).
+VALIDATION_DURATIONS_PHASE_MAX_KEYS = 16
+# Mirror VALIDATION_DURATIONS_SECS_MAX, VALIDATION_DURATIONS_PCT_MAX and
+# VALIDATION_DURATIONS_PHASE_NAME in scripts/collect_workflow_logs.py.
+VALIDATION_DURATIONS_SECS_MAX = 10**7
+VALIDATION_DURATIONS_PCT_MAX = 10**4
+VALIDATION_DURATIONS_PHASE_NAME = re.compile(r"[a-z_]{1,40}")
 RUN_DIAGNOSTIC_STATUS_FIELDS = (
 	"log_download_status",
 	"jobs_fetch_status",
@@ -370,6 +379,34 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		}
 		if validation_summary_view:
 			view["validation_summary"] = validation_summary_view
+	# S1 in analysis/workflow-optimization-2026-12-23.md (Refs #12583): the
+	# collector rebuilds validation_durations from allowlisted tokens and
+	# bounded ints (_sanitized_validation_durations); pass a fresh copy through
+	# holding only phase_secs ([a-z_]{1,40} -> int, bool rejected, at most
+	# VALIDATION_DURATIONS_PHASE_MAX_KEYS entries), total_secs, deadline_secs
+	# and deadline_used_pct (real ints within the collector's bounds), so a hand-edited or stale
+	# collector_report cannot carry other values or keys into the view.
+	validation_durations = run.get("validation_durations")
+	if isinstance(validation_durations, dict) and validation_durations:
+		validation_durations_view: dict[str, Any] = {}
+		phase_secs = validation_durations.get("phase_secs")
+		if isinstance(phase_secs, dict) and phase_secs:
+			phase_secs_pairs = [
+				(phase_name, phase_seconds) for phase_name, phase_seconds in phase_secs.items()
+				if isinstance(phase_name, str) and VALIDATION_DURATIONS_PHASE_NAME.fullmatch(phase_name)
+				and type(phase_seconds) is int and 0 <= phase_seconds <= VALIDATION_DURATIONS_SECS_MAX
+			]
+			if phase_secs_pairs:
+				validation_durations_view["phase_secs"] = dict(
+					phase_secs_pairs[:VALIDATION_DURATIONS_PHASE_MAX_KEYS]
+				)
+		for duration_key in ("total_secs", "deadline_secs", "deadline_used_pct"):
+			duration_value = validation_durations.get(duration_key)
+			duration_upper = VALIDATION_DURATIONS_PCT_MAX if duration_key == "deadline_used_pct" else VALIDATION_DURATIONS_SECS_MAX
+			if type(duration_value) is int and 0 <= duration_value <= duration_upper:
+				validation_durations_view[duration_key] = duration_value
+		if validation_durations_view:
+			view["validation_durations"] = validation_durations_view
 	# R2 in analysis/workflow-optimization-2026-12-14.md (Refs #11324): the
 	# collector rebuilds engine_attempts from allowlisted tokens
 	# (_sanitized_engine_attempts); pass a fresh copy through holding only

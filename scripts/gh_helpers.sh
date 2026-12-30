@@ -984,8 +984,8 @@ AI_COMMENT_SIGNER_PY
 # --paginate bit, token kind by variable name; never an argument or value)
 # to ${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP}/gh_call_counter.log} and execs the
 # next gh on PATH. gh_pat_budget end appends the summary keys
-#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n>
-# after used_in_job=, plus paginated_pages=<n> (issue #11106: pages fetched
+#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n>,app:<n>
+# (app: read-only GitHub App token calls, issue #12529) after used_in_job=, plus paginated_pages=<n> (issue #11106: pages fetched
 # by paginated api calls, counted from gh's own debug request lines; kill
 # switch GH_CALL_COUNTER_PAGES_ENABLED=false). Canonical copies of the embedded scripts live in
 # scripts/gh_call_counter/ (kept byte-identical by tests/test_gh_call_counter.py).
@@ -1020,6 +1020,17 @@ _gh_call_counter_write_shim()
 # (the request count only; never a URL, argument or value).
 # The target is found on every call and skips counter dirs, so the shim can
 # never exec itself and never bypasses the comment-signing shim.
+# Issue #12529: a fourth kind, `app`, marks a call made with the read-only
+# GitHub App token. An explicit GH_CALL_COUNTER_TOKEN_KIND of pat,
+# github_token or app wins. Otherwise, only when GH_APP_READ_ENABLED is true
+# (any case, default false), the token gh uses (GH_TOKEN, else GITHUB_TOKEN)
+# is compared with ${GH_APP_READ_TOKEN_DIR:-${RUNNER_TEMP:-/tmp}/gh-app-read}/token
+# (absolute folder path without control characters, folder and file not
+# symlinks, a regular non-empty file of at most 4096 characters, read like
+# _gh_read_app_call in scripts/gh_helpers.sh, xtrace off); equal gives `app`,
+# also over an explicit `other` tag. Then an explicit `other`, then the
+# variable-name rule above. The token copies are unset right after the
+# comparison; only the kind word is ever written.
 _gcc_self_dir="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 _gcc_target=""
 _gcc_oldifs="${IFS}"
@@ -1054,9 +1065,35 @@ for _gcc_arg in "$@"; do
 	fi
 done
 case "${GH_CALL_COUNTER_TOKEN_KIND:-}" in
-	pat|github_token|other) _gcc_token="${GH_CALL_COUNTER_TOKEN_KIND}" ;;
+	pat|github_token|app) _gcc_token="${GH_CALL_COUNTER_TOKEN_KIND}" ;;
 	*)
-		if [ -n "${GH_TOKEN:-}" ]; then
+		_gcc_token=""
+		_gcc_app_on="${GH_APP_READ_ENABLED:-false}"
+		if [ "${_gcc_app_on,,}" = "true" ]; then
+			{ set +x; } 2>/dev/null
+			_gcc_app_root="${RUNNER_TEMP:-/tmp}"
+			_gcc_app_dir="${GH_APP_READ_TOKEN_DIR:-${_gcc_app_root%/}/gh-app-read}"
+			_gcc_app_given="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+			_gcc_app_tok=""
+			case "${_gcc_app_dir}" in
+				/*)
+					if [[ ! "${_gcc_app_dir}" =~ [[:cntrl:]] ]] && [ -d "${_gcc_app_dir}" ] && [ ! -L "${_gcc_app_dir}" ] \
+						&& [ -f "${_gcc_app_dir}/token" ] && [ ! -L "${_gcc_app_dir}/token" ] && [ -s "${_gcc_app_dir}/token" ]; then
+						IFS= read -r -d '' -n 4097 _gcc_app_tok 2>/dev/null < "${_gcc_app_dir}/token" || true
+					fi
+					;;
+			esac
+			if [ -n "${_gcc_app_given}" ] && [ -n "${_gcc_app_tok}" ] && [ "${#_gcc_app_tok}" -le 4096 ] \
+				&& [ "${_gcc_app_given}" = "${_gcc_app_tok}" ]; then
+				_gcc_token="app"
+			fi
+			unset _gcc_app_given _gcc_app_tok
+		fi
+		if [ -n "${_gcc_token}" ]; then
+			:
+		elif [ "${GH_CALL_COUNTER_TOKEN_KIND:-}" = "other" ]; then
+			_gcc_token="other"
+		elif [ -n "${GH_TOKEN:-}" ]; then
 			_gcc_token="pat"
 		elif [ -n "${GITHUB_TOKEN:-}" ]; then
 			_gcc_token="github_token"
@@ -1098,7 +1135,9 @@ _gh_call_counter_write_summary()
 # scripts/gh_helpers.sh (gh_call_counter_install) writes next to the gh
 # shim; kept byte-identical by tests/test_gh_call_counter.py.
 # Prints one line of GH_PAT_BUDGET end-line keys from the job's counter log:
-#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n> paginated_pages=<n>
+#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n>,app:<n> paginated_pages=<n>
+# app:<n> (issue #12529: calls made with the read-only GitHub App token) is
+# always printed, last, so readers of the first three kinds keep working.
 # Lines that do not match the shim's exact format are skipped; lines with or
 # without the trailing step=<id> field (issue #10567) both count. A missing or
 # unreadable log prints the four keys as `unknown`. Always exits 0.
@@ -1125,7 +1164,7 @@ if [ "${1:-}" = "--steps" ]; then
 		exit 0
 	fi
 	_gcc_top="$(awk '
-		/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)( step=[A-Za-z0-9_-]+)?$/ {
+		/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other|app)( step=[A-Za-z0-9_-]+)?$/ {
 			s = "unknown"
 			if (NF >= 5) {
 				s = $5
@@ -1164,7 +1203,7 @@ if [ ! -f "${_gcc_log}" ] || [ ! -r "${_gcc_log}" ]; then
 	exit 0
 fi
 _gcc_out="$(awk '
-	/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)( step=[A-Za-z0-9_-]+)?$/ {
+	/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other|app)( step=[A-Za-z0-9_-]+)?$/ {
 		calls++
 		if ($3 == "paginate=1") paginated++
 		sub(/^token=/, "", $4)
@@ -1178,8 +1217,8 @@ _gcc_out="$(awk '
 	END {
 		extra = paginated - page_lines
 		if (extra < 0) extra = 0
-		printf "calls_in_job=%d paginated_in_job=%d calls_by_token=pat:%d,github_token:%d,other:%d paginated_pages=%d\n", \
-			calls, paginated, tokens["pat"], tokens["github_token"], tokens["other"], pages + extra
+		printf "calls_in_job=%d paginated_in_job=%d calls_by_token=pat:%d,github_token:%d,other:%d,app:%d paginated_pages=%d\n", \
+			calls, paginated, tokens["pat"], tokens["github_token"], tokens["other"], tokens["app"], pages + extra
 	}' "${_gcc_log}" 2>/dev/null)" || _gcc_out=""
 case "${_gcc_out}" in
 	calls_in_job=[0-9]*) printf '%s\n' "${_gcc_out}" ;;
@@ -1614,9 +1653,10 @@ gh_review_pr_state()
 		return 0
 	fi
 	if [ -z "${root}" ] || ! command -v flock >/dev/null 2>&1; then
-		# Only the contractual GH_READ_FALLBACK line (issue #9888) survives
-		# the stderr filter; other gh/gh_retry noise stays dropped.
-		gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a '^GH_READ_FALLBACK ' >&2 || true) | grep -xE 'open|closed|merged' || echo open
+		# Only the contractual GH_READ_FALLBACK line (issue #9888) and the App
+		# refresh `GH_APP_READ_TOKEN ` line (#12485) survive the stderr filter;
+		# other gh/gh_retry noise stays dropped.
+		gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN )' >&2 || true) | grep -xE 'open|closed|merged' || echo open
 		return 0
 	fi
 	cache_file="${root}/review_pr_state_${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_${repo//\//_}_${number}"
@@ -1632,7 +1672,7 @@ gh_review_pr_state()
 				exit 0
 			fi
 		fi
-		state="$(gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a '^GH_READ_FALLBACK ' >&2 || true))" || state=""
+		state="$(gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN )' >&2 || true))" || state=""
 		if [[ "${state}" =~ ^(open|closed|merged)$ ]]; then
 			if [ "${state}" = "open" ]; then
 				printf '%s %s %s %s\n' "${repo}" "${number}" "${state}" "$((now + 120))" > "${cache_file}.tmp" &&
@@ -1680,7 +1720,19 @@ gh_review_pr_state()
 # The job-token call carries GH_CALL_COUNTER_TOKEN_KIND=github_token, so the
 # call counter (issue #9887) does not count it as GH_PAT use; the PAT retry
 # after a fallback still counts as pat.
+# Result-token marker (issue #12407): _gh_read_run sets the shell global
+# _GH_READ_RESULT_TOKEN_KIND to the token whose answer it returned:
+# `pat` (the PAT, or no job-token call made) or `github_token` (the job
+# token's output or error). The App phase adds `app`. gh_retry reads it so a
+# rate limit on a token other than the PAT never trips the GH_PAT breaker.
 # The token value is never printed: xtrace is off while it is in use.
+# App step (issue #12485): with GH_APP_READ_ENABLED=true (default false) and a
+# token folder from scripts/gh_app_read_token.sh, the read-only App token is
+# tried before the job token (order: App, job token, GH_PAT); see
+# _gh_read_app_try for its latches (gh_read_app_refused_*,
+# gh_read_app_limited_*), the refresh near expiry and the `token=app` key on
+# its GH_READ_FALLBACK lines. Its answer sets _GH_READ_RESULT_TOKEN_KIND=app;
+# GH_READ_TOKEN_ENABLED still switches only the job token.
 # ---------------------------------------------------------------
 _gh_read_args_are_read()
 {
@@ -1828,6 +1880,355 @@ _gh_read_caller()
 	printf '%s' "${name:-unknown}"
 }
 
+# ---------------------------------------------------------------
+# App step of gh_read (issue #12485, Refs #12405;
+# docs/plans/github-app-read-allowance-plan.md Phase 1 step 5).
+#
+# Token order: App token, then the job token (GH_READ_TOKEN), then GH_PAT.
+# The App step runs only when GH_APP_READ_ENABLED (default false) is `true`
+# (any case) and the folder written by scripts/gh_app_read_token.sh holds a
+# token with a future expiry; otherwise it does nothing at all (no file
+# read, no temp file, no log line) and gh_read behaves exactly as before.
+# - Per-job latches under RUNNER_TEMP (shared with the release-gate twin in
+#   scripts/comprehensive_test_and_release_gh_api.sh):
+#     gh_read_app_refused_<run>_<attempt>_<job>  a 401 or permission 403;
+#                                                App off for the rest of the job.
+#     gh_read_app_limited_<run>_<attempt>_<job>  one integer epoch; a primary
+#                                                or secondary rate limit, App
+#                                                off until that time.
+# - A 404 or any other App failure tries the next token for that call only.
+# - Every App failure logs `GH_READ_FALLBACK reason=<r> caller=<script>
+#   token=app`; the App output and stderr are dropped.
+# - Fewer than 300 s left: `gh_app_read_token.sh refresh` runs (at most once
+#   per 300 s by last_attempt, under the helper's own lock, so parallel
+#   callers fetch once); only its `GH_APP_READ_TOKEN ` log line reaches
+#   stderr. Its `::add-mask::` lines, which hold the token, never reach
+#   stderr or stdout (a caller or gh_retry may capture those and print them
+#   again mid-line, where the runner does not mask): inside Actions they go
+#   to _GH_READ_APP_MASK_FD, a copy of the step's stderr taken when this
+#   file is sourced, so the runner masks the refreshed token. Outside Actions
+#   they are dropped. Inside Actions without that copy (the switch off at
+#   source time, or the file sourced with stderr sent to /dev/null or a
+#   regular file) no refresh runs at all: the current token is used until it
+#   expires and the job token takes over, so no token the runner cannot mask
+#   is ever fetched.
+# - GraphQL and writes (both refused earlier), `user`, `rate_limit`, secrets
+#   and variables never use the App token; --same-repo-only applies as well.
+# - The App call carries GH_CALL_COUNTER_TOKEN_KIND=app, so the call counter
+#   counts it as `app` (issue #12529, Phase 1 step 6).
+# - The token's length and format are never checked, only that it is not
+#   empty. xtrace is off while the token is read or in use.
+# ---------------------------------------------------------------
+_GH_READ_APP_HELPER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "scripts")"
+# Review of #12485: the refreshed token's `::add-mask::` line goes only to
+# this copy of the step's stderr, taken once when the file is sourced and
+# only inside Actions with GH_APP_READ_ENABLED=true (any case), so no stream
+# a caller captures (gh_retry's stderr_file, a `2>file`) ever holds the token.
+# Switch off or outside Actions: no fd is opened and the line is dropped.
+# A stderr that is /dev/null (`source gh_helpers.sh 2>/dev/null`) or a regular
+# file is not the step's stderr, so no fd is taken from it either (the test
+# builtin checks /dev/fd/2 itself, no child process); _gh_read_app_refresh_if_due
+# then skips the refresh inside Actions.
+if [ -z "${_GH_READ_APP_MASK_FD:-}" ] && [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
+	_gh_read_app_mask_switch="${GH_APP_READ_ENABLED:-false}"
+	if [ "${_gh_read_app_mask_switch,,}" = "true" ] && : >&2 \
+		&& ! [ /dev/fd/2 -ef /dev/null ] && ! [ -f /dev/fd/2 ]; then
+		exec {_GH_READ_APP_MASK_FD}>&2 || _GH_READ_APP_MASK_FD=""
+	fi
+	unset _gh_read_app_mask_switch
+fi
+
+_gh_read_app_refused_file()
+{
+	local run_key="${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_${GITHUB_JOB:-job}"
+	run_key="${run_key//[^A-Za-z0-9_.-]/_}"
+	printf '%s/gh_read_app_refused_%s' "${RUNNER_TEMP:-${TMPDIR:-/tmp}}" "${run_key}"
+}
+
+_gh_read_app_limited_file()
+{
+	local run_key="${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_${GITHUB_JOB:-job}"
+	run_key="${run_key//[^A-Za-z0-9_.-]/_}"
+	printf '%s/gh_read_app_limited_%s' "${RUNNER_TEMP:-${TMPDIR:-/tmp}}" "${run_key}"
+}
+
+# Prints the integer held in a regular, non-symlink file, or nothing.
+_gh_read_app_int_file()
+{
+	local int_value=""
+	if [ -f "$1" ] && [ ! -L "$1" ]; then
+		int_value="$(head -c 32 -- "$1" 2>/dev/null || true)"
+	fi
+	if [[ "${int_value}" =~ ^[0-9]{1,15}$ ]]; then
+		printf '%s' "$(( 10#${int_value} ))"
+	fi
+	return 0
+}
+
+# Prints the token folder, or nothing when it fails the rules of dir_path_ok
+# and resolve_dir in scripts/gh_app_read_token.sh or does not exist.
+_gh_read_app_token_dir()
+{
+	local app_root="${RUNNER_TEMP:-/tmp}" app_dir=""
+	app_dir="${GH_APP_READ_TOKEN_DIR:-${app_root%/}/gh-app-read}"
+	case "${app_root}" in /*) ;; *) return 0 ;; esac
+	if [[ "${app_dir}" =~ [[:cntrl:]] ]] || [[ "${app_root}" =~ [[:cntrl:]] ]]; then
+		return 0
+	fi
+	case "${app_dir}" in
+		"${app_root%/}"/?*) ;;
+		*) return 0 ;;
+	esac
+	case "${app_dir}" in
+		*/../*|*/./*|*/..|*/.|*//*) return 0 ;;
+	esac
+	if [ -d "${app_dir}" ] && [ ! -L "${app_dir}" ]; then
+		printf '%s' "${app_dir}"
+	fi
+	return 0
+}
+
+# 0 when the token file is a regular, non-symlink, non-empty file.
+_gh_read_app_token_file_ok()
+{
+	[ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ]
+}
+
+# _gh_read_app_endpoint_ok <gh args…>: 1 for the endpoints that stay on the
+# PAT (same list as _gh_retry_read_route_check).
+_gh_read_app_endpoint_ok()
+{
+	[ "${1:-}" = "api" ] || return 0
+	local app_ep=""
+	app_ep="$(_gh_api_endpoint "${@:2}")"
+	app_ep="${app_ep#/}"
+	app_ep="${app_ep%%\?*}"
+	case "${app_ep}" in
+		""|user|user/*|rate_limit|secrets|secrets/*|variables|variables/*|*/secrets|*/secrets/*|*/variables|*/variables/*) return 1 ;;
+	esac
+	return 0
+}
+
+# _gh_read_app_recorded_helper <dir>: prints the helper path `fetch` recorded
+# in <dir>/helper_path (an absolute path to a regular, non-symlink, readable
+# gh_app_read_token.sh), or nothing. The staged runtime copies of
+# gh_helpers.sh (stage_workflow_support.sh, the poller's scripts/) have no
+# helper next to them, so the refresh falls back to the one fetch ran.
+_gh_read_app_recorded_helper()
+{
+	local app_rec_file="$1/helper_path" app_rec=""
+	if [ -f "${app_rec_file}" ] && [ ! -L "${app_rec_file}" ]; then
+		app_rec="$(head -c 4096 -- "${app_rec_file}" 2>/dev/null || true)"
+	fi
+	case "${app_rec}" in
+		/*/gh_app_read_token.sh) ;;
+		*) return 0 ;;
+	esac
+	[[ "${app_rec}" =~ [[:cntrl:]] ]] && return 0
+	if [ -f "${app_rec}" ] && [ ! -L "${app_rec}" ] && [ -r "${app_rec}" ]; then
+		printf '%s' "${app_rec}"
+	fi
+	return 0
+}
+
+# _gh_read_app_refresh_if_due <dir>: runs the helper's refresh when fewer
+# than 300 s are left (or the expiry is unreadable) and the last attempt is
+# at least 300 s old; the helper re-checks both under its lock. Returns 0.
+_gh_read_app_refresh_if_due()
+{
+	local app_dir="$1" app_now="" app_expires="" app_last="" app_helper="" app_log=""
+	app_helper="${_GH_READ_APP_HELPER_DIR:-scripts}/gh_app_read_token.sh"
+	app_now="$(date +%s)"
+	app_expires="$(_gh_read_app_int_file "${app_dir}/expires_epoch")"
+	if [ -n "${app_expires}" ] && [ $(( app_expires - app_now )) -ge 300 ]; then
+		return 0
+	fi
+	app_last="$(_gh_read_app_int_file "${app_dir}/last_attempt")"
+	if [ -n "${app_last}" ] && [ $(( app_now - app_last )) -lt 300 ]; then
+		return 0
+	fi
+	if [ ! -f "${app_helper}" ] || [ ! -r "${app_helper}" ]; then
+		app_helper="$(_gh_read_app_recorded_helper "${app_dir}")"
+	fi
+	if [ -z "${app_helper}" ] || [ ! -f "${app_helper}" ] || [ ! -r "${app_helper}" ]; then
+		# No helper to refresh with: logged once per job (token-free line,
+		# noclobber marker as for no_mask_fd); the current token is used
+		# until it expires and the job token takes over.
+		local app_miss_key="${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_${GITHUB_JOB:-job}"
+		app_miss_key="${app_miss_key//[^A-Za-z0-9_.-]/_}"
+		local app_miss_mark="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_read_app_refresh_helper_missing_${app_miss_key}"
+		if [ ! -e "${app_miss_mark}" ] && ( set -C; : > "${app_miss_mark}" ) 2>/dev/null; then
+			echo "GH_APP_READ_TOKEN op=refresh outcome=skipped reason=helper_missing" >&2
+		fi
+		return 0
+	fi
+	# Review of #12485: inside Actions a new token is fetched only when its
+	# `::add-mask::` line can reach the runner through _GH_READ_APP_MASK_FD;
+	# otherwise the current token is kept until it expires (then the job
+	# token takes over), so the runner never holds an unmasked App token.
+	if [ "${GITHUB_ACTIONS:-false}" = "true" ] && ! [[ "${_GH_READ_APP_MASK_FD:-}" =~ ^[0-9]+$ ]]; then
+		# The skip is logged once per job (token-free line; the marker sits
+		# next to the App latches and is created with noclobber, so parallel
+		# callers log it once); an unwritable RUNNER_TEMP logs nothing.
+		local app_skip_key="${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_${GITHUB_JOB:-job}"
+		app_skip_key="${app_skip_key//[^A-Za-z0-9_.-]/_}"
+		local app_skip_mark="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_read_app_refresh_skipped_${app_skip_key}"
+		if [ ! -e "${app_skip_mark}" ] && ( set -C; : > "${app_skip_mark}" ) 2>/dev/null; then
+			echo "GH_APP_READ_TOKEN op=refresh outcome=skipped reason=no_mask_fd" >&2
+		fi
+		return 0
+	fi
+	app_log="$(umask 077; mktemp "${TMPDIR:-/tmp}/gh_read_app_refresh.XXXXXX" 2>/dev/null)" || return 0
+	GH_APP_READ_ENABLED=true GH_APP_READ_TOKEN_DIR="${app_dir}" bash "${app_helper}" refresh >"${app_log}" 2>&1 </dev/null || true
+	if [ "${GITHUB_ACTIONS:-false}" = "true" ] && [[ "${_GH_READ_APP_MASK_FD:-}" =~ ^[0-9]+$ ]]; then
+		# The mask line goes to the step's own stderr copy (before the log
+		# line), never to stderr, so the new token is masked for the rest of
+		# the job and no captured stream holds it.
+		{ grep -a '^::add-mask::' "${app_log}" >&"${_GH_READ_APP_MASK_FD}"; } 2>/dev/null || true
+	fi
+	grep -a '^GH_APP_READ_TOKEN ' "${app_log}" >&2 2>/dev/null || true
+	rm -f -- "${app_log}" 2>/dev/null || true
+	return 0
+}
+
+# _gh_read_app_try [--same-repo-only] <gh args…>: the App step. Returns the
+# gh rc after printing the App answer (_GH_READ_RESULT_TOKEN_KIND=app), or
+# 10 for "use the next token".
+_gh_read_app_try()
+{
+	local app_same_repo=0
+	if [ "${1:-}" = "--same-repo-only" ]; then
+		app_same_repo=1
+		shift
+	fi
+	local app_switch="${GH_APP_READ_ENABLED:-false}"
+	[ "${app_switch,,}" = "true" ] || return 10
+	if [ "${app_same_repo}" = "1" ]; then
+		local app_target=""
+		app_target="$(_gh_read_target_repo "$@")"
+		if [ -z "${app_target}" ] || [ -z "${GITHUB_REPOSITORY:-}" ] || [ "${app_target,,}" != "${GITHUB_REPOSITORY,,}" ]; then
+			return 10
+		fi
+	fi
+	_gh_read_app_endpoint_ok "$@" || return 10
+	local app_limited="" app_now="" app_until=""
+	[ ! -e "$(_gh_read_app_refused_file)" ] || return 10
+	app_limited="$(_gh_read_app_limited_file)"
+	if [ -e "${app_limited}" ]; then
+		app_now="$(date +%s)"
+		app_until="$(_gh_read_app_int_file "${app_limited}")"
+		if [ -n "${app_until}" ] && [ "${app_until}" -gt "${app_now}" ]; then
+			return 10
+		fi
+		rm -f -- "${app_limited}" 2>/dev/null || true
+	fi
+	local app_xtrace=0 app_rc=0
+	case "$-" in
+		*x*) app_xtrace=1 ;;
+	esac
+	{ set +x; } 2>/dev/null
+	_gh_read_app_call "$@" || app_rc=$?
+	if [ "${app_xtrace}" = "1" ]; then
+		set -x
+	fi
+	return "${app_rc}"
+}
+
+# The part of _gh_read_app_try that reads the folder and uses the token;
+# xtrace is already off.
+_gh_read_app_call()
+{
+	local app_dir="" app_expires="" app_now="" app_tok="" app_out="" app_err="" app_rc=0 app_err_text=""
+	local app_reason="" app_reset="" app_budget="" app_limited="" app_tmp=""
+	app_dir="$(_gh_read_app_token_dir)"
+	[ -n "${app_dir}" ] || return 10
+	_gh_read_app_token_file_ok "${app_dir}/token" || return 10
+	_gh_read_app_refresh_if_due "${app_dir}"
+	_gh_read_app_token_file_ok "${app_dir}/token" || return 10
+	app_expires="$(_gh_read_app_int_file "${app_dir}/expires_epoch")"
+	app_now="$(date +%s)"
+	if [ -z "${app_expires}" ] || [ "${app_expires}" -le "${app_now}" ]; then
+		return 10
+	fi
+	IFS= read -r -d '' app_tok < "${app_dir}/token" || true
+	if [ -z "${app_tok}" ]; then
+		return 10
+	fi
+	if ! app_out="$(mktemp "${TMPDIR:-/tmp}/gh_read_app_out.XXXXXX" 2>/dev/null)"; then
+		unset app_tok
+		return 10
+	fi
+	if ! app_err="$(mktemp "${TMPDIR:-/tmp}/gh_read_app_err.XXXXXX" 2>/dev/null)"; then
+		unset app_tok
+		rm -f -- "${app_out}"
+		return 10
+	fi
+	GH_CALL_COUNTER_TOKEN_KIND=app GH_TOKEN="${app_tok}" GITHUB_TOKEN="${app_tok}" gh "$@" >"${app_out}" 2>"${app_err}" || app_rc=$?
+	if [ "${app_rc}" -eq 0 ]; then
+		unset app_tok
+		local app_replay_rc=0
+		_GH_READ_RESULT_TOKEN_KIND=app
+		( cat "${app_out}" ) || app_replay_rc=$?
+		cat "${app_err}" >&2 2>/dev/null || true
+		rm -f -- "${app_out}" "${app_err}"
+		return "${app_replay_rc}"
+	fi
+	app_err_text="$(cat "${app_err}" 2>/dev/null || true)"
+	if _is_gh_rate_limit "${app_err_text}"; then
+		app_reason="rate_limit"
+		app_now="$(date +%s)"
+		if grep -qiE 'secondary rate|abuse detection|HTTP 429' <<<"${app_err_text}"; then
+			app_reset=$(( app_now + 60 ))
+		else
+			# §14: gh's stderr carries no reset time. Audited existing calls:
+			# gh_core_budget_from_headers, _gh_rate_limit_reset_for_bucket and
+			# the gh_pat_budget snapshot all read the PAT's budget, not this
+			# token's, so one header read made with the App token is the only
+			# reset source. A refused call uses up nothing; one call per App
+			# rate limit, and none while the latch below holds.
+			app_budget="$(GH_CALL_COUNTER_TOKEN_KIND=app GH_TOKEN="${app_tok}" GITHUB_TOKEN="${app_tok}" gh_core_budget_from_headers 2>/dev/null || true)"
+			app_reset="${app_budget%% *}"
+			if [[ "${app_reset}" =~ ^[0-9]{1,12}$ ]] && [ $(( 10#${app_reset} )) -gt "${app_now}" ] && [ $(( 10#${app_reset} )) -le $(( app_now + 3600 )) ]; then
+				app_reset=$(( 10#${app_reset} ))
+			else
+				app_reset=$(( app_now + 300 ))
+			fi
+		fi
+		app_limited="$(_gh_read_app_limited_file)"
+		app_tmp="${app_limited}.tmp.$$"
+		if printf '%s' "${app_reset}" > "${app_tmp}" 2>/dev/null; then
+			mv -f -- "${app_tmp}" "${app_limited}" 2>/dev/null || rm -f -- "${app_tmp}" 2>/dev/null || true
+		else
+			rm -f -- "${app_tmp}" 2>/dev/null || true
+		fi
+	elif grep -q 'HTTP 401' <<<"${app_err_text}"; then
+		app_reason="401"
+	elif grep -q 'HTTP 403' <<<"${app_err_text}"; then
+		app_reason="403"
+	elif grep -q 'HTTP 404' <<<"${app_err_text}"; then
+		app_reason="404"
+	fi
+	unset app_tok
+	if [ -z "${app_reason}" ]; then
+		# `gh pr checks` exits non-zero with a valid answer (8 pending, or 1
+		# with the check table on stdout): that is an App answer, not an error.
+		if [ "${1:-} ${2:-}" = "pr checks" ] && { [ "${app_rc}" -eq 8 ] || { [ "${app_rc}" -eq 1 ] && [ -s "${app_out}" ]; }; }; then
+			_GH_READ_RESULT_TOKEN_KIND=app
+			cat "${app_out}" 2>/dev/null || true
+			cat "${app_err}" >&2 2>/dev/null || true
+			rm -f -- "${app_out}" "${app_err}"
+			return "${app_rc}"
+		fi
+		app_reason="error"
+	fi
+	rm -f -- "${app_out}" "${app_err}"
+	if [ "${app_reason}" = "401" ] || [ "${app_reason}" = "403" ]; then
+		: > "$(_gh_read_app_refused_file)" 2>/dev/null || true
+	fi
+	echo "GH_READ_FALLBACK reason=${app_reason} caller=$(_gh_read_caller) token=app" >&2
+	return 10
+}
+
 # xtrace is switched off before anything reads GH_READ_TOKEN, so `set -x`
 # in a caller never prints the token; it is restored on return.
 gh_read()
@@ -1846,6 +2247,7 @@ gh_read()
 
 _gh_read_run()
 {
+	_GH_READ_RESULT_TOKEN_KIND=pat
 	local same_repo_only=0
 	if [ "${1:-}" = "--same-repo-only" ]; then
 		same_repo_only=1
@@ -1854,6 +2256,17 @@ _gh_read_run()
 	if ! _gh_read_args_are_read "$@"; then
 		echo "gh_read: refused non-read command $(_gh_cmd_log_summary gh "$@")" >&2
 		return 2
+	fi
+	# App step (issue #12485): App token first; rc 10 means "next token",
+	# and the job-token / PAT code below then runs unchanged.
+	local app_try_rc=0
+	if [ "${same_repo_only}" = "1" ]; then
+		_gh_read_app_try --same-repo-only "$@" || app_try_rc=$?
+	else
+		_gh_read_app_try "$@" || app_try_rc=$?
+	fi
+	if [ "${app_try_rc}" -ne 10 ]; then
+		return "${app_try_rc}"
 	fi
 	local enabled="${GH_READ_TOKEN_ENABLED:-true}"
 	case "${enabled,,}" in
@@ -1889,6 +2302,7 @@ _gh_read_run()
 	esac
 	{ set +x; } 2>/dev/null
 	GH_CALL_COUNTER_TOKEN_KIND=github_token GH_TOKEN="${GH_READ_TOKEN}" GITHUB_TOKEN="${GH_READ_TOKEN}" gh "$@" >"${out_file}" 2>"${err_file}" || rc=$?
+	_GH_READ_RESULT_TOKEN_KIND=github_token
 	if [ "${xtrace_was_on}" = "1" ]; then
 		set -x
 	fi
@@ -1935,6 +2349,7 @@ _gh_read_run()
 	echo "GH_READ_FALLBACK reason=${reason} caller=$(_gh_read_caller)" >&2
 	if [ "${reason}" != "error" ]; then
 		rm -f "${out_file}" "${err_file}"
+		_GH_READ_RESULT_TOKEN_KIND=pat
 		gh "$@"
 		return $?
 	fi
@@ -1951,6 +2366,7 @@ _gh_read_run()
 	# is valid too, so it is returned with its own rc like a success.
 	if [ "${pat_rc}" -eq 0 ] || { [ "${1:-} ${2:-}" = "pr checks" ] && { [ "${pat_rc}" -eq 8 ] || { [ "${pat_rc}" -eq 1 ] && [ -s "${out_file}" ]; }; }; }; then
 		local pat_replay_rc="${pat_rc}"
+		_GH_READ_RESULT_TOKEN_KIND=pat
 		( cat "${out_file}" ) || pat_replay_rc=$?
 		cat "${err_file}" >&2 2>/dev/null || true
 		rm -f "${out_file}" "${err_file}"
@@ -1960,6 +2376,7 @@ _gh_read_run()
 	pat_err_text="$(cat "${err_file}" 2>/dev/null || true)"
 	rm -f "${out_file}" "${err_file}"
 	if ! _is_gh_rate_limit "${pat_err_text}" && _is_gh_permanent_failure "${pat_err_text}"; then
+		_GH_READ_RESULT_TOKEN_KIND=pat
 		printf '%s\n' "${pat_err_text}" >&2
 		return "${pat_rc}"
 	fi
@@ -3689,6 +4106,141 @@ gh_api_retry()
 }
 
 # ---------------------------------------------------------------
+# gh_retry read routing (issue #12407; Refs #12405, plan
+# docs/plans/github-app-read-allowance-plan.md Phase 2 step 8).
+#
+# GH_RETRY_READ_ROUTING_ENABLED (default false here in the helper, because
+# scripts are staged from a git ref): only the exact value `true` turns it
+# on. Then gh_retry sends a plain read through `gh_read --same-repo-only`,
+# so a same-repo read spends the job token first and falls back to the PAT
+# the way gh_read does; a cross-repo read, or one with no target repo, runs
+# on the PAT with no extra call. Everything else keeps today's command and
+# token: writes, any method other than GET (HEAD too), fields without an explicit
+# GET, --input, GraphQL, `gh api user`, `rate_limit`, repository variables
+# and secrets, header reads (-i/--include, which measure the caller's own
+# budget), and any call that names its own token: a GH_TOKEN=/GITHUB_TOKEN=
+# argument, an Authorization header, a GH_TOKEN/GITHUB_TOKEN other than the
+# one seen when this helper was sourced, or a set GH_PAT that differs from
+# GH_TOKEN, or a GH_TOKEN equal to GH_READ_TOKEN. Anything uncertain (no
+# sha256sum, no snapshot) is not routed. A same-value prefix
+# (GH_TOKEN="$GH_TOKEN" gh_retry ...) cannot be told apart from the
+# inherited environment; a caller that must keep its own token while the
+# switch is on passes a different value.
+#
+# Breaker rule: a rate limit reaches the alert and the GH_PAT breaker only
+# when the PAT was the token refused (_GH_READ_RESULT_TOKEN_KIND=pat). A
+# routed read refused on another token logs one warning, trips nothing and
+# backs off (60 s for a secondary limit); breaker names, file and lines are
+# unchanged.
+#
+# The source-time snapshot _GH_RETRY_READ_ROUTE_TOKEN_SUM is a sha256 of
+# GH_TOKEN and GITHUB_TOKEN, never exported and never printed; xtrace is
+# off whenever a token is read. With the switch off none of this runs.
+# ---------------------------------------------------------------
+# Prints the sha256 of GH_TOKEN and GITHUB_TOKEN; callers turn xtrace off.
+_gh_retry_read_route_token_sum()
+{
+	command -v sha256sum >/dev/null 2>&1 || return 1
+	local _ghrr_sum=""
+	_ghrr_sum="$(printf '%s\n%s' "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" | sha256sum 2>/dev/null | cut -c1-64)" || return 1
+	[[ "${_ghrr_sum}" =~ ^[0-9a-f]{64}$ ]] || return 1
+	printf '%s' "${_ghrr_sum}"
+}
+
+if [ "${GH_RETRY_READ_ROUTING_ENABLED:-false}" = "true" ] && [ -z "${_GH_RETRY_READ_ROUTE_TOKEN_SUM+x}" ]; then
+	_gh_retry_read_route_snapshot_xtrace=0
+	case "$-" in
+		*x*) _gh_retry_read_route_snapshot_xtrace=1 ;;
+	esac
+	{ set +x; } 2>/dev/null
+	_GH_RETRY_READ_ROUTE_TOKEN_SUM="$(_gh_retry_read_route_token_sum || true)"
+	if [ "${_gh_retry_read_route_snapshot_xtrace}" = "1" ]; then
+		unset _gh_retry_read_route_snapshot_xtrace
+		set -x
+	else
+		unset _gh_retry_read_route_snapshot_xtrace
+	fi
+fi
+
+# _gh_retry_read_route_check <full command…>; xtrace must already be off.
+_gh_retry_read_route_check()
+{
+	[ "${1:-}" = "gh" ] || return 1
+	shift
+	_gh_read_args_are_read "$@" || return 1
+	local _ghrr_arg="" _ghrr_lc=""
+	for _ghrr_arg in "$@"; do
+		case "${_ghrr_arg}" in
+			GH_TOKEN=*|GITHUB_TOKEN=*|GH_ENTERPRISE_TOKEN=*|GITHUB_ENTERPRISE_TOKEN=*) return 1 ;;
+		esac
+		_ghrr_lc="${_ghrr_arg,,}"
+		case "${_ghrr_lc}" in
+			authorization:*|--header=authorization*|-hauthorization*) return 1 ;;
+		esac
+	done
+	if [ "${1:-}" = "api" ]; then
+		# Only GET is routed: an explicit HEAD (-X HEAD, -XHEAD,
+		# --method HEAD, --method=HEAD) stays on today's path even though
+		# the shared classifier counts it as a read.
+		local _ghrr_prev=""
+		for _ghrr_arg in "${@:2}"; do
+			case "${_ghrr_arg}" in
+				-i|--include) return 1 ;;
+			esac
+			case "${_ghrr_arg^^}" in
+				-XHEAD|--METHOD=HEAD) return 1 ;;
+				HEAD)
+					case "${_ghrr_prev}" in
+						-X|--method) return 1 ;;
+					esac
+					;;
+			esac
+			_ghrr_prev="${_ghrr_arg}"
+		done
+		local _ghrr_ep=""
+		_ghrr_ep="$(_gh_api_endpoint "${@:2}")"
+		_ghrr_ep="${_ghrr_ep#/}"
+		_ghrr_ep="${_ghrr_ep%%\?*}"
+		case "${_ghrr_ep}" in
+			""|user|user/*|rate_limit|secrets|secrets/*|variables|variables/*|*/secrets|*/secrets/*|*/variables|*/variables/*) return 1 ;;
+		esac
+	fi
+	[ -n "${_GH_RETRY_READ_ROUTE_TOKEN_SUM:-}" ] || return 1
+	local _ghrr_now=""
+	_ghrr_now="$(_gh_retry_read_route_token_sum)" || return 1
+	[ "${_ghrr_now}" = "${_GH_RETRY_READ_ROUTE_TOKEN_SUM}" ] || return 1
+	if [ -n "${GH_PAT:-}" ] && [ "${GH_PAT}" != "${GH_TOKEN:-}" ]; then
+		return 1
+	fi
+	# When GH_TOKEN is the job token itself (GH_PAT secret empty, so the
+	# workflow fell back to github.token), gh_read's "PAT" fallback would run
+	# on the job token again and be labelled pat; routing gains nothing then.
+	if [ -n "${GH_READ_TOKEN:-}" ] && [ "${GH_TOKEN:-}" = "${GH_READ_TOKEN}" ]; then
+		return 1
+	fi
+	return 0
+}
+
+# _gh_retry_read_route_ok <full command…> — 0 when gh_retry may send the
+# command through gh_read. Prints nothing; xtrace is off while it runs.
+_gh_retry_read_route_ok()
+{
+	[ "${GH_RETRY_READ_ROUTING_ENABLED:-false}" = "true" ] || return 1
+	local _ghrr_xtrace=0 _ghrr_rc=1
+	case "$-" in
+		*x*) _ghrr_xtrace=1 ;;
+	esac
+	{ set +x; } 2>/dev/null
+	if _gh_retry_read_route_check "$@" >/dev/null 2>&1; then
+		_ghrr_rc=0
+	fi
+	if [ "${_ghrr_xtrace}" = "1" ]; then
+		set -x
+	fi
+	return "${_ghrr_rc}"
+}
+
+# ---------------------------------------------------------------
 # gh_retry — Execute a gh CLI command with automatic retry.
 #
 # Rate-limit errors  → wait until X-RateLimit-Reset, retry (up to max_attempts).
@@ -3766,10 +4318,23 @@ gh_retry()
 		rm -f "${stderr_file}"
 		return 1
 	fi
+	# Issue #12407: with GH_RETRY_READ_ROUTING_ENABLED=true a plain read goes
+	# through gh_read; the original argv still drives the bucket, the hook,
+	# cache eviction and every log line. Switch off: no fork, today's call.
+	local _ghr_read_route=0
+	if _gh_retry_read_route_ok "$@"; then
+		_ghr_read_route=1
+	fi
 
 	while [ "${attempt}" -le "${max_attempts}" ]; do
 		local _gh_retry_cmd_rc=0
+		if [ "${_ghr_read_route}" = "1" ]; then
+			_GH_READ_RESULT_TOKEN_KIND=pat
+			gh_read --same-repo-only "${@:2}" >"${stdout_file}" 2>"${stderr_file}" || _gh_retry_cmd_rc=$?
+		else
+		# Unrouted: today's command line, kept byte-identical (issue #12407).
 		"$@" >"${stdout_file}" 2>"${stderr_file}" || _gh_retry_cmd_rc=$?
+		fi
 		# Issue #9928: a PR write evicts the run-local read cache, whatever
 		# its status (a failed attempt may still have been applied).
 		_gh_pr_cache_evict_for_cmd "$@" || true
@@ -3792,8 +4357,9 @@ gh_retry()
 				exit 0
 			) < "${stdout_file}" || _gh_retry_replay_rc=$?
 			# A successful attempt's stderr is dropped, except the
-			# `GH_READ_FALLBACK` line gh_read logs (issue #9888).
-			grep -a '^GH_READ_FALLBACK ' "${stderr_file}" >&2 2>/dev/null || true
+			# `GH_READ_FALLBACK` line gh_read logs (issue #9888) and the App
+			# refresh `GH_APP_READ_TOKEN ` line (#12485).
+			grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN )' "${stderr_file}" >&2 2>/dev/null || true
 			rm -f "${stderr_file}" "${stdout_file}"
 			return "${_gh_retry_replay_rc}"
 		fi
@@ -3810,7 +4376,8 @@ gh_retry()
 		# on its own line too, before the next attempt overwrites stderr_file;
 		# the excerpts below escape it, so callers filtering on
 		# `^GH_READ_FALLBACK ` would otherwise lose it when the PAT also fails.
-		grep -a '^GH_READ_FALLBACK ' "${stderr_file}" >&2 2>/dev/null || true
+		# The App refresh `GH_APP_READ_TOKEN ` line (#12485) goes with it.
+		grep -a -E '^(GH_READ_FALLBACK |GH_APP_READ_TOKEN )' "${stderr_file}" >&2 2>/dev/null || true
 
 		if _is_gh_permanent_failure "${stderr_content}"; then
 			echo "::warning::gh command failed with non-retryable error (attempt ${attempt}/${max_attempts}); not retrying: $(_gh_cmd_log_summary "$@")" >&2
@@ -3819,6 +4386,28 @@ gh_retry()
 			fi
 			rm -f "${stderr_file}" "${stdout_file}"
 			return 1
+		fi
+
+		# Issue #12407: a routed read refused on a token other than the PAT
+		# trips neither the alert nor the GH_PAT breaker. A secondary limit
+		# waits 60 s (the same wait as the secondary branch of
+		# _gh_rate_limit_wait_for, which touches no breaker); otherwise the
+		# usual backoff, since the next attempt's gh_read falls back to the
+		# PAT on its own. The last attempt waits for nothing.
+		if [ "${_ghr_read_route}" = "1" ] && [ "${_GH_READ_RESULT_TOKEN_KIND:-pat}" != "pat" ] && _is_gh_rate_limit "${stderr_content}"; then
+			local _ghr_read_route_kind="${_GH_READ_RESULT_TOKEN_KIND//[^a-z_]/}"
+			local _ghr_read_route_wait=$(( 2 ** (attempt - 1) ))
+			if grep -qiE 'secondary rate|abuse detection' <<<"${stderr_content}"; then
+				_ghr_read_route_wait=60
+			fi
+			if [ "${attempt}" -lt "${max_attempts}" ]; then
+				echo "::warning::gh_retry: rate limit on the ${_ghr_read_route_kind:-unknown} token (attempt ${attempt}/${max_attempts}); GH_PAT breaker left closed, retrying in ${_ghr_read_route_wait}s" >&2
+				sleep "${_ghr_read_route_wait}"
+			else
+				echo "::warning::gh_retry: rate limit on the ${_ghr_read_route_kind:-unknown} token (attempt ${attempt}/${max_attempts}); GH_PAT breaker left closed" >&2
+			fi
+			attempt=$(( attempt + 1 ))
+			continue
 		fi
 
 		if _is_gh_rate_limit "${stderr_content}"; then

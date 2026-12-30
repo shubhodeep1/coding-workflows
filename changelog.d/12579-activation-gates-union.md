@@ -1,0 +1,4 @@
+<!-- changelog: fixed -->
+- **A merge conflict on `.github/ai/consumer_activation_gates.json` no longer needs a manual merge when both sides only added different variables.** Refs #12579. The conflict-resolver prepare step (`scripts/review_conflict_prepare.sh`) now merges the file on the trusted runner as a keyed union by `variable`: the base branch's entries stay as they are and each entry only the pull request or integration branch added is inserted. A deleted, edited or moved entry, malformed JSON, or a file that fails the schema check still leaves the path unmerged, so the run fails closed as before. Each run logs `CONFLICT_RESOLVER_ACTIVATION_GATES_UNION pr=<n> outcome=merged|skip reason=<token>`. The environment switch `CONFLICT_ACTIVATION_GATES_UNION_ENABLED` defaults to `true`; set it to `false` to turn the union off.
+
+What this means for consumer repos: nothing to do.

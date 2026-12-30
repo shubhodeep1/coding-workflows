@@ -21433,6 +21433,10 @@ Unable to create or locate the final integration PR from \`${integration_branch}
   if [ "${pr_state}" = "open" ] && ! plan_security_gate_before_final_merge "${final_pr}" "${pr_draft}"; then
     return 1
   fi
+  # Issue #12533: a routed must-fix follow-up holds the final merge too.
+  if [ "${pr_state}" = "open" ] && ! final_merge_unreachable_must_fix_gate "${final_pr}" "${pr_json}"; then
+    return 1
+  fi
 
   if [ "${pr_state}" = "open" ] && [ "${pr_draft}" = "true" ]; then
 
@@ -24969,6 +24973,132 @@ validation_dispatch_integration_head() {
   return 0
 }
 
+# Issue #12620: hold a validation dispatch while the open final pull request
+# of the integration branch is still changing, so a review or conflict-resolve
+# push does not land during the run and void its pass
+# (VALIDATION_HEAD_BINDING outcome=moved, about 75 minutes per re-run).
+# Usage: validation_head_freeze_poller_hold <tracking_num> <integration_branch> <cycle>
+# Returns 0 to hold, 1 to proceed. Prints exactly one line:
+#   VALIDATION_HEAD_FREEZE side=poller tracking=<n> outcome=<hold|proceed> reason=<token>
+# Reasons: disabled, no_final_pr, pr_unreadable, final_pr_not_open,
+# final_pr_mismatch, quiet, pr_conflict_sync, hold_expired (proceed);
+# review_running (hold).
+# A conflicting final PR with no live review proceeds (pr_conflict_sync): the
+# default-branch sync gate that runs next in dispatch_validation_if_needed
+# finds the conflict, holds the dispatch (sync_conflict_hold) and hands it to
+# heal_integration_branch_conflict in the same tick. Holding here would keep
+# that sync, the only conflict heal for a validating project (the per-tick
+# sync skips validating, the conflict sweep skips orchestrator/project-*),
+# from running until hold_expired.
+# Known gap: in the source repository the post-sync test repair starts
+# review_autofix.yml by workflow_dispatch with no [pr:N] run name, on the
+# default branch and with no pull_requests, so such a run is not seen here.
+# The hold is bounded: 90 minutes (vhf_max_hold_secs) after the
+# first hold since the last successful dispatch of this cycle the dispatch
+# goes ahead. The hold record (validation_head_freeze_since_ts / _cycle) is
+# cleared only by the dispatch-success write, so a hold that toggles with
+# another gate (concurrency or phase cap) does not restart the clock.
+# §14 batching contract:
+#   input:  tracking number, integration branch, validation cycle.
+#   calls:  at most 1 per project per tick, the final PR read through
+#           _fetch_pr_json (per-tick cached, issue #9927); 0 when the switch
+#           is off or final_merge_pr is unset. Review runs come from the
+#           shared per-tick _load_actions_runs_cached blob (no new call).
+#   audited: the external-finalize read of the final PR is skipped while the
+#           project is validating; validation_runs_listing_cached lists
+#           validate runs only, never review runs.
+#   fail-open: every unreadable input proceeds (today's behaviour).
+validation_head_freeze_poller_hold() {
+  local vhf_tracking="${1:-}"
+  local vhf_branch="${2:-}"
+  local vhf_cycle="${3:-0}"
+  local vhf_max_hold_secs=5400
+  local vhf_final_pr vhf_pr_json vhf_pr_state vhf_pr_head vhf_pr_conflict
+  local vhf_reason="" vhf_runs_blob vhf_review_hits vhf_zq_cutoff vhf_zq_def
+  local vhf_since vhf_since_cycle vhf_now
+  [[ "${vhf_tracking}" =~ ^[0-9]{1,18}$ ]] || vhf_tracking="?"
+  [[ "${vhf_cycle}" =~ ^[0-9]{1,9}$ ]] || vhf_cycle=0
+  vhf_cycle="$((10#${vhf_cycle}))"
+  if [ "${VALIDATION_HEAD_FREEZE_ENABLED:-true}" = "false" ]; then
+    echo "VALIDATION_HEAD_FREEZE side=poller tracking=${vhf_tracking} outcome=proceed reason=disabled"
+    return 1
+  fi
+  vhf_final_pr="$(jq -r '(.final_merge_pr // "") | tostring' "${STATE_FILE}" 2>/dev/null || echo "")"
+  if ! [[ "${vhf_final_pr}" =~ ^[1-9][0-9]{0,17}$ ]]; then
+    echo "VALIDATION_HEAD_FREEZE side=poller tracking=${vhf_tracking} outcome=proceed reason=no_final_pr"
+    return 1
+  fi
+  vhf_pr_json="$(_fetch_pr_json "${vhf_final_pr}" 2>/dev/null || echo '{}')"
+  vhf_pr_state="$(printf '%s' "${vhf_pr_json}" | jq -r '(.state // "") | tostring' 2>/dev/null || echo "")"
+  vhf_pr_head="$(printf '%s' "${vhf_pr_json}" | jq -r '(.head.ref // "") | tostring' 2>/dev/null || echo "")"
+  if [ -z "${vhf_pr_state}" ] || [ -z "${vhf_pr_head}" ]; then
+    echo "VALIDATION_HEAD_FREEZE side=poller tracking=${vhf_tracking} outcome=proceed reason=pr_unreadable"
+    return 1
+  fi
+  if [ "${vhf_pr_state}" != "open" ]; then
+    echo "VALIDATION_HEAD_FREEZE side=poller tracking=${vhf_tracking} outcome=proceed reason=final_pr_not_open"
+    return 1
+  fi
+  if [ -z "${vhf_branch}" ] || [ "${vhf_pr_head}" != "${vhf_branch}" ]; then
+    echo "VALIDATION_HEAD_FREEZE side=poller tracking=${vhf_tracking} outcome=proceed reason=final_pr_mismatch"
+    return 1
+  fi
+  # A null / unknown mergeable value is not a conflict.
+  vhf_pr_conflict="$(printf '%s' "${vhf_pr_json}" | jq -r 'if (.mergeable == false or .mergeable_state == "dirty") then "true" else "false" end' 2>/dev/null || echo "false")"
+  [ "${vhf_pr_conflict}" = "true" ] || vhf_pr_conflict="false"
+  vhf_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+  [[ "${vhf_zq_cutoff}" =~ ^[0-9]+$ ]] || vhf_zq_cutoff=0
+  vhf_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
+  vhf_runs_blob="$(_load_actions_runs_cached 2>/dev/null || echo '{"workflow_runs":[]}')"
+  vhf_review_hits="$(printf '%s' "${vhf_runs_blob}" \
+    | jq -r --argjson zq_cutoff "${vhf_zq_cutoff}" --arg branch "${vhf_branch}" --arg pr "${vhf_final_pr}" "${vhf_zq_def}"'
+      [(.workflow_runs // [])[]? | objects
+        | select((.status // "") | IN("queued", "in_progress", "waiting", "requested", "pending"))
+        | select((.path // "") | tostring | test("(^|/)(review_autofix|internal-review|ai-review)[^/]*\\.ya?ml(@.*)?$"))
+        | select(((.head_branch // "") == $branch)
+            or any(.pull_requests[]?; ((.number // "") | tostring) == $pr)
+            or ((.display_title // "") | tostring | contains("[pr:" + $pr + "]")))
+        | select(is_wedged_queued($zq_cutoff) | not)] | length' 2>/dev/null || echo 0)"
+  [[ "${vhf_review_hits}" =~ ^[0-9]+$ ]] || vhf_review_hits=0
+  if [ "${vhf_review_hits}" -gt 0 ]; then
+    vhf_reason="review_running"
+  fi
+  if [ -z "${vhf_reason}" ]; then
+    if [ "${vhf_pr_conflict}" = "true" ]; then
+      # The sync gate below holds the dispatch and heals the conflict.
+      echo "VALIDATION_HEAD_FREEZE side=poller tracking=${vhf_tracking} outcome=proceed reason=pr_conflict_sync"
+    else
+      echo "VALIDATION_HEAD_FREEZE side=poller tracking=${vhf_tracking} outcome=proceed reason=quiet"
+    fi
+    return 1
+  fi
+  vhf_now="$(date +%s)"
+  vhf_since="$(jq -r '(.validation_head_freeze_since_ts // "") | tostring' "${STATE_FILE}" 2>/dev/null || echo "")"
+  vhf_since_cycle="$(jq -r '(.validation_head_freeze_cycle // "") | tostring' "${STATE_FILE}" 2>/dev/null || echo "")"
+  if ! [[ "${vhf_since}" =~ ^[0-9]{1,18}$ ]] || ! [[ "${vhf_since_cycle}" =~ ^[0-9]{1,9}$ ]] \
+    || [ "$((10#${vhf_since_cycle}))" -ne "${vhf_cycle}" ] || [ "$((10#${vhf_since}))" -gt "${vhf_now}" ]; then
+    vhf_since="${vhf_now}"
+    if jq --argjson ts "${vhf_now}" --argjson cycle "${vhf_cycle}" \
+      '.validation_head_freeze_since_ts = $ts | .validation_head_freeze_cycle = $cycle' \
+      "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+      # Best effort, as elsewhere in the poller; a failed post only
+      # restarts the 90-minute clock next tick, so make that visible.
+      post_state_comment >/dev/null 2>&1 \
+        || echo "::warning::validation head freeze: hold record for tracking ${vhf_tracking} not posted; the hold clock restarts next tick"
+    else
+      rm -f "${STATE_FILE}.tmp"
+      echo "::warning::validation head freeze: hold record for tracking ${vhf_tracking} not written; the hold clock restarts next tick"
+    fi
+  fi
+  vhf_since="$((10#${vhf_since}))"
+  if [ "$((vhf_now - vhf_since))" -ge "${vhf_max_hold_secs}" ]; then
+    echo "VALIDATION_HEAD_FREEZE side=poller tracking=${vhf_tracking} outcome=proceed reason=hold_expired"
+    return 1
+  fi
+  echo "VALIDATION_HEAD_FREEZE side=poller tracking=${vhf_tracking} outcome=hold reason=${vhf_reason}"
+  return 0
+}
+
 dispatch_validation_if_needed() {
   local validation_cycle="$1"
   local integration_branch
@@ -25328,6 +25458,23 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     return 0
   fi
 
+  # Issue #12620: do not start validation while the open final pull request
+  # of the integration branch is still changing (a review run on it is queued
+  # or running): a push during the run voids its pass. Checked before the
+  # default-branch sync below, whose merge is itself a push. A conflicting
+  # final PR with no live review falls through to that sync, which holds the
+  # dispatch and hands the conflict to the heal in the same tick. The hold spends no dispatch, head reset or runner-lost
+  # count, and is bounded at 90 minutes (validation_head_freeze_poller_hold).
+  # The declare -F guard keeps harnesses that extract only this function on
+  # today's behaviour.
+  if declare -F validation_head_freeze_poller_hold >/dev/null 2>&1 \
+    && validation_head_freeze_poller_hold "${TRACKING_NUM:-}" "${integration_branch}" "${validation_cycle}"; then
+    if [ -n "${validation_cap_redispatch_fields}" ]; then
+      echo "VALIDATION_DISPATCH_CAP outcome=head_freeze_hold ${validation_cap_redispatch_fields}"
+    fi
+    return 0
+  fi
+
   # Issue #11710: merge the default branch into the integration branch right
   # before every validation dispatch, so a fix merged to the default branch
   # reaches a project already in validation (first dispatch, re-dispatch,
@@ -25363,6 +25510,11 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     merged|merged_deterministic)
       _VALIDATION_DISPATCH_HEAD_MEMO_KEY=""
       vdh_current_sha=""
+      # A hint the caller set (the moved-head re-dispatch) names the
+      # pre-merge head too. Kept, it would bind this run's pass to a commit
+      # the run never tested, and the pass would be discarded as "head moved"
+      # again and again while the default branch keeps moving.
+      VALIDATION_HEAD_BINDING_DISPATCH_HINT=""
       if validation_dispatch_integration_head "${TRACKING_NUM:-}" "${integration_branch}" >/dev/null; then
         vdh_current_sha="${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}"
       fi
@@ -25394,7 +25546,8 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
   # name the same commit and the dispatch makes no second ref read. Nothing
   # merges into the integration branch between that read and the dispatch.
   # A hint a caller already set (the moved-head re-dispatch in
-  # mark_validation_complete, a fresher read) is kept. An unreadable head
+  # mark_validation_complete, a fresher read) is kept unless the gate above
+  # merged after it, which clears it. An unreadable head
   # leaves the hint empty, so dispatch_validation_workflow reads it itself.
   if [ -z "${VALIDATION_HEAD_BINDING_DISPATCH_HINT:-}" ] && [[ "${vdh_current_sha}" =~ ^[0-9a-f]{40}$ ]]; then
     VALIDATION_HEAD_BINDING_DISPATCH_HINT="${vdh_current_sha}"
@@ -25418,7 +25571,8 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
        | .validation_cycle_dispatch_count = (if (.validation_last_dispatch_cycle // 0) == $cycle and $head_changed != "true" then (((.validation_cycle_dispatch_count // 1) | (tonumber? // 1)) + 1) else 1 end)
        | (if ($head | test("^[0-9a-f]{40}$")) then .validation_last_dispatch_head_sha = $head else del(.validation_last_dispatch_head_sha) end)
        | .validation_last_dispatch_cycle = $cycle | .validation_last_dispatch_ts = $ts | .validation_last_dispatch_workflow_ref = "default"
-       | (if ((.sync.boundary_forced // "") | tostring | startswith("validation-")) then .sync.boundary_forced = "" else . end)' \
+       | (if ((.sync.boundary_forced // "") | tostring | startswith("validation-")) then .sync.boundary_forced = "" else . end)
+       | del(.validation_head_freeze_since_ts, .validation_head_freeze_cycle)' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     post_state_comment || true
     if [ -n "${integration_branch}" ]; then
@@ -26862,8 +27016,10 @@ mark_validation_complete() {
 
 Validation passed for \`${_mvc_hm_validated}\`, but the integration head moved to \`${_mvc_hm_current}\`; validating the new head."
 			fi
-			# No merge happens between validation_head_binding_resolve and the
-			# dispatch, so its head read is reused (no second ref read).
+			# This head read is reused for the dispatch (no second ref read)
+			# unless the #11710 gate in dispatch_validation_if_needed merges the
+			# default branch first; that merge clears this hint, so the head
+			# after the merge is recorded instead.
 			VALIDATION_HEAD_BINDING_DISPATCH_HINT="${_mvc_hm_current}"
 			local _mvc_hm_dispatch_rc=0
 			dispatch_validation_if_needed "${validation_cycle}" || _mvc_hm_dispatch_rc=$?
@@ -40375,6 +40531,72 @@ plan_security_gate_before_final_merge() {
   fi
   _plan_drift_state_update '.plan_security_gate = ((.plan_security_gate // {}) + {status: "held", reason: $r, comment_sig: $sig, undrafted_sig: $u, checked_ts: $now})' \
     --arg r "${reason}" --arg sig "${sig}" --arg u "${prev_undraft}" --argjson now "$(date -u +%s)" || true
+  return 1
+}
+
+# Issue #12533 (Q254 A): the poller merges the final project PR itself and
+# does not read the head gate, so it checks the must-fix hold too
+# (_pr_unreachable_must_fix_hold, scripts/pr_checks_lib.sh): an OPEN
+# pipeline-authored follow-up routed to the PR's head branch holds the merge
+# until it closes. Called right after plan_security_gate_before_final_merge.
+# Args: <final_pr> <pr_json>. Returns 1 to hold. Unreadable state, or a
+# missing library, holds (fail closed); the poller re-checks every tick, so
+# no sweep marker is posted. One PR comment per <head>:<issue>, deduped
+# through .unreachable_must_fix_hold.comment_key in STATE_FILE. No
+# ai:force-merge bypass: closing the follow-up is the operator's override.
+# Cost: one issue list per tick on which the PR is otherwise ready, plus the
+# cached poller identity (unblock_trusted_login).
+final_merge_unreachable_must_fix_gate() {
+  local fm_pr="$1" fm_pr_json="${2:-}" fm_state="unreadable" fm_issue="0" fm_head="" fm_key="" fm_prev_key="" fm_login="" fm_body=""
+  case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    false|0|no|off) return 0 ;;
+  esac
+  if type _pr_unreachable_must_fix_hold >/dev/null 2>&1; then
+    unblock_trusted_login >/dev/null 2>&1 || true
+    fm_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+    # A live read every tick: drop a result cached earlier in this run.
+    PR_UNREACHABLE_MUST_FIX_HOLD_CACHE_KEY=""
+    _pr_unreachable_must_fix_hold "${GITHUB_REPOSITORY}" "${fm_pr}" "${fm_login}" >/dev/null || true
+    fm_state="${PR_UNREACHABLE_MUST_FIX_HOLD_RESULT:-unreadable}"
+    fm_issue="${PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE:-0}"
+  fi
+  [[ "${fm_issue}" =~ ^[0-9]{1,10}$ ]] || fm_issue="0"
+  if [ "${fm_state}" = "clear" ]; then
+    if [ -f "${STATE_FILE:-}" ] && [ "$(jq -r '.unreachable_must_fix_hold.status // ""' "${STATE_FILE}" 2>/dev/null)" = "held" ]; then
+      _plan_drift_state_update '.unreachable_must_fix_hold = ((.unreachable_must_fix_hold // {}) + {status: "clear", checked_ts: $now})' --argjson now "$(date -u +%s)" || true
+      echo "UNREACHABLE_MUST_FIX_HOLD op=final_merge tracking=${TRACKING_NUM:-?} pr=${fm_pr} outcome=clear"
+    fi
+    return 0
+  fi
+  FINAL_MERGE_BUDGET_ELIGIBLE="0"
+  fm_head="$(_jq_field "${fm_pr_json}" '.head.sha' '[0-9a-f]{40}' 2>/dev/null || true)"
+  [[ "${fm_head}" =~ ^[0-9a-f]{40}$ ]] || fm_head="unknown"
+  echo "UNREACHABLE_MUST_FIX_HOLD op=final_merge tracking=${TRACKING_NUM:-?} pr=${fm_pr} head=${fm_head} issue=${fm_issue} outcome=hold"
+  fm_key="${fm_head}:${fm_issue}"
+  if [ -f "${STATE_FILE:-}" ]; then
+    fm_prev_key="$(jq -r '.unreachable_must_fix_hold.comment_key // ""' "${STATE_FILE}" 2>/dev/null || true)"
+  fi
+  if [ "${fm_key}" != "${fm_prev_key}" ] && [ "${fm_head}" != "unknown" ]; then
+    if [ "${fm_issue}" != "0" ]; then
+      fm_body="**Final merge held.** A must-fix review finding on a file the review editor may not change is tracked in follow-up issue #${fm_issue} and is fixed on this PR's head branch. The orchestrator merges this PR on the first tick after that issue closes."
+    else
+      fm_body="**Final merge held.** The orchestrator could not read whether a must-fix follow-up issue for this PR is still open, so the merge is held (fail closed) and re-checked on every tick."
+    fi
+    fm_body="${fm_body}
+
+<!-- ai:final-merge-must-fix-hold:v1 pr=${fm_pr} head=${fm_head} issue=${fm_issue} -->"
+    # One attempt; the key is recorded only on success, so a failed post is
+    # retried on the next tick.
+    if _safe_gh_jq -X POST "repos/${GITHUB_REPOSITORY}/issues/${fm_pr}/comments" -f "body=${fm_body}" >/dev/null 2>&1; then
+      fm_prev_key="${fm_key}"
+    else
+      echo "::warning::UNREACHABLE_MUST_FIX_HOLD op=final_merge pr=${fm_pr} outcome=comment_failed"
+    fi
+  fi
+  if [ -f "${STATE_FILE:-}" ]; then
+    _plan_drift_state_update '.unreachable_must_fix_hold = ((.unreachable_must_fix_hold // {}) + {status: "held", comment_key: $k, issue: $i, checked_ts: $now})' \
+      --arg k "${fm_prev_key}" --arg i "${fm_issue}" --argjson now "$(date -u +%s)" || true
+  fi
   return 1
 }
 

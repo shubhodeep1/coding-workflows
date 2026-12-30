@@ -503,3 +503,13 @@ Copy this block when adding a new entry:
   - The daily activation audit's prompt and scripts no longer name `operator-step-done.yml` (`grep -rn operator-step-done` over the audit's sources prints nothing).
   - `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest tests/test_operator_step_issue.py` exits 0 after the `done-batch` subcommand and its tests are removed in the same PR.
 - **Owner:** @shubhodeep1
+
+### `scripts/gh_app_read_token.sh`
+
+- **Introduced in:** PR for #12455 (2026-12-29), Refs #12405
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. It is the only job-side path to the read-only GitHub App token (`docs/plans/github-app-read-allowance-plan.md` Phase 1 step 4); workflow steps run `fetch`/`cleanup` and `gh_read` runs `refresh`, behind `GH_APP_READ_ENABLED` (default `false`).
+- **Removal preflight checks:**
+  - `git grep -n gh_app_read_token.sh -- .github workflow-templates scripts` returns nothing (no workflow step, template or `gh_read` caller is left).
+  - `tests/test_gh_app_read_token.py` and the `docs/INVENTORY.md` line are removed in the same PR.
+- **Owner:** @shubhodeep1

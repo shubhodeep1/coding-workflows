@@ -11216,3 +11216,262 @@ _pr_verdict_wait_alert_hours()
 	fi
 	echo "$((10#${vwa_hours}))"
 }
+
+# Issue #12533 (Q254 A): the merge hold for a must-fix review finding whose
+# follow-up issue is routed to the PR's head branch.
+#
+# A PR is held exactly while an OPEN issue in the same repository, written by
+# the pipeline account, has the title
+#   Review findings the autofix editor cannot reach - PR #<pr>
+# and, on lines outside code fences, both
+#   <!-- AI_REVIEW_UNREACHABLE_ROUTE pr=<pr> route=pr_branch blocking=<k> -->
+# (k > 0, exact PR number) and <!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=<pr> -->.
+# Closing that issue, for any reason, ends the hold; there is no clearing
+# step and no ledger field, so a lost ledger cache cannot drop the hold.
+# Reviewer excerpts sit inside fences, so reviewer text never creates a hold.
+#
+# Args: <repo> <pr> [pipeline login]. Prints one line, `held <n>` (highest
+# matching issue), `clear` or `unreadable`, and sets
+# PR_UNREACHABLE_MUST_FIX_HOLD_RESULT (held|clear|unreadable) and
+# PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE (0 unless held). `unreadable` counts as
+# held for the attempt (fail closed); callers post the ai:must-fix-hold:v1
+# marker with issue=0 so the review sweep retries it.
+# Cost: one `gh issue list --state open --limit 500` (no --search: the index
+# lags right after a create, #10564); one title search only when the list is
+# full and nothing matched; one `GET user` only when a title-and-marker
+# candidate exists and PR_CHECKS_GATE_SUP_SELF_LOGIN_CACHE has no login for
+# this token. held/clear are cached per <repo>#<pr> for the rest of the shell
+# (call it in the current shell to reuse the cache); unreadable never is.
+# REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false|0|no|off turns the hold off (no
+# call), as it does for the #10057 security hold. Logs one
+# UNREACHABLE_MUST_FIX_HOLD pr= state= issue= source=read|cache reason=<token>
+# line to stderr; no body text is logged.
+_pr_must_fix_hold_self_login()
+{
+	local sl_token_fp="" sl_login=""
+	PR_MUST_FIX_HOLD_SELF_LOGIN=""
+	sl_token_fp="$(printf '%s|%s' "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" | sha256sum 2>/dev/null | cut -c1-64)"
+	if [ -n "${sl_token_fp}" ] && [ "${PR_CHECKS_GATE_SUP_SELF_LOGIN_CACHE_KEY:-}" = "${sl_token_fp}" ]; then
+		sl_login="${PR_CHECKS_GATE_SUP_SELF_LOGIN_CACHE:-}"
+	fi
+	if [ -z "${sl_login}" ]; then
+		sl_login="$(gh_retry _safe_gh_jq user 2>/dev/null | jq -r 'if type == "object" then (.login // "") else "" end' 2>/dev/null | tail -n1)" || sl_login=""
+		if [ -n "${sl_token_fp}" ] && [[ "${sl_login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]]; then
+			PR_CHECKS_GATE_SUP_SELF_LOGIN_CACHE="${sl_login}"
+			PR_CHECKS_GATE_SUP_SELF_LOGIN_CACHE_KEY="${sl_token_fp}"
+		fi
+	fi
+	[[ "${sl_login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] || return 1
+	PR_MUST_FIX_HOLD_SELF_LOGIN="${sl_login}"
+	return 0
+}
+
+# Reads the issue-list JSON on stdin; prints "<number>\t<login>" for every
+# issue whose title and both markers (outside fences) match PR $1.
+_pr_must_fix_hold_candidates()
+{
+	PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c '
+import json, re, sys
+pr = sys.argv[1]
+raw = sys.stdin.read()
+# gh prints [] for no issues, so an empty stdout is an unusable read
+# (unreadable, fail closed), not an empty list.
+if not raw.strip():
+	sys.exit(3)
+try:
+	rows = json.loads(raw)
+except ValueError:
+	sys.exit(3)
+if not isinstance(rows, list):
+	sys.exit(3)
+title = "Review findings the autofix editor cannot reach - PR #" + pr
+route_re = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=" + pr + r" route=pr_branch blocking=([0-9]{1,7}) -->")
+followup_line = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=" + pr + " -->"
+fence_re = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+def outside_fence_lines(text):
+	fence = None
+	for raw in text.splitlines():
+		match = fence_re.match(raw)
+		if fence is None:
+			if match:
+				fence = match.group(1)
+				continue
+			yield raw.strip()
+		elif match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and not match.group(2).strip():
+			fence = None
+for row in rows:
+	if not isinstance(row, dict) or row.get("title") != title:
+		continue
+	number = row.get("number")
+	body = row.get("body")
+	author = row.get("author") or {}
+	login = author.get("login") if isinstance(author, dict) else None
+	if not isinstance(number, int) or number < 1 or not isinstance(body, str) or not isinstance(login, str) or not login:
+		continue
+	routed = False
+	followup = False
+	for line in outside_fence_lines(body):
+		route_match = route_re.fullmatch(line)
+		if route_match and int(route_match.group(1)) > 0:
+			routed = True
+		elif line == followup_line:
+			followup = True
+	if routed and followup:
+		print(f"{number}\t{login}")
+' "$1"
+}
+
+_pr_unreachable_must_fix_hold()
+{
+	local mf_repo="${1:-}" mf_pr="${2:-}" mf_login="${3:-}"
+	local mf_switch="" mf_key="" mf_json="" mf_rows="" mf_cands="" mf_reason="none" mf_issue=0 mf_n="" mf_author="" mf_title=""
+	PR_UNREACHABLE_MUST_FIX_HOLD_RESULT="unreadable"
+	PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE="0"
+	mf_switch="$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${mf_switch}" in
+		false|0|no|off)
+			PR_UNREACHABLE_MUST_FIX_HOLD_RESULT="clear"
+			echo "UNREACHABLE_MUST_FIX_HOLD pr=${mf_pr:-?} state=clear issue=0 source=read reason=disabled" >&2
+			echo "clear"
+			return 0
+			;;
+	esac
+	if ! [[ "${mf_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || ! [[ "${mf_pr}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+		echo "UNREACHABLE_MUST_FIX_HOLD pr=unknown state=unreadable issue=0 source=read reason=invalid_input" >&2
+		echo "unreadable"
+		return 0
+	fi
+	mf_key="${mf_repo}#${mf_pr}"
+	if [ "${PR_UNREACHABLE_MUST_FIX_HOLD_CACHE_KEY:-}" = "${mf_key}" ]; then
+		case "${PR_UNREACHABLE_MUST_FIX_HOLD_CACHE_VALUE:-}" in
+			clear)
+				PR_UNREACHABLE_MUST_FIX_HOLD_RESULT="clear"
+				echo "UNREACHABLE_MUST_FIX_HOLD pr=${mf_pr} state=clear issue=0 source=cache reason=none" >&2
+				echo "clear"
+				return 0
+				;;
+			held\ [1-9]*)
+				PR_UNREACHABLE_MUST_FIX_HOLD_RESULT="held"
+				PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE="${PR_UNREACHABLE_MUST_FIX_HOLD_CACHE_VALUE#held }"
+				echo "UNREACHABLE_MUST_FIX_HOLD pr=${mf_pr} state=held issue=${PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE} source=cache reason=none" >&2
+				echo "held ${PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE}"
+				return 0
+				;;
+		esac
+	fi
+	if ! mf_json="$(gh_retry gh issue list --repo "${mf_repo}" --state open --limit 500 --json number,title,body,author 2>/dev/null)" \
+		|| ! mf_cands="$(printf '%s' "${mf_json}" | _pr_must_fix_hold_candidates "${mf_pr}")"; then
+		echo "UNREACHABLE_MUST_FIX_HOLD pr=${mf_pr} state=unreadable issue=0 source=read reason=read_failed" >&2
+		echo "unreadable"
+		return 0
+	fi
+	if [ -z "${mf_cands}" ]; then
+		mf_rows="$(printf '%s' "${mf_json}" | jq -r 'if type == "array" then length else 0 end' 2>/dev/null || echo 0)"
+		if [[ "${mf_rows}" =~ ^[0-9]+$ ]] && [ "${mf_rows}" -ge 500 ]; then
+			# The list is full: an older follow-up may sit beyond it. It is
+			# not fresh, so the search index has it (one call, this path only).
+			mf_title="Review findings the autofix editor cannot reach - PR #${mf_pr}"
+			if ! mf_json="$(gh_retry gh issue list --repo "${mf_repo}" --state open --search "\"${mf_title}\" in:title" --limit 100 --json number,title,body,author 2>/dev/null)" \
+				|| ! mf_cands="$(printf '%s' "${mf_json}" | _pr_must_fix_hold_candidates "${mf_pr}")"; then
+				echo "UNREACHABLE_MUST_FIX_HOLD pr=${mf_pr} state=unreadable issue=0 source=read reason=read_failed" >&2
+				echo "unreadable"
+				return 0
+			fi
+		fi
+	fi
+	if [ -n "${mf_cands}" ]; then
+		# Identity only with a candidate, as in the closed-follow-up lookup.
+		if [ -z "${mf_login}" ]; then
+			if _pr_must_fix_hold_self_login; then
+				mf_login="${PR_MUST_FIX_HOLD_SELF_LOGIN}"
+			fi
+		fi
+		if ! [[ "${mf_login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]]; then
+			echo "UNREACHABLE_MUST_FIX_HOLD pr=${mf_pr} state=unreadable issue=0 source=read reason=identity_failed" >&2
+			echo "unreadable"
+			return 0
+		fi
+		mf_login="$(printf '%s' "${mf_login}" | tr '[:upper:]' '[:lower:]')"
+		while IFS=$'\t' read -r mf_n mf_author; do
+			[[ "${mf_n}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+			[ "$(printf '%s' "${mf_author}" | tr '[:upper:]' '[:lower:]')" = "${mf_login}" ] || continue
+			[ "${mf_n}" -gt "${mf_issue}" ] && mf_issue="${mf_n}"
+		done <<< "${mf_cands}"
+	fi
+	PR_UNREACHABLE_MUST_FIX_HOLD_CACHE_KEY="${mf_key}"
+	if [ "${mf_issue}" -gt 0 ]; then
+		PR_UNREACHABLE_MUST_FIX_HOLD_RESULT="held"
+		PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE="${mf_issue}"
+		PR_UNREACHABLE_MUST_FIX_HOLD_CACHE_VALUE="held ${mf_issue}"
+		echo "UNREACHABLE_MUST_FIX_HOLD pr=${mf_pr} state=held issue=${mf_issue} source=read reason=${mf_reason}" >&2
+		echo "held ${mf_issue}"
+		return 0
+	fi
+	PR_UNREACHABLE_MUST_FIX_HOLD_RESULT="clear"
+	PR_UNREACHABLE_MUST_FIX_HOLD_CACHE_VALUE="clear"
+	echo "UNREACHABLE_MUST_FIX_HOLD pr=${mf_pr} state=clear issue=0 source=read reason=${mf_reason}" >&2
+	echo "clear"
+	return 0
+}
+
+# Issue #12533: one PR comment per head and issue when a merge is refused for
+# the must-fix hold. Args: <repo> <pr> <head> <issue> (issue 0: the
+# follow-up state could not be read). The last line is exactly
+#   <!-- ai:must-fix-hold:v1 head=<sha> issue=<n> -->
+# which scripts/review_security_hold_sweep.py reads to re-dispatch a review
+# once the issue closes without a new commit (or, for issue=0, after 30
+# minutes). Dedupe: one comment read (gh_pr_cached_read when the job cache is
+# on), skipped when a comment by the pipeline login (or the signed-comment
+# bot) already carries the marker line. One single-attempt POST. Logs
+# UNREACHABLE_MUST_FIX_HOLD op=marker pr= head= issue= outcome=posted|exists|failed|skipped.
+# Always returns 0.
+_pr_must_fix_hold_marker_post()
+{
+	local mp_repo="${1:-}" mp_pr="${2:-}" mp_head="${3:-}" mp_issue="${4:-}"
+	local mp_marker="" mp_comments="" mp_found="" mp_body="" mp_login=""
+	if ! [[ "${mp_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || ! [[ "${mp_pr}" =~ ^[1-9][0-9]{0,9}$ ]] \
+		|| ! [[ "${mp_head}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${mp_issue}" =~ ^(0|[1-9][0-9]{0,9})$ ]]; then
+		echo "UNREACHABLE_MUST_FIX_HOLD op=marker pr=${mp_pr:-?} head=${mp_head:-?} issue=${mp_issue:-?} outcome=skipped"
+		return 0
+	fi
+	mp_marker="<!-- ai:must-fix-hold:v1 head=${mp_head} issue=${mp_issue} -->"
+	if _pr_must_fix_hold_self_login; then
+		mp_login="$(printf '%s' "${PR_MUST_FIX_HOLD_SELF_LOGIN}" | tr '[:upper:]' '[:lower:]')"
+	fi
+	if [ -n "${GH_PR_READ_CACHE_JOB:-}" ] && type gh_pr_cached_read >/dev/null 2>&1; then
+		mp_comments="$(gh_pr_cached_read issue_comments "${mp_repo}" "${mp_pr}" 2>/dev/null)" || mp_comments=""
+	else
+		mp_comments="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${mp_repo}/issues/${mp_pr}/comments?per_page=100" 2>/dev/null)" || mp_comments=""
+	fi
+	# A failed identity read still dedupes against the signed-comment bot, so
+	# it does not post a second marker every round.
+	if [ -n "${mp_comments}" ]; then
+		mp_found="$(printf '%s' "${mp_comments}" | jq -r --arg login "${mp_login}" --arg marker "${mp_marker}" '
+			[ .[]? | if type == "array" then .[] else . end
+			  | select(type == "object")
+			  | select(((.user.login // "") | ascii_downcase) as $l | ($login != "" and $l == $login) or $l == "github-actions[bot]")
+			  | (.body // "") | select(type == "string")
+			  | select(split("\n") | map(gsub("^\\s+|\\s+$"; "")) | index($marker) != null) ]
+			| length' 2>/dev/null | tail -n1)" || mp_found=""
+	fi
+	if [[ "${mp_found}" =~ ^[1-9][0-9]*$ ]]; then
+		echo "UNREACHABLE_MUST_FIX_HOLD op=marker pr=${mp_pr} head=${mp_head} issue=${mp_issue} outcome=exists"
+		return 0
+	fi
+	if [ "${mp_issue}" = "0" ]; then
+		mp_body="$(printf '**Merge held.** The review could not read whether a must-fix follow-up issue for this PR is still open, so the merge of `%s` is held (fail closed). The scheduled sweep re-runs the review in about 30 minutes.\n\n%s' "${mp_head}" "${mp_marker}")"
+	else
+		mp_body="$(printf '**Merge held.** A must-fix review finding on a file the review editor may not change is tracked in follow-up issue #%s and is fixed on this PR'"'"'s head branch. The merge continues by itself once that issue closes.\n\n%s' "${mp_issue}" "${mp_marker}")"
+	fi
+	# One attempt only: a retried POST whose first response was lost would
+	# post a duplicate marker.
+	if _safe_gh_jq -X POST "repos/${mp_repo}/issues/${mp_pr}/comments" -f "body=${mp_body}" >/dev/null 2>&1; then
+		echo "UNREACHABLE_MUST_FIX_HOLD op=marker pr=${mp_pr} head=${mp_head} issue=${mp_issue} outcome=posted"
+	else
+		echo "UNREACHABLE_MUST_FIX_HOLD op=marker pr=${mp_pr} head=${mp_head} issue=${mp_issue} outcome=failed"
+	fi
+	if type gh_pr_cache_evict >/dev/null 2>&1; then
+		gh_pr_cache_evict "${mp_repo}" "${mp_pr}" issue_comments >/dev/null 2>&1 || true
+	fi
+	return 0
+}

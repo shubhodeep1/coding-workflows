@@ -26,8 +26,10 @@ Output
 ``<workdir>/act-issues.json``:
 ``{"issues": {"<report name>|<AUD>": {"number", "url", "fp", "outcome"}},
 "complete_reports": [<report name>, ...]}``. A report is complete when every
-plan in it is ``filed``, ``exists`` or ``tracked`` (a report with no plans
-is complete too). ``state-update`` adds ``complete_reports`` to the state's
+plan in it is ``filed``, ``exists``, ``tracked`` or ``delivered`` (a report
+with no plans is complete too). A ``delivered`` entry also carries
+``"pr": <n>``, the merged pull request that delivered it; its ``number``
+stays null (#12595). ``state-update`` adds ``complete_reports`` to the state's
 ``filed_reports``. The file stays in the workdir; it is never uploaded or
 committed.
 
@@ -58,6 +60,27 @@ GitHub API budget (CLAUDE.md §14), per run
   attempt each, never retried.
 * After the first failed create of a run: 1 re-read of the listing (at most
   10 pages), once.
+* Delivered check (#12595, ``fetch_delivered``): input is the evidence
+  numbers in this repository (``https://github.com/<host>/issues|pull/<n>``
+  under **Evidence**) of plans that would be filed or capped and come from a
+  report dated before the run's report. Output maps each number to the
+  merged pull requests on its timeline (cross-referenced, connected, or the
+  closer). Cost: ``ceil(min(n, DELIVERED_QUERY_MAX_REFS) /
+  DELIVERED_QUERY_BATCH)`` aliased GraphQL reads, 2 at most (100 numbers,
+  50 aliases a call), when every number resolves; 0 when no candidate plan
+  is from an older report or has evidence in this repository. A number that
+  does not resolve (NOT_FOUND) fails its whole call, so a failed batch is
+  halved until that number is isolated. Every batch is read once before any
+  split, so a bad number never keeps a later batch unread; the splits stop at
+  ``DELIVERED_QUERY_MAX_READS`` (16) reads a run in all, when no read may start
+  ``DELIVERED_QUERY_MAX_SECONDS`` (120) after the first, or at a read that
+  fails with an HTTP status (a service failure, not a bad number: GraphQL
+  NOT_FOUND comes with HTTP 200). A plan is ``delivered`` when a merged
+  pull request of this repository, not a generated chore branch and not the
+  evidence item itself, merged after the report's ``window_end`` (start of
+  the next UTC day when the marker lacks it) and referenced the item no
+  later than its merge (or closed it). Fail open: a failed or malformed
+  read files every candidate as before.
 * Wrapper (``ipa_act_issues``), while the act switch is on: 1 in-flight
   listing (``APPLY_ANALYSIS_IN_FLIGHT_DOCS=true apply_analysis_on_main.sh``:
   the comment pages of each open tracking issue plus 1 orchestrate-runs
@@ -81,18 +104,21 @@ limit; #11929): the run's cap is lowered to ``max(0, limit - open)`` where
 Log lines (stable prefix ``ISSUE_PR_AUDIT_ACT``, never a title or body):
 ``ISSUE_PR_AUDIT_ACT outcome=skipped reason=<reason>``,
 ``ISSUE_PR_AUDIT_ACT op=backlog open=<n|unknown> limit=<n> cap=<n>``,
-``ISSUE_PR_AUDIT_ACT op=file_issue report=<name> aud=<AUD> fp=<fp> outcome=filed|exists|tracked|capped|failed``,
-``ISSUE_PR_AUDIT_ACT op=file_issues filed= exists= tracked= capped= failed=``.
+``ISSUE_PR_AUDIT_ACT op=delivered_check refs=<n> queries=<n> outcome=ok|failed|skipped [reason=no_candidates]``,
+``ISSUE_PR_AUDIT_ACT op=file_issue report=<name> aud=<AUD> fp=<fp> outcome=filed|exists|tracked|capped|failed|delivered [pr=<n>]``,
+``ISSUE_PR_AUDIT_ACT op=file_issues filed= exists= tracked= capped= failed= delivered=``.
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Callable
@@ -124,7 +150,39 @@ AUTO_CLOSE_RE = re.compile(
 	r"((?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+|https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pull)/[0-9]+)",
 	re.IGNORECASE,
 )
-OUTCOMES = ("filed", "exists", "tracked", "capped", "failed")
+# #12595: `delivered` is appended last so the older `filed= ... failed=` keys keep their order.
+OUTCOMES = ("filed", "exists", "tracked", "capped", "failed", "delivered")
+COMPLETE_OUTCOMES = ("filed", "exists", "tracked", "delivered")
+# #12595: delivered check, at most ceil(100 / 50) = 2 GraphQL reads a run.
+DELIVERED_QUERY_BATCH = 50
+DELIVERED_QUERY_MAX_REFS = 100
+# Read budget including the splits that isolate an unresolvable number (one bad
+# number in a 50-number batch costs 1 + 2 * 6 = 13 reads).
+DELIVERED_QUERY_MAX_READS = 16
+# Wall-clock budget: no read starts this long after the check began, so a hung
+# GraphQL endpoint (GhTransport retries a 120 s timeout 3 times) ends the check
+# inside the step's 10-minute timeout instead of splitting on.
+DELIVERED_QUERY_MAX_SECONDS = 120
+REPORT_WINDOW_END_RE = re.compile(r"\bwindow_end=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z)(?=\s)")
+HOST_ITEM_URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/([0-9]{1,9})$")
+_DELIVERED_PR_FIELDS = "number merged mergedAt headRefName repository { nameWithOwner }"
+_DELIVERED_EVENTS = (
+	"nodes { __typename"
+	f" ... on CrossReferencedEvent {{ createdAt isCrossRepository source {{ __typename ... on PullRequest {{ {_DELIVERED_PR_FIELDS} }} }} }}"
+	f" ... on ConnectedEvent {{ createdAt isCrossRepository source {{ __typename ... on PullRequest {{ {_DELIVERED_PR_FIELDS} }} }}"
+	f" subject {{ __typename ... on PullRequest {{ {_DELIVERED_PR_FIELDS} }} }} }}"
+	f" ... on ClosedEvent {{ createdAt closer {{ __typename ... on PullRequest {{ {_DELIVERED_PR_FIELDS} }} }} }}"
+	" }"
+)
+_DELIVERED_TIMELINE_ARGS = "last: 50, itemTypes: [CROSS_REFERENCED_EVENT, CONNECTED_EVENT, CLOSED_EVENT]"
+# IssueOrPullRequest is a union: every field but __typename sits in a type
+# fragment, and the Issue timeline is aliased so the two never need to merge
+# (same shape as ipa._DETAIL_FIELDS).
+_DELIVERED_FIELDS = (
+	"__typename"
+	f" ... on Issue {{ number issueTimelineItems: timelineItems({_DELIVERED_TIMELINE_ARGS}) {{ {_DELIVERED_EVENTS} }} }}"
+	f" ... on PullRequest {{ number timelineItems({_DELIVERED_TIMELINE_ARGS}) {{ {_DELIVERED_EVENTS} }} }}"
+)
 
 
 class ActTransport(ipa.GhTransport):
@@ -266,6 +324,217 @@ def build_issue(plan: dict[str, Any], report_name: str, fp: str, run_url: str, h
 	return title, "\n".join(head + [plan_text] + tail) + "\n"
 
 
+# --- delivered check (#12595) --------------------------------------------------------
+
+
+def _report_cutoff(text: str, report_name: str) -> str:
+	"""The time after which a merged PR counts as later than the report.
+
+	``window_end`` from the report's first-line ``<!-- issue-pr-audit: ... -->``
+	marker (written by ``scripts/issue_pr_audit.py``); when it is missing or
+	malformed, the start of the day after the report date. Never earlier than
+	the start of the report date: a later cutoff only suppresses fewer plans.
+	"""
+	match = ipa.REPORT_NAME_RE.match(report_name or "")
+	try:
+		day_start = dt.datetime.strptime(match.group(1), "%Y-%m-%d").replace(tzinfo=dt.timezone.utc) if match else None
+	except ValueError:
+		day_start = None
+	first_line = (text or "").lstrip("\ufeff").split("\n", 1)[0]
+	window_end = None
+	if first_line.startswith("<!-- issue-pr-audit:"):
+		found = REPORT_WINDOW_END_RE.search(first_line)
+		window_end = ipa.parse_time(found.group(1)) if found else None
+	if window_end is not None:
+		return ipa.fmt_time(max(window_end, day_start) if day_start is not None else window_end)
+	if day_start is not None:
+		return ipa.fmt_time(day_start + dt.timedelta(days=1))
+	# No usable date at all: a far-future cutoff, so nothing is suppressed.
+	return "9999-12-31T23:59:59Z"
+
+
+def _host_evidence_numbers(plan: dict[str, Any], host: str) -> list[int]:
+	"""The numbers of the plan's evidence URLs that point at ``host`` (case-insensitive)."""
+	numbers: list[int] = []
+	for url in evidence_refs(plan):
+		match = HOST_ITEM_URL_RE.match(url)
+		if match and match.group(1).lower() == (host or "").lower():
+			number = int(match.group(2))
+			if number > 0 and number not in numbers:
+				numbers.append(number)
+	return numbers
+
+
+def build_delivered_query(host: str, numbers: list[int]) -> str:
+	"""One ``repository`` block with an ``e<n>: issueOrPullRequest`` alias per number."""
+	if not ipa.REPO_RE.match(host or ""):
+		raise ValueError("invalid host")
+	owner, name = host.split("/", 1)
+	aliases = "\n".join(f"    e{int(number)}: issueOrPullRequest(number: {int(number)}) {{ {_DELIVERED_FIELDS} }}" for number in numbers)
+	return f"query {{\n  repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{\n{aliases}\n  }}\n}}"
+
+
+def _merged_pr_entry(pr: Any, ref_at: Any, via: str, cross: Any) -> dict[str, Any] | None:
+	if not isinstance(pr, dict) or pr.get("__typename") != "PullRequest" or pr.get("merged") is not True:
+		return None
+	number = pr.get("number")
+	if not isinstance(number, int) or isinstance(number, bool):
+		return None
+	repository = pr.get("repository") if isinstance(pr.get("repository"), dict) else {}
+	return {
+		"pr": number,
+		"merged_at": pr.get("mergedAt") if isinstance(pr.get("mergedAt"), str) else "",
+		"ref_at": ref_at if isinstance(ref_at, str) else "",
+		"head_ref": pr.get("headRefName") if isinstance(pr.get("headRefName"), str) else "",
+		"repo": repository.get("nameWithOwner") if isinstance(repository.get("nameWithOwner"), str) else "",
+		"via": via,
+		"cross": cross is not False,
+	}
+
+
+def _parse_delivered_node(node: Any) -> list[dict[str, Any]]:
+	"""Merged PRs on one item's timeline; a null item has none.
+
+	Through ``gh`` a missing number fails its whole query instead (see
+	``fetch_delivered``); the null case covers a payload that reports it as null.
+	"""
+	if not isinstance(node, dict):
+		return []
+	timeline = node.get("timelineItems") or node.get("issueTimelineItems") or {}
+	if not isinstance(timeline, dict):
+		raise TypeError("timeline is not an object")
+	found: list[dict[str, Any]] = []
+	for event in timeline.get("nodes") or []:
+		if not isinstance(event, dict):
+			continue
+		kind = event.get("__typename")
+		candidates: list[tuple[Any, str]] = []
+		if kind == "CrossReferencedEvent":
+			candidates = [(event.get("source"), "reference")]
+		elif kind == "ConnectedEvent":
+			candidates = [(event.get("source"), "reference"), (event.get("subject"), "reference")]
+		elif kind == "ClosedEvent":
+			candidates = [(event.get("closer"), "closer")]
+		for pr, via in candidates:
+			# A closer has no isCrossRepository; its repository is checked later.
+			entry = _merged_pr_entry(pr, event.get("createdAt"), via, False if via == "closer" else event.get("isCrossRepository"))
+			if entry is not None:
+				found.append(entry)
+	return found
+
+
+def fetch_delivered(transport: Any, host: str, wanted: Any, log: Callable[[str], None] = print) -> dict[int, list[dict[str, Any]]] | None:
+	"""``{evidence number: [merged PR entries]}`` for up to ``DELIVERED_QUERY_MAX_REFS`` numbers; None on failure.
+
+	``wanted`` is an iterable of evidence numbers (a dict iterates its keys).
+	Numbers past the cap are not queried and their plans file as before. Each
+	batch is read once; a failed batch is then halved until every unresolvable
+	number is isolated, within ``DELIVERED_QUERY_MAX_READS`` reads and
+	``DELIVERED_QUERY_MAX_SECONDS``; a read failing with an HTTP status stops
+	all further reads. A number left unanswered has no entries, so its plan
+	files as before.
+	"""
+	numbers = [int(number) for number in dict.fromkeys(wanted)][:DELIVERED_QUERY_MAX_REFS]
+	if not numbers:
+		log("ISSUE_PR_AUDIT_ACT op=delivered_check refs=0 queries=0 outcome=skipped reason=no_candidates")
+		return {}
+	found: dict[int, list[dict[str, Any]]] = {}
+	queries = 0
+	deadline = time.monotonic() + DELIVERED_QUERY_MAX_SECONDS
+	transport_failed = False
+
+	def can_read() -> bool:
+		if transport_failed or queries >= DELIVERED_QUERY_MAX_READS:
+			return False
+		return queries == 0 or time.monotonic() <= deadline
+
+	def read(batch: list[int]) -> bool:
+		nonlocal queries, transport_failed
+		if not can_read():
+			return False
+		queries += 1
+		try:
+			payload = transport.graphql(build_delivered_query(host, batch))
+		except ipa.ApiError as exc:
+			# An unknown number is a GraphQL NOT_FOUND error (HTTP 200, so
+			# status=unknown) and gh exits non-zero for the whole query; an HTTP
+			# status means the service failed, and no split can help.
+			if re.search(r"\bstatus=[0-9]{3}\b", str(exc)):
+				transport_failed = True
+			return False
+		if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+			raise ValueError("payload has no data")
+		repository = payload["data"].get("repository")
+		if not isinstance(repository, dict):
+			raise ValueError("payload has no repository")
+		for number in batch:
+			found[number] = _parse_delivered_node(repository.get(f"e{number}"))
+		return True
+
+	def isolate(batch: list[int]) -> None:
+		# Halve a failed batch until each unresolvable number is alone. Both
+		# halves failing can mean one bad number in each, so both are split
+		# further; the read and time budgets bound a failure that is not a
+		# bad number.
+		if len(batch) < 2 or not can_read():
+			return
+		halves = [batch[:len(batch) // 2], batch[len(batch) // 2:]]
+		results = [read(half) for half in halves]
+		for half, ok in zip(halves, results):
+			if not ok:
+				isolate(half)
+
+	try:
+		batches = [numbers[start:start + DELIVERED_QUERY_BATCH] for start in range(0, len(numbers), DELIVERED_QUERY_BATCH)]
+		# Every batch gets its own read before any split spends the budget.
+		failed = [batch for batch in batches if not read(batch)]
+		for batch in failed:
+			isolate(batch)
+		if not found:
+			raise ipa.ApiError("gh_api_failed status=no_answer")
+	except (ipa.ApiError, KeyError, TypeError, ValueError):
+		log(f"ISSUE_PR_AUDIT_ACT op=delivered_check refs={len(numbers)} queries={queries} outcome=failed")
+		return None
+	log(f"ISSUE_PR_AUDIT_ACT op=delivered_check refs={len(numbers)} queries={queries} outcome=ok")
+	return found
+
+
+def _delivering_pr(numbers: list[int], found: dict[int, list[dict[str, Any]]], cutoff: str, host: str) -> int | None:
+	"""The first-merged PR that delivered the plan, or None; see the module docstring."""
+	cutoff_at = ipa.parse_time(cutoff)
+	if cutoff_at is None:
+		return None
+	best: tuple[dt.datetime, int] | None = None
+	for number in numbers:
+		for entry in found.get(number) or []:
+			merged_at = ipa.parse_time(entry.get("merged_at"))
+			if merged_at is None or merged_at <= cutoff_at:
+				continue
+			if entry.get("pr") == number or (entry.get("repo") or "").lower() != (host or "").lower():
+				continue
+			if ipa.GENERATED_CHORE_REF_RE.match(entry.get("head_ref") or ""):
+				continue
+			if entry.get("via") != "closer":
+				# A reference added after the merge (a later comment) never counts.
+				ref_at = ipa.parse_time(entry.get("ref_at"))
+				if entry.get("cross") or ref_at is None or ref_at > merged_at:
+					continue
+			if best is None or (merged_at, entry["pr"]) < best:
+				best = (merged_at, entry["pr"])
+	return best[1] if best else None
+
+
+def _run_date(today_name: str) -> str:
+	"""The run's report date from ``--today-report``; the current UTC date when it does not match."""
+	match = ipa.REPORT_NAME_RE.match(os.path.basename(today_name or ""))
+	return match.group(1) if match else dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+
+
+def _report_date(name: str) -> str:
+	match = ipa.REPORT_NAME_RE.match(name or "")
+	return match.group(1) if match else ""
+
+
 # --- sources and markers -------------------------------------------------------------
 
 
@@ -391,21 +660,26 @@ def file_issues(
 	cap: int,
 	log: Callable[[str], None] = print,
 	max_open: int = 0,
+	today_name: str = "",
 ) -> dict[str, Any] | None:
 	"""Walk the plans newest report first; see the module docstring. None when nothing may be filed.
 
 	``max_open`` (#11929): when above 0 and the open ``ai:audit-fix`` count is
 	known, the run files at most ``max(0, max_open - open)`` (and never more
 	than ``cap``); 0 keeps ``cap`` alone.
+
+	``today_name`` (#12595): the run's report name; plans from reports dated
+	before it go through the delivered check.
 	"""
-	reports: list[tuple[str, list[dict[str, Any]], bool]] = []
+	reports: list[tuple[str, list[dict[str, Any]], bool, str]] = []
 	for source in sources:
 		try:
 			text = Path(source["path"]).read_text(encoding="utf-8", errors="replace")
 		except OSError:
 			continue
-		reports.append((source["name"], parse_plans(text), bool(source.get("processed"))))
-	pending = [plan for _, plans, processed in reports if not processed for plan in plans if not plan_tracking_url(plan)]
+		reports.append((source["name"], parse_plans(text), bool(source.get("processed")), _report_cutoff(text, source["name"])))
+	pending = [(name, plan) for name, plans, processed, _ in reports if not processed for plan in plans if not plan_tracking_url(plan)]
+	delivered: dict[tuple[str, str], int] = {}
 	markers: dict[str, dict[str, Any]] = {}
 	open_count = open_audit_fix_count(digest)
 	run_cap = cap
@@ -422,13 +696,28 @@ def file_issues(
 			log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_failed")
 			return None
 		markers = dict(loaded)
+		# #12595: plans of older reports whose evidence a later merged PR names.
+		run_date = _run_date(today_name)
+		cutoffs = {name: cutoff for name, _, _, cutoff in reports}
+		candidates = [
+			(name, plan, _host_evidence_numbers(plan, host))
+			for name, plan in pending
+			if plan_fp(plan) not in markers and _report_date(name) and _report_date(name) < run_date
+		]
+		wanted = [number for _, _, numbers in candidates for number in numbers]
+		found = fetch_delivered(transport, host, wanted, log=log)
+		if found:
+			for name, plan, numbers in candidates:
+				pr = _delivering_pr(numbers, found, cutoffs.get(name) or "", host)
+				if pr is not None:
+					delivered[(name, plan["aud"])] = pr
 	if max_open > 0 and open_count is not None:
 		run_cap = min(cap, max(0, max_open - open_count))
 	# Logged before the label check so a label_unavailable skip still shows the numbers.
 	log(f"ISSUE_PR_AUDIT_ACT op=backlog open={open_count if open_count is not None else 'unknown'} limit={max_open} cap={run_cap}")
 	if pending:
 		# A run held to 0 by the backlog makes no label call.
-		if run_cap > 0 and any(plan_fp(plan) not in markers for plan in pending):
+		if run_cap > 0 and any(plan_fp(plan) not in markers and (name, plan["aud"]) not in delivered for name, plan in pending):
 			if not ensure_label(transport, host):
 				log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=label_unavailable")
 				return None
@@ -437,7 +726,7 @@ def file_issues(
 	complete: list[str] = []
 	creates = 0
 	reread = False
-	for name, plans, processed in reports:
+	for name, plans, processed, _ in reports:
 		report_complete = True
 		for plan in plans:
 			fp = plan_fp(plan)
@@ -447,6 +736,8 @@ def file_issues(
 				entry.update(outcome="tracked", url=tracking)
 			elif fp in markers:
 				entry.update(outcome="exists", number=markers[fp].get("number"), url=markers[fp].get("url") or "")
+			elif (name, plan["aud"]) in delivered:
+				entry.update(outcome="delivered", pr=delivered[(name, plan["aud"])])
 			elif creates >= run_cap:
 				entry["outcome"] = "capped"
 			else:
@@ -470,10 +761,11 @@ def file_issues(
 						if fp in markers:
 							entry.update(outcome="exists", number=markers[fp].get("number"), url=markers[fp].get("url") or "")
 			counts[entry["outcome"]] += 1
-			if entry["outcome"] not in ("filed", "exists", "tracked"):
+			if entry["outcome"] not in COMPLETE_OUTCOMES:
 				report_complete = False
 			issues[f"{name}|{plan['aud']}"] = entry
-			log(f"ISSUE_PR_AUDIT_ACT op=file_issue report={name} aud={plan['aud']} fp={fp} outcome={entry['outcome']}")
+			pr_suffix = f" pr={entry['pr']}" if entry["outcome"] == "delivered" else ""
+			log(f"ISSUE_PR_AUDIT_ACT op=file_issue report={name} aud={plan['aud']} fp={fp} outcome={entry['outcome']}{pr_suffix}")
 		if report_complete:
 			complete.append(name)
 	log("ISSUE_PR_AUDIT_ACT op=file_issues " + " ".join(f"{outcome}={counts[outcome]}" for outcome in OUTCOMES))
@@ -529,7 +821,7 @@ def cmd_file_issues(args: argparse.Namespace, env: dict[str, str] | None = None,
 		log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=processing_report_unavailable")
 		return 0
 	try:
-		result = file_issues(transport or ActTransport(), sources, digest, host=host, login=login, run_url=args.run_url or "", cap=cap, log=log, max_open=max_open)
+		result = file_issues(transport or ActTransport(), sources, digest, host=host, login=login, run_url=args.run_url or "", cap=cap, log=log, max_open=max_open, today_name=args.today_report or "")
 	except Exception as exc:  # noqa: BLE001 - fail open: the daily job keeps its result
 		log(f"ISSUE_PR_AUDIT_ACT outcome=skipped reason=error type={type(exc).__name__}")
 		log(f"::warning::Issue/PR audit fix-issue filing stopped on an unexpected {type(exc).__name__}; nothing more was filed this run.")

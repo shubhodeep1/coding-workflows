@@ -219,6 +219,45 @@ if review_unreachable_security_hold_active; then
 	exit 0
 fi
 
+# Issue #12533 (Q254 A): a must-fix finding the review editor may not change
+# whose follow-up issue is routed to this PR's head branch holds the merge
+# while that issue is open (_pr_unreachable_must_fix_hold, scripts/
+# pr_checks_lib.sh). After the security hold (which keeps its precedence),
+# before the head-gate success, the merge labels and every merge call. An
+# unreadable state, or a missing library, holds for this attempt (fail
+# closed); the PR marker posted here lets the review sweep resume the PR.
+review_must_fix_hold_state="unreadable"
+review_must_fix_hold_issue="0"
+case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+	false|0|no|off) review_must_fix_hold_state="clear" ;;
+esac
+if [ "${review_must_fix_hold_state}" != "clear" ] && type _pr_unreachable_must_fix_hold >/dev/null 2>&1; then
+	_pr_unreachable_must_fix_hold "${GITHUB_REPOSITORY}" "${PR_NUMBER}" >/dev/null || true
+	review_must_fix_hold_state="${PR_UNREACHABLE_MUST_FIX_HOLD_RESULT:-unreadable}"
+	review_must_fix_hold_issue="${PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE:-0}"
+elif [ "${review_must_fix_hold_state}" = "unreadable" ]; then
+	# A staging fault: the hold fails closed and no sweep marker can be posted.
+	echo "::warning::pr_checks_lib.sh is not loaded; the must-fix hold cannot be read, so the merge of PR #${PR_NUMBER} is held (fail closed) and no sweep marker is posted."
+fi
+if [ "${review_must_fix_hold_state}" != "clear" ]; then
+	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA:-unknown} action=refuse reason=unreachable_must_fix_hold"
+	if [ "${review_must_fix_hold_state}" = "held" ]; then
+		echo "::warning::Auto-merge not enabled for PR #${PR_NUMBER}: a must-fix review finding on a file the review editor may not change is tracked in follow-up issue #${review_must_fix_hold_issue}, which is fixed on this PR's head branch. The merge continues once that issue closes."
+	else
+		echo "::warning::Auto-merge not enabled for PR #${PR_NUMBER}: the must-fix follow-up state could not be read, so the merge is held for this attempt. The scheduled sweep re-runs the review."
+	fi
+	if type review_head_gate_withdraw_auto_merge >/dev/null 2>&1; then
+		review_head_gate_withdraw_auto_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "" \
+			|| echo "::warning::Could not withdraw an existing auto-merge on PR #${PR_NUMBER} during the unreachable must-fix hold."
+	else
+		echo "::warning::review_head_gate.sh unavailable; could not check for or withdraw an existing auto-merge on PR #${PR_NUMBER} during the unreachable must-fix hold."
+	fi
+	if type _pr_must_fix_hold_marker_post >/dev/null 2>&1; then
+		_pr_must_fix_hold_marker_post "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA:-}" "${review_must_fix_hold_issue}" || true
+	fi
+	exit 0
+fi
+
 if [ "${ENABLE_AUTO_MERGE}" != "true" ]; then
 	if reviewed_head_is_current_for_labels; then
 		review_head_gate_post_status "${GITHUB_REPOSITORY}" "${INITIAL_HEAD_SHA}" success "review and security gate passed"

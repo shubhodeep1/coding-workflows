@@ -248,6 +248,8 @@ jobs:
       TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
       TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
       TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+      GH_APP_READ_ENABLED: ${{ vars.GH_APP_READ_ENABLED || 'false' }}
+      GH_RETRY_READ_ROUTING_ENABLED: ${{ vars.GH_RETRY_READ_ROUTING_ENABLED || 'false' }}
     steps:
       - name: Record GH_PAT budget at intake start
         env:
@@ -280,6 +282,27 @@ jobs:
           if [ -f "${GH_CALL_COUNTER_HELPERS}" ] && grep -q '^gh_call_counter_install()' "${GH_CALL_COUNTER_HELPERS}"; then
             { source "${GH_CALL_COUNTER_HELPERS}" && gh_call_counter_install; } || true
           fi
+          exit 0
+
+      # Read-only GitHub App token, Refs #12405 (Phase 3 step 9), issue #12555.
+      # Runs only this job's own checkout of this repository (fleet scope: the
+      # intake reads consumer runs).
+      # A symlinked helper is refused. The helper writes its folder under
+      # RUNNER_TEMP, which is never mounted into the isolated agent containers,
+      # exports only GH_APP_READ_TOKEN_DIR and always exits 0. Its stdout is
+      # never captured, so its ::add-mask:: line reaches the runner. Off until
+      # GH_APP_READ_ENABLED.
+      - name: Fetch read-only GitHub App token
+        id: gh_app_read_fetch
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          gh_app_read_helper="${GITHUB_WORKSPACE}/scripts/gh_app_read_token.sh"
+          if [ ! -f "${gh_app_read_helper}" ] || [ -L "${gh_app_read_helper}" ]; then
+            echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; the read-only GitHub App token is not fetched."
+            exit 0
+          fi
+          bash "${gh_app_read_helper}" fetch --scope fleet || true
           exit 0
 
       - name: Create runtime workspace
@@ -560,6 +583,23 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/upload-web-egress-records
 
+      # Read-only GitHub App token cleanup, Refs #12405 (Phase 3 step 10), issue
+      # #12555. always(), but only when the fetch step ran: a skipped fetch
+      # (an earlier step failed) leaves no folder, and the helper is then never
+      # run from a checkout that was not verified. Never fails.
+      - name: Clean up read-only GitHub App token
+        if: always() && steps.gh_app_read_fetch.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          gh_app_read_helper="${GITHUB_WORKSPACE}/scripts/gh_app_read_token.sh"
+          if [ -f "${gh_app_read_helper}" ] && [ ! -L "${gh_app_read_helper}" ]; then
+            bash "${gh_app_read_helper}" cleanup || true
+          else
+            echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; nothing to clean up."
+          fi
+          exit 0
+
   recovery-candidates:
     # Heal-scope recovery scan, step 1 (#7333): count the candidates without
     # holding the shared intake lock. The count also includes the reports the
@@ -732,6 +772,12 @@ jobs:
       TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
       TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
       TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+      # Read-only GitHub App switches (#12555); kept in step with the intake job's
+      # env. This job fetches no App token, so the App step of gh_read is inert here;
+      # with GH_RETRY_READ_ROUTING_ENABLED=true, gh_retry still sends same-repo reads
+      # through gh_read, which tries the job token (GH_READ_TOKEN) before GH_PAT.
+      GH_APP_READ_ENABLED: ${{ vars.GH_APP_READ_ENABLED || 'false' }}
+      GH_RETRY_READ_ROUTING_ENABLED: ${{ vars.GH_RETRY_READ_ROUTING_ENABLED || 'false' }}
     steps:
       - name: Record GH_PAT budget at recovery scan start
         env:

@@ -170,7 +170,7 @@ sandbox_env_is_denied()
 		VALIDATION_TEST_USERNAME|VALIDATION_TEST_PASSWORD|VALIDATION_TEST_API_KEY|TEST_USERNAME|TEST_PASSWORD|TEST_API_KEY)
 			return 1
 			;;
-		*TOKEN*|*SECRET*|*_PAT|*PAT_*|*API_KEY*|*PRIVATE_KEY*|*CREDENTIAL*|GIT_CONFIG_*|GIT_ASKPASS|SSH_*|ACTIONS_*|RUNNER_*|GITHUB_*|OPENROUTER_*|TG_*|CLAUDE_*|ANTHROPIC_*|OPENAI_*|VALIDATION_HARNESS_SANDBOX_*|VALIDATION_HARNESS_SELFCHECK_*)
+		*TOKEN*|*SECRET*|*_PAT|*PAT_*|*API_KEY*|*PRIVATE_KEY*|*CREDENTIAL*|GIT_CONFIG_*|GIT_ASKPASS|SSH_*|ACTIONS_*|RUNNER_*|GITHUB_*|OPENROUTER_*|TG_*|CLAUDE_*|ANTHROPIC_*|OPENAI_*|VALIDATION_HARNESS_SANDBOX_*|VALIDATION_HARNESS_SELFCHECK_*|GH_APP_READ_*)
 			return 0
 			;;
 	esac
@@ -799,7 +799,7 @@ fi
 if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
 	fail sudo_available
 fi
-if env | cut -d= -f1 | grep -Eq '^(GH_TOKEN|GH_PAT|GITHUB_TOKEN|OPENROUTER_API_KEY|TG_BOT_SECRET|ACTIONS_.*|GIT_CONFIG_(COUNT|KEY_.*|VALUE_.*|PARAMETERS))$'; then
+if env | cut -d= -f1 | grep -Eq '^(GH_TOKEN|GH_PAT|GITHUB_TOKEN|GH_APP_READ_TOKEN_DIR|OPENROUTER_API_KEY|TG_BOT_SECRET|ACTIONS_.*|GIT_CONFIG_(COUNT|KEY_.*|VALUE_.*|PARAMETERS))$'; then
 	fail credential_env_present
 fi
 if (cd "${HOME}" && git config --show-origin --list 2>/dev/null) | grep -Eiq 'extraheader|credential\.'; then
@@ -876,8 +876,10 @@ cmd_selfcheck()
 	home="$(sandbox_home)"
 	build_sandbox_env "${home}" "${home}/work" "$(sandbox_docker_host)"
 	probe_rc=0
+	# GH_APP_READ_TOKEN_DIR (#12484): the App read-token folder must not be
+	# listable either; empty or missing passes (the probe skips it).
 	probe_out="$(as_sandbox bash -c "${SELFCHECK_PROBE}" selfcheck "${caller_pid}" \
-		"${HOME:-}" "${RUNNER_TEMP:-}" "${RUNTIME_DIR:-}" "${GITHUB_WORKSPACE:-}" 2>/dev/null)" || probe_rc=$?
+		"${HOME:-}" "${RUNNER_TEMP:-}" "${RUNTIME_DIR:-}" "${GH_APP_READ_TOKEN_DIR:-}" "${GITHUB_WORKSPACE:-}" 2>/dev/null)" || probe_rc=$?
 	verdict="$(printf '%s\n' "${probe_out}" | tail -n 1)"
 	if [ "${verdict}" != "ok" ]; then
 		[[ "${verdict}" =~ ^[a-z_]+$ ]] || verdict="$(selfcheck_probe_failed_reason plain "${probe_rc}")"
@@ -973,6 +975,18 @@ for item in overlay_args:
 		continue
 	dest, _, src = item.partition("=")
 	overlays[dest] = src
+
+# #12484: never stage the GitHub App read-token folder (default
+# ${RUNNER_TEMP:-/tmp}/gh-app-read). Applies only while it exists; the log
+# line carries a count, never the path.
+stage_app_read_dir = os.environ.get("GH_APP_READ_TOKEN_DIR", "") or os.path.join((os.environ.get("RUNNER_TEMP", "") or "/tmp").rstrip("/") or "/", "gh-app-read")
+stage_app_read_dir = Path(os.path.realpath(stage_app_read_dir)).parts if os.path.exists(stage_app_read_dir) else None
+stage_app_read_skipped = [0]
+
+def stage_app_read_inside(name):
+	if stage_app_read_dir is None:
+		return False
+	return Path(os.path.realpath(workspace / name)).parts[:len(stage_app_read_dir)] == stage_app_read_dir
 
 out = tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT)
 # Count every member written, whatever path added it (plain files, admissions,
@@ -1178,6 +1192,9 @@ def add_head_blob(name, mode, data):
 for name in sorted(names):
 	if name in overlays:
 		continue
+	if stage_app_read_inside(name):
+		stage_app_read_skipped[0] += 1
+		continue
 	if name in head_support_paths and name in git_listed and readonly_allowed(name):
 		committed = head_blob(name)
 		if committed is not None:
@@ -1227,6 +1244,8 @@ out.close()
 # A count only, never names: lets a diagnosis tell "nothing was staged" from
 # "the project was staged but the image lost it" (fun-token-multi-chain#579).
 print(f"VALIDATION_HARNESS_SANDBOX phase=stage outcome=ok reason=staged_count staged={stage_member_total[0]}", file=sys.stderr)
+if stage_app_read_skipped[0]:
+	print(f"VALIDATION_HARNESS_SANDBOX phase=stage outcome=skip reason=gh_app_read_dir skipped={stage_app_read_skipped[0]}", file=sys.stderr)
 PY
 
 # Validates a tar stream produced by the sandbox user and replays regular

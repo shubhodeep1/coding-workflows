@@ -2643,3 +2643,25 @@ Source commit: `1230022a7b975acf7caa71c429d725407e1e437b`
 | Cost Optimizations, AI Memory Health push contention, GH API Call Audit, Prompt Cache & Memory System, Orchestrator Health, Pipeline Flow, Per-Repo restatements, Reviewer Findings, Data gaps | rejected | The doc proposes no separate change. |
 | Doc-dropped "already fixed on this ref" (overflow Semble fallback volume, PR 12077; `consolidator_missing` detail already printed as `warnings=` in `scripts/review_findings_record.py`; reviewer `memory_limit` attribution, PR 11945) | already-implemented | Already on the ref, per the doc's own notes. |
 | Doc-dropped "previously decided" (CI runner queue and re-sharding; fun-token-multi-chain dependency audit gate; Semble bootstrap and index cache; clarify prompt-cache layout; memory push batching and contention; skipped-run fan-out and comment router; consumer lint step for run 52481848586; poller `SEMBLE_AVAILABLE=false` under lazy mode) | rejected | Decided earlier, as the doc itself records. |
+
+### `analysis/workflow-optimization-2026-12-23.md`
+Source doc: `analysis/workflow-optimization-2026-12-23.md`
+Processed: 2026-12-30
+Source commit: `68173534b03e91ebd69cccd87b3e4934a067be51`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (collector `VALIDATION_DURATION` parse) | applied | `scripts/collect_workflow_logs.py` now stores a new `validation_durations` field (`phase_secs`, `total_secs`, `deadline_secs`, `deadline_used_pct`; see `_sanitized_validation_durations`, around line 869). `scripts/analyze_workflow_logs.py` passes it through. It is a separate key rather than fields merged into `validation_summary`, so the five-key `validation_summary` contract is unchanged. Changelog `changelog.d/wfopt-2026-12-23-validation-duration-collector.md`; no agents fragment. Merged as PR 12587 (issue 12583). |
+| S2 (fold `security-hold-sweep` into `provider-outage-resume`) | already-implemented | PR 11912 (issue 11899), the 12-23-3 S1 row. |
+| C1 (`warnings=` on the `consolidator_missing` reviewer line) | already-implemented | Done in substance: the `REVIEW_FINDINGS_RECORD:` outcome line in `scripts/review_findings_record.py` (around line 843) already prints `warnings=`. Same as the 12-27 P1 row. |
+| C2 (`verdict=` on the unblock `invalid_verdict` skip line) | applied | `scripts/unblock_judge.sh` (around lines 6267-6270) appends `verdict=<token>` to the `UNBLOCK_JUDGE ... reason=invalid_verdict` line. Changelog `changelog.d/wfopt-2026-12-23-unblock-invalid-verdict-name.md`; no agents fragment. Merged as PR 12605 (issue 12584). |
+| Other cost signals (clarify cache, Semble, Serena) | rejected | The doc proposes no change, and prompt-cache instrumentation was decided earlier. |
+| R1 and M1 (force-tick fail-open `stderr_category`) | already-implemented | PR 11909 (issue 11900), plus `clone_detail` in PR 12534 (issue 12532). |
+| R2 (TG Group Pool fix #11620 release) | already-implemented | The fix is on main. Getting it to consumers is a release step, not a code change. |
+| R3 (binance-blessings gitleaks failures) | rejected | The consumer workflow is not in this repository, and the doc asks for an operator action in the consumer. |
+| G1 (AUTO_HEAL_RECONCILE starvation) | rejected | The code is not in this repository, and the item was decided earlier (see the 12-23-2 G1 row). |
+| O1, `age_secs=` part | already-implemented | PR 11938 (issue 11934). |
+| O1, `freeze_state=` tokens | rejected | Nothing reads them, as in the 12-23-2 O1 row. |
+| No-change sections (AI Memory Health, GH API audit, Prompt Cache, Orchestrator Health indicators, Pipeline Flow, Per-Repo restatements, Metrics Appendix, Reviewer Findings, Data gaps) | rejected | The doc proposes no separate change. |
+| Doc-dropped "already fixed on this ref" (Semble contract-test/runtime fallback split in `scripts/cost_audit.py`; CI `failure_point.failing_test`, 12-22 R4, PR 11748) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (tier1 zero-second consumer failures; consumer npm and dependency audit and Finalize Project 26; CI re-sharding and queue separation; issue-comment router and skipped fan-out; poller `SEMBLE_AVAILABLE=false` under lazy mode; Semble index cache; prompt-cache and memory instrumentation) | rejected | Decided earlier, as the doc itself records. |

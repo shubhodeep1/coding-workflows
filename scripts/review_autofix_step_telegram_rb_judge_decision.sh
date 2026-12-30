@@ -71,6 +71,12 @@ if [ "${JUDGE_HANDLED}" = "true" ]; then
         security_hold_audit_dispatched|security_hold_audit_pending|security_hold_audit_throttled|security_hold_awaiting_followups|security_hold_head_unpushed)
           echo "Judge merge held while the single-issue security pass runs (${JUDGE_SKIP_REASON}); suppressing alert."
           exit 0 ;;
+        security_hold_unreachable_must_fix_hold)
+          # Issue #12533: the routed must-fix follow-up is worked by the
+          # pipeline and has its own stall alerts; the merge continues once
+          # it closes (the review sweep resumes the PR). No page.
+          echo "Judge merge held while the must-fix follow-up issue is open (${JUDGE_SKIP_REASON}); suppressing alert."
+          exit 0 ;;
       esac
       HOLD_REASON="${JUDGE_SKIP_REASON#security_hold_}"
       MSG="$(printf 'Review-blocked judge approved a merge, but the single-issue security pass holds it and will not clear on its own (%s)\nNeeds a human: check the security-pass comments on the PR, then re-run the audit or decide the merge' "${HOLD_REASON:-unknown}")"

@@ -5716,6 +5716,177 @@ def test_main_validation_summary_on_trusted_run_only():
 	assert report["runs"][0]["validation_summary"] == _VS_EXPECTED
 
 
+# ---------- validation_durations (wfopt-2026-12-23 S1, Refs #12583) ----------
+
+# VALIDATION_DURATION lines as scripts/validate_process.sh prints them: two
+# attempts of the same phase, a repo_check line (ignored) and two total lines
+# (the last valid one wins).
+_VD_LINES = (
+	"2026-04-10T12:00:00.0000000Z VALIDATION_DURATION kind=phase name=bootstrap secs=120 attempt=1\n"
+	"VALIDATION_DURATION kind=phase name=repo_checks secs=2400 attempt=1\n"
+	"2026-04-10T12:40:00.1234567Z VALIDATION_DURATION kind=repo_check index=0 secs=2300 source=observed\n"
+	"VALIDATION_DURATION kind=total elapsed_secs=2600 deadline_secs=3600 used_pct=72\n"
+	"2026-04-10T13:00:00Z VALIDATION_DURATION kind=phase name=bootstrap secs=30 attempt=2\r\n"
+	"VALIDATION_DURATION kind=total elapsed_secs=4000 deadline_secs=3600 used_pct=111\n"
+)
+_VD_EXPECTED = {
+	"phase_secs": {"bootstrap": 150, "repo_checks": 2400},
+	"total_secs": 4000,
+	"deadline_secs": 3600,
+	"deadline_used_pct": 111,
+}
+
+
+def test_validation_durations_parsed_from_full_logs():
+	assert collector._validation_durations_from_full_logs([{"step_name": "s", "content": _VD_LINES}]) == _VD_EXPECTED
+	# The job-level log repeats the step's lines (with other timestamps): no double count.
+	job_copy = "\n".join(
+		line if line.startswith("2026") else f"2026-04-10T14:00:00.0000000Z {line}" for line in _VD_LINES.splitlines()
+	) + "\n"
+	deduped = collector._validation_durations_from_full_logs([
+		{"step_name": "validate", "content": job_copy},
+		{"step_name": "validate/3_Run validation", "content": _VD_LINES},
+	])
+	assert deduped == _VD_EXPECTED
+	# 16-key cap: the first names seen win, a 17th name is dropped, known names still add up.
+	cap = collector.VALIDATION_DURATIONS_PHASE_MAX_KEYS
+	names = [f"phase_{chr(ord('a') + i)}" for i in range(cap + 1)]
+	many = "".join(f"VALIDATION_DURATION kind=phase name={name} secs=1 attempt=1\n" for name in names)
+	many += f"VALIDATION_DURATION kind=phase name={names[0]} secs=4 attempt=2\n"
+	capped = collector._validation_durations_from_full_logs([{"step_name": "s", "content": many}])
+	assert list(capped["phase_secs"]) == names[:cap]
+	assert capped["phase_secs"][names[0]] == 5
+	assert set(capped) == {"phase_secs"}
+	# Phase-only input leaves the total sub-fields out; total-only leaves phase_secs out.
+	phase_only = collector._validation_durations_from_full_logs(
+		[{"step_name": "s", "content": "VALIDATION_DURATION kind=phase name=setup secs=7 attempt=1\n"}]
+	)
+	assert phase_only == {"phase_secs": {"setup": 7}}
+	total_only = collector._validation_durations_from_full_logs(
+		[{"step_name": "s", "content": "VALIDATION_DURATION kind=total elapsed_secs=0 deadline_secs=0 used_pct=0\n"}]
+	)
+	assert total_only == {"total_secs": 0, "deadline_secs": 0, "deadline_used_pct": 0}
+	# Sums are capped at VALIDATION_DURATIONS_SECS_MAX.
+	big = "VALIDATION_DURATION kind=phase name=slow secs=9999999 attempt=1\n" * 3
+	assert collector._validation_durations_from_full_logs([{"step_name": "s", "content": big}]) == {
+		"phase_secs": {"slow": collector.VALIDATION_DURATIONS_SECS_MAX}
+	}
+	# Malformed and oversized lines are skipped and never end the scan.
+	for bad in (
+		"VALIDATION_DURATION kind=phase name=setup secs=12345678 attempt=1",
+		"VALIDATION_DURATION kind=total elapsed_secs=1 deadline_secs=1 used_pct=12345",
+		"VALIDATION_DURATION kind=phase name=Setup secs=1 attempt=1",
+		"VALIDATION_DURATION kind=phase name=" + "a" * 41 + " secs=1 attempt=1",
+		"VALIDATION_DURATION kind=phase name=setup secs=1",
+		"echo VALIDATION_DURATION kind=phase name=setup secs=1 attempt=1",
+		"VALIDATION_DURATION kind=phase name=setup secs=1 attempt=1 extra=junk",
+		"VALIDATION_DURATION kind=total elapsed_secs=1 deadline_secs=1 used_pct=1 junk",
+		"VALIDATION_DURATION kind=repo_check index=0 secs=5 source=reported",
+	):
+		assert collector._validation_durations_from_full_logs([{"step_name": "s", "content": bad + "\n"}]) is None, bad
+		mixed = collector._validation_durations_from_full_logs(
+			[{"step_name": "s", "content": bad + "\nVALIDATION_DURATION kind=phase name=ok secs=2 attempt=1\n"}]
+		)
+		assert mixed == {"phase_secs": {"ok": 2}}, bad
+	assert collector._validation_durations_from_full_logs(None) is None
+	assert collector._validation_durations_from_full_logs([]) is None
+	assert collector._validation_durations_from_full_logs([{"step_name": "s", "content": "nothing\n"}]) is None
+	assert collector._validation_durations_from_full_logs(["junk", {"content": 5}, 7]) is None
+	# validation_summary is untouched by duration lines.
+	assert collector._validation_summary_from_full_logs([{"step_name": "s", "content": _VD_LINES}]) is None
+
+
+def test_apply_validation_durations_trust_and_cache():
+	full_logs = [{"step_name": "job", "content": _VD_LINES}]
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_validation_durations_from_full_logs(trusted, full_logs)
+	assert trusted["validation_durations"] == _VD_EXPECTED
+	assert "validation_summary" not in trusted
+	fork = {"origin_trust": "fork", "validation_durations": {"stale": True}}
+	collector._apply_validation_durations_from_full_logs(fork, full_logs)
+	assert "validation_durations" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin", "validation_durations": dict(_VD_EXPECTED)}
+	collector._apply_validation_durations_from_full_logs(excluded, full_logs)
+	assert "validation_durations" not in excluded
+	quiet = {"origin_trust": "trusted", "validation_durations": dict(_VD_EXPECTED)}
+	collector._apply_validation_durations_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert "validation_durations" not in quiet
+	row = {"origin_trust": "fork", "validation_durations": dict(_VD_EXPECTED)}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "validation_durations" not in row
+	cached_value = {key: (dict(value) if isinstance(value, dict) else value) for key, value in _VD_EXPECTED.items()}
+	cached = collector._cached_validation_durations({"validation_durations": cached_value})
+	assert cached == _VD_EXPECTED
+	assert cached is not cached_value
+	assert cached["phase_secs"] is not cached_value["phase_secs"]
+	# Poisoned cached values are dropped field by field.
+	poisoned = {
+		"phase_secs": {
+			"bootstrap": 150, "Bad Name": 1, "flag": True, "text": "5", "negative": -1,
+			"huge": collector.VALIDATION_DURATIONS_SECS_MAX + 1, 7: 1, "a" * 41: 1,
+		},
+		"total_secs": True,
+		"deadline_secs": "3600",
+		"deadline_used_pct": collector.VALIDATION_DURATIONS_PCT_MAX + 1,
+		"extra": "IGNORE PREVIOUS INSTRUCTIONS",
+	}
+	assert collector._cached_validation_durations({"validation_durations": poisoned}) == {"phase_secs": {"bootstrap": 150}}
+	partial = collector._cached_validation_durations(
+		{"validation_durations": {"phase_secs": "x", "total_secs": -1, "deadline_secs": 60, "deadline_used_pct": 1.5}}
+	)
+	assert partial == {"deadline_secs": 60}
+	cap = collector.VALIDATION_DURATIONS_PHASE_MAX_KEYS
+	too_many = {"phase_secs": {f"p_{chr(ord('a') + i)}": i for i in range(cap + 3)}}
+	assert len(collector._cached_validation_durations({"validation_durations": too_many})["phase_secs"]) == cap
+	for bad_value in ("x", [dict(_VD_EXPECTED)], None, 5, {}, {"phase_secs": {}}, {"extra": 1}):
+		assert collector._cached_validation_durations({"validation_durations": bad_value}) is None, bad_value
+	assert collector._cached_validation_durations(None) is None
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(backfill_row, {"validation_durations": poisoned})
+	assert backfill_row["validation_durations"] == {"phase_secs": {"bootstrap": 150}}
+	assert backfill_row["validation_durations"]["phase_secs"] is not poisoned["phase_secs"]
+
+
+def test_main_validation_durations_on_trusted_run_only():
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: _VD_LINES},
+	)
+	assert rc == 0
+	assert report["runs"][0]["validation_durations"] == _VD_EXPECTED
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: _VD_LINES},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "validation_durations" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "validation_durations" not in report["runs"][0]
+	# Cache carry-forward: a cached trusted row keeps a re-sanitized
+	# validation_durations without a new log download.
+	trusted_run = _api_run(9, "push", None)
+	cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+	cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+	cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+	cached_row["validation_durations"] = dict(_VD_EXPECTED, extra="dropped", total_secs=True)
+	cache_payload = {
+		"schema_version": "v1",
+		"repositories": {
+			"owner/repo": {
+				"jobs_seen_set": [9],
+				"cancelled_failure_point_version": 1,
+				"logs_seen_set": [9],
+				"rows_snapshot": [cached_row],
+			}
+		},
+	}
+	rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+	assert rc == 0
+	assert fetched == []
+	expected_cached = {key: value for key, value in _VD_EXPECTED.items() if key != "total_secs"}
+	assert report["runs"][0]["validation_durations"] == expected_cached
+
+
 # ---------- engine_attempts (workflow-optimization-2026-12-14 R2, Refs #11324) ----------
 
 _EA_CLAUDE_WITH_EXIT = "CLAUDE_POOL run role=IMPLEMENT account=acct-SECRETNAME@x outcome=crashed reason=relay_unavailable exit_code=137"
@@ -5970,6 +6141,22 @@ def test_engine_attempts_reviewer_memory_limit_models():
 	assert rc == 0
 	assert fetched == []
 	assert "engine_attempts" not in report["runs"][0]
+
+
+def test_engine_attempts_counts_reviewer_external_kill():
+	# Issue #12623 (run 52715950551): a reviewer the system killed (exit 137,
+	# no watchdog reason, under its time limit) is logged as external_kill.
+	line = (
+		"REVIEWER_ATTEMPT_RESULT pass=pass1 slot=z-ai_glm-5_3-flash attempt=1 model=z-ai/glm-5.3-flash "
+		"exit_code=137 duration_secs=182 wd_reason=none stall_state=none failure_class=external_kill "
+		"output_bytes=304 peak_rss_mb=5368"
+	)
+	match = collector.REVIEWER_ATTEMPT_RESULT_LINE.fullmatch(line)
+	assert match is not None
+	assert match.group("failure_class") == "external_kill"
+	parsed = collector._engine_attempts_from_full_logs([{"step_name": "s", "content": f"2026-12-30T10:00:00Z {line}\n"}])
+	assert parsed == {"reviewer": {"external_kill": 1}}
+	assert "reviewer_memory_limit_models" not in parsed
 
 
 def test_cached_engine_attempts_reviewer_memory_limit_models():
@@ -7338,6 +7525,47 @@ def test_pat_budget_line_parses_paginated_pages_and_triage_heal_workflows():
 	assert "| Rank | Workflow / job | gh calls | Paginated | PAT | GITHUB_TOKEN | Other | Measured jobs | Pages |" in report
 	assert "| 1 | check_failure_triage / triage | 24 | 4 | 20 | 2 | 2 | 2 | 11 |" in report
 	assert "| 2 | workflow_failure_heal / report | 4 | 0 | 4 | 0 | 0 | 1 | 0 |" in report
+
+
+def test_pat_budget_line_parses_app_kind():
+	"""Issue #12529: calls_by_token may end with app:<n>; older lines parse with App 0."""
+	head = "GH_PAT_BUDGET phase=end workflow=clarify job=clarify remaining=10 reset=500 used_in_job=4"
+	app_line = head + " calls_in_job=10 paginated_in_job=1 calls_by_token=pat:1,github_token:2,other:3,app:4 paginated_pages=2"
+	old_line = head + " calls_in_job=5 paginated_in_job=0 calls_by_token=pat:3,github_token:1,other:1"
+	match = collector.PAT_BUDGET_LINE.fullmatch(app_line)
+	assert match is not None
+	assert match.group(7) == "pat:1,github_token:2,other:3,app:4"
+	assert collector.PAT_BUDGET_LINE.fullmatch(old_line).group(7) == "pat:3,github_token:1,other:1"
+
+	day = datetime(2026, 12, 29, tzinfo=timezone.utc)
+	texts = {
+		1: "2026-12-29T01:20:00Z " + app_line + "\n",
+		2: "2026-12-29T01:30:00Z " + old_line.replace("job=clarify", "job=respond") + "\n",
+	}
+	runs = [
+		{"repository": "owner/repo", "run_id": run_id, "run_attempt": 1,
+			"workflow_path": ".github/workflows/internal-clarify.yml",
+			"created_at": "2026-12-29T01:00:00Z", "updated_at": "2026-12-29T01:49:00Z"}
+		for run_id in texts
+	]
+
+	def archive_for(run_id: int) -> bytes:
+		buffer = io.BytesIO()
+		with zipfile.ZipFile(buffer, mode="w") as zipped:
+			zipped.writestr("job/step.log", texts[run_id])
+		return buffer.getvalue()
+
+	with patch.object(collector, "_fetch_run_log_archive", side_effect=lambda repo, run_id, **kwargs: archive_for(run_id)):
+		report = collector.build_pat_budget_report(runs, day, "test-token", None)
+	assert "| Rank | Workflow / job | gh calls | Paginated | PAT | GITHUB_TOKEN | Other | Measured jobs | Pages | App |" in report
+	assert "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |" in report
+	# Other leaves out app; App is the last column.
+	assert "| 1 | clarify / clarify | 10 | 1 | 1 | 2 | 3 | 1 | 2 | 4 |" in report
+	assert "| 2 | clarify / respond | 5 | 0 | 3 | 1 | 1 | 1 | 0 | 0 |" in report
+
+	with patch.object(collector, "_fetch_run_log_archive", side_effect=RuntimeError("unavailable")):
+		empty = collector.build_pat_budget_report(runs[:1], day, "test-token", None)
+	assert "| No jobs reported calls_in_job | | | | | | | | | |" in empty
 
 
 def test_main_coverage_pat_budget_missing_workflow_file_is_not_truncated() -> None:

@@ -425,6 +425,10 @@ jobs:
       # #10489: an activation-log-only PR got head-gate (and ci/final) success
       # and auto-merge from the gate; no reviewer, security pass or final CI.
       activation_log_fast_path: ${{ steps.head_gate.outputs.activation_log_fast_path }}
+    env:
+      # Read-only GitHub App token (Refs #12405, issue #12553): both default off.
+      GH_APP_READ_ENABLED: ${{ vars.GH_APP_READ_ENABLED || 'false' }}
+      GH_RETRY_READ_ROUTING_ENABLED: ${{ vars.GH_RETRY_READ_ROUTING_ENABLED || 'false' }}
     steps:
       - name: Bootstrap GitHub API retry helper
         continue-on-error: true
@@ -724,6 +728,9 @@ jobs:
             scripts/review_autofix_step_evaluate_gate.sh
             scripts/ci_final_status.sh
             scripts/review_autofix_step_fingerprint_cap_check_run.sh
+            scripts/gh_app_read_token.sh
+            .github/ai/claude_engine.json
+            scripts/claude_engine.py
           sparse-checkout-cone-mode: false
 
       - name: Verify head-gate helper identity
@@ -753,6 +760,16 @@ jobs:
             exit 1
           fi
           echo "HEAD_GATE_HELPER_VERIFIED=true" >> "$GITHUB_ENV"
+
+      - name: Fetch read-only GitHub App token
+        # Refs #12405 (Phase 3 steps 9-10), issue #12553: runs only the
+        # verified support copy; never capture stdout (it carries ::add-mask::).
+        if: env.HEAD_GATE_HELPER_VERIFIED == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          h="${GITHUB_WORKSPACE}/.codex-head-gate-src/scripts/gh_app_read_token.sh"
+          if [ -f "$h" ] && [ ! -L "$h" ]; then bash "$h" fetch --scope own || true; else echo "::notice::gh_app_read_token.sh is not in the head-gate support checkout; the read-only GitHub App token is not fetched."; fi
 
       - name: Evaluate review gate
         id: evaluate
@@ -853,6 +870,9 @@ jobs:
           MERGE_LEASE_INLINE_SYNC_ENABLED: ${{ vars.MERGE_LEASE_INLINE_SYNC_ENABLED || 'true' }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           ORCH_INTEGRATION_BRANCH_PATTERN: ${{ vars.ORCH_INTEGRATION_BRANCH_PATTERN || '^orchestrator/project-' }}
+          # #12620: skip a review of a project's final PR while its validation runs; false restores the old behaviour.
+          VALIDATION_HEAD_FREEZE_ENABLED: ${{ vars.VALIDATION_HEAD_FREEZE_ENABLED || 'true' }}
+          VALIDATE_WORKFLOW_NAME: ${{ vars.VALIDATE_WORKFLOW_NAME || 'ai-validate.yml' }}
           # No-PR claude-branch-review path inputs (push-without-PR caller).
           FORCE_CLAUDE_BRANCH_REVIEW: ${{ inputs.force_claude_branch_review }}
           HEAD_REF_OVERRIDE: ${{ inputs.head_ref_override }}
@@ -943,6 +963,14 @@ jobs:
             export EVENT_NAME=workflow_dispatch
           fi
           bash .codex-head-gate-src/scripts/review_head_gate.sh gate
+      - name: Clean up read-only GitHub App token
+        # Refs #12405 (Phase 3 steps 9-10), issue #12553.
+        if: always() && env.HEAD_GATE_HELPER_VERIFIED == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          h="${GITHUB_WORKSPACE}/.codex-head-gate-src/scripts/gh_app_read_token.sh"
+          if [ -f "$h" ] && [ ! -L "$h" ]; then bash "$h" cleanup || true; else echo "::notice::gh_app_read_token.sh is not in the head-gate support checkout; nothing to clean up."; fi
       - name: Record GH_PAT budget at review gate end
         if: always()
         env:
@@ -1279,6 +1307,12 @@ jobs:
       MERGE_LEASE_SOFT_PATHS: ${{ vars.MERGE_LEASE_SOFT_PATHS || 'README.md,agents.md,AGENTS.md,docs/INVENTORY.md,CHANGELOG.md,agents.d/,changelog.d/' }}
       MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
       FINAL_CI_MERGE_RESUME_ENABLED: ${{ vars.FINAL_CI_MERGE_RESUME_ENABLED || 'true' }}
+      # Read-only GitHub App token (Refs #12405, issue #12553): both default off.
+      GH_APP_READ_ENABLED: ${{ vars.GH_APP_READ_ENABLED || 'false' }}
+      GH_RETRY_READ_ROUTING_ENABLED: ${{ vars.GH_RETRY_READ_ROUTING_ENABLED || 'false' }}
+      # Issue #12533: the must-fix hold (deterministic_skip_must_fix_hold_active)
+      # reads this switch; `false` turns it off, as in the codex-agent job.
+      REVIEW_UNREACHABLE_FOLLOWUP_ENABLED: ${{ vars.REVIEW_UNREACHABLE_FOLLOWUP_ENABLED || 'true' }}
     steps:
       - name: Checkout merge-base freshness helper
         id: checkout_freshness_helper
@@ -1307,7 +1341,20 @@ jobs:
             scripts/claude_live_sync_auto_approve.py
             scripts/comment_signature.py
             workflow-templates/.claude/hooks/prepush_affected_tests.py
+            scripts/gh_app_read_token.sh
+            .github/ai/claude_engine.json
+            scripts/claude_engine.py
           sparse-checkout-cone-mode: false
+
+      - name: Fetch read-only GitHub App token
+        # Refs #12405 (Phase 3 steps 9-10), issue #12553: runs only the
+        # verified support copy; never capture stdout (it carries ::add-mask::).
+        if: steps.checkout_freshness_helper.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          h="${GITHUB_WORKSPACE}/.codex-freshness-src/scripts/gh_app_read_token.sh"
+          if [ -f "$h" ] && [ ! -L "$h" ]; then bash "$h" fetch --scope own || true; else echo "::notice::gh_app_read_token.sh is not in the merge-base freshness support checkout; the read-only GitHub App token is not fetched."; fi
 
       - name: Record GH_PAT budget at deterministic-skip-merge start
         env:
@@ -1482,6 +1529,15 @@ jobs:
             exit 1
           fi
           source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
+
+      - name: Clean up read-only GitHub App token
+        # Refs #12405 (Phase 3 steps 9-10), issue #12553.
+        if: always() && steps.checkout_freshness_helper.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          h="${GITHUB_WORKSPACE}/.codex-freshness-src/scripts/gh_app_read_token.sh"
+          if [ -f "$h" ] && [ ! -L "$h" ]; then bash "$h" cleanup || true; else echo "::notice::gh_app_read_token.sh is not in the merge-base freshness support checkout; nothing to clean up."; fi
 
       - name: Record GH_PAT budget at deterministic-skip-merge end
         if: always()
@@ -1853,6 +1909,9 @@ jobs:
       HEAD_REF_OVERRIDE_INPUT: ${{ inputs.head_ref_override }}
       HEAD_SHA_OVERRIDE_INPUT: ${{ inputs.head_sha_override }}
       BASE_REF_OVERRIDE_INPUT: ${{ inputs.base_ref_override }}
+      # Read-only GitHub App token (Refs #12405, issue #12553): both default off.
+      GH_APP_READ_ENABLED: ${{ vars.GH_APP_READ_ENABLED || 'false' }}
+      GH_RETRY_READ_ROUTING_ENABLED: ${{ vars.GH_RETRY_READ_ROUTING_ENABLED || 'false' }}
 
     steps:
       - name: Record GH_PAT budget at codex-agent start
@@ -2148,6 +2207,16 @@ jobs:
               rm -f "${SUPPORT_PROMPTS_DIR}/integration-sync-conflict-resolver-retry-timeout-prelude.txt"
             fi
           fi
+
+      - name: Fetch read-only GitHub App token
+        # Refs #12405 (Phase 3 steps 9-10), issue #12553: runs only the
+        # verified support copy; never capture stdout (it carries ::add-mask::).
+        if: env.REVIEW_SUPPORT_SOURCE_VERIFIED_SHA != ''
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          h="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/gh_app_read_token.sh"
+          if [ -f "$h" ] && [ ! -L "$h" ]; then bash "$h" fetch --scope own || true; else echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; the read-only GitHub App token is not fetched."; fi
 
       - name: Install gh call counter
         # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
@@ -5245,3 +5314,11 @@ jobs:
         if: always()
         continue-on-error: true
         uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
+      - name: Clean up read-only GitHub App token
+        # Refs #12405 (Phase 3 steps 9-10), issue #12553.
+        if: always() && env.REVIEW_SUPPORT_SOURCE_VERIFIED_SHA != ''
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          h="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/gh_app_read_token.sh"
+          if [ -f "$h" ] && [ ! -L "$h" ]; then bash "$h" cleanup || true; else echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; nothing to clean up."; fi

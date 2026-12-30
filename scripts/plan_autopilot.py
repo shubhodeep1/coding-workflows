@@ -83,6 +83,10 @@ with GH_TOKEN (the GH_PAT); listings follow at most PAGE_CAP pages of 100.
              auto-decide on, at most one comment create or edit per decision
              issue (two when the edit of a deleted comment falls back to a
              create), and none when the rendered comment is unchanged.
+             A plan asked again within PLAN_AUTOPILOT_DECISION_REASK_HOURS
+             of a decision applied for it (state marker, no call) costs at
+             most one GET pulls/{n} per applying PR, only when the audit
+             base still has the plan as it was before that PR (#12598).
   dispatch:  one ai:orchestrator-tracking re-listing and one wrapper runs
              listing (the idle re-check right before dispatching; with open
              waiting projects, the gate's open-project reads again, with one
@@ -152,6 +156,18 @@ ENGINE_LABEL_WAIT_SECONDS = 60
 DISPATCH_GRACE_SECONDS = 30 * 60
 AUDIT_TIMEOUT_SECONDS = 75 * 60
 DEFAULT_STALE_HOURS = 24
+# Issue #12598: a decision the autopilot applied within this many hours is not
+# asked again while the plan file is unchanged (0 turns the guard off).
+DECISION_REASK_ENV = "PLAN_AUTOPILOT_DECISION_REASK_HOURS"
+DEFAULT_DECISION_REASK_HOURS = 72
+MAX_DECISION_REASK_HOURS = 720
+DECISION_LOG_PREFIX = "PLAN_AUTOPILOT_DECISION"
+# Key in the status-issue state marker: {plan: {issue, pr, closed_at, blob_before, blob_after}}.
+RECENT_APPLIED_KEY = "recent_applied_decisions"
+RECENT_APPLIED_MAX = 50
+# The oldest records are dropped while the rendered state marker is longer than
+# this, well under the 60000-char payload cap of STATE_MARKER_RE.
+RECENT_APPLIED_MARKER_MAX_CHARS = 50000
 MAX_RESULT_BYTES = 2 * 1024 * 1024
 MAX_TEXT = 4000
 CAPACITY_WAIT_RC = 80
@@ -354,6 +370,17 @@ def stale_hours_from_env(raw: str | None) -> int:
 	return DEFAULT_STALE_HOURS
 
 
+def decision_reask_hours_from_env(raw: str | None) -> int:
+	"""PLAN_AUTOPILOT_DECISION_REASK_HOURS: an integer 0-720 (0 = guard off); otherwise 72."""
+	value = (raw or "").strip()
+	if re.fullmatch(r"0|[1-9][0-9]{0,2}", value) and int(value) <= MAX_DECISION_REASK_HOURS:
+		return int(value)
+	if value:
+		shown = re.sub(r"[^A-Za-z0-9_-]", "", value)[:32]
+		print(f"::warning::{DECISION_REASK_ENV} is invalid (configured='{shown}'; must be an integer 0-{MAX_DECISION_REASK_HOURS}); using {DEFAULT_DECISION_REASK_HOURS}.")
+	return DEFAULT_DECISION_REASK_HOURS
+
+
 def valid_repo(repo: str) -> bool:
 	return bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", repo or ""))
 
@@ -480,6 +507,13 @@ def _question_order(parsed: dict[str, Any]) -> list[str]:
 
 def auto_log_line(path: str, number: Any, decided: int, human_only: int, outcome: str) -> str:
 	line = f"{AUTO_DECIDE_LOG_PREFIX} plan={path} issue={number or 'none'} decided={decided} human_only={human_only} outcome={outcome}"
+	print(line)
+	return line
+
+
+def decision_log_line(outcome: str, reason: str, plan: str, issue: Any) -> str:
+	"""Issue #12598: one line per needs_decision plan that has a recently applied decision."""
+	line = f"{DECISION_LOG_PREFIX} outcome={outcome} reason={reason or 'none'} plan={plan} issue={issue or 'none'}"
 	print(line)
 	return line
 
@@ -1054,6 +1088,68 @@ def decision_questions(body: str) -> str:
 	return _clean(text.strip(), MAX_TEXT)
 
 
+_HEX40_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _plan_blob(workdir: Path | None, rev: str, path: str) -> str:
+	"""The git blob ID of a plan file at `rev` (HEAD or a full SHA), or "" when unknown. Never raises."""
+	if workdir is None or not isinstance(path, str) or not PLAN_PATH_RE.match(path):
+		return ""
+	if not isinstance(rev, str) or (rev != "HEAD" and not _HEX40_RE.fullmatch(rev)):
+		return ""
+	try:
+		proc = _git(workdir, "rev-parse", "--verify", "-q", f"{rev}:{path}", check=False)
+	except (OSError, ApplyError):
+		return ""
+	value = (proc.stdout or "").strip()
+	return value if proc.returncode == 0 and _HEX40_RE.fullmatch(value) else ""
+
+
+def _valid_recent_applied(raw: Any, now: dt.datetime, hours: int) -> dict[str, dict[str, Any]]:
+	"""Well-formed recently applied decision records inside the window (issue #12598).
+
+	The records come from the status-issue state marker: every field is checked
+	before it reaches a git argument or an API path, and a malformed record is
+	dropped. A record more than a few minutes in the future is dropped too, so a
+	forged timestamp cannot hold a question back past the window.
+	"""
+	if hours <= 0 or not isinstance(raw, dict):
+		return {}
+	oldest = now - dt.timedelta(hours=hours)
+	newest = now + dt.timedelta(minutes=5)
+	kept: dict[str, dict[str, Any]] = {}
+	for path, entry in raw.items():
+		if not isinstance(path, str) or not PLAN_PATH_RE.match(path) or not isinstance(entry, dict):
+			continue
+		issue = entry.get("issue")
+		pr = entry.get("pr", "")
+		before = entry.get("blob_before", "")
+		after = entry.get("blob_after", "")
+		if type(issue) is not int or issue <= 0:
+			continue
+		if not isinstance(pr, str) or not re.fullmatch(r"|[1-9][0-9]{0,9}", pr):
+			continue
+		if not all(isinstance(b, str) and (b == "" or _HEX40_RE.fullmatch(b)) for b in (before, after)):
+			continue
+		closed = _parse_ts(entry.get("closed_at"))
+		if closed is None or not oldest <= closed <= newest:
+			continue
+		kept[path] = {"issue": issue, "pr": pr, "closed_at": _iso(closed), "blob_before": before, "blob_after": after}
+	return kept
+
+
+def recent_applied_for_collect(prior: Any, workdir: Path | None, now: dt.datetime, hours: int) -> dict[str, dict[str, Any]]:
+	"""The status marker's recently applied decisions, with each plan's blob at the audit base.
+
+	No API call. At collect time HEAD is the audit base (only apply commits).
+	"""
+	raw = prior.get(RECENT_APPLIED_KEY) if isinstance(prior, dict) else None
+	kept = _valid_recent_applied(raw, now, hours)
+	for path, entry in kept.items():
+		entry["head_blob"] = _plan_blob(workdir, "HEAD", path)
+	return kept
+
+
 def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, head_sha: str, default_branch: str) -> dict[str, Any]:
 	gate = state.get("gate") or {}
 	prior = (gate.get("prior_state") or {}).get("decision_issues") or {}
@@ -1154,7 +1250,9 @@ def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, hea
 	target = workdir / INPUT_FILE
 	target.parent.mkdir(parents=True, exist_ok=True)
 	target.write_text(json.dumps(bundle, indent=2, sort_keys=True), encoding="utf-8")
-	return {"decision_issues": seen, "answers": sorted(answers), "input": bundle, "collected_at": collected_at, "asked_questions": asked_questions, "held": held}
+	# Issue #12598: read from the state marker the gate already fetched (no call).
+	recent_applied = recent_applied_for_collect(gate.get("prior_state") or {}, workdir, _now(), decision_reask_hours_from_env(os.environ.get(DECISION_REASK_ENV)))
+	return {"decision_issues": seen, "answers": sorted(answers), "input": bundle, "collected_at": collected_at, "asked_questions": asked_questions, "held": held, "recent_applied": recent_applied}
 
 
 def _collect_auto_answers(helper: Any, comments: list[dict[str, Any]], questions_text: str, found: list[str], declared: list[str] | None = None, *, member_texts: list[str] | None = None) -> dict[str, Any]:
@@ -2233,7 +2331,52 @@ def _auto_decide_write(repo: str, path: str, number: int, plan: dict[str, Any], 
 	return fields
 
 
-def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
+def _reask_decision(repo: str, entry: dict[str, Any], pr_cache: dict[str, str]) -> tuple[bool, str]:
+	"""Whether a recently applied decision's plan is asked again (issue #12598).
+
+	Returns (skip, reason). Anything unknown asks again, as before the guard.
+	"""
+	head = str(entry.get("head_blob") or "")
+	before = str(entry.get("blob_before") or "")
+	after = str(entry.get("blob_after") or "")
+	if not head or not after:
+		return False, "unknown_blob"
+	if head == after:
+		# Unchanged since the decision was applied (also when it needed no edit).
+		return True, "recently_applied"
+	pr = str(entry.get("pr") or "")
+	if pr and before and head == before:
+		# The audit base does not carry the applying PR yet: merged (the base
+		# predates it) or closed unmerged (the decision never landed).
+		# §14 audit: the gate lists only open PRs and collect only open issues,
+		# so no existing call says whether this PR merged. Read lazily, at most
+		# once per PR per run, and only in this case.
+		if pr not in pr_cache:
+			try:
+				got = gh_api(f"repos/{repo}/pulls/{pr}")
+			except ReadError as exc:
+				print(f"::warning::plan autopilot PR #{pr} read failed: {_one_line(exc, 300)}")
+				got = None
+			if not isinstance(got, dict):
+				pr_cache[pr] = "read_failed"
+			elif got.get("merged_at"):
+				pr_cache[pr] = "merged"
+			elif got.get("state") == "closed":
+				pr_cache[pr] = "closed"
+			else:
+				pr_cache[pr] = "open"
+		status = pr_cache[pr]
+		if status == "merged":
+			return True, "recently_applied"
+		if status == "read_failed":
+			return False, "pr_read_failed"
+		if status == "closed":
+			return False, "applying_pr_not_merged"
+		return False, "applying_pr_open"
+	return False, "plan_changed"
+
+
+def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None, applied_sink: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
 	result = (state.get("audit") or {}).get("result") or {}
 	known = dict(((state.get("collect") or {}).get("decision_issues") or {}))
 	pr_number = str((state.get("apply") or {}).get("pr_number") or "")
@@ -2246,9 +2389,28 @@ def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
 	forwarded = set((state.get("collect") or {}).get("answers") or [])
 	opened: dict[str, int] = {}
 	closed: list[int] = []
-	if result.get("needs_decision"):
-		ensure_label(repo, DECISION_LABEL)
+	# Issue #12598: a plan with no open decision issue whose decision this
+	# autopilot applied recently is not asked again while its file is unchanged.
+	recent = (state.get("collect") or {}).get("recent_applied") or {}
+	if not isinstance(recent, dict):
+		recent = {}
+	pr_cache: dict[str, str] = {}
+	suppressed: set[str] = set()
+	pending: list[dict[str, Any]] = []
 	for item in result.get("needs_decision") or []:
+		path = item["path"]
+		entry = recent.get(path)
+		if not known.get(path) and isinstance(entry, dict):
+			skip, why = _reask_decision(repo, entry, pr_cache)
+			if skip:
+				decision_log_line("skip", why, path, entry.get("issue"))
+				suppressed.add(path)
+				continue
+			decision_log_line("open", why, path, entry.get("issue"))
+		pending.append(item)
+	if pending:
+		ensure_label(repo, DECISION_LABEL)
+	for item in pending:
 		path = item["path"]
 		body = decision_body(path, item["questions"])
 		existing = known.get(path)
@@ -2296,6 +2458,12 @@ def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
 	# Only plans with a trusted (OWNER / MEMBER / COLLABORATOR) answer collected
 	# this run can be closed; the model's applied_decisions alone is not proof.
 	answered = set((state.get("collect") or {}).get("answers") or [])
+	# The plans the maintenance PR changed: only those name the PR (#12598).
+	edited = set((state.get("apply") or {}).get("edited_plans") or [])
+	head_sha = str(((state.get("collect") or {}).get("input") or {}).get("head_sha") or "")
+	# Filled as each issue closes, so cmd_decisions keeps the records of the
+	# issues already closed when a later call fails (issue #12598).
+	applied: dict[str, dict[str, Any]] = applied_sink if applied_sink is not None else {}
 	# An answer applied without a file change opens no PR; it is still
 	# applied, so its issue closes too (apply succeeded, or this step would
 	# not run).
@@ -2311,11 +2479,27 @@ def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
 			# not reviewable yet, so the issue stays open (the answer is kept
 			# for a later audit below).
 			continue
-		if pr_number:
+		if pr_number and item["path"] in edited:
 			comment = f"The plan autopilot applied this decision in #{pr_number}."
+		elif pr_number:
+			comment = "The plan autopilot applied this decision; it needed no change to this plan's file, so no maintenance PR carries it."
 		else:
 			comment = "The plan autopilot applied this decision; it needed no file change, so there is no maintenance PR."
 		gh_api(f"repos/{repo}/issues/{number}/comments", "POST", {"body": comment})
+		# Persisted by report in the state marker; the next collect compares
+		# these blobs with the plan at its audit base (issue #12598). After
+		# apply, HEAD is the last maintenance commit (or the audit head).
+		# Recorded before the close PATCH, so a close GitHub accepted whose
+		# response was lost (ReadError) still keeps its record. A close that
+		# really failed leaves the issue open: the next collect lists it, and
+		# the re-ask guard only runs for plans with no open decision issue.
+		applied[item["path"]] = {
+			"issue": number,
+			"pr": pr_number if item["path"] in edited else "",
+			"closed_at": _iso(_now()),
+			"blob_before": _plan_blob(workdir, head_sha, item["path"]),
+			"blob_after": _plan_blob(workdir, "HEAD", item["path"]),
+		}
 		gh_api(f"repos/{repo}/issues/{number}", "PATCH", {"state": "closed", "state_reason": "completed"})
 		closed.append(number)
 		known.pop(item["path"], None)
@@ -2333,16 +2517,21 @@ def run_decisions(repo: str, state: dict[str, Any]) -> dict[str, Any]:
 			# No earlier window stays empty (every trusted answer counts): the
 			# collect time would postdate the answer and drop it.
 			known[path] = dict(known[path], comments=-1, asked_at=str(before.get("asked_at") or known[path].get("asked_at") or ""))
-	return {"decision_issues": known, "opened": opened, "closed": closed}
+	return {"decision_issues": known, "opened": opened, "closed": closed, "applied": applied, "suppressed": sorted(suppressed)}
 
 
 def cmd_decisions(args: argparse.Namespace) -> int:
 	state = load_state()
+	applied_partial: dict[str, dict[str, Any]] = {}
 	try:
-		state["decisions"] = run_decisions(args.repo, state)
+		state["decisions"] = run_decisions(args.repo, state, Path(args.workdir), applied_partial)
 	except ReadError as exc:
 		print(f"::error::plan autopilot decisions failed: {_one_line(exc, 300)}")
 		state["error"] = {"stage": "decisions", "reason": "write_failed"}
+		if applied_partial:
+			# Issue #12598: these decision issues are already closed; report
+			# still records them so the next audit does not ask them again.
+			state["decisions"] = {"applied": applied_partial}
 		save_state(state)
 		log_line("error", "write_failed", stage="decisions")
 		return 1
@@ -2550,6 +2739,24 @@ def next_state(state: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
 		data["engine_label_pending"] = bool(dispatch.get("engine_label_pending"))
 	if (state.get("apply") or {}).get("pr_number"):
 		data["maintenance_pr"] = (state.get("apply") or {}).get("pr_number")
+	decisions_state = state.get("decisions")
+	if isinstance(decisions_state, dict):
+		# Issue #12598: kept even when a later stage errored, because the
+		# decision issues were already closed.
+		hours = decision_reask_hours_from_env(os.environ.get(DECISION_REASK_ENV))
+		recent_kept = _valid_recent_applied(data.get(RECENT_APPLIED_KEY), now, hours)
+		recent_kept.update(_valid_recent_applied(decisions_state.get("applied"), now, hours))
+		if len(recent_kept) > RECENT_APPLIED_MAX:
+			newest = sorted(recent_kept, key=lambda k: recent_kept[k]["closed_at"], reverse=True)[:RECENT_APPLIED_MAX]
+			recent_kept = {k: recent_kept[k] for k in newest}
+		# Never let the records push the marker past its parse cap (that would
+		# lose all state); a dropped record only asks again.
+		while recent_kept and len(render_state_marker(dict(data, **{RECENT_APPLIED_KEY: recent_kept}))) > RECENT_APPLIED_MARKER_MAX_CHARS:
+			recent_kept.pop(min(recent_kept, key=lambda k: recent_kept[k]["closed_at"]))
+		if recent_kept:
+			data[RECENT_APPLIED_KEY] = recent_kept
+		else:
+			data.pop(RECENT_APPLIED_KEY, None)
 	return data
 
 

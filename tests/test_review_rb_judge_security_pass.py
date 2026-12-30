@@ -725,3 +725,32 @@ def test_stuck_security_hold_pages_critical_with_its_reason(tmp_path: Path, skip
 	assert f"will not clear on its own ({shown})" in message
 	assert "Needs a human" in message and "Review-blocked judge action: security_hold" not in message
 	assert "PR: https://github.com/o/r/pull/42" in sent
+
+
+def test_must_fix_hold_wraps_every_judge_merge_path_and_names_the_followup() -> None:
+	# Issue #12533: the wrapper around rb_security_merge_gate (used by merge,
+	# merge_with_followup, a final-attempt fix and a no-change fix) checks the
+	# must-fix hold after the security hold.
+	text = (ROOT / "scripts" / "review_rb_judge.sh").read_text(encoding="utf-8")
+	wrapper = text[text.index("rb_security_merge_gate() {\n  if rb_unreachable_security_hold_active; then"):]
+	wrapper = wrapper[: wrapper.index("\n}\n")]
+	# The security hold and the single-issue security-pass gate keep their
+	# precedence over the must-fix check.
+	assert wrapper.index("rb_unreachable_security_hold_active") < wrapper.index("_rb_unreachable_inner_merge_gate") < wrapper.index("rb_unreachable_must_fix_hold_check")
+	check = text[text.index("rb_unreachable_must_fix_hold_check() {\n"):]
+	check = check[: check.index("\n}\n")]
+	assert 'RB_SECURITY_HOLD_REASON="unreachable_must_fix_hold"' in check
+	assert "action=refuse reason=unreachable_must_fix_hold" in check
+	assert "_pr_must_fix_hold_marker_post" in check
+	comment = text[text.index('elif [ "${RB_SECURITY_HOLD_REASON:-}" = "unreachable_must_fix_hold" ]; then'):]
+	comment = comment[: comment.index("\n  fi\n")]
+	assert "follow-up issue #${RB_MUST_FIX_HOLD_ISSUE}" in comment
+	assert "The merge continues by itself once that issue closes." in comment
+	assert text.count('judge_skip_reason=security_hold_${RB_SECURITY_HOLD_REASON:-unknown}') >= 3
+
+
+def test_must_fix_hold_judge_decision_sends_no_alert() -> None:
+	text = (ROOT / "scripts" / "review_autofix_step_telegram_rb_judge_decision.sh").read_text(encoding="utf-8")
+	branch = text.index("        security_hold_unreachable_must_fix_hold)\n")
+	assert "exit 0 ;;" in text[branch:branch + 500]
+	assert branch < text.index('HOLD_REASON="${JUDGE_SKIP_REASON#security_hold_}"')

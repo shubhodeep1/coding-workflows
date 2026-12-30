@@ -51,6 +51,10 @@ if args[:2] == ["pr", "merge"]:
 	sys.exit(int(os.environ.get("FAKE_MERGE_RC", "0")))
 if args and args[0] == "label":
 	sys.exit(0)
+# Issue #12533: the must-fix hold lists open issues; none match here.
+if args[:2] == ["issue", "list"]:
+	sys.stdout.write(os.environ.get("FAKE_ISSUE_LIST", "[]") + "\n")
+	sys.exit(0)
 if args and args[0] == "api" and "graphql" in args:
 	sys.exit(0)
 if args and args[0] == "api" and "/labels" in joined:
@@ -380,6 +384,23 @@ def test_det_skip_open_pr_merges_exactly_as_before(tmp_path: Path) -> None:
 	assert "AUTOFIX_MERGE_SKIPPED" not in res.stdout
 	assert any("labels[]=ai:review-skipped" in c for c in _calls(tmp_path))
 	assert len([c for c in _calls(tmp_path) if "pulls/5800" in c]) == 2
+
+
+def test_det_skip_must_fix_hold_refuses_merge_and_labels(tmp_path: Path) -> None:
+	# Issue #12533: an unreadable follow-up state holds (fail closed): no merge
+	# call, no merge labels, and the sweep marker is posted.
+	(tmp_path / "held").mkdir()
+	(tmp_path / "off").mkdir()
+	res = _det_skip(tmp_path / "held", [_pull(), _pull()], FAKE_ISSUE_LIST="not json")
+	assert res.returncode == 0, res.stdout + res.stderr
+	assert _merge_calls(tmp_path / "held") == []
+	assert not any("ai:ready-to-merge" in c for c in _label_calls(tmp_path / "held"))
+	assert f"AUTOFIX_DET_SKIP_MERGE_BOUND pr={PR} head_sha={SHA} action=refuse reason=unreachable_must_fix_hold" in res.stdout
+	assert f"ai:must-fix-hold:v1 head={SHA} issue=0" in "\n".join(_calls(tmp_path / "held"))
+	# The switch turns the hold off.
+	off = _det_skip(tmp_path / "off", [_pull(), _pull()], FAKE_ISSUE_LIST="not json", REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
+	assert off.returncode == 0, off.stdout + off.stderr
+	assert _merge_calls(tmp_path / "off") == [f"pr merge {PR} --repo o/r --squash --auto --match-head-commit {SHA}"]
 
 
 def test_det_skip_forward_merge_branch_is_guarded_too(tmp_path: Path) -> None:

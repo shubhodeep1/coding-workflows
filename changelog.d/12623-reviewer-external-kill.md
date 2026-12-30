@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **A reviewer the system kills is no longer reported as a timeout.** When a reviewer exits with code 137 and no watchdog reason, no stall kill and well inside its time limit (for example the kernel killing it for memory, run 52715950551), its `REVIEWER_ATTEMPT_RESULT` line now reads `failure_class=external_kill` instead of `failure_class=timeout`, so memory trouble on a runner no longer looks like a slow model. The attempt is retried exactly as before; when the duration or limit is unknown the class stays `timeout`.

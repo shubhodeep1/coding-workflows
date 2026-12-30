@@ -893,3 +893,82 @@ def test_poller_staged_helper_lets_blob_query_build_on_consumer_checkout(tmp_pat
 	# The caller turns this failure into PLAN_DRIFT ... reason=query_build.
 	assert built.returncode != 0
 	assert "CONSUMER_COPY_IMPORTED" not in built.stdout + built.stderr
+
+
+# ---------------------------------------------------------------------------
+# Issue #12533: the final project merge waits for an open must-fix follow-up
+# ---------------------------------------------------------------------------
+
+def _poller_function(name: str) -> str:
+	text = POLLER.read_text(encoding="utf-8")
+	marker = f"\n{name}() {{\n" if f"\n{name}() {{\n" in text else f"\n{name}()\n{{\n"
+	start = text.index(marker) + 1
+	end = text.index("\n}\n", start) + 3
+	return text[start:end]
+
+
+def _run_must_fix_final_gate(tmp_path: Path, state: str, issue: str = "0", head: str = "d" * 40) -> subprocess.CompletedProcess[str]:
+	state_file = tmp_path / "state.json"
+	if not state_file.exists():
+		state_file.write_text("{}", encoding="utf-8")
+	posts = tmp_path / "posts.log"
+	driver = tmp_path / "final_gate_driver.sh"
+	driver.write_text(
+		"set -uo pipefail\n"
+		"UNBLOCK_TRUSTED_LOGIN=pipeline-bot\n"
+		"unblock_trusted_login() { printf '%s' \"${UNBLOCK_TRUSTED_LOGIN}\"; }\n"
+		"_pr_unreachable_must_fix_hold() { echo \"$1 $2 $3\" >> \"" + str(tmp_path / "reads.log") + "\"; PR_UNREACHABLE_MUST_FIX_HOLD_RESULT=\"${MF_STATE}\"; PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE=\"${MF_ISSUE}\"; echo x; }\n"
+		"_safe_gh_jq() { printf '%s\\n---\\n' \"$*\" >> \"" + str(posts) + "\"; }\n"
+		+ _poller_function("_jq_field")
+		+ _poller_function("_plan_drift_state_update")
+		+ _poller_function("final_merge_unreachable_must_fix_gate")
+		+ 'if final_merge_unreachable_must_fix_gate 77 "$PR_JSON"; then echo PASS; else echo "HOLD budget=${FINAL_MERGE_BUDGET_ELIGIBLE:-unset}"; fi\n',
+		encoding="utf-8",
+	)
+	env = {
+		**os.environ, "STATE_FILE": str(state_file), "GITHUB_REPOSITORY": "o/r", "TRACKING_NUM": "70",
+		"MF_STATE": state, "MF_ISSUE": issue, "PR_JSON": json.dumps({"head": {"sha": head}}), "FINAL_MERGE_BUDGET_ELIGIBLE": "1",
+	}
+	return subprocess.run(["bash", str(driver)], cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
+
+
+def test_final_merge_held_while_must_fix_followup_open_one_comment_per_head(tmp_path: Path) -> None:
+	first = _run_must_fix_final_gate(tmp_path, "held", "900")
+	assert "HOLD budget=0" in first.stdout
+	assert "UNREACHABLE_MUST_FIX_HOLD op=final_merge tracking=70 pr=77" in first.stdout and "issue=900 outcome=hold" in first.stdout
+	second = _run_must_fix_final_gate(tmp_path, "held", "900")
+	assert "HOLD" in second.stdout
+	posts = (tmp_path / "posts.log").read_text(encoding="utf-8")
+	assert posts.count("-X POST repos/o/r/issues/77/comments") == 1
+	assert f"<!-- ai:final-merge-must-fix-hold:v1 pr=77 head={'d' * 40} issue=900 -->" in posts
+	assert "pipeline-bot" in (tmp_path / "reads.log").read_text(encoding="utf-8")
+	# A new head gets its own comment.
+	_run_must_fix_final_gate(tmp_path, "held", "900", head="e" * 40)
+	assert (tmp_path / "posts.log").read_text(encoding="utf-8").count("-X POST") == 2
+	# The tick after the follow-up closes merges.
+	cleared = _run_must_fix_final_gate(tmp_path, "clear", "0")
+	assert "PASS" in cleared.stdout and "outcome=clear" in cleared.stdout
+	assert json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))["unreachable_must_fix_hold"]["status"] == "clear"
+
+
+def test_final_merge_unreadable_holds_and_switch_turns_it_off(tmp_path: Path) -> None:
+	unreadable_dir = tmp_path / "u"
+	unreadable_dir.mkdir()
+	unreadable = _run_must_fix_final_gate(unreadable_dir, "unreadable", "0")
+	assert "HOLD budget=0" in unreadable.stdout and "issue=0 outcome=hold" in unreadable.stdout
+	off_dir = tmp_path / "off"
+	off_dir.mkdir()
+	state_file = off_dir / "state.json"
+	state_file.write_text("{}", encoding="utf-8")
+	os.environ["REVIEW_UNREACHABLE_FOLLOWUP_ENABLED"] = "false"
+	try:
+		assert "PASS" in _run_must_fix_final_gate(off_dir, "held", "900").stdout
+	finally:
+		del os.environ["REVIEW_UNREACHABLE_FOLLOWUP_ENABLED"]
+
+
+def test_final_merge_must_fix_gate_runs_after_plan_security_gate() -> None:
+	body = _poller_function("finalize_integration_merge_if_needed")
+	security = body.index('! plan_security_gate_before_final_merge "${final_pr}" "${pr_draft}"; then\n    return 1')
+	must_fix = body.index('! final_merge_unreachable_must_fix_gate "${final_pr}" "${pr_json}"; then')
+	assert security < must_fix < body.index('gh pr ready "${final_pr}" --repo')
