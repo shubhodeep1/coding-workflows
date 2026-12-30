@@ -452,6 +452,18 @@ _gh_api_safe_app_token_read_run()
 	if { [ -z "${app_expires}" ] || [ $(( 10#${app_expires} - app_now )) -lt 300 ]; } \
 		&& { [ -z "${app_last}" ] || [ $(( app_now - 10#${app_last} )) -ge 300 ]; }; then
 		app_helper="${_GH_API_SAFE_APP_HELPER_DIR:-scripts}/gh_app_read_token.sh"
+		if [ ! -f "${app_helper}" ] || [ ! -r "${app_helper}" ]; then
+			# No copy next to this file: use the helper `fetch` recorded in its
+			# folder (same checks as _gh_read_app_recorded_helper in gh_helpers.sh).
+			app_helper=""
+			if [ -f "${app_dir}/helper_path" ] && [ ! -L "${app_dir}/helper_path" ]; then
+				app_helper="$(head -c 4096 -- "${app_dir}/helper_path" 2>/dev/null || true)"
+			fi
+			case "${app_helper}" in /*/gh_app_read_token.sh) ;; *) app_helper="" ;; esac
+			if [[ "${app_helper}" =~ [[:cntrl:]] ]] || [ -L "${app_helper}" ]; then
+				app_helper=""
+			fi
+		fi
 		# Review of #12485: inside Actions a new token is fetched only when its
 		# `::add-mask::` line can reach the runner (_GH_API_SAFE_APP_MASK_FD).
 		if [ -f "${app_helper}" ] && [ -r "${app_helper}" ] \
@@ -472,6 +484,12 @@ _gh_api_safe_app_token_read_run()
 			# The skip (no mask fd inside Actions) is logged once per job with
 			# the marker gh_read uses; the line holds no token.
 			echo "GH_APP_READ_TOKEN op=refresh outcome=skipped reason=no_mask_fd" >&2
+		elif { [ -z "${app_helper}" ] || [ ! -f "${app_helper}" ] || [ ! -r "${app_helper}" ]; } \
+			&& [ ! -e "${app_refused%/*}/gh_read_app_refresh_helper_missing_${app_run_key}" ] \
+			&& ( set -C; : > "${app_refused%/*}/gh_read_app_refresh_helper_missing_${app_run_key}" ) 2>/dev/null; then
+			# No helper to refresh with: logged once per job with the marker
+			# gh_read uses; the line holds no token.
+			echo "GH_APP_READ_TOKEN op=refresh outcome=skipped reason=helper_missing" >&2
 		fi
 	fi
 	if [ ! -f "${app_dir}/token" ] || [ -L "${app_dir}/token" ] || [ ! -s "${app_dir}/token" ]; then

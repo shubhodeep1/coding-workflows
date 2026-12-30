@@ -299,6 +299,10 @@ def test_grant_writes_folder_contract(env):
 	assert (folder / "token").read_text(encoding="utf-8") == "ghs_appReadToken1x"
 	assert (folder / "scope").read_text(encoding="utf-8") == "own"
 	assert (folder / "broker_requests").read_text(encoding="utf-8") == "1"
+	# The refresh in gh_read falls back to this path when no helper sits next
+	# to the sourced gh_helpers.sh.
+	assert mode(folder / "helper_path") == 0o600
+	assert (folder / "helper_path").read_text(encoding="utf-8") == str(SCRIPT)
 	expires_at = (folder / "expires_at").read_text(encoding="utf-8")
 	epoch = int((folder / "expires_epoch").read_text(encoding="utf-8"))
 	assert epoch == int(datetime.strptime(expires_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp())

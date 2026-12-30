@@ -2009,6 +2009,28 @@ _gh_read_app_endpoint_ok()
 	return 0
 }
 
+# _gh_read_app_recorded_helper <dir>: prints the helper path `fetch` recorded
+# in <dir>/helper_path (an absolute path to a regular, non-symlink, readable
+# gh_app_read_token.sh), or nothing. The staged runtime copies of
+# gh_helpers.sh (stage_workflow_support.sh, the poller's scripts/) have no
+# helper next to them, so the refresh falls back to the one fetch ran.
+_gh_read_app_recorded_helper()
+{
+	local app_rec_file="$1/helper_path" app_rec=""
+	if [ -f "${app_rec_file}" ] && [ ! -L "${app_rec_file}" ]; then
+		app_rec="$(head -c 4096 -- "${app_rec_file}" 2>/dev/null || true)"
+	fi
+	case "${app_rec}" in
+		/*/gh_app_read_token.sh) ;;
+		*) return 0 ;;
+	esac
+	[[ "${app_rec}" =~ [[:cntrl:]] ]] && return 0
+	if [ -f "${app_rec}" ] && [ ! -L "${app_rec}" ] && [ -r "${app_rec}" ]; then
+		printf '%s' "${app_rec}"
+	fi
+	return 0
+}
+
 # _gh_read_app_refresh_if_due <dir>: runs the helper's refresh when fewer
 # than 300 s are left (or the expiry is unreadable) and the last attempt is
 # at least 300 s old; the helper re-checks both under its lock. Returns 0.
@@ -2026,6 +2048,18 @@ _gh_read_app_refresh_if_due()
 		return 0
 	fi
 	if [ ! -f "${app_helper}" ] || [ ! -r "${app_helper}" ]; then
+		app_helper="$(_gh_read_app_recorded_helper "${app_dir}")"
+	fi
+	if [ -z "${app_helper}" ] || [ ! -f "${app_helper}" ] || [ ! -r "${app_helper}" ]; then
+		# No helper to refresh with: logged once per job (token-free line,
+		# noclobber marker as for no_mask_fd); the current token is used
+		# until it expires and the job token takes over.
+		local app_miss_key="${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_${GITHUB_JOB:-job}"
+		app_miss_key="${app_miss_key//[^A-Za-z0-9_.-]/_}"
+		local app_miss_mark="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_read_app_refresh_helper_missing_${app_miss_key}"
+		if [ ! -e "${app_miss_mark}" ] && ( set -C; : > "${app_miss_mark}" ) 2>/dev/null; then
+			echo "GH_APP_READ_TOKEN op=refresh outcome=skipped reason=helper_missing" >&2
+		fi
 		return 0
 	fi
 	# Review of #12485: inside Actions a new token is fetched only when its

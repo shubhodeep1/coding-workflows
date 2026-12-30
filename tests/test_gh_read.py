@@ -1801,3 +1801,82 @@ def test_refresh_skip_without_mask_fd_is_logged_once_per_job(tmp_path: Path, twi
 	assert result.stderr.splitlines().count("GH_APP_READ_TOKEN op=refresh outcome=skipped reason=no_mask_fd") == 1
 	assert (tmp_path / "runner_temp" / "gh_read_app_refresh_skipped_9888_1_poll").exists()
 	assert APP_REFRESHED_TOKEN not in result.stdout + result.stderr
+
+
+# --- refresh from the helper `fetch` recorded (review of #12405) ---------------
+#
+# The staged runtime copies of gh_helpers.sh (stage_workflow_support.sh, the
+# poller's scripts/) have no gh_app_read_token.sh next to them; the refresh
+# then runs the helper path `fetch` wrote to <folder>/helper_path, and logs
+# `reason=helper_missing` once per job when neither copy exists.
+
+
+@pytest.mark.parametrize("twin", (False, True))
+def test_refresh_falls_back_to_the_recorded_helper(tmp_path: Path, twin: bool) -> None:
+	helper_dir = tmp_path / "support" / "scripts"
+	helper_dir.mkdir(parents=True)
+	(helper_dir / "gh_app_read_token.sh").write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+	empty_dir = tmp_path / "staged-scripts"
+	empty_dir.mkdir()
+	env = _app_env(
+		tmp_path,
+		folder=False,
+		FAKE_APP_TOKEN=APP_REFRESHED_TOKEN,
+		FAKE_REFRESH_TOKEN=APP_REFRESHED_TOKEN,
+		GITHUB_ACTIONS="false",
+	)
+	folder = _app_folder(tmp_path, expires_in=60, token=APP_OLD_TOKEN)
+	(folder / "last_attempt").write_text(str(int(time.time()) - 600), encoding="utf-8")
+	(folder / "helper_path").write_text(str(helper_dir / "gh_app_read_token.sh"), encoding="utf-8")
+	if twin:
+		body = f"_GH_API_SAFE_APP_HELPER_DIR='{empty_dir}'\ngh_api_safe_quiet_print_read \"repos/{REPO}/pulls/1\""
+		helper = RELEASE_GH_API
+	else:
+		body = f"_GH_READ_APP_HELPER_DIR='{empty_dir}'\ngh_read api \"repos/{REPO}/pulls/1\""
+		helper = GH_HELPERS
+	result = _run(tmp_path, body, env, helper, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "app-output"
+	assert _tokens(env) == [APP_REFRESHED_TOKEN]
+	assert "GH_APP_READ_TOKEN op=refresh outcome=granted reason=ok" in result.stderr.splitlines()
+	assert "helper_missing" not in result.stderr
+	assert (folder / "token").read_text(encoding="utf-8") == APP_REFRESHED_TOKEN
+
+
+@pytest.mark.parametrize("twin", (False, True))
+@pytest.mark.parametrize("recorded", ("none", "symlink", "wrong_name", "relative"))
+def test_refresh_without_any_helper_logs_helper_missing_once(tmp_path: Path, twin: bool, recorded: str) -> None:
+	empty_dir = tmp_path / "staged-scripts"
+	empty_dir.mkdir()
+	env = _app_env(tmp_path, folder=False, FAKE_APP_TOKEN=APP_OLD_TOKEN, GITHUB_ACTIONS="false")
+	folder = _app_folder(tmp_path, expires_in=60, token=APP_OLD_TOKEN)
+	(folder / "last_attempt").write_text(str(int(time.time()) - 600), encoding="utf-8")
+	real = tmp_path / "real" / "gh_app_read_token.sh"
+	real.parent.mkdir()
+	real.write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+	if recorded == "symlink":
+		link = tmp_path / "link" / "gh_app_read_token.sh"
+		link.parent.mkdir()
+		link.symlink_to(real)
+		(folder / "helper_path").write_text(str(link), encoding="utf-8")
+	elif recorded == "wrong_name":
+		other = tmp_path / "real" / "other.sh"
+		other.write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+		(folder / "helper_path").write_text(str(other), encoding="utf-8")
+	elif recorded == "relative":
+		(folder / "helper_path").write_text("real/gh_app_read_token.sh", encoding="utf-8")
+	if twin:
+		call = f'gh_api_safe_quiet_print_read "repos/{REPO}/pulls/1"'
+		body = f"_GH_API_SAFE_APP_HELPER_DIR='{empty_dir}'\n{call}\necho\n{call}"
+		helper = RELEASE_GH_API
+	else:
+		call = f'gh_read api "repos/{REPO}/pulls/1"'
+		body = f"_GH_READ_APP_HELPER_DIR='{empty_dir}'\n{call}\necho\n{call}"
+		helper = GH_HELPERS
+	result = _run(tmp_path, body, env, helper, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "app-output\napp-output"
+	assert _tokens(env) == [APP_OLD_TOKEN, APP_OLD_TOKEN]
+	assert (folder / "token").read_text(encoding="utf-8") == APP_OLD_TOKEN
+	assert result.stderr.splitlines().count("GH_APP_READ_TOKEN op=refresh outcome=skipped reason=helper_missing") == 1
+	assert (tmp_path / "runner_temp" / "gh_read_app_refresh_helper_missing_9888_1_poll").exists()

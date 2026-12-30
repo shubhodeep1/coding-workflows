@@ -48,6 +48,10 @@
 #     last_attempt     0600  epoch of the last broker attempt
 #     broker_requests  0600  broker requests made by this job (2 at most,
 #                            plan §15)
+#     helper_path      0600  absolute path of this script as `fetch` ran it;
+#                            gh_read's refresh runs it when no copy sits next
+#                            to the sourced gh_helpers.sh (the staged runtime
+#                            folders hold none)
 #     lock / lock.d          refresh lock (flock, or mkdir when flock is absent)
 #     work/            0700  short-lived header files and broker answer,
 #                            removed on every finish
@@ -351,6 +355,10 @@ cmd_fetch()
 	[ ! -L "${gh_app_read_dir}" ] || finish fetch error dir_invalid
 	chmod 0700 "${gh_app_read_dir}" 2>/dev/null || finish fetch error dir_failed
 	write_state scope "${scope}" || finish fetch error state_write_failed
+	# Best effort: the refresh in gh_read (and its release-gate twin) reuses
+	# the exact helper, and so the config, that this fetch ran from.
+	gh_app_read_self="${script_dir}/$(basename -- "${BASH_SOURCE[0]}")"
+	[[ "${gh_app_read_self}" =~ [[:cntrl:]] ]] || write_state helper_path "${gh_app_read_self}" || true
 	# Only the folder path goes to later steps, and only into a regular file.
 	if [ -n "${GITHUB_ENV:-}" ] && [ -f "${GITHUB_ENV}" ] && [ ! -L "${GITHUB_ENV}" ]; then
 		printf 'GH_APP_READ_TOKEN_DIR=%s\n' "${gh_app_read_dir}" >> "${GITHUB_ENV}" 2>/dev/null || true
