@@ -1,0 +1,26 @@
+{
+  "discovered_at": "2026-12-30T14:28:51Z",
+  "issue_number": 12405,
+  "lesson_kind": "project_retrospective",
+  "lesson_text": "Orchestrator project \"A second GitHub request allowance for pipeline reads, through a read-only GitHub App\" (#12405): issues stalled and needed automated recovery (2 time(s)). Causes: stuck in ai:awaiting-approval for 177m; recovery: auto_approve (#12406); stuck in ai:awaiting-approval for 201m; recovery: auto_approve (#12407). Similar work may need smaller, more explicit issues for these phases.",
+  "phase": "orchestrator_completion",
+  "pr_number": 12423,
+  "record_id": "lesson-orchestrator-12405-stall-recovery-7850580422f4fef7",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "source:stall_recovery",
+    "project:12405",
+    "file:tools/claude-pool-broker/src/github_read_token.ts",
+    "file:tools/claude-pool-broker/test/github_read_token.test.ts",
+    "file:scripts/gh_helpers.sh",
+    "file:tests/test_gh_retry_read_routing.py",
+    "file:.github/ai/consumer_activation_gates.json",
+    "file:agents.d/github-app-read-retry-routing.md",
+    "file:changelog.d/github-app-read-retry-routing.md",
+    "file:tests/test_alert_levels_human_only.py",
+    "file:tests/test_alert_relay_senders.py",
+    "file:tests/test_auto_release_stable.py",
+    "file:tests/test_check_failure_triage_post_stage.py",
+    "file:tests/test_check_failure_triage_transient_rerun.py"
+  ]
+}
