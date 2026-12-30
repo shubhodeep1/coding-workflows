@@ -4,81 +4,75 @@
     {
       "github_issue": 12552,
       "head_branch": "ai/issue-12552",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52650477975",
-      "issue_status": "done",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52661956190",
+      "issue_status": "merged",
       "local_id": "p3-implement",
-      "phase": "ai:done",
-      "run_id": 52650477975,
+      "phase": "ai:merged",
+      "run_id": 52661956190,
       "run_status": "in_progress",
-      "started_at": "2026-12-30T00:58:39Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 1463,
-        "total": 1467
-      },
+      "started_at": "2026-12-30T02:20:19Z",
       "tracking_issue": 12405,
       "wave": 6,
-      "workflow": "Internal: AI Review & Autofix"
+      "workflow": "Internal: Issue-PR Status Sync"
     },
     {
       "github_issue": 12552,
       "head_branch": "ai/issue-12552",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52653668826",
-      "issue_status": "done",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52661956358",
+      "issue_status": "merged",
       "local_id": "p3-implement",
-      "phase": "ai:done",
-      "run_id": 52653668826,
+      "phase": "ai:merged",
+      "run_id": 52661956358,
       "run_status": "in_progress",
-      "started_at": "2026-12-30T01:20:31Z",
+      "started_at": "2026-12-30T02:20:19Z",
       "tracking_issue": 12405,
       "wave": 6,
-      "workflow": "CI [pr:12565] [delta]"
+      "workflow": "Internal: AI Review & Autofix"
     },
     {
       "github_issue": 12553,
       "head_branch": "ai/issue-12553",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52654623813",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52660974816",
       "issue_status": "done",
       "local_id": "p3-review",
       "phase": "ai:done",
-      "run_id": 52654623813,
+      "run_id": 52660974816,
       "run_status": "in_progress",
-      "started_at": "2026-12-30T01:27:15Z",
+      "started_at": "2026-12-30T02:13:21Z",
       "substate": "Succeeded",
       "tokens": {
-        "input": 8,
-        "output": 3262,
-        "total": 3270
+        "input": 4,
+        "output": 1757,
+        "total": 1761
       },
       "tracking_issue": 12405,
       "wave": 6,
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12554,
-      "head_branch": "ai/issue-12554",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52659505161",
-      "issue_status": "merged",
-      "local_id": "p3-poller",
-      "phase": "ai:merged",
-      "run_id": 52659505161,
+      "github_issue": 12555,
+      "head_branch": "ai/issue-12555",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52659785091",
+      "issue_status": "done",
+      "local_id": "p3-source-jobs",
+      "phase": "ai:done",
+      "run_id": 52659785091,
       "run_status": "in_progress",
-      "started_at": "2026-12-30T02:02:45Z",
+      "started_at": "2026-12-30T02:04:45Z",
       "tracking_issue": 12405,
       "wave": 6,
-      "workflow": "Internal: AI Review & Autofix"
+      "workflow": "CI [pr:12562]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T02:17:15Z",
+  "tick_at": "2026-12-30T02:33:02Z",
   "totals": {
     "deferred": 0,
     "running": 4,
     "tokens": {
-      "input": 12,
-      "output": 4725,
-      "total": 4737
+      "input": 4,
+      "output": 1757,
+      "total": 1761
     },
     "tracking_issues": 3
   },
@@ -105,13 +99,13 @@
     },
     {
       "current_wave": 6,
-      "integration_ahead_by": "15",
+      "integration_ahead_by": "16",
       "issue_counts": {
         "closed": 0,
-        "done": 3,
+        "done": 2,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 2,
+        "merged": 3,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
