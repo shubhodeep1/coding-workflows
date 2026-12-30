@@ -4,20 +4,6 @@
     {
       "github_issue": 12635,
       "head_branch": "ai/issue-12635",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52850252418",
-      "issue_status": "done",
-      "local_id": "collector-claude-cost-by-step",
-      "phase": "ai:done",
-      "run_id": 52850252418,
-      "run_status": "in_progress",
-      "started_at": "2026-12-30T22:10:20Z",
-      "tracking_issue": 12588,
-      "wave": 5,
-      "workflow": "CI quick"
-    },
-    {
-      "github_issue": 12635,
-      "head_branch": "ai/issue-12635",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52850252583",
       "issue_status": "done",
       "local_id": "collector-claude-cost-by-step",
@@ -25,16 +11,17 @@
       "run_id": 52850252583,
       "run_status": "in_progress",
       "started_at": "2026-12-30T22:10:20Z",
+      "substate": "BuildingPrompt",
       "tracking_issue": 12588,
       "wave": 5,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T22:15:25Z",
+  "tick_at": "2026-12-30T22:25:46Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 1,
     "tokens": {
       "input": 0,
       "output": 0,
