@@ -11,21 +11,26 @@
       "run_id": 52819217886,
       "run_status": "in_progress",
       "started_at": "2026-12-30T19:03:11Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1713,
+        "total": 1717
+      },
       "tracking_issue": 12588,
       "wave": 4,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T19:23:52Z",
+  "tick_at": "2026-12-30T19:29:47Z",
   "totals": {
     "deferred": 0,
     "running": 1,
     "tokens": {
-      "input": 0,
-      "output": 0,
-      "total": 0
+      "input": 4,
+      "output": 1713,
+      "total": 1717
     },
     "tracking_issues": 1
   },
