@@ -1007,9 +1007,9 @@ def _state_kind9(item: int, attempts: int, last_hours_ago: float, heal_sent: boo
 		"history": [{"route": "retry_approval", "ts": _iso(last_hours_ago)}]}}}
 
 
-def _issue_11279(extra: list | None = None) -> tuple[list, dict]:
+def _issue_11279(extra: list | None = None, reason: str = "origin_unverified") -> tuple[list, dict]:
 	items = [_issue(11279, ["ai:awaiting-approval"], created_hours_ago=300)]
-	comments = [_comment(PLAN_BODY, 30, cid=400), _owner_approval(20, 501), _refusal(11279, 501, "origin_unverified", 19.9)]
+	comments = [_comment(PLAN_BODY, 30, cid=400), _owner_approval(20, 501), _refusal(11279, 501, reason, 19.9)]
 	return items, {"11279": {"labeled": [{"label": "ai:awaiting-approval", "created_at": _iso(19.9)}],
 		"comments": comments + (extra or []), "comments_total": len(comments) + len(extra or [])}}
 
@@ -1050,6 +1050,7 @@ def test_kind8_plan_posted_without_phase_label_restores_awaiting_approval() -> N
 
 def test_kind9_unused_trusted_approval_is_retried() -> None:
 	# #11279: the owner's /approved was refused (origin_unverified); nothing retried it.
+	# #12594: the first origin_unverified refusal still gets its one retry.
 	items, details = _issue_11279()
 	entry = _only(_classify(items, details))
 	assert (entry["kind"], entry["route"], entry["reason"], entry["phase"]) == (9, "retry_approval", "approval_not_used", "ai:awaiting-approval")
@@ -1075,7 +1076,9 @@ def test_kind9_unused_trusted_approval_is_retried() -> None:
 
 
 def test_kind9_refusal_repeated_after_retry_goes_to_heal() -> None:
-	items, details = _issue_11279([_retry(11279, 501, 8, 777), _refusal(11279, 777, "origin_unverified", 7.9)])
+	# A reason outside the owner and retry-once lists (#12594 moved
+	# origin_unverified to a person wait): the refused retry goes to the heal report.
+	items, details = _issue_11279([_retry(11279, 501, 8, 777), _refusal(11279, 777, "guard_refused", 7.9)], reason="guard_refused")
 	entry = _only(_classify(items, details, state=_state_kind9(11279, 1, 8)))
 	assert (entry["kind"], entry["stalled_kind"], entry["route"], entry["force_heal"]) == (7, 9, "heal_report", True)
 	assert entry["history"] == [{"route": "retry_approval", "ts": _iso(8)}]
@@ -1083,6 +1086,23 @@ def test_kind9_refusal_repeated_after_retry_goes_to_heal() -> None:
 	assert _only(_classify(items, details, state=_state_kind9(11279, 1, 8, heal_sent=True)))["route"] == "none"
 	off = _only(_classify(items, details, state=_state_kind9(11279, 1, 8), config={"route_attempts_max": 0}))
 	assert (off["route"], off["reason_hold"]) == ("none", "reason_still_holds")
+	# A forged refusal of the retry does not count.
+	items, forged = _issue_11279([_retry(11279, 501, 8, 777), _refusal(11279, 777, "guard_refused", 7.9, login="mallory")],
+		reason="guard_refused")
+	assert _only(_classify(items, forged, state=_state_kind9(11279, 1, 8)))["route"] == "retry_approval"
+
+
+def test_kind9_origin_unverified_after_retry_waits_on_person() -> None:
+	# #12594: an origin_unverified refusal of the watchdog's own retry can only be
+	# cleared by a person (fix the footer or re-file), so it is a person wait.
+	items, details = _issue_11279([_retry(11279, 501, 8, 777), _refusal(11279, 777, "origin_unverified", 7.9)])
+	entry = _only(_classify(items, details, state=_state_kind9(11279, 1, 8)))
+	assert (entry["kind"], entry["waits_on"], entry["route"], entry["reason"]) == (
+		6, "person", "none", "approval_hold_origin_unverified")
+	assert "force_heal" not in entry and entry["since"] == _iso(8)
+	# The heal ladder off changes nothing.
+	off = _only(_classify(items, details, state=_state_kind9(11279, 1, 8), config={"route_attempts_max": 0}))
+	assert (off["kind"], off["waits_on"], off["route"], off["reason"]) == (6, "person", "none", "approval_hold_origin_unverified")
 	# A forged refusal of the retry does not count.
 	items, forged = _issue_11279([_retry(11279, 501, 8, 777), _refusal(11279, 777, "origin_unverified", 7.9, login="mallory")])
 	assert _only(_classify(items, forged, state=_state_kind9(11279, 1, 8)))["route"] == "retry_approval"

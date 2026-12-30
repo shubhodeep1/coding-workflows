@@ -208,6 +208,31 @@ deterministic_skip_head_is_current()
   return 0
 }
 
+# Issue #12533: true while the must-fix hold stands (an open pipeline-authored
+# follow-up routed to this PR's head branch) or cannot be read, including a
+# missing library (fail closed). Posts the ai:must-fix-hold:v1 PR marker the
+# review sweep resumes from. REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false turns
+# it off (the deterministic-skip-merge job maps the repository variable).
+deterministic_skip_must_fix_hold_active()
+{
+  local ds_mf_state="unreadable"
+  DET_SKIP_MUST_FIX_HOLD_ISSUE="0"
+  case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    false|0|no|off) return 1 ;;
+  esac
+  if [ "${freshness_helper_verified}" = "true" ] && type _pr_unreachable_must_fix_hold >/dev/null 2>&1; then
+    _pr_unreachable_must_fix_hold "${REPOSITORY}" "${PR_NUMBER}" >/dev/null || true
+    ds_mf_state="${PR_UNREACHABLE_MUST_FIX_HOLD_RESULT:-unreadable}"
+    DET_SKIP_MUST_FIX_HOLD_ISSUE="${PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE:-0}"
+  fi
+  [ "${ds_mf_state}" = "clear" ] && return 1
+  [[ "${DET_SKIP_MUST_FIX_HOLD_ISSUE}" =~ ^[0-9]+$ ]] || DET_SKIP_MUST_FIX_HOLD_ISSUE="0"
+  if [[ "${PR_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && type _pr_must_fix_hold_marker_post >/dev/null 2>&1; then
+    _pr_must_fix_hold_marker_post "${REPOSITORY}" "${PR_NUMBER}" "${PR_HEAD_SHA}" "${DET_SKIP_MUST_FIX_HOLD_ISSUE}" || true
+  fi
+  return 0
+}
+
 deterministic_skip_head_ref_is_integration_pr()
 {
   local deterministic_skip_pattern_match_rc
@@ -244,6 +269,12 @@ elif [[ "${PR_HEAD_REF}" =~ ^auto/update-workflows-[0-9a-f]{12}(-r[2-5])?$ ]]; t
   # Consumer-updater PRs (#7004): only update_workflows.yml's verify job enables auto-merge.
   auto_merge_summary="SUPPRESSED (consumer-updater PR head ref '${PR_HEAD_REF}'; the update_workflows.yml verify job owns the merge)"
   echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA:-unknown} action=refuse reason=updater_pr_verify_job_owns_merge"
+elif deterministic_skip_must_fix_hold_active; then
+  # Issue #12533: no merge labels and no auto-merge while a must-fix
+  # follow-up routed to this PR's head branch is open (or unreadable).
+  auto_merge_summary="REFUSED (must-fix follow-up issue #${DET_SKIP_MUST_FIX_HOLD_ISSUE} open, or its state could not be read)"
+  echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA:-unknown} action=refuse reason=unreachable_must_fix_hold"
+  echo "::warning::Deterministic-skip merge refused for PR #${PR_NUMBER}: a must-fix review follow-up routed to its head branch is open (issue #${DET_SKIP_MUST_FIX_HOLD_ISSUE}; 0 = state unreadable). The merge continues once it closes."
 elif [ "${ENABLE_AUTO_MERGE}" != "true" ]; then
   if deterministic_skip_head_is_current; then
     auto_merge_ready_labels_allowed="true"

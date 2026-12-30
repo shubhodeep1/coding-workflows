@@ -1526,6 +1526,11 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          # Idle-PR exclusion and aged-hold release for the work-in-progress cap (#12602); empty = helper default.
+          PIPELINE_WIP_IDLE_PR_HOURS: ${{ vars.PIPELINE_WIP_IDLE_PR_HOURS || '' }}
+          PIPELINE_WIP_IDLE_PR_LABELS: ${{ vars.PIPELINE_WIP_IDLE_PR_LABELS || '' }}
+          PIPELINE_WIP_MAX_HOLD_HOURS: ${{ vars.PIPELINE_WIP_MAX_HOLD_HOURS || '' }}
+          PIPELINE_WIP_AGED_OVERFLOW: ${{ vars.PIPELINE_WIP_AGED_OVERFLOW || '' }}
           WIP_HELD_PLAN_MAX_AGE_HOURS: ${{ vars.WIP_HELD_PLAN_MAX_AGE_HOURS || '' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
@@ -2108,6 +2113,9 @@ jobs:
         if: steps.find_tracking.outputs.has_work == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Issue #12533: final_merge_unreachable_must_fix_gate reads this switch;
+          # `false` turns the final-merge must-fix hold off.
+          REVIEW_UNREACHABLE_FOLLOWUP_ENABLED: ${{ vars.REVIEW_UNREACHABLE_FOLLOWUP_ENABLED || 'true' }}
           # Idle PR head-desync pass (issue #10834; scripts/review_sweep_round_cap.sh
           # carries the same defaults).
           PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
@@ -2249,6 +2257,11 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          # Idle-PR exclusion and aged-hold release for the work-in-progress cap (#12602); empty = helper default.
+          PIPELINE_WIP_IDLE_PR_HOURS: ${{ vars.PIPELINE_WIP_IDLE_PR_HOURS || '' }}
+          PIPELINE_WIP_IDLE_PR_LABELS: ${{ vars.PIPELINE_WIP_IDLE_PR_LABELS || '' }}
+          PIPELINE_WIP_MAX_HOLD_HOURS: ${{ vars.PIPELINE_WIP_MAX_HOLD_HOURS || '' }}
+          PIPELINE_WIP_AGED_OVERFLOW: ${{ vars.PIPELINE_WIP_AGED_OVERFLOW || '' }}
           WIP_HELD_PLAN_MAX_AGE_HOURS: ${{ vars.WIP_HELD_PLAN_MAX_AGE_HOURS || '' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
@@ -2536,6 +2549,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Issue #12533: env parity with "Process each tracking issue".
+          REVIEW_UNREACHABLE_FOLLOWUP_ENABLED: ${{ vars.REVIEW_UNREACHABLE_FOLLOWUP_ENABLED || 'true' }}
           # Idle PR head-desync pass (issue #10834; scripts/review_sweep_round_cap.sh
           # carries the same defaults).
           PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
@@ -2668,6 +2683,11 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          # Idle-PR exclusion and aged-hold release for the work-in-progress cap (#12602); empty = helper default.
+          PIPELINE_WIP_IDLE_PR_HOURS: ${{ vars.PIPELINE_WIP_IDLE_PR_HOURS || '' }}
+          PIPELINE_WIP_IDLE_PR_LABELS: ${{ vars.PIPELINE_WIP_IDLE_PR_LABELS || '' }}
+          PIPELINE_WIP_MAX_HOLD_HOURS: ${{ vars.PIPELINE_WIP_MAX_HOLD_HOURS || '' }}
+          PIPELINE_WIP_AGED_OVERFLOW: ${{ vars.PIPELINE_WIP_AGED_OVERFLOW || '' }}
           WIP_HELD_PLAN_MAX_AGE_HOURS: ${{ vars.WIP_HELD_PLAN_MAX_AGE_HOURS || '' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
@@ -2906,6 +2926,11 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          # Idle-PR exclusion and aged-hold release for the work-in-progress cap (#12602); empty = helper default.
+          PIPELINE_WIP_IDLE_PR_HOURS: ${{ vars.PIPELINE_WIP_IDLE_PR_HOURS || '' }}
+          PIPELINE_WIP_IDLE_PR_LABELS: ${{ vars.PIPELINE_WIP_IDLE_PR_LABELS || '' }}
+          PIPELINE_WIP_MAX_HOLD_HOURS: ${{ vars.PIPELINE_WIP_MAX_HOLD_HOURS || '' }}
+          PIPELINE_WIP_AGED_OVERFLOW: ${{ vars.PIPELINE_WIP_AGED_OVERFLOW || '' }}
           WIP_HELD_PLAN_MAX_AGE_HOURS: ${{ vars.WIP_HELD_PLAN_MAX_AGE_HOURS || '' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
@@ -3003,6 +3028,11 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          # Idle-PR exclusion and aged-hold release for the work-in-progress cap (#12602); empty = helper default.
+          PIPELINE_WIP_IDLE_PR_HOURS: ${{ vars.PIPELINE_WIP_IDLE_PR_HOURS || '' }}
+          PIPELINE_WIP_IDLE_PR_LABELS: ${{ vars.PIPELINE_WIP_IDLE_PR_LABELS || '' }}
+          PIPELINE_WIP_MAX_HOLD_HOURS: ${{ vars.PIPELINE_WIP_MAX_HOLD_HOURS || '' }}
+          PIPELINE_WIP_AGED_OVERFLOW: ${{ vars.PIPELINE_WIP_AGED_OVERFLOW || '' }}
           WIP_HELD_PLAN_MAX_AGE_HOURS: ${{ vars.WIP_HELD_PLAN_MAX_AGE_HOURS || '' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
@@ -3861,6 +3891,7 @@ jobs:
       AI_ENGINE_FALLBACK_POLICY: ${{ vars.AI_ENGINE_FALLBACK_POLICY || 'capacity' }}
       PLAN_AUTOPILOT_DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
       PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS: ${{ vars.PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS || '24' }}
+      PLAN_AUTOPILOT_DECISION_REASK_HOURS: ${{ vars.PLAN_AUTOPILOT_DECISION_REASK_HOURS || '72' }}
       # Codex fallback model; empty means the script default (openai/gpt-6-sol).
       PLAN_AUTOPILOT_CODEX_MODEL: ${{ vars.PLAN_AUTOPILOT_CODEX_MODEL || '' }}
       # Issue #10848: auto-decide plan decision questions from the audit's

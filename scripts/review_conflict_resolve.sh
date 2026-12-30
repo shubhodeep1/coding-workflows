@@ -1064,6 +1064,196 @@ _resolver_run_unblock_ops()
   )
 }
 
+# Issue #12568: the closed PR's open review follow-ups. review_apply_fixes.sh
+# files them as the pipeline login with an exact
+# `<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=<n> route=pr_branch blocking=<b> -->`
+# or `<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=<n> -->` line; the re-issue
+# quotes their findings (scripts/unblock_actions.py). Writes
+# ${RESOLVER_HOST_ONLY_REISSUE_DIR}/followups.json (`[{number, author, body,
+# review_comments, review_comments_complete}]`, sorted, at most 10),
+# followups_omitted.json (numbers of further matches, at most 50) and
+# followups_login.txt. Trusted PR only. A missing login, a failed or
+# truncated read leaves `[]` with a ::warning:: and the re-issue goes ahead
+# as before (fail open). Later review rounds add their findings as comments
+# on the follow-up (review_apply_fixes.sh), so those are read too; a
+# follow-up whose comments cannot be read is quoted but never retired.
+_resolver_reissue_read_followups()
+{
+  local rf_dir="${RESOLVER_HOST_ONLY_REISSUE_DIR}" rf_login="" rf_rc=0 rf_reason=""
+  local rf_login_re='^[A-Za-z0-9][A-Za-z0-9-]{0,99}(\[bot\])?$'
+  local rf_n rf_count rf_crc
+  printf '[]\n' > "${rf_dir}/followups.json"
+  printf '[]\n' > "${rf_dir}/followups_omitted.json"
+  : > "${rf_dir}/followups_login.txt"
+  jq -e --arg repo "${GITHUB_REPOSITORY}" '
+      ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+      and (((.head.repo.full_name // "") | ascii_downcase) == ($repo | ascii_downcase))
+    ' "${PR_PAYLOAD_FILE}" >/dev/null 2>&1 || return 0
+  rf_login="${REVIEW_GITHUB_AI_GRANT_PIPELINE_LOGIN:-}"
+  if ! [[ "${rf_login}" =~ ${rf_login_re} ]]; then
+    rf_login="$(timeout 30 gh api user --jq '.login' 2>/dev/null || true)"
+  fi
+  if ! [[ "${rf_login}" =~ ${rf_login_re} ]]; then
+    rf_reason="login_unknown"
+  else
+    # §14 audit: PR_ISSUE_COMMENTS_FILE holds the PR's comments and
+    # linked_issues_raw.json only the PR's linked issues; the follow-ups are
+    # not referenced from the PR, so no existing read has them. One paginated
+    # creator-filtered listing (the unblock_followup_existing pattern in
+    # scripts/unblock_judge.sh), on this rare path only, at most 2000 records.
+    timeout 120 gh api -X GET --paginate "repos/${GITHUB_REPOSITORY}/issues" -F state=open -F creator="${rf_login}" -F per_page=100 \
+      --jq '.[] | {number, author: (.user.login // ""), body: (.body // ""), pull_request: (.pull_request != null), comment_count: (.comments // null)} | @json' 2>/dev/null \
+      | head -n 2001 | jq -s '.' > "${rf_dir}/followups_raw.json" 2>/dev/null || rf_rc=1
+    if jq -e 'type == "array" and length > 2000' "${rf_dir}/followups_raw.json" >/dev/null 2>&1; then
+      rf_reason="truncated"
+    elif [ "${rf_rc}" -ne 0 ] || ! jq -e 'type == "array"' "${rf_dir}/followups_raw.json" >/dev/null 2>&1; then
+      rf_reason="read_failed"
+    elif ! jq --arg login "${rf_login}" --arg pr "${PR_NUMBER}" '
+        ("^<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=" + $pr + " route=pr_branch blocking=[0-9]{1,6} -->$") as $route
+        | ("<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=" + $pr + " -->") as $followup
+        | [.[] | select(type == "object" and .pull_request == false and .author == $login)
+            | select((.number | type) == "number" and .number >= 1 and .number <= 2147483648 and (.number | tostring) != $pr)
+            | select((.body | type) == "string")
+            | select(any(.body | split("\n")[] | rtrimstr("\r"); test($route) or . == $followup))
+            | {number, author, body, comment_count}]
+        | unique_by(.number)
+      ' "${rf_dir}/followups_raw.json" > "${rf_dir}/followups_matched.json" 2>/dev/null \
+      || ! jq '.[:10]' "${rf_dir}/followups_matched.json" > "${rf_dir}/followups_filtered.json" 2>/dev/null \
+      || ! mv -- "${rf_dir}/followups_filtered.json" "${rf_dir}/followups.json"; then
+      printf '[]\n' > "${rf_dir}/followups.json"
+      rf_reason="read_failed"
+    else
+      # Matches past the cap are named in the replacement, never retired.
+      jq '[.[10:][].number] | .[:50]' "${rf_dir}/followups_matched.json" > "${rf_dir}/followups_omitted.json" 2>/dev/null \
+        || printf '[]\n' > "${rf_dir}/followups_omitted.json"
+    fi
+  fi
+  if [ -z "${rf_reason}" ]; then
+    # §14 audit: no earlier read holds a follow-up's comments. One paginated
+    # listing per kept follow-up whose comment count is not 0 (at most 10),
+    # on this rare path only. Kept: the pipeline login's comments that open
+    # with the review loop's first line and carry the exact
+    # AI_REVIEW_UNREACHABLE_FOLLOWUP marker line for this PR.
+    : > "${rf_dir}/followups_comments.jsonl"
+    while IFS=$'\t' read -r rf_n rf_count; do
+      [[ "${rf_n}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+      rf_crc=0
+      if [ "${rf_count}" = "0" ]; then
+        printf '[]\n' > "${rf_dir}/followup_comments_raw.json"
+      else
+        # gh-loop-ok: one paginated read per kept follow-up with comments (at most 10), on the rare host-only re-issue path
+        timeout 120 gh api -X GET --paginate "repos/${GITHUB_REPOSITORY}/issues/${rf_n}/comments" -F per_page=100 \
+          --jq '.[] | {author: (.user.login // ""), body: (.body // "")} | @json' 2>/dev/null \
+          | head -n 1001 | jq -s '.' > "${rf_dir}/followup_comments_raw.json" 2>/dev/null || rf_crc=1
+      fi
+      if [ "${rf_crc}" -ne 0 ] || ! jq -e 'type == "array" and length <= 1000' "${rf_dir}/followup_comments_raw.json" >/dev/null 2>&1 \
+         || ! jq -c --argjson n "${rf_n}" --arg login "${rf_login}" --arg pr "${PR_NUMBER}" '
+             ("Generated by the review loop of PR #" + $pr + ".") as $head
+             | ("<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=" + $pr + " -->") as $marker
+             | [.[] | select(type == "object" and .author == $login
+                 and (.body | type) == "string" and (.body | startswith($head))
+                 and any(.body | split("\n")[] | rtrimstr("\r"); . == $marker)) | {author, body}] as $m
+             # More than 50 matches: the cut is not complete, so it is never retired.
+             | {number: $n, review_comments_complete: (($m | length) <= 50), review_comments: $m[:50]}
+           ' "${rf_dir}/followup_comments_raw.json" > "${rf_dir}/followup_comments_one.json" 2>/dev/null; then
+        echo "::warning::Host-only re-issue: comments of review follow-up #${rf_n} of PR #${PR_NUMBER} not read; it is quoted without them and not retired"
+        jq -cn --argjson n "${rf_n}" '{number: $n, review_comments_complete: false, review_comments: []}' > "${rf_dir}/followup_comments_one.json"
+      fi
+      cat "${rf_dir}/followup_comments_one.json" >> "${rf_dir}/followups_comments.jsonl"
+    done < <(jq -r '.[] | "\(.number)\t\(.comment_count // "")"' "${rf_dir}/followups.json" 2>/dev/null || true)
+    # A follow-up without a comments record counts as unread (never retired).
+    if jq --slurpfile extra "${rf_dir}/followups_comments.jsonl" '
+        [.[] | .number as $n | (([$extra[] | select(.number == $n)])[0] // {}) as $x
+          | {number, author, body, review_comments: ($x.review_comments // []), review_comments_complete: ($x.review_comments_complete == true)}]
+      ' "${rf_dir}/followups.json" > "${rf_dir}/followups_merged.json" 2>/dev/null; then
+      if ! mv -- "${rf_dir}/followups_merged.json" "${rf_dir}/followups.json"; then
+        echo "::warning::Host-only re-issue: review follow-up comments of PR #${PR_NUMBER} not merged (reason=merge_failed); none will be retired"
+        jq '[.[:10][] | {number, author, body, review_comments: [], review_comments_complete: false}]' "${rf_dir}/followups_matched.json" > "${rf_dir}/followups.json" 2>/dev/null \
+          || printf '[]\n' > "${rf_dir}/followups.json"
+      fi
+    else
+      echo "::warning::Host-only re-issue: review follow-up comments of PR #${PR_NUMBER} not merged (reason=merge_failed); none will be retired"
+      jq '[.[:10][] | {number, author, body, review_comments: [], review_comments_complete: false}]' "${rf_dir}/followups_matched.json" > "${rf_dir}/followups.json" 2>/dev/null \
+        || printf '[]\n' > "${rf_dir}/followups.json"
+    fi
+  fi
+  if [ -n "${rf_reason}" ]; then
+    echo "::warning::Host-only re-issue: open review follow-ups of PR #${PR_NUMBER} not read (reason=${rf_reason}); re-issuing without them"
+    return 0
+  fi
+  printf '%s' "${rf_login}" > "${rf_dir}/followups_login.txt"
+}
+
+# Issue #12568: after the PR close, retire each carried follow-up ($2, one
+# number per line, each found marked in the created replacement #$1): close
+# its open pull request (pipeline login, same repository, head
+# `ai/issue-<n>`, base the closed PR's head branch) with a note, then comment
+# on the follow-up and close it as not planned. Each follow-up is handled on
+# its own, so one failure does not skip the others. A failed pulls read
+# retires none.
+_resolver_reissue_retire_followups()
+{
+  local rr_dir="${RESOLVER_HOST_ONLY_REISSUE_DIR}" rr_replacement="$1" rr_carried="$2" rr_head_ref="" rr_login="" rr_n rr_note rr_rc=0 rr_prs="" rr_pr="" rr_ok=true
+  [ -n "${rr_carried}" ] || return 0
+  rr_head_ref="$(jq -r '.pr_head_ref // ""' "${rr_dir}/context.json" 2>/dev/null || true)"
+  rr_login="$(cat "${rr_dir}/followups_login.txt" 2>/dev/null || true)"
+  if ! [[ "${rr_head_ref}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] || [[ "${rr_head_ref}" == *..* ]] \
+     || ! [[ "${rr_login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,99}(\[bot\])?$ ]] || ! [[ "${rr_replacement}" =~ ^[0-9]+$ ]]; then
+    echo "::warning::Host-only re-issue: review follow-ups of PR #${PR_NUMBER} were not retired (reason=inputs_invalid)"
+    return 0
+  fi
+  # §14 audit: no earlier read lists the pull requests based on the closed
+  # PR's head branch. One paginated listing, only when a follow-up was carried.
+  timeout 120 gh api -X GET --paginate "repos/${GITHUB_REPOSITORY}/pulls" -F state=open -F base="${rr_head_ref}" -F per_page=100 \
+    --jq '.[] | {number, author: (.user.login // ""), head_repo: (.head.repo.full_name // ""), head_ref: (.head.ref // ""), base_ref: (.base.ref // "")} | @json' 2>/dev/null \
+    | head -n 201 | jq -s '.' > "${rr_dir}/followup_pulls.json" 2>/dev/null || rr_rc=1
+  if jq -e 'type == "array" and length > 200' "${rr_dir}/followup_pulls.json" >/dev/null 2>&1; then
+    echo "::warning::Host-only re-issue: review follow-ups of PR #${PR_NUMBER} were not retired (reason=pulls_truncated)"
+    return 0
+  fi
+  if [ "${rr_rc}" -ne 0 ] || ! jq -e 'type == "array"' "${rr_dir}/followup_pulls.json" >/dev/null 2>&1; then
+    echo "::warning::Host-only re-issue: review follow-ups of PR #${PR_NUMBER} were not retired (reason=pulls_read_failed)"
+    return 0
+  fi
+  rr_note="Findings moved to the re-issue of pull request #${PR_NUMBER}, which was closed: Refs #${rr_replacement}. This follow-up targeted that pull request's head branch \`${rr_head_ref}\`, which will not merge. Close any later pull request on that branch too."
+  # Direct writes, not unblock_run_ops: its PR close reads `${created}`, which
+  # is unset (set -u) in an ops file without a create_issue op. Same rules as
+  # its comment / close ops: a failed comment skips its close, and a bound PR
+  # is closed before its follow-up issue.
+  while IFS= read -r rr_n; do
+    [[ "${rr_n}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+    if ! rr_prs="$(jq -r --argjson n "${rr_n}" --arg login "${rr_login}" --arg repo "${GITHUB_REPOSITORY}" --arg base "${rr_head_ref}" '
+        [.[] | select(type == "object" and (.number | type) == "number" and .author == $login
+            and ((.head_repo // "") | ascii_downcase) == ($repo | ascii_downcase)
+            and .head_ref == ("ai/issue-" + ($n | tostring)) and .base_ref == $base)
+          | .number] | unique | .[]
+      ' "${rr_dir}/followup_pulls.json" 2>/dev/null)"; then
+      echo "::warning::Host-only re-issue: retiring review follow-up #${rr_n} of PR #${PR_NUMBER} failed (replacement #${rr_replacement})."
+      continue
+    fi
+    rr_ok=true
+    while IFS= read -r rr_pr; do
+      [[ "${rr_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+      # gh-loop-ok: one write per PR bound to a carried follow-up (at most 10 follow-ups), on the rare host-only re-issue path
+      gh api "repos/${GITHUB_REPOSITORY}/issues/${rr_pr}/comments" -f body="${rr_note}" >/dev/null 2>&1 || { rr_ok=false; break; }
+      # gh-loop-ok: one write per PR bound to a carried follow-up (at most 10 follow-ups), on the rare host-only re-issue path
+      gh api -X PATCH "repos/${GITHUB_REPOSITORY}/pulls/${rr_pr}" -f state=closed >/dev/null 2>&1 || { rr_ok=false; break; }
+    done <<< "${rr_prs}"
+    if [ "${rr_ok}" = "true" ]; then
+      # gh-loop-ok: one write per carried follow-up (at most 10), on the rare host-only re-issue path
+      gh api "repos/${GITHUB_REPOSITORY}/issues/${rr_n}/comments" -f body="${rr_note}" >/dev/null 2>&1 || rr_ok=false
+    fi
+    if [ "${rr_ok}" = "true" ]; then
+      # gh-loop-ok: one write per carried follow-up (at most 10), on the rare host-only re-issue path
+      gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/${rr_n}" -f state=closed -f state_reason=not_planned >/dev/null 2>&1 || rr_ok=false
+    fi
+    if [ "${rr_ok}" != "true" ]; then
+      echo "::warning::Host-only re-issue: retiring review follow-up #${rr_n} of PR #${PR_NUMBER} failed (replacement #${rr_replacement})."
+    fi
+  done <<< "${rr_carried}"
+  return 0
+}
+
 # Close the PR and re-issue its issue on the current base branch, reusing
 # scripts/unblock_actions.py's `reissue` ops for a pull request (trusted
 # author and same-repo head only; an untrusted PR is closed without an
@@ -1074,6 +1264,7 @@ _resolver_run_unblock_ops()
 # create never closes anything. $1 is the check-paths report, $2 the
 # printable path list. Prints the run's ::error:: headline.
 # Log: CONFLICT_RESOLVER_HOST_ONLY_REISSUE pr= issue= paths= outcome= reason=
+# (outcome=reissued adds followups=<n>, the review follow-ups carried, #12568)
 _resolver_reissue_for_host_only_scope()
 {
   local reissue_report="$1" reissue_paths="$2" reissue_count reissue_dir reissue_base reissue_head reissue_issue=""
@@ -1183,6 +1374,10 @@ print(max(plans)[1])
       echo "::warning::Host-only re-issue: approved plan comment of #${reissue_plan_issue} not found (reason=${reissue_plan_reason})"
     fi
   fi
+  # Issue #12568: the closed PR's open review follow-ups (fail open).
+  _resolver_reissue_read_followups || printf '[]\n' > "${reissue_dir}/followups.json"
+  [ -f "${reissue_dir}/followups.json" ] || printf '[]\n' > "${reissue_dir}/followups.json"
+  [ -f "${reissue_dir}/followups_omitted.json" ] || printf '[]\n' > "${reissue_dir}/followups_omitted.json"
   # The re-issue never deletes the PR head branch: the replacement's
   # `ai:reissue-source:v1` marker names it (pr_head_ref, pr_head_sha) as the
   # source of the change, and the close op only sets state=closed (#11436).
@@ -1190,8 +1385,9 @@ print(max(plans)[1])
   # Integration branch when the linked issue declares none (validated again
   # in unblock_actions.py), so the re-issue lands on the PR's current base.
   if ! jq -n --slurpfile pr "${PR_PAYLOAD_FILE}" --slurpfile linked "${reissue_dir}/linked.json" \
+      --slurpfile followups "${reissue_dir}/followups.json" --slurpfile followups_omitted "${reissue_dir}/followups_omitted.json" --arg followups_login "$(cat "${reissue_dir}/followups_login.txt" 2>/dev/null || true)" \
       --arg repo "${GITHUB_REPOSITORY}" --argjson item "${PR_NUMBER}" --argjson plan_id "${reissue_plan_id}" '
-      ($pr[0] // {}) as $p | ($linked[0] // []) as $l
+      ($pr[0] // {}) as $p | ($linked[0] // []) as $l | ($followups[0] // []) as $f
       | {
           repo: $repo, kind: "pr", item: $item, stop: "conflict-host-only", labels: [],
           tracking: null, has_plan: false,
@@ -1212,6 +1408,9 @@ print(max(plans)[1])
             then (($l[0].author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")) else false end)
         }
       + (if ($l | length) == 1 then {source_issue_body: ($l[0].body // ""), source_issue_labels: ($l[0].labels // [])} else {} end)
+      + (if ($f | type) == "array" and ($f | length) > 0
+          then {review_followups: $f, review_followups_login: $followups_login, review_followups_omitted: (($followups_omitted[0] // []) | if type == "array" then . else [] end)}
+          else {} end)
     ' > "${reissue_dir}/context.json" 2>/dev/null; then
     echo "CONFLICT_RESOLVER_HOST_ONLY_REISSUE pr=${PR_NUMBER} issue=none paths=${reissue_count} outcome=skip reason=context_failed"
     echo "${reissue_manual_error}" >&2
@@ -1265,6 +1464,20 @@ print(max(plans)[1])
     echo "${reissue_manual_error}" >&2
     return 1
   fi
+  # Issue #12568: the follow-ups carried into the created body, read from
+  # the create op this run planned: listed above and marked with their exact
+  # `ai:reissue-followup:v1` line (unblock_actions.py writes it only when all
+  # of a follow-up's findings were quoted; quoted text cannot forge it).
+  local reissue_followups_carried="" reissue_followups_count=0
+  reissue_followups_carried="$(jq -r --slurpfile listed "${reissue_dir}/followups.json" --arg pr "${PR_NUMBER}" '
+      ([.ops[] | select(.op == "create_issue")][0].body // "" | split("\n")) as $lines
+      | [($listed[0] // [])[] | .number? | select(type == "number")
+          | . as $n | select(($lines | index(["<!-- ai:reissue-followup:v1 pr=" + $pr + " issue=" + ($n | tostring) + " -->"])) != null)]
+      | unique | .[]
+    ' "${reissue_dir}/ops_prefix.json" 2>/dev/null | grep -E '^[1-9][0-9]{0,9}$' || true)"
+  if [ -n "${reissue_followups_carried}" ]; then
+    reissue_followups_count="$(printf '%s\n' "${reissue_followups_carried}" | grep -c . || true)"
+  fi
   {
     printf '%s\n\n' "### Host-only merge conflict: pull request re-issued"
     printf '%s\n\n' "The merge with \`origin/${reissue_base}\` conflicted on host-only path(s) the sandboxed conflict resolver may never edit, and this PR's linked issue lists them in its \`files_touched:\` allowlist, so taking ${reissue_base}'s version would drop the change this PR set out to make: ${reissue_paths}."
@@ -1311,9 +1524,11 @@ print(max(plans)[1])
   if _resolver_run_unblock_ops "${reissue_dir}/ops_suffix.json"; then
     if [ -s "${reissue_dir}/ops_source.json" ] && ! _resolver_run_unblock_ops "${reissue_dir}/ops_source.json"; then
       echo "::warning::Host-only re-issue: PR #${PR_NUMBER} was closed, but updating its source issue #${reissue_source} failed (replacement #${reissue_issue})."
-      echo "CONFLICT_RESOLVER_HOST_ONLY_REISSUE pr=${PR_NUMBER} issue=${reissue_issue} paths=${reissue_count} outcome=reissued reason=source_issue_update_failed"
+      _resolver_reissue_retire_followups "${reissue_issue}" "${reissue_followups_carried}" || true
+      echo "CONFLICT_RESOLVER_HOST_ONLY_REISSUE pr=${PR_NUMBER} issue=${reissue_issue} paths=${reissue_count} outcome=reissued reason=source_issue_update_failed followups=${reissue_followups_count}"
     else
-      echo "CONFLICT_RESOLVER_HOST_ONLY_REISSUE pr=${PR_NUMBER} issue=${reissue_issue} paths=${reissue_count} outcome=reissued reason=declared_in_files_touched"
+      _resolver_reissue_retire_followups "${reissue_issue}" "${reissue_followups_carried}" || true
+      echo "CONFLICT_RESOLVER_HOST_ONLY_REISSUE pr=${PR_NUMBER} issue=${reissue_issue} paths=${reissue_count} outcome=reissued reason=declared_in_files_touched followups=${reissue_followups_count}"
     fi
   else
     if [ "${reissue_comment_posted}" = "true" ]; then

@@ -21,6 +21,21 @@ dispatch plus up to two marker POSTs per transient hold. The dispatch marker
 deduplicates per hold marker, and at most
 TRANSIENT_HOLD_MAX_DISPATCHES_PER_HEAD dispatches run per head.
 
+Must-fix holds (issue #12533): when the review refuses a merge because a
+must-fix follow-up routed to the PR's head branch is open, it posts
+`<!-- ai:must-fix-hold:v1 head=<sha> issue=<n> -->` (issue=0: the follow-up
+state could not be read). From the same GraphQL pages (no new comment read)
+the sweep collects trusted current-head hold markers, then reads the state of
+every candidate issue in one aliased GraphQL call per 100 issues (only on a
+tick with candidates). A closed (or deleted) issue, or issue=0 once 30
+minutes old, gets one dispatch plus up to two marker POSTs, recorded as
+`<!-- ai:must-fix-hold-dispatch:v1 head=<sha> issue=<n> attempt=<k> -->`
+(one per head and issue; issue=0 up to 3 times, 30 minutes apart; at most
+MUST_FIX_HOLD_MAX_DISPATCHES_PER_HEAD per head). A failed state read skips the
+issue candidates for the tick (fail open; the next tick retries). This part
+runs with SINGLE_ISSUE_SECURITY_PASS_ENABLED off (the stale and transient
+parts then do not run); REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false turns it off.
+
 Token modes (SECURITY_HOLD_SWEEP_TOKEN_MODE, issue #7209):
 - legacy (default): GH_TOKEN does everything and its account authors both the
   findings markers and the stale-dispatch markers.
@@ -69,6 +84,19 @@ TRANSIENT_DISPATCH_MARKER_RE = re.compile(
 # A read failure that never clears (auth, say) must not dispatch a review on
 # every tick forever (§26); three retries span more than one REST quota hour.
 TRANSIENT_HOLD_MAX_DISPATCHES_PER_HEAD = 3
+# Issue #12533: the must-fix hold marker the review posts when it refuses a
+# merge because a routed follow-up issue is open (issue=0: the state could not
+# be read), and the dispatch marker that deduplicates its resume per head and
+# issue. Neither full-matches SWEEP_MARKER_RE or TRANSIENT_DISPATCH_MARKER_RE.
+MUST_FIX_HOLD_MARKER_RE = re.compile(
+	r"^<!-- ai:must-fix-hold:v1 head=([0-9a-f]{40}) issue=(0|[1-9][0-9]{0,9}) -->$"
+)
+MUST_FIX_DISPATCH_MARKER_RE = re.compile(
+	r"^<!-- ai:must-fix-hold-dispatch:v1 head=([0-9a-f]{40}) issue=(0|[1-9][0-9]{0,9}) attempt=([1-9]) -->$"
+)
+MUST_FIX_HOLD_MAX_DISPATCHES_PER_HEAD = 3
+MUST_FIX_UNREADABLE_RETRY_MINUTES = 30
+ISSUE_STATE_ALIAS_CHUNK = 100
 GRAPHQL_QUERY = """
 query($owner:String!,$name:String!,$cursor:String){
   repository(owner:$owner,name:$name){
@@ -235,6 +263,191 @@ def transient_hold_candidate(pr_payload: Any, trusted_login: str, retry_minutes:
 	return pr_number, head_sha, detail, hold_key
 
 
+def must_fix_hold_candidates(pr_payload: Any, marker_logins: Any, now: dt.datetime) -> list[tuple[int, str, int, int]]:
+	"""[(pr, head, issue, attempt)] for must-fix holds on the current head to resume.
+
+	Issue #12533. A hold marker counts only as the last non-empty line of a
+	comment by a trusted login (the bot only with author type Bot). An issue
+	above 0 is resumed once (no dispatch marker for head and issue yet) and
+	only after main() finds the issue no longer open. issue=0 (unreadable)
+	is retried once the hold and the newest issue=0 dispatch are at least
+	MUST_FIX_UNREADABLE_RETRY_MINUTES old, and is dropped when a newer hold
+	for a real issue exists. At most MUST_FIX_HOLD_MAX_DISPATCHES_PER_HEAD
+	dispatches run per head.
+	"""
+	if not isinstance(pr_payload, dict) or pr_payload.get("isDraft") is True:
+		return []
+	pr_number = pr_payload.get("number")
+	head_sha = pr_payload.get("headRefOid")
+	comments_payload = pr_payload.get("comments") or {}
+	if not isinstance(pr_number, int) or pr_number < 1 or not isinstance(head_sha, str):
+		return []
+	if not isinstance(comments_payload, dict) or not isinstance(comments_payload.get("nodes"), list):
+		return []
+	logins = set(marker_logins or ())
+	holds: dict[int, dt.datetime] = {}
+	dispatches: dict[int, list[dt.datetime]] = {}
+	for comment_payload in comments_payload["nodes"]:
+		if not isinstance(comment_payload, dict) or not _author_matches(comment_payload, logins):
+			continue
+		last_line = _last_nonempty_line(comment_payload.get("body"))
+		created_at = _parse_utc(comment_payload.get("createdAt"))
+		if created_at is None:
+			continue
+		hold_match = MUST_FIX_HOLD_MARKER_RE.fullmatch(last_line)
+		if hold_match:
+			if hold_match.group(1) == head_sha:
+				issue_number = int(hold_match.group(2))
+				if issue_number not in holds or created_at > holds[issue_number]:
+					holds[issue_number] = created_at
+			continue
+		dispatch_match = MUST_FIX_DISPATCH_MARKER_RE.fullmatch(last_line)
+		if dispatch_match and dispatch_match.group(1) == head_sha:
+			dispatches.setdefault(int(dispatch_match.group(2)), []).append(created_at)
+	if not holds:
+		return []
+	total_dispatches = sum(len(items) for items in dispatches.values())
+	retry_window = dt.timedelta(minutes=MUST_FIX_UNREADABLE_RETRY_MINUTES)
+	pending: list[tuple[int, str, int, int]] = []
+	unreadable_capped = False
+	for issue_number in sorted(holds):
+		hold_at = holds[issue_number]
+		issue_dispatches = dispatches.get(issue_number, [])
+		if issue_number > 0:
+			if issue_dispatches:
+				continue
+		else:
+			if any(number > 0 and created > hold_at for number, created in holds.items()):
+				continue
+			if now - hold_at < retry_window:
+				continue
+			if len(issue_dispatches) >= MUST_FIX_HOLD_MAX_DISPATCHES_PER_HEAD:
+				unreadable_capped = True
+				continue
+			if issue_dispatches and now - max(issue_dispatches) < retry_window:
+				continue
+		pending.append((pr_number, head_sha, issue_number, len(issue_dispatches) + 1))
+	if not pending and not unreadable_capped:
+		return []
+	# An issue=0 hold that used its retries reports the cap too, so the PR is
+	# not left held without the documented operator signal.
+	if unreadable_capped or total_dispatches >= MUST_FIX_HOLD_MAX_DISPATCHES_PER_HEAD:
+		_log(f"pr={pr_number} head={head_sha} kind=must_fix_hold outcome=skip reason=retry_cap")
+		print(f"::error::PR #{pr_number} is still held by a must-fix follow-up (head {head_sha}) after {MUST_FIX_HOLD_MAX_DISPATCHES_PER_HEAD} review re-runs; the sweep stopped retrying. Needs a human: check the follow-up issue and the PR's merge-hold comments.", flush=True)
+		return []
+	return pending[: MUST_FIX_HOLD_MAX_DISPATCHES_PER_HEAD - total_dispatches]
+
+
+def _normalize_signed_nodes(pr_payload: Any) -> Any:
+	"""Strip valid comment signatures locally (no API call), or return pr_payload.
+
+	With AI_COMMENT_SIGNING_SECRET set, comments posted through the signed
+	job-token shim end in a signature line; comment_signature.normalize_comment
+	restores the body and the signer. Any failure keeps the raw nodes, which
+	fails toward no dispatch.
+	"""
+	secret = os.environ.get("AI_COMMENT_SIGNING_SECRET", "")
+	if not secret or not isinstance(pr_payload, dict) or not isinstance(pr_payload.get("comments"), dict):
+		return pr_payload
+	nodes = pr_payload["comments"].get("nodes")
+	if not isinstance(nodes, list):
+		return pr_payload
+	try:
+		import importlib.util
+		module_path = Path(__file__).resolve().with_name("comment_signature.py")
+		spec = importlib.util.spec_from_file_location("_sweep_comment_signature", module_path)
+		if spec is None or spec.loader is None:
+			return pr_payload
+		module = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(module)
+		normalized = [module.normalize_comment(node, secret) for node in nodes]
+	except Exception:  # noqa: BLE001 - fail toward the raw nodes
+		return pr_payload
+	return {**pr_payload, "comments": {**pr_payload["comments"], "nodes": normalized}}
+
+
+def _issue_states(owner: str, repo_name: str, issue_numbers: list[int]) -> dict[int, str] | None:
+	"""{issue: OPEN|CLOSED|NOT_FOUND} via aliased GraphQL (one call per 100), or None on failure."""
+	states: dict[int, str] = {}
+	unique_numbers = sorted({number for number in issue_numbers if isinstance(number, int) and number > 0})
+	for start in range(0, len(unique_numbers), ISSUE_STATE_ALIAS_CHUNK):
+		chunk = unique_numbers[start:start + ISSUE_STATE_ALIAS_CHUNK]
+		aliases = " ".join(f"i{number}: issue(number:{int(number)}){{state}}" for number in chunk)
+		query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){" + aliases + "}}"
+		result = _run_gh(["api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={repo_name}"])
+		try:
+			payload = json.loads(result.stdout) if result.stdout.strip() else None
+		except json.JSONDecodeError:
+			return None
+		if not isinstance(payload, dict):
+			return None
+		repository_payload = (payload.get("data") or {}).get("repository") if isinstance(payload.get("data"), dict) else None
+		if not isinstance(repository_payload, dict):
+			return None
+		errors = payload.get("errors") or []
+		not_found_aliases: set[str] = set()
+		for error in errors if isinstance(errors, list) else []:
+			if not isinstance(error, dict) or error.get("type") != "NOT_FOUND":
+				return None
+			for path_item in error.get("path") or []:
+				if isinstance(path_item, str):
+					not_found_aliases.add(path_item)
+		for number in chunk:
+			alias = f"i{number}"
+			node = repository_payload.get(alias)
+			if isinstance(node, dict) and node.get("state") in ("OPEN", "CLOSED"):
+				states[number] = node["state"]
+			elif node is None and alias in not_found_aliases:
+				states[number] = "NOT_FOUND"
+			else:
+				return None
+	return states
+
+
+def _resume_must_fix_holds(repository: str, owner: str, repo_name: str, workflow_name: str, default_branch: str, candidates: list[tuple[int, str, int, int]]) -> int:
+	"""Dispatch one review per resumable must-fix hold; returns the dispatch count."""
+	if not candidates:
+		return 0
+	states: dict[int, str] = {}
+	if any(issue_number > 0 for _, _, issue_number, _ in candidates):
+		fetched = _issue_states(owner, repo_name, [issue_number for _, _, issue_number, _ in candidates])
+		if fetched is None:
+			for pr_number, head_sha, issue_number, _ in candidates:
+				if issue_number > 0:
+					_log(f"pr={pr_number} head={head_sha} kind=must_fix_hold issue={issue_number} outcome=skip reason=issue_state_unavailable")
+			candidates = [item for item in candidates if item[2] == 0]
+		else:
+			states = fetched
+	dispatched = 0
+	for pr_number, head_sha, issue_number, attempt in candidates:
+		if issue_number > 0 and states.get(issue_number) == "OPEN":
+			_log(f"pr={pr_number} head={head_sha} kind=must_fix_hold issue={issue_number} outcome=skip reason=issue_open")
+			continue
+		dispatch_result = _run_gh([
+			"workflow", "run", workflow_name, "--repo", repository, "--ref", default_branch,
+			"-f", f"pr_number={pr_number}", "-f", "allow_workflow_edits=false", "-f", "force_rb_judge=true",
+		])
+		if dispatch_result.returncode != 0:
+			_log(f"pr={pr_number} head={head_sha} kind=must_fix_hold issue={issue_number} outcome=dispatch_failed")
+			print(f"::warning::Could not dispatch {workflow_name} for the must-fix hold on PR #{pr_number}; the next scheduled sweep retries.", flush=True)
+			continue
+		if issue_number > 0:
+			reason_text = f"its must-fix follow-up issue #{issue_number} is closed"
+		else:
+			reason_text = "the review could not read its must-fix follow-up state"
+		marker_body = (
+			f"Scheduled a review re-run because {reason_text}.\n\n"
+			f"<!-- ai:must-fix-hold-dispatch:v1 head={head_sha} issue={issue_number} attempt={attempt} -->"
+		)
+		marker_state = "posted" if _post_dispatch_marker(repository, pr_number, marker_body) else "failed"
+		_log(f"pr={pr_number} head={head_sha} kind=must_fix_hold issue={issue_number} outcome=dispatched marker={marker_state}")
+		if marker_state == "failed":
+			# The per-head cap and the issue=0 spacing count posted markers only.
+			print(f"::warning::Dispatched {workflow_name} for the must-fix hold on PR #{pr_number} (head {head_sha}) but could not record the dispatch marker; the next sweep may dispatch it again.", flush=True)
+		dispatched += 1
+	return dispatched
+
+
 def _transient_retry_minutes() -> int:
 	try:
 		retry_minutes = int(os.environ.get("SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES", "30"))
@@ -385,7 +598,12 @@ def _resolve_authors() -> tuple[str, frozenset[str]] | None:
 
 
 def main() -> int:
-	if os.environ.get("SINGLE_ISSUE_SECURITY_PASS_ENABLED", "false").lower() not in {"1", "true", "yes", "on"}:
+	security_enabled = os.environ.get("SINGLE_ISSUE_SECURITY_PASS_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
+	# Issue #12533: the must-fix resume runs even with the security pass off;
+	# REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false turns it off, as it turns off
+	# the hold itself.
+	must_fix_enabled = os.environ.get("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", "true").strip().lower() not in {"false", "0", "no", "off"}
+	if not security_enabled and not must_fix_enabled:
 		_log("outcome=skip reason=disabled")
 		return 0
 	repository = os.environ.get("REPOSITORY", "")
@@ -411,6 +629,9 @@ def main() -> int:
 	now = dt.datetime.now(dt.timezone.utc)
 	cursor = ""
 	dispatched = 0
+	must_fix_pending: list[tuple[int, str, int, int]] = []
+	must_fix_logins = frozenset({trusted_login, *sweep_marker_logins})
+	sweep_default_branch = ""
 
 	while True:
 		graphql_args = ["api", "graphql", "-f", f"query={GRAPHQL_QUERY}", "-f", f"owner={owner}", "-f", f"name={repo_name}"]
@@ -430,7 +651,13 @@ def main() -> int:
 		if not isinstance(default_branch, str) or not default_branch or not isinstance(pull_requests, dict):
 			_log("outcome=skip reason=pr_listing_malformed")
 			return 0
+		sweep_default_branch = default_branch
 		for pr_payload in pull_requests.get("nodes") or []:
+			if must_fix_enabled:
+				# Issue #12533: same page, no extra read.
+				must_fix_pending.extend(must_fix_hold_candidates(_normalize_signed_nodes(pr_payload), must_fix_logins, now))
+			if not security_enabled:
+				continue
 			candidate = stale_candidate(pr_payload, trusted_login, stale_hours, now, sweep_marker_logins)
 			# Issue #11426: the transient-hold check sees the full history whenever
 			# it was fetched below, so a hold marker or earlier transient dispatch
@@ -504,6 +731,8 @@ def main() -> int:
 			_log("outcome=skip reason=pagination_incomplete")
 			return 0
 
+	if must_fix_pending and sweep_default_branch:
+		dispatched += _resume_must_fix_holds(repository, owner, repo_name, workflow_name, sweep_default_branch, must_fix_pending)
 	_log(f"outcome=complete dispatched={dispatched}")
 	return 0
 

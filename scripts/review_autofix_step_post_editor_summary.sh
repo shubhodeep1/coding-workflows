@@ -15,6 +15,33 @@ AUTOFIX_STEP_RUN_ID="${AUTOFIX_STEP_RUN_ID:-${GITHUB_RUN_ID:-}}"
 source "${SUPPORT_SCRIPTS_DIR}/gh_helpers.sh" 2>/dev/null || true
 type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
 
+# Issue #12533: true while the must-fix hold stands or cannot be read (fail
+# closed). Sources pr_checks_lib.sh only on this path. A support directory
+# without pr_checks_lib.sh (a staging fault: it is a required bootstrap
+# script) warns and does not hold here, because every merge path that acts
+# on the clean marker needs that library too and defers without it (the
+# freshness gate's library_unavailable).
+clean_marker_must_fix_hold_active()
+{
+  local cm_state="unreadable"
+  case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    false|0|no|off) return 1 ;;
+  esac
+  if ! type _pr_unreachable_must_fix_hold >/dev/null 2>&1; then
+    if [ ! -f "${SUPPORT_SCRIPTS_DIR:-}/pr_checks_lib.sh" ]; then
+      echo "::warning::pr_checks_lib.sh is not staged; the must-fix hold is not checked for the clean marker (the merge paths defer without the library)."
+      return 1
+    fi
+    # shellcheck source=/dev/null
+    source "${SUPPORT_SCRIPTS_DIR}/pr_checks_lib.sh" >/dev/null 2>&1 || true
+  fi
+  if type _pr_unreachable_must_fix_hold >/dev/null 2>&1; then
+    _pr_unreachable_must_fix_hold "${AUTOFIX_STEP_REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${PR_NUMBER:-}" >/dev/null || true
+    cm_state="${PR_UNREACHABLE_MUST_FIX_HOLD_RESULT:-unreadable}"
+  fi
+  [ "${cm_state}" != "clear" ]
+}
+
 # Empty-editor-output short-circuit.
 #
 # If the editor produced no structured summary AND no file
@@ -975,6 +1002,12 @@ elif ! [[ "${clean_marker_base}" =~ ^[0-9a-f]{40}$ ]]; then
   clean_marker_reason="base_unavailable"
 elif ! [[ "${AUTOFIX_STEP_RUN_ID:-}" =~ ^[0-9]+$ ]]; then
   clean_marker_reason="run_unavailable"
+elif clean_marker_must_fix_hold_active; then
+  # Issue #12533: an open must-fix follow-up routed to this PR's head branch
+  # holds the merge; a clean marker would let the same-head skip merge the
+  # PR on the next run. Checked last, so the issue list is read only when
+  # the marker would otherwise be written; unreadable holds (fail closed).
+  clean_marker_reason="unreachable_must_fix_hold"
 else
   clean_marker_support="$(printf '%s' "${REVIEW_SUPPORT_SHA:-}" | tr 'A-F' 'a-f')"
   [[ "${clean_marker_support}" =~ ^[0-9a-f]{40}$ ]] || clean_marker_support="none"

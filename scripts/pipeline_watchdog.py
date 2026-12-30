@@ -59,7 +59,10 @@ Kinds (`kind` in the output; 0 is never listed):
      (the poller repeats that approval once, with a retry marker naming it).
      An implement preflight refusal that needs the owner is a kind-6 person
      wait; a refusal of the watchdog's own retry means the reason still
-     holds, so the item goes straight to the kind-7 report (`force_heal`).
+     holds, so the item goes straight to the kind-7 report (`force_heal`),
+     except `origin_unverified` (issue #12594): its first refusal is retried
+     once, and a refusal of that retry is a kind-6 person wait
+     (`approval_hold_origin_unverified`), not the kind-7 report.
      The watchdog never creates an approval: it needs one from the pipeline
      login or a User with OWNER / MEMBER / COLLABORATOR association.
   Kinds 8 and 9 hold as a kind-6 person wait (`owner_approval_required`) on an
@@ -294,8 +297,14 @@ APPROVAL_HOLD_PREFLIGHT_RE = re.compile(
 APPROVAL_HOLD_REASON_RE = re.compile(r"^Reason: `([a-z_]{1,40})`$", re.MULTILINE)
 # Refusals only the owner can clear (an issue-body grant, a new issue or the
 # ALLOW_WORKFLOW_EDITS setting): the preflight would repeat them, so never retried.
+# Refusals retried once first are in APPROVAL_RETRY_ONCE_REASONS below.
 APPROVAL_OWNER_REASONS = ("path_not_granted", "no_allowlist", "malformed_allowlist", "untrusted_origin",
 	"workflow_edits_disabled", "untrusted_author")
+# Issue #12594: the watchdog retries the approval once (the issue's source may
+# have been briefly unreadable). When the preflight refuses the watchdog's own
+# retry with a reason in this list, only a person can clear it (fix the footer or
+# re-file the work), so the item is a kind-6 person wait, not a heal report.
+APPROVAL_RETRY_ONCE_REASONS = ("origin_unverified",)
 # Tags of the original approval that a retry repeats (no other text is copied).
 APPROVAL_TAG_ALLOWLIST = ("[auto-approved-by-plan]", "[repro-required]")
 # Trusted plan holds: (marker line, reason token, waits_on).
@@ -714,6 +723,10 @@ def _approval_kinds(item: dict, number: int, labels: set[str], info: dict | None
 	refused = _approval_refusals(trusted, number).get(newest["id"]) if newest["id"] else None
 	if refused in APPROVAL_OWNER_REASONS:
 		# Only the owner can clear it (an issue-body grant or a new issue).
+		return _entry(number, False, 6, "person", f"approval_hold_{refused}", AWAITING_APPROVAL_LABEL, newest["time"], now), "", 0
+	if refused in APPROVAL_RETRY_ONCE_REASONS and newest is not original:
+		# Issue #12594: the watchdog's one retry was refused again, so a person
+		# must clear it; a heal report could only end as "build nothing".
 		return _entry(number, False, 6, "person", f"approval_hold_{refused}", AWAITING_APPROVAL_LABEL, newest["time"], now), "", 0
 	budget = int(config["approval_unused_minutes"])
 	if budget <= 0:
