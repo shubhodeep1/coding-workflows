@@ -355,7 +355,9 @@ def test_fix_merge_code_gaps_are_listed_in_the_verdict_only(tmp_path: Path) -> N
 	result, state = _verify(tmp_path, verdict, linked=FIX_LINKED, env_extra=env_extra)
 	assert result.returncode == 0
 	assert "ACTIVATION_VERIFY mode=pr item=42 op=fix_merge_code_gaps count=1 outcome=left_in_comment" in result.stdout
-	assert state["created"] == []
+	# Issue #12564: the gaps get a tracked fix-gaps entry (which may create the
+	# operator-step tracker), but never an activation-fix issue.
+	assert not any(str(created.get("title", "")).startswith("Activation gaps after") for created in state["created"])
 	assert not any(arg.startswith("search/issues") for call in state["calls"] for arg in call)
 	body = _activation_verdicts(state)[-1]["body"]
 	assert "- [code] README lacks the new variable" in body
@@ -363,6 +365,95 @@ def test_fix_merge_code_gaps_are_listed_in_the_verdict_only(tmp_path: Path) -> N
 	assert body.endswith("<!-- ai:activation:v1 verdict=DORMANT source=pr-42 -->")
 	assert "verdict=DORMANT code_gaps=1 operator_gaps=0 outcome=posted" in result.stdout
 	# Nothing implements these gaps, so the one message is a WARNING.
+	sends = _tg_sends(tg_log)
+	assert len(sends) == 1 and sends[0].startswith("WARNING|Activation DORMANT: o/r PR #42")
+
+
+# --- issue #12564: a fix merge's code gaps get a tracked fix-gaps entry ---
+
+FIX_GAPS_ENTRY_PREFIX = "<!-- ai:operator-step:entry key=fix-gaps-"
+
+
+def _fix_gaps_entries(state: dict) -> list:
+	return [comment for comment in state["comments"] if comment["body"].startswith(FIX_GAPS_ENTRY_PREFIX)]
+
+
+def test_fix_merge_dormant_code_gaps_record_fix_gaps_entry(tmp_path: Path) -> None:
+	env_extra, tg_log = _tg_support(tmp_path)
+	verdict = dict(DORMANT, gaps=[DORMANT["gaps"][0]])
+	result, state = _verify(tmp_path, verdict, linked=FIX_LINKED, env_extra=env_extra)
+	assert result.returncode == 0
+	assert "ACTIVATION_VERIFY mode=pr item=42 op=fix_merge_code_gaps count=1 outcome=left_in_comment" in result.stdout
+	assert "ACTIVATION_VERIFY mode=pr item=42 op=fix_merge_code_gaps key=fix-gaps-pr-42 count=1 outcome=entry_recorded" in result.stdout
+	verdict_comment = _activation_verdicts(state)[-1]
+	assert verdict_comment["body"].endswith("<!-- ai:activation:v1 verdict=DORMANT source=pr-42 -->")
+	entries = _fix_gaps_entries(state)
+	assert len(entries) == 1
+	entry = entries[0]["body"]
+	assert entry.startswith("<!-- ai:operator-step:entry key=fix-gaps-pr-42 -->")
+	assert "Decide on the code gaps left after activation-fix merge PR #42: open a fix issue, or accept them" in entry
+	assert "README lacks the new variable" in entry
+	assert f"https://github.com/o/r/issues/7#issuecomment-{verdict_comment['id']}" in entry
+	# No source SHA, so the promote cycle never ticks it.
+	assert "ai:operator-step:source-sha=" not in entry
+	# The no-loop rule stays: no activation-fix issue, no fix-issue search.
+	assert not any(str(created.get("title", "")).startswith("Activation gaps after") for created in state["created"])
+	assert not any(arg.startswith("search/issues") for call in state["calls"] for arg in call)
+	sends = _tg_sends(tg_log)
+	assert len(sends) == 1 and sends[0].startswith("WARNING|Activation DORMANT: o/r PR #42")
+
+
+def test_fix_merge_many_long_code_gaps_keep_verdict_link_in_entry(tmp_path: Path) -> None:
+	# The writer cuts instructions at 2,000 characters; 20 titles of 200
+	# characters must not push the verdict link or the tick sentence out.
+	gaps = [{"kind": "code", "title": f"Gap {index:02d} " + "x" * 192, "evidence": "a.py:1", "fix": "f"} for index in range(20)]
+	result, state = _verify(tmp_path, dict(DORMANT, gaps=gaps), linked=FIX_LINKED)
+	assert result.returncode == 0
+	assert "op=fix_merge_code_gaps key=fix-gaps-pr-42 count=20 outcome=entry_recorded" in result.stdout
+	verdict_comment = _activation_verdicts(state)[-1]
+	entries = _fix_gaps_entries(state)
+	assert len(entries) == 1
+	entry = entries[0]["body"]
+	assert f"https://github.com/o/r/issues/7#issuecomment-{verdict_comment['id']}" in entry
+	assert "then tick this step." in entry
+	assert "Gap 00 " in entry
+	assert "(list shortened; the verdict above lists every gap)" in entry
+
+
+@pytest.mark.parametrize("verdict", [
+	{"verdict": "LIVE", "trigger": "push", "summary": "Runs on push.", "gaps": []},
+	dict(DORMANT, gaps=[DORMANT["gaps"][1]]),
+], ids=["live", "operator_only"])
+def test_fix_merge_without_code_gaps_writes_no_fix_gaps_entry(tmp_path: Path, verdict: dict) -> None:
+	result, state = _verify(tmp_path, verdict, linked=FIX_LINKED)
+	assert result.returncode == 0
+	assert not _fix_gaps_entries(state)
+	assert "op=fix_merge_code_gaps" not in result.stdout
+	if verdict["verdict"] == "DORMANT":
+		assert any(comment["body"].startswith("<!-- ai:operator-step:entry key=pr-42 -->") for comment in state["comments"])
+
+
+def test_non_fix_merge_dormant_writes_no_fix_gaps_entry(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, DORMANT)
+	assert result.returncode == 0
+	assert any(str(created.get("title", "")).startswith("Activation gaps after") for created in state["created"])
+	assert not _fix_gaps_entries(state)
+	assert "op=fix_merge_code_gaps" not in result.stdout
+
+
+def test_fix_merge_fix_gaps_entry_failure_still_posts_verdict(tmp_path: Path) -> None:
+	env_extra, tg_log = _tg_support(tmp_path)
+	env_extra["FAKE_GH_FAIL_OPERATOR_ENTRY_POSTS"] = "10"
+	verdict = dict(DORMANT, gaps=[DORMANT["gaps"][0]])
+	result, state = _verify(tmp_path, verdict, linked=FIX_LINKED, env_extra=env_extra)
+	assert result.returncode == 0
+	assert "ACTIVATION_VERIFY mode=pr item=42 op=fix_merge_code_gaps key=fix-gaps-pr-42 count=1 outcome=entry_failed" in result.stdout
+	assert "::warning::Could not update the ai:operator-step issue for fix-gaps-pr-42" in result.stdout
+	assert not _fix_gaps_entries(state)
+	body = _activation_verdicts(state)[-1]["body"]
+	assert FIX_MERGE_NOTE in body
+	assert body.endswith("<!-- ai:activation:v1 verdict=DORMANT source=pr-42 -->")
+	assert "verdict=DORMANT code_gaps=1 operator_gaps=0 outcome=posted" in result.stdout
 	sends = _tg_sends(tg_log)
 	assert len(sends) == 1 and sends[0].startswith("WARNING|Activation DORMANT: o/r PR #42")
 
@@ -1713,7 +1804,9 @@ def test_fix_issue_first_line_marker_unchanged_with_gap_keys(tmp_path: Path) -> 
 	merge.mkdir()
 	result, state = _verify(merge, _gap_verdict(GAP_CUTOVER), linked={"number": 7, "title": "t", "body": body, "author_association": "OWNER"})
 	assert "outcome=fix_merge_operator_only reason=activation_fix_merge" in result.stdout
-	assert state["created"] == []
+	# Issue #12564: the code gaps go to a fix-gaps operator-step entry (which
+	# may create the tracker), never to a new activation-fix issue.
+	assert not any(str(created.get("title", "")).startswith("Activation gaps after") for created in state["created"])
 	assert _activation_verdicts(state)[-1]["body"].endswith("source=pr-42 -->")
 
 
