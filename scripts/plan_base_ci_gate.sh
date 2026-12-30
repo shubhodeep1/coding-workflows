@@ -406,11 +406,21 @@ red_base_approval_hold_comment()
 # the held queue (the first `.queue` entry not in flight) whose hold time
 # (`held_at`) is at least PIPELINE_WIP_MAX_HOLD_HOURS old passes as
 # aged_release while in-flight is below PIPELINE_WIP_CAP +
-# PIPELINE_WIP_AGED_OVERFLOW. At most one aged release per process (one
-# poller tick, PIPELINE_WIP_AGED_RELEASE_ISSUE); the check reserves the slot
+# PIPELINE_WIP_AGED_OVERFLOW. At most one aged release per process
+# (PIPELINE_WIP_AGED_RELEASE_ISSUE is a shell global, so each
+# orchestrate_poll_process.sh or plan.yml process of one tick can grant its
+# own, and the combined in-flight count can briefly pass cap + overflow until
+# the next tick reads the new pull requests); the check reserves the slot
 # itself (pipeline_wip_cap_note_start). A failed or truncated queue read
 # (queue null or queue_partial) never grants it, so the legacy cap_reached
-# hold applies. Priority-exempt issues keep counting toward in-flight.
+# hold applies. Priority-exempt issues keep counting toward in-flight. Queue
+# entries whose own PR is idle (PIPELINE_WIP_IDLE_CACHE) are skipped like
+# in-flight ones when the queue head and the entries ahead are counted. In
+# the poller, an aged release still goes through the #12365 stale-plan check
+# (_plan_wip_held_stale_replan): with the defaults (72 h hold, 48 h plan age)
+# the first aged release re-plans the issue, which keeps its queue place
+# through the stale-replan marker's held_at, and the fresh plan is approved
+# by a later aged release or free slot.
 #
 # Also never held (#11006): an issue that an open, trusted release-blocker
 # heal issue waits on (labels ai:workflow-heal + ai:waiting-on-dependency, a
@@ -1343,11 +1353,11 @@ _pipeline_wip_cap_aged_release_ok()
 	[ "${PIPELINE_WIP_QUEUE_STATE:-}" = "loaded" ] || return 1
 	printf '%s' "${PIPELINE_WIP_IN_FLIGHT_CACHE}" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
 	printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -e --argjson n "${war_issue}" --argjson inflight "${PIPELINE_WIP_IN_FLIGHT_CACHE}" \
-		--argjson max_hours "${war_max}" '
+		--argjson idle "${PIPELINE_WIP_IDLE_CACHE:-[]}" --argjson max_hours "${war_max}" '
 		def iso_epoch: if type != "string" or length > 64 then null
 			else ((sub("\\.[0-9]+"; "") | sub("[+-]00:00$"; "Z") | fromdateiso8601?) // null) end;
 		.queue | if type != "array" then error("unavailable") else . end
-		| ([.[] | select(type == "object") | select(. as $e | ($inflight | index($e.number)) == null)] | first) as $head
+		| ([.[] | select(type == "object") | select(. as $e | (($inflight + $idle) | index($e.number)) == null)] | first) as $head
 		| $head != null and $head.number == $n
 			and (($head.held_at | iso_epoch) as $t | $t != null and $t <= now and (now - $t) >= ($max_hours * 3600))' >/dev/null 2>&1
 }
@@ -1467,11 +1477,14 @@ pipeline_wip_cap_hold_check()
 		# own hold time) or a caller-declared fresh plan (newer than every
 		# hold). Any other issue missing from the page may be an older hold
 		# past the page, so it keeps the legacy decision (0 ahead).
-		wip_ahead="$(printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -r --argjson n "${wip_issue}" --argjson inflight "${PIPELINE_WIP_IN_FLIGHT_CACHE}" --arg fresh "${wip_fresh}" '
+		# #12602: an entry whose own PR is idle passes as already_in_flight, so
+		# it is not ahead either.
+		wip_ahead="$(printf '%s' "${PIPELINE_WIP_QUEUE_CACHE}" | jq -r --argjson n "${wip_issue}" --argjson inflight "${PIPELINE_WIP_IN_FLIGHT_CACHE}" \
+			--argjson idle "${PIPELINE_WIP_IDLE_CACHE:-[]}" --arg fresh "${wip_fresh}" '
 			(.queue // .queue_partial // []) as $q
 			| ([$q[] | select(.number == $n)] | first) as $self
 			| if .queue == null and $self == null and $fresh != "true" then 0 else
-				[$q[] | select(.number != $n) | select(. as $e | ($inflight | index($e.number)) == null)
+				[$q[] | select(.number != $n) | select(. as $e | (($inflight + $idle) | index($e.number)) == null)
 				| select($self == null or ([.held_at, .number] < [$self.held_at, $n]))] | length end' 2>/dev/null | tail -n1)" || wip_ahead=""
 		if [[ "${wip_ahead}" =~ ^[0-9]+$ ]] && [ $((wip_others + wip_ahead)) -ge "${wip_cap}" ]; then
 			PIPELINE_WIP_HOLD_QUEUED="${wip_ahead}"

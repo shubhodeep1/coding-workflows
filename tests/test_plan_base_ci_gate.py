@@ -2379,6 +2379,10 @@ def test_wip_cap_aged_head_of_queue_released_within_overflow() -> None:
 	head_in_flight = _queue_helper(snippet, graphql=_gql(held=(_aged_node(301, 200), _aged_node(123, 100))),
 		pulls=_pulls(1, 301))
 	assert "rc[123]=1 reason=aged_release" in head_in_flight.stdout, head_in_flight.stdout
+	# A head entry whose own PR is idle (already in flight for itself) does not block the next one either.
+	head_idle = _queue_helper(snippet, graphql=_gql(held=(_aged_node(301, 200), _aged_node(123, 100))),
+		pulls=_pulls(1, 2, 301, labels={301: ("ai:blocked",)}, updated_at={301: _hours_ago(48)}))
+	assert "rc[123]=1 reason=aged_release" in head_idle.stdout, head_idle.stdout
 	# A truncated held page or a failed queue read never releases.
 	truncated = _queue_helper(snippet, graphql=_gql(held=(_aged_node(123, 100),), held_next=True), pulls=_pulls(1, 2))
 	assert "rc[123]=0 reason=cap_reached" in truncated.stdout, truncated.stdout
