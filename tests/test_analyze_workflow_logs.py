@@ -1092,6 +1092,78 @@ def test_engine_attempts_cap_matches_collector():
 	assert int(match.group(1)) == analyzer.ENGINE_ATTEMPTS_MAX_KEYS
 
 
+# ---------- auto_merge_wait + merge_detect_result passthrough (Refs #12628) --
+
+
+def test_normalized_run_view_passes_through_auto_merge_wait_and_merge_detect_result():
+	wait_value = {"outcome": "timeout", "waited_s": 2700, "ci_state": "pending", "reason": "ci_run_pending", "head_sha": "abc"}
+	wait_expected = {"outcome": "timeout", "waited_s": 2700, "ci_state": "pending", "reason": "ci_run_pending"}
+	detect_value = {"outcome": "error", "rc": 128, "line": 162, "extra": "dropped"}
+	detect_expected = {"outcome": "error", "rc": 128, "line": 162}
+	view = analyzer._normalized_run_view(
+		{"repository": "o/r", "run_id": 1, "auto_merge_wait": wait_value, "merge_detect_result": detect_value}
+	)
+	assert view["auto_merge_wait"] == wait_expected
+	assert view["merge_detect_result"] == detect_expected
+	assert view["auto_merge_wait"] is not wait_value
+	assert view["merge_detect_result"] is not detect_value
+	view["auto_merge_wait"]["outcome"] = "mutated"
+	view["merge_detect_result"]["rc"] = 1
+	assert wait_value["outcome"] == "timeout"
+	assert detect_value["rc"] == 128
+	partial = analyzer._normalized_run_view(
+		{"run_id": 1, "auto_merge_wait": {"outcome": "BAD", "waited_s": True, "ci_state": "success", "reason": 5},
+			"merge_detect_result": {"outcome": "x; rm", "rc": 256, "line": 10}}
+	)
+	assert partial["auto_merge_wait"] == {"ci_state": "success"}
+	assert partial["merge_detect_result"] == {"line": 10}
+	bounds = analyzer._normalized_run_view(
+		{"run_id": 1, "auto_merge_wait": {"waited_s": analyzer.AUTO_MERGE_WAIT_WAITED_S_MAX},
+			"merge_detect_result": {"rc": 0, "line": analyzer.MERGE_DETECT_RESULT_LINE_MAX}}
+	)
+	assert bounds["auto_merge_wait"] == {"waited_s": analyzer.AUTO_MERGE_WAIT_WAITED_S_MAX}
+	assert bounds["merge_detect_result"] == {"rc": 0, "line": analyzer.MERGE_DETECT_RESULT_LINE_MAX}
+	for bad_wait in (
+		{}, [wait_expected], "timeout", None, 5, {"extra": "x"},
+		{"outcome": "a" * 33, "waited_s": analyzer.AUTO_MERGE_WAIT_WAITED_S_MAX + 1, "ci_state": "Weird-1"},
+		{"waited_s": -1, "reason": None},
+	):
+		bad_view = analyzer._normalized_run_view({"run_id": 1, "auto_merge_wait": bad_wait})
+		assert "auto_merge_wait" not in bad_view, bad_wait
+	for bad_detect in (
+		{}, [detect_expected], "error", None, 5, {"extra": "x"},
+		{"outcome": "Error", "rc": -1, "line": 0},
+		{"rc": True, "line": analyzer.MERGE_DETECT_RESULT_LINE_MAX + 1},
+	):
+		bad_view = analyzer._normalized_run_view({"run_id": 1, "merge_detect_result": bad_detect})
+		assert "merge_detect_result" not in bad_view, bad_detect
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "auto_merge_wait" not in plain
+	assert "merge_detect_result" not in plain
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure",
+			"root_failure_class": "merge_detect_error", "auto_merge_wait": wait_value, "merge_detect_result": detect_value}]}}
+	)
+	assert context["failing_runs"][0]["auto_merge_wait"] == wait_expected
+	assert context["failing_runs"][0]["merge_detect_result"] == detect_expected
+	assert context["failing_runs"][0]["root_failure_class"] == "merge_detect_error"
+
+
+def test_auto_merge_wait_and_merge_detect_bounds_match_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	analyzer_text = ANALYZER_PATH.read_text(encoding="utf-8")
+	for name in ("AUTO_MERGE_WAIT_WAITED_S_MAX", "MERGE_DETECT_RESULT_RC_MAX", "MERGE_DETECT_RESULT_LINE_MAX"):
+		match = re.search(rf"^{name} = ([0-9_]+)$", collector_text, re.MULTILINE)
+		assert match is not None, name
+		assert int(match.group(1)) == getattr(analyzer, name), name
+	token = re.search(r'^AUTO_MERGE_WAIT_TOKEN_RE = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE)
+	assert token is not None
+	assert f're.fullmatch(r"{token.group(1)}", wait_token_value)' in analyzer_text
+	assert f're.fullmatch(r"{token.group(1)}", detect_outcome)' in analyzer_text
+
+
 # ---------- slowest_step passthrough (wfopt-2026-12-24 S1, Refs #11905) ----
 
 

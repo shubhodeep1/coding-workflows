@@ -6190,6 +6190,313 @@ def test_main_implement_commit_on_trusted_run_only():
 	assert fetched == []
 	assert report["runs"][0]["implement_commit"] == expected
 
+# ---------- auto_merge_wait + merge_detect_result (workflow-optimization-2026-12-30 S1/R1, Refs #12628) ----------
+
+_AMW_TIMEOUT = (
+	"AUTOFIX_AUTO_MERGE_CHECKS pr=12 head_sha=abc123 outcome=timeout waited_s=2700 pending=3 "
+	"reason=ci_run_pending ci_check=tests-system-python (4) ci_state=pending"
+)
+_AMW_SUCCESS = (
+	"AUTOFIX_AUTO_MERGE_CHECKS pr=12 head_sha=abc123 outcome=success waited_s=310 pending=0 "
+	"ci_check=lint ci_state=success"
+)
+_MDR_ERROR = "MERGE_DETECT_RESULT outcome=error rc=128 line=162"
+
+
+def _amw_logs(*lines: str) -> list[dict]:
+	return [{"step_name": "s", "content": "".join(line + "\n" for line in lines)}]
+
+
+def test_auto_merge_wait_parsed_from_full_logs():
+	timeout_expected = {"outcome": "timeout", "waited_s": 2700, "ci_state": "pending", "reason": "ci_run_pending"}
+	assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_TIMEOUT)) == timeout_expected
+	stamped = [{"step_name": "s", "content": f"2026-12-30T12:00:00.0000000Z {_AMW_TIMEOUT}\r\n"}]
+	assert collector._auto_merge_wait_from_full_logs(stamped) == timeout_expected
+	# No reason= field: the key is left out of the result.
+	success = collector._auto_merge_wait_from_full_logs(_amw_logs("before", _AMW_SUCCESS, "after"))
+	assert success == {"outcome": "success", "waited_s": 310, "ci_state": "success"}
+	assert "reason" not in success
+	warning = (
+		"::warning::AUTOFIX_AUTO_MERGE_CHECKS pr=12 head_sha=abc123 outcome=unknown waited_s=2701 pending=1 "
+		"ci_check=tests (3) ci_state=unknown"
+	)
+	assert collector._auto_merge_wait_from_full_logs(_amw_logs(warning)) == {
+		"outcome": "unknown", "waited_s": 2701, "ci_state": "unknown",
+	}
+	stamped_warning = [{"step_name": "s", "content": f"2026-12-30T12:00:00.0000000Z {warning}\n"}]
+	assert collector._auto_merge_wait_from_full_logs(stamped_warning)["outcome"] == "unknown"
+	# The downloaded log archive renders ::warning:: as ##[warning].
+	archived_warning = warning.replace("::warning::", "##[warning]", 1)
+	assert archived_warning.startswith("##[warning]AUTOFIX_AUTO_MERGE_CHECKS ")
+	stamped_archived = [{"step_name": "s", "content": f"2026-12-30T12:00:00.0000000Z {archived_warning}\r\n"}]
+	assert collector._auto_merge_wait_from_full_logs(stamped_archived) == {
+		"outcome": "unknown", "waited_s": 2701, "ci_state": "unknown",
+	}
+	assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_TIMEOUT, archived_warning))["outcome"] == "unknown"
+	# check= and ci_check= hold names with spaces; a trailing ci_attempt= is allowed.
+	blocked = (
+		"AUTOFIX_AUTO_MERGE_CHECKS pr=12 head_sha=deadbeef outcome=blocked waited_s=40 pending=0 "
+		"reason=failing_check check=security scan (x) ci_check=tests system (4) ci_state=failure ci_attempt=cancelled"
+	)
+	blocked_result = collector._auto_merge_wait_from_full_logs(_amw_logs(blocked))
+	assert blocked_result == {"outcome": "blocked", "waited_s": 40, "ci_state": "failure", "reason": "failing_check"}
+	serialized = json.dumps(blocked_result)
+	for leaked in ("deadbeef", "security scan", "tests system", "12"):
+		assert leaked not in serialized, leaked
+	assert collector._auto_merge_wait_from_full_logs(_amw_logs("nothing")) is None
+
+
+def test_auto_merge_wait_last_line_wins_and_invalid_dropped():
+	full_logs = [
+		{"step_name": "job", "content": f"{_AMW_TIMEOUT}\n"},
+		{"step_name": "job/merge", "content": f"{_AMW_SUCCESS}\n"},
+	]
+	assert collector._auto_merge_wait_from_full_logs(full_logs)["outcome"] == "success"
+	# An invalid LAST line drops the field; an older valid line is not used.
+	over_cap = _AMW_SUCCESS.replace("waited_s=310", f"waited_s={collector.AUTO_MERGE_WAIT_WAITED_S_MAX + 1}")
+	assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_SUCCESS, over_cap)) is None
+	# A LAST marker line whose tokens fall outside the allowlist drops the
+	# field: an older valid line is never reported as the last outcome.
+	dropped = [
+		_AMW_SUCCESS.replace("outcome=success", "outcome=BAD"),
+		_AMW_SUCCESS.replace("ci_state=success", "ci_state=Weird-1"),
+		_AMW_SUCCESS.replace("waited_s=310", "waited_s=-5"),
+		_AMW_SUCCESS.replace("waited_s=310", "waited_s=1234567"),
+		_AMW_SUCCESS.replace("outcome=success", "outcome=" + "a" * 33),
+		_AMW_TIMEOUT.replace("reason=ci_run_pending", "reason=Bad-Reason"),
+		_AMW_SUCCESS + " extra=1",
+		"##[warning]" + _AMW_SUCCESS.replace("outcome=success", "outcome=BAD"),
+		"AUTOFIX_AUTO_MERGE_CHECKS pr=12 outcome=success waited_s=1 pending=0 ci_check=lint ci_state=success",
+		# A check name smuggling ci_state= cannot replace the real trailing value.
+		_AMW_SUCCESS.replace("ci_check=lint ci_state=success", "ci_check=x ci_state=success ci_state=evil value"),
+	]
+	for bad in dropped:
+		assert collector._auto_merge_wait_from_full_logs(_amw_logs(bad)) is None, bad
+		assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_TIMEOUT, bad)) is None, bad
+	# Echoed text (set -x traces) is not a marker line and is skipped.
+	for not_marker in ("+ echo " + _AMW_SUCCESS, "note: " + _AMW_SUCCESS):
+		assert collector._auto_merge_wait_from_full_logs(_amw_logs(not_marker)) is None, not_marker
+		assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_TIMEOUT, not_marker))["outcome"] == "timeout", not_marker
+	assert collector._auto_merge_wait_from_full_logs(None) is None
+	assert collector._auto_merge_wait_from_full_logs("junk") is None
+	assert collector._auto_merge_wait_from_full_logs(["junk", {"content": 5}]) is None
+
+
+def test_merge_detect_result_parsed_from_full_logs():
+	expected = {"outcome": "error", "rc": 128, "line": 162}
+	assert collector._merge_detect_result_from_full_logs(_amw_logs(_MDR_ERROR)) == expected
+	stamped = [{"step_name": "s", "content": f"2026-12-30T12:00:00.0000000Z {_MDR_ERROR}\r\n"}]
+	assert collector._merge_detect_result_from_full_logs(stamped) == expected
+	full_logs = [
+		{"step_name": "job", "content": "MERGE_DETECT_RESULT outcome=error rc=1 line=10\n"},
+		{"step_name": "job/detect", "content": f"{_MDR_ERROR}\n"},
+	]
+	assert collector._merge_detect_result_from_full_logs(full_logs) == expected
+	# Invalid rc or line on the last line drops the field.
+	for bad_last in (
+		"MERGE_DETECT_RESULT outcome=error rc=256 line=10",
+		"MERGE_DETECT_RESULT outcome=error rc=1 line=0",
+		"MERGE_DETECT_RESULT outcome=error rc=1 line=100001",
+	):
+		assert collector._merge_detect_result_from_full_logs(_amw_logs(_MDR_ERROR, bad_last)) is None, bad_last
+	# A malformed LAST marker line drops the field too.
+	for malformed in (
+		"MERGE_DETECT_RESULT outcome=Error rc=1 line=10",
+		"MERGE_DETECT_RESULT outcome=error rc=1234 line=10",
+		"MERGE_DETECT_RESULT outcome=error rc=-1 line=10",
+		"MERGE_DETECT_RESULT outcome=error rc=1 line=10 extra=x",
+		"MERGE_DETECT_RESULT outcome=error rc=1",
+	):
+		assert collector._merge_detect_result_from_full_logs(_amw_logs(malformed)) is None, malformed
+		assert collector._merge_detect_result_from_full_logs(_amw_logs(_MDR_ERROR, malformed)) is None, malformed
+	not_marker = "+ echo MERGE_DETECT_RESULT outcome=error rc=1 line=10"
+	assert collector._merge_detect_result_from_full_logs(_amw_logs(not_marker)) is None
+	assert collector._merge_detect_result_from_full_logs(_amw_logs(_MDR_ERROR, not_marker)) == expected
+	assert collector._merge_detect_result_from_full_logs(None) is None
+	assert collector._merge_detect_result_from_full_logs(_amw_logs("nothing")) is None
+
+
+def test_root_failure_class_merge_detect_error_fallback():
+	assert collector.MERGE_DETECT_STEP_NAME == "Detect merge conflicts"
+	assert collector.MERGE_DETECT_ERROR_ROOT_FAILURE_CLASS == "merge_detect_error"
+	detect_point = {"job_name": "review", "step_name": "Detect merge conflicts"}
+	trusted = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": detect_point}
+	plain_logs = [{"step_name": "s", "content": "plain\n"}]
+	row = dict(trusted)
+	collector._apply_root_failure_class_from_full_logs(row, plain_logs)
+	assert row["root_failure_class"] == "merge_detect_error"
+	# The summary's default clean_review_no_commit is weak and is replaced.
+	weak_logs = [{"step_name": "a", "content": _summary_line('{"finalize_reason":"clean_review_no_commit"}')}]
+	row = dict(trusted)
+	collector._apply_root_failure_class_from_full_logs(row, weak_logs)
+	assert row["root_failure_class"] == "merge_detect_error"
+	# Stronger classes win.
+	for logs, expected in (
+		([{"step_name": "a", "content": _summary_line('{"finalize_reason":"editor_changes_lost"}')}], "editor_changes_lost"),
+		([{"step_name": "a", "content": _implement_result_line("failure", "blocked")}], "blocked"),
+		([{"step_name": "e", "content": _env_gap_line("gaps")}], "env_gap_gaps"),
+	):
+		row = dict(trusted)
+		collector._apply_root_failure_class_from_full_logs(row, logs)
+		assert row["root_failure_class"] == expected
+	# Cancelled conclusion or another step: no change.
+	row = dict(trusted, conclusion="cancelled")
+	collector._apply_root_failure_class_from_full_logs(row, weak_logs)
+	assert row["root_failure_class"] == "clean_review_no_commit"
+	row = dict(trusted, failure_point={"job_name": "review", "step_name": "Run tests"})
+	collector._apply_root_failure_class_from_full_logs(row, weak_logs)
+	assert row["root_failure_class"] == "clean_review_no_commit"
+	row = dict(trusted, failure_point={"job_name": "review", "step_name": "Run tests"})
+	collector._apply_root_failure_class_from_full_logs(row, plain_logs)
+	assert row["root_failure_class"] is None
+	# Untrusted rows stay None.
+	for other_row in (
+		dict(trusted, origin_trust="fork"),
+		dict(trusted, log_download_status="excluded_untrusted_origin"),
+	):
+		collector._apply_root_failure_class_from_full_logs(other_row, weak_logs)
+		assert other_row["root_failure_class"] is None, other_row
+
+
+def test_apply_auto_merge_wait_and_merge_detect_result_trust():
+	full_logs = _amw_logs(_AMW_TIMEOUT, _MDR_ERROR)
+	wait_expected = {"outcome": "timeout", "waited_s": 2700, "ci_state": "pending", "reason": "ci_run_pending"}
+	detect_expected = {"outcome": "error", "rc": 128, "line": 162}
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_auto_merge_wait_from_full_logs(trusted, full_logs)
+	collector._apply_merge_detect_result_from_full_logs(trusted, full_logs)
+	assert trusted["auto_merge_wait"] == wait_expected
+	assert trusted["merge_detect_result"] == detect_expected
+	for untrusted in (
+		{"origin_trust": "fork", "auto_merge_wait": {"stale": True}, "merge_detect_result": {"stale": True}},
+		{"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin",
+			"auto_merge_wait": dict(wait_expected), "merge_detect_result": dict(detect_expected)},
+	):
+		collector._apply_auto_merge_wait_from_full_logs(untrusted, full_logs)
+		collector._apply_merge_detect_result_from_full_logs(untrusted, full_logs)
+		assert "auto_merge_wait" not in untrusted
+		assert "merge_detect_result" not in untrusted
+	quiet = {"origin_trust": "trusted", "auto_merge_wait": dict(wait_expected), "merge_detect_result": dict(detect_expected)}
+	collector._apply_auto_merge_wait_from_full_logs(quiet, _amw_logs("nothing"))
+	collector._apply_merge_detect_result_from_full_logs(quiet, _amw_logs("nothing"))
+	assert "auto_merge_wait" not in quiet
+	assert "merge_detect_result" not in quiet
+	row = {"origin_trust": "fork", "auto_merge_wait": dict(wait_expected), "merge_detect_result": dict(detect_expected)}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "auto_merge_wait" not in row
+	assert "merge_detect_result" not in row
+
+
+def test_cached_auto_merge_wait_and_merge_detect_result_revalidated():
+	wait_expected = {"outcome": "timeout", "waited_s": 2700, "ci_state": "pending", "reason": "ci_run_pending"}
+	wait_cached = dict(wait_expected, head_sha="abc", extra="dropped")
+	cached_wait = collector._cached_auto_merge_wait({"auto_merge_wait": wait_cached})
+	assert cached_wait == wait_expected
+	assert cached_wait is not wait_cached
+	no_reason = {"outcome": "success", "waited_s": 0, "ci_state": "success"}
+	assert collector._cached_auto_merge_wait({"auto_merge_wait": dict(no_reason)}) == no_reason
+	for poisoned in (
+		dict(wait_expected, waited_s=True),
+		dict(wait_expected, waited_s="10"),
+		dict(wait_expected, waited_s=-1),
+		dict(wait_expected, waited_s=10**9),
+		dict(wait_expected, waited_s=1.5),
+		dict(wait_expected, outcome="x; rm"),
+		dict(wait_expected, outcome="BAD"),
+		dict(wait_expected, ci_state="Weird-1"),
+		dict(wait_expected, ci_state=None),
+		dict(wait_expected, reason="bad reason"),
+		dict(wait_expected, reason=None),
+		{"outcome": "timeout", "ci_state": "pending"},
+		"x", [wait_expected], None, 5, {},
+	):
+		assert collector._cached_auto_merge_wait({"auto_merge_wait": poisoned}) is None, poisoned
+	assert collector._cached_auto_merge_wait(None) is None
+	detect_expected = {"outcome": "error", "rc": 128, "line": 162}
+	detect_cached = dict(detect_expected, extra="dropped")
+	cached_detect = collector._cached_merge_detect_result({"merge_detect_result": detect_cached})
+	assert cached_detect == detect_expected
+	assert cached_detect is not detect_cached
+	for poisoned in (
+		dict(detect_expected, rc=True),
+		dict(detect_expected, rc=256),
+		dict(detect_expected, rc=-1),
+		dict(detect_expected, rc="1"),
+		dict(detect_expected, line=0),
+		dict(detect_expected, line=100001),
+		dict(detect_expected, line=False),
+		dict(detect_expected, outcome="Error"),
+		dict(detect_expected, outcome="x; rm"),
+		{"outcome": "error", "rc": 1},
+		"x", [detect_expected], None, 5, {},
+	):
+		assert collector._cached_merge_detect_result({"merge_detect_result": poisoned}) is None, poisoned
+	assert collector._cached_merge_detect_result(None) is None
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(
+		backfill_row, {"auto_merge_wait": wait_cached, "merge_detect_result": detect_cached}
+	)
+	assert backfill_row["auto_merge_wait"] == wait_expected
+	assert backfill_row["merge_detect_result"] == detect_expected
+	poisoned_backfill: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(
+		poisoned_backfill, {"auto_merge_wait": dict(wait_expected, waited_s=True), "merge_detect_result": {"rc": 1}}
+	)
+	assert "auto_merge_wait" not in poisoned_backfill
+	assert "merge_detect_result" not in poisoned_backfill
+
+
+def test_main_auto_merge_wait_and_merge_detect_result_on_trusted_run_only():
+	log_text = (
+		f"2026-12-30T12:00:00.0000000Z {_AMW_SUCCESS}\n"
+		f"2026-12-30T12:00:01.0000000Z ##[warning]{_AMW_TIMEOUT}\n"
+		f"2026-12-30T12:00:02.0000000Z {_MDR_ERROR}\n"
+	)
+	wait_expected = {"outcome": "timeout", "waited_s": 2700, "ci_state": "pending", "reason": "ci_run_pending"}
+	detect_expected = {"outcome": "error", "rc": 128, "line": 162}
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["auto_merge_wait"] == wait_expected
+	assert report["runs"][0]["merge_detect_result"] == detect_expected
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "auto_merge_wait" not in report["runs"][0]
+	assert "merge_detect_result" not in report["runs"][0]
+	# Cache carry-forward: valid cached values are re-validated and kept;
+	# forged values are dropped.
+	for cached_wait, cached_detect, want_wait, want_detect in (
+		(dict(wait_expected, poison="x" * 200), dict(detect_expected, poison="y"), wait_expected, detect_expected),
+		(dict(wait_expected, waited_s=10**9), dict(detect_expected, rc=True), None, None),
+	):
+		trusted_run = _api_run(9, "push", None)
+		cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+		cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+		cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+		cached_row["auto_merge_wait"] = cached_wait
+		cached_row["merge_detect_result"] = cached_detect
+		cache_payload = {
+			"schema_version": "v1",
+			"repositories": {
+				"owner/repo": {
+					"jobs_seen_set": [9],
+					"cancelled_failure_point_version": 1,
+					"logs_seen_set": [9],
+					"rows_snapshot": [cached_row],
+				}
+			},
+		}
+		rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+		assert rc == 0
+		assert fetched == []
+		assert report["runs"][0].get("auto_merge_wait") == want_wait
+		assert report["runs"][0].get("merge_detect_result") == want_detect
+
+
 # ---------- heal_prompt (workflow-optimization-2026-12-23-3 C1, Refs #11898) ----------
 
 _HP_LINE = "WORKFLOW_HEAL prompt_bytes=48213 logs_bytes=1048576 runs=3 kind=run_failure"
