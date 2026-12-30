@@ -4,20 +4,6 @@
     {
       "github_issue": 12633,
       "head_branch": "ai/issue-12633",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52819217638",
-      "issue_status": "done",
-      "local_id": "implement-pr-changed-files",
-      "phase": "ai:done",
-      "run_id": 52819217638,
-      "run_status": "in_progress",
-      "started_at": "2026-12-30T19:03:11Z",
-      "tracking_issue": 12588,
-      "wave": 4,
-      "workflow": "CI quick"
-    },
-    {
-      "github_issue": 12633,
-      "head_branch": "ai/issue-12633",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52819217886",
       "issue_status": "done",
       "local_id": "implement-pr-changed-files",
@@ -25,17 +11,17 @@
       "run_id": 52819217886,
       "run_status": "in_progress",
       "started_at": "2026-12-30T19:03:11Z",
-      "substate": "Succeeded",
+      "substate": "StreamingTurn",
       "tracking_issue": 12588,
       "wave": 4,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T19:16:54Z",
+  "tick_at": "2026-12-30T19:23:52Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 1,
     "tokens": {
       "input": 0,
       "output": 0,
