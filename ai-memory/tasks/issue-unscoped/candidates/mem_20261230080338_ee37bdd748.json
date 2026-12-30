@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Measure each step body's length the way the guard test does, `len(run)`, and record the before and after numbers in the PR body.\"\n  expected_change_site: PR description / PR body of this pull request\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The PR description has no body-length figures (only the pre-push gate summary and Acceptance table), and the numbers appear only in changelog.d/wfopt-2026-12-30-resolver-step-expression-env.md (plan.yml 16,756 to 16,740 characters, clarify.yml 12,792 to 12,776). Severity NIT, with no runtime impact.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\nTASK_GAP:\n- Requirement: \"Measure each step body's length the way the guard test does, `len(run)`, and record the before and after numbers in the PR body.\"\n  Expected change site: the PR description of this pull request\n  Evidence of absence: The PR description contains only the pre-push test gate summary and the Acceptance table, with no body-length figures. The numbers appear only in `changelog.d/wfopt-2026-12-30-resolver-step-expression-env.md`: plan.yml 16,756 to 16,740 characters, clarify.yml 12,792 to 12,776. Those deltas are consistent with the diff: each of the 4 replacements shortens the body by 4 characters, 16 per file. This only affects the PR text; there is no runtime impact.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\n- Requirement: \"Measure each step body's length the way the guard test does, len(run), and record the before and after numbers in the PR body.\"\n  Expected change site: PR description / PR body of this pull request.\n  Evidence of absence: The PR description holds only the pre-push gate summary and the Acceptance table, with no body-length figures. The numbers appear only in changelog.d/wfopt-2026-12-30-resolver-step-expression-env.md (plan.yml 16,756 to 16,740 characters, clarify.yml 12,792 to 12,776). They are consistent with the diff. This is a PR-metadata item, not code, and the editor cannot fix it in the repository.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \"Measure each step body's length the way the guard test does, len(run), and record the before and after numbers in the PR body.\"\n  Expected change site: PR description / body.\n  Evidence of absence: The PR description contains no before-and-after body-length figures. The changelog fragment records lengths for both workflows, but the issue specifically requires those figures in the PR body.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "9a84702aebb3524f65cdf85f2d03a09c44be4b8fb3ce737c22d1d2e4ad7cd9e4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12615,
+    "run_id": "52706161631",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52706161631",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230080338_ee37bdd748",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12615,
+    "run_id": "52706161631"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T08:03:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
