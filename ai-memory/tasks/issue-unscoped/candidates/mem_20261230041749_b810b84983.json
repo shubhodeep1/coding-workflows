@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "GitHub App read-token adoption is rolled out one workflow per issue. Each issue edits one workflow, such as implement, orchestrate_poll or validate/issue_pr_status, and adds a tests/test_gh_app_read_workflow_<name>.py contract test.",
   "timestamps": {
     "created_at": "2026-12-30T04:17:49Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-30T04:18:30Z",
     "superseded_at": null
   }
 }
