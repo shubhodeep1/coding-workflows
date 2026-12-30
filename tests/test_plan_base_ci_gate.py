@@ -10,6 +10,7 @@ ai:workflow-heal issue tracks that workflow, the approval is held
 
 from __future__ import annotations
 
+import datetime
 import functools
 import json
 import os
@@ -650,7 +651,8 @@ def _run_helper(snippet: str, *, env: dict | None = None, runs: dict | None = No
 		)
 		run_env = os.environ.copy()
 		for name in ("BASH_ENV", "ENV", "RED_BASE_APPROVAL_HOLD_ENABLED", "RED_BASE_HOLD_WORKFLOWS", "PIPELINE_WIP_CAP",
-			"PIPELINE_WIP_CAP_EXEMPT_LABELS", "WIP_HELD_PLAN_MAX_AGE_HOURS"):
+			"PIPELINE_WIP_CAP_EXEMPT_LABELS", "WIP_HELD_PLAN_MAX_AGE_HOURS", "PIPELINE_WIP_IDLE_PR_HOURS",
+			"PIPELINE_WIP_IDLE_PR_LABELS", "PIPELINE_WIP_MAX_HOLD_HOURS", "PIPELINE_WIP_AGED_OVERFLOW"):
 			run_env.pop(name, None)
 		run_env.update({
 			"CALL_LOG": str(call_log),
@@ -944,8 +946,14 @@ RED_MAIN_HEAL_BODY = "\n".join([
 ])
 
 
-def _pulls(*issues: int, repo: str = "owner/repo", extra: list | None = None) -> list:
+def _pulls(*issues: int, repo: str = "owner/repo", extra: list | None = None, labels: dict | None = None,
+	updated_at: dict | None = None) -> list:
 	rows = [{"number": 9000 + n, "head": {"ref": f"ai/issue-{n}", "repo": {"full_name": repo}}} for n in issues]
+	for row, n in zip(rows, issues):
+		if labels and n in labels:
+			row["labels"] = [{"name": name} for name in labels[n]]
+		if updated_at and n in updated_at:
+			row["updated_at"] = updated_at[n]
 	return rows + (extra or [])
 
 
@@ -2287,3 +2295,185 @@ def test_pipeline_heal_scope_hold_active_direct() -> None:
 		assert "rc=1" in result.stdout, (bad, result.stdout)
 	invalid_issue = _run_helper(check.replace(" 123 ", " 0x1 "), env={"COMMENTS": json.dumps([plan, hold])})
 	assert "rc=1" in invalid_issue.stdout
+
+
+# --- #12602: idle-PR exclusion and aged-hold release -------------------------
+
+
+def _hours_ago(hours: float) -> str:
+	moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)
+	return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _wip_cap_lines(result: subprocess.CompletedProcess) -> list[str]:
+	return [line for line in result.stdout.split("CALLS_BEGIN")[0].splitlines() if line.startswith("PIPELINE_WIP_CAP ")]
+
+
+def _aged_node(number: int, hours: float) -> dict:
+	return _held_node(number, _hours_ago(hours), plan_at=_hours_ago(hours + 1))
+
+
+def test_wip_cap_idle_labelled_pr_is_not_in_flight() -> None:
+	idle = _pulls(1, 2, labels={2: ("ai:review-blocked",)}, updated_at={2: _hours_ago(48)})
+	result = _wip_helper(WIP_CHECK, pulls=idle)
+	assert "rc=1 reason=slot_free in_flight=1 cap=2" in result.stdout, result.stdout
+	assert "PIPELINE_WIP_CAP outcome=pass issue=123 in_flight=1 cap=2 reason=slot_free idle_excluded=1" in result.stdout
+	# The ai:implementing label of the issue behind an idle PR does not add it back.
+	implementing = _wip_helper(WIP_CHECK, pulls=idle, implementing=[{"number": 2}])
+	assert "rc=1 reason=slot_free in_flight=1 cap=2" in implementing.stdout, implementing.stdout
+	# A recent labelled PR, an old unlabelled PR, a bad or future updated_at keep counting.
+	for name, pulls in (
+		("recent", _pulls(1, 2, labels={2: ("ai:review-blocked",)}, updated_at={2: _hours_ago(1)})),
+		("unlabelled", _pulls(1, 2, labels={2: ("ai:priority",)}, updated_at={2: _hours_ago(48)})),
+		("no_labels_key", _pulls(1, 2, updated_at={2: _hours_ago(48)})),
+		("bad_time", _pulls(1, 2, labels={2: ("ai:blocked",)}, updated_at={2: "not-a-date"})),
+		("future", _pulls(1, 2, labels={2: ("ai:needs-human",)}, updated_at={2: _hours_ago(-48)})),
+		("missing_time", _pulls(1, 2, labels={2: ("ai:blocked",)}))):
+		held = _wip_helper(WIP_CHECK, pulls=pulls)
+		assert "rc=0 reason=cap_reached in_flight=2 cap=2" in held.stdout, (name, held.stdout)
+		assert "reason=cap_reached idle_excluded=0" in held.stdout, (name, held.stdout)
+	# An idle PR stays an open PR, so a #12469 triage follow-up of it still passes.
+	triage_pulls = _pulls(1, 2, 3, labels={3: ("ai:review-blocked",)}, updated_at={3: _hours_ago(30)})
+	triage = _wip_helper(WIP_CHECK, pulls=triage_pulls, env={"LABELS": TRIAGE_LABELS, "BODY": TRIAGE_BODY(9003)})
+	assert "rc=1 reason=followup_of_in_flight_pr in_flight=2 cap=2" in triage.stdout, triage.stdout
+	# An issue whose own PR is idle is still work already in flight.
+	own = _wip_helper(WIP_CHECK, pulls=_pulls(1, 2, 123, labels={123: ("ai:blocked",)}, updated_at={123: _hours_ago(48)}))
+	assert "rc=1 reason=already_in_flight" in own.stdout, own.stdout
+	# A custom label list replaces the default one.
+	custom_pulls = _pulls(1, 2, labels={2: ("stuck",)}, updated_at={2: _hours_ago(48)})
+	custom = _wip_helper(WIP_CHECK, pulls=custom_pulls, env={"PIPELINE_WIP_IDLE_PR_LABELS": " stuck , other"})
+	assert "rc=1 reason=slot_free in_flight=1" in custom.stdout, custom.stdout
+	default_only = _wip_helper(WIP_CHECK, pulls=idle, env={"PIPELINE_WIP_IDLE_PR_LABELS": "stuck"})
+	assert "rc=0 reason=cap_reached in_flight=2" in default_only.stdout, default_only.stdout
+	# The hours threshold is honoured, and an invalid value warns once and uses 24.
+	short = _wip_helper(WIP_CHECK, pulls=idle, env={"PIPELINE_WIP_IDLE_PR_HOURS": "72"})
+	assert "rc=0 reason=cap_reached in_flight=2" in short.stdout, short.stdout
+	bad = _wip_helper(WIP_CHECK + "\n" + WIP_CHECK, pulls=idle, env={"PIPELINE_WIP_IDLE_PR_HOURS": "soon"})
+	assert bad.stdout.count("rc=1 reason=slot_free in_flight=1") == 2, bad.stdout
+	assert bad.stderr.count("::warning::PIPELINE_WIP_IDLE_PR_HOURS has an invalid value; using 24.") == 1, bad.stderr
+	# No new GitHub call: the pulls read, the ai:implementing read (under the cap) and the queue read, as before.
+	assert _wip_calls(result) == ["api repos/owner/repo/pulls?state=open&per_page=100",
+		"api -X GET repos/owner/repo/issues -f state=open -f labels=ai:implementing -F per_page=100", "api graphql"], _wip_calls(result)
+
+
+def test_wip_cap_aged_head_of_queue_released_within_overflow() -> None:
+	snippet = _wip_check_issue(123) + 'echo "set=${PIPELINE_WIP_IN_FLIGHT_CACHE}"\n'
+	queue = _gql(held=(_aged_node(123, 100), _aged_node(301, 50)))
+	released = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2))
+	assert "rc[123]=1 reason=aged_release" in released.stdout, (released.stdout, released.stderr)
+	assert "PIPELINE_WIP_CAP outcome=pass issue=123 in_flight=2 cap=2 reason=aged_release idle_excluded=0" in released.stdout
+	assert "set=[1,2,123]" in released.stdout
+	assert _wip_calls(released).count("api graphql") == 1
+	three = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2, 3))
+	assert "rc[123]=1 reason=aged_release" in three.stdout, three.stdout
+	# At cap + overflow (2 + 2) the hold stays.
+	full = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2, 3, 4))
+	assert "rc[123]=0 reason=cap_reached" in full.stdout, full.stdout
+	assert "set=[1,2,3,4]" in full.stdout
+	# Not the head of the queue, or a hold younger than the maximum: held.
+	behind = _queue_helper(snippet, graphql=_gql(held=(_aged_node(301, 200), _aged_node(123, 100))), pulls=_pulls(1, 2))
+	assert "rc[123]=0 reason=cap_reached" in behind.stdout, behind.stdout
+	young = _queue_helper(snippet, graphql=_gql(held=(_aged_node(123, 10),)), pulls=_pulls(1, 2))
+	assert "rc[123]=0 reason=cap_reached" in young.stdout, young.stdout
+	# A head entry already in flight does not block the next one.
+	head_in_flight = _queue_helper(snippet, graphql=_gql(held=(_aged_node(301, 200), _aged_node(123, 100))),
+		pulls=_pulls(1, 301))
+	assert "rc[123]=1 reason=aged_release" in head_in_flight.stdout, head_in_flight.stdout
+	# A head entry whose own PR is idle (already in flight for itself) does not block the next one either.
+	head_idle = _queue_helper(snippet, graphql=_gql(held=(_aged_node(301, 200), _aged_node(123, 100))),
+		pulls=_pulls(1, 2, 301, labels={301: ("ai:blocked",)}, updated_at={301: _hours_ago(48)}))
+	assert "rc[123]=1 reason=aged_release" in head_idle.stdout, head_idle.stdout
+	# A truncated held page or a failed queue read never releases.
+	truncated = _queue_helper(snippet, graphql=_gql(held=(_aged_node(123, 100),), held_next=True), pulls=_pulls(1, 2))
+	assert "rc[123]=0 reason=cap_reached" in truncated.stdout, truncated.stdout
+	failed = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2), env={"GRAPHQL_FAIL": "true"})
+	assert "rc[123]=0 reason=cap_reached" in failed.stdout, failed.stdout
+	# PIPELINE_WIP_AGED_OVERFLOW=0: free slots only, so never above the cap.
+	no_overflow = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2), env={"PIPELINE_WIP_AGED_OVERFLOW": "0"})
+	assert "rc[123]=0 reason=cap_reached" in no_overflow.stdout, no_overflow.stdout
+	# The maximum hold age is honoured, and invalid values warn once and use the defaults.
+	longer = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2), env={"PIPELINE_WIP_MAX_HOLD_HOURS": "120"})
+	assert "rc[123]=0 reason=cap_reached" in longer.stdout, longer.stdout
+	bad = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2),
+		env={"PIPELINE_WIP_MAX_HOLD_HOURS": "x", "PIPELINE_WIP_AGED_OVERFLOW": "-1"})
+	assert "rc[123]=1 reason=aged_release" in bad.stdout, bad.stdout
+	assert bad.stderr.count("::warning::PIPELINE_WIP_MAX_HOLD_HOURS has an invalid value; using 72.") == 1
+	assert bad.stderr.count("::warning::PIPELINE_WIP_AGED_OVERFLOW has an invalid value; using 2.") == 1
+
+
+def test_wip_cap_one_aged_release_per_process() -> None:
+	queue = _gql(held=(_aged_node(301, 200), _aged_node(302, 150)))
+	snippet = _wip_check_issue(301) + _wip_check_issue(302) + _wip_check_issue(301) + 'echo "set=${PIPELINE_WIP_IN_FLIGHT_CACHE}"\n'
+	result = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2))
+	lines = [line for line in result.stdout.split("CALLS_BEGIN")[0].splitlines() if line.startswith("rc[")]
+	assert lines[0].startswith("rc[301]=1 reason=aged_release"), lines
+	assert lines[1].startswith("rc[302]=0 reason=cap_reached"), lines
+	# Re-checking the released issue is still not held.
+	assert lines[2].startswith("rc[301]=1 reason=already_in_flight"), lines
+	assert "set=[1,2,301]" in result.stdout
+	assert _wip_calls(result).count("api graphql") == 1
+
+
+def test_wip_cap_starvation_switches_off_keep_legacy_output() -> None:
+	pulls = _pulls(1, 2, 3, labels={3: ("ai:review-blocked",)}, updated_at={3: _hours_ago(48)})
+	queue = _gql(held=(_aged_node(123, 100),))
+	off = {"PIPELINE_WIP_IDLE_PR_HOURS": "0", "PIPELINE_WIP_MAX_HOLD_HOURS": "0"}
+	result = _queue_helper(WIP_CHECK, graphql=queue, pulls=pulls, env=off)
+	assert "rc=0 reason=cap_reached in_flight=3 cap=2" in result.stdout, result.stdout
+	assert _wip_cap_lines(result) == ["PIPELINE_WIP_CAP outcome=held issue=123 in_flight=3 cap=2 reason=cap_reached"]
+	assert "idle_excluded=" not in result.stdout
+	assert _wip_calls(result) == ["api repos/owner/repo/pulls?state=open&per_page=100", "api graphql"]
+	assert result.stderr == ""
+	# Below the cap the legacy line is unchanged too.
+	free = _queue_helper(WIP_CHECK, graphql=_gql(), pulls=_pulls(1), env=off)
+	assert _wip_cap_lines(free) == ["PIPELINE_WIP_CAP outcome=pass issue=123 in_flight=1 cap=2 reason=slot_free"]
+	# Lines for checks that never read the in-flight set carry no idle field.
+	exempt = _wip_helper(WIP_CHECK, pulls=_pulls(1, 2), env={"ROUTE": "true"})
+	assert _wip_cap_lines(exempt) == ["PIPELINE_WIP_CAP outcome=skipped issue=123 in_flight=unknown cap=2 reason=priority_exempt"]
+
+
+def test_wip_cap_starvation_vars_wired_in_workflows() -> None:
+	names = ("PIPELINE_WIP_IDLE_PR_HOURS", "PIPELINE_WIP_IDLE_PR_LABELS", "PIPELINE_WIP_MAX_HOLD_HOURS",
+		"PIPELINE_WIP_AGED_OVERFLOW")
+
+	def env_blocks(node: object) -> list[dict]:
+		found: list[dict] = []
+		if isinstance(node, dict):
+			if "PIPELINE_WIP_CAP" in node:
+				found.append(node)
+			for value in node.values():
+				found.extend(env_blocks(value))
+		elif isinstance(node, list):
+			for value in node:
+				found.extend(env_blocks(value))
+		return found
+
+	for path, minimum in ((PLAN_WF, 1), (POLL_WF, 5)):
+		blocks = env_blocks(yaml.safe_load(path.read_text(encoding="utf-8")))
+		assert len(blocks) >= minimum, (path, len(blocks))
+		for block in blocks:
+			for name in names:
+				assert block.get(name) == "${{ vars." + name + " || '' }}", (path, name)
+
+
+def test_wip_cap_aged_release_counts_implementing_issues_above_the_cap() -> None:
+	"""#12602 review: at the cap the in-flight read skips ai:implementing, so an aged release reads it first."""
+	snippet = _wip_check_issue(123) + 'echo "set=${PIPELINE_WIP_IN_FLIGHT_CACHE}"\n'
+	queue = _gql(held=(_aged_node(123, 100),))
+	implementing_call = "api -X GET repos/owner/repo/issues -f state=open -f labels=ai:implementing -F per_page=100"
+	# Issues earlier aged releases approved (labelled ai:implementing, no PR yet) fill cap + overflow.
+	full = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2, 3), implementing=[{"number": 5}])
+	assert "rc[123]=0 reason=cap_reached" in full.stdout, full.stdout
+	assert "PIPELINE_WIP_CAP outcome=held issue=123 in_flight=4 cap=2 reason=cap_reached" in full.stdout, full.stdout
+	assert _wip_calls(full).count(implementing_call) == 1
+	# One below cap + overflow: released, and the merged set is kept.
+	one = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2), implementing=[{"number": 5}])
+	assert "rc[123]=1 reason=aged_release" in one.stdout, one.stdout
+	assert "in_flight=3 cap=2 reason=aged_release" in one.stdout, one.stdout
+	assert "set=[1,2,5,123]" in one.stdout
+	# A failed ai:implementing read keeps the legacy hold.
+	failed = _queue_helper(snippet, graphql=queue, pulls=_pulls(1, 2), env={"IMPLEMENTING_FAIL": "true"})
+	assert "rc[123]=0 reason=cap_reached" in failed.stdout, failed.stdout
+	# No aged candidate: no extra read at the cap.
+	young = _queue_helper(snippet, graphql=_gql(held=(_aged_node(123, 10),)), pulls=_pulls(1, 2))
+	assert implementing_call not in _wip_calls(young)
