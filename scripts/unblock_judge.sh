@@ -6261,7 +6261,13 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 		echo "UNBLOCK_JUDGE_CANCELLED item=${ITEM} evidence=${UNBLOCK_CANCEL_KIND:-none} outcome=wait reason=cancel_evidence_missing detail=${cancel_wait_detail}"
 	fi
 	if [ "${validate_ok}" != "true" ]; then
-		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} outcome=skip reason=invalid_verdict detail=$(jq -r '.error // ""' "${RUNTIME_DIR}/verdict.json" | tr ' ' '_' | cut -c1-120)"
+		# Issue #12584: name the refused verdict on the skip line. The value is
+		# model-written, so only a sanitized [a-z_] token (ASCII capitals
+		# lowercased first, at most 32 characters, or none) reaches the log.
+		local invalid_verdict_name
+		invalid_verdict_name="$(jq -r '(.verdict // "none") | tostring' "${RUNTIME_DIR}/verdict_raw.json" 2>/dev/null | head -n 1 | tr 'A-Z' 'a-z' | tr -cd 'a-z_' | cut -c1-32)"
+		[ -n "${invalid_verdict_name}" ] || invalid_verdict_name="none"
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} outcome=skip reason=invalid_verdict detail=$(jq -r '.error // ""' "${RUNTIME_DIR}/verdict.json" | tr ' ' '_' | cut -c1-120) verdict=${invalid_verdict_name}"
 		# A refused answer is not a round, so no other terminal condition can
 		# ever hold for it. Once INVALID_VERDICT_PARK_AFTER refusals in a row
 		# (this one included) hit the same block, take the ledger's terminal

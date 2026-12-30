@@ -408,6 +408,26 @@ VALIDATION_SUMMARY_INT_BOUNDS = {"cycle": 10**6 - 1, "fix_issues": 10**6 - 1}
 VALIDATION_SUMMARY_TOKEN = re.compile(r"[a-z_]{1,32}")
 VALIDATION_SUMMARY_ATTEMPT = re.compile(r"([0-9]{1,4})/([0-9]{1,4})")
 VALIDATION_SUMMARY_KEYS = ("status", "raw_status", "cycle", "self_heal_attempt", "fix_issues")
+# Per-phase validate durations (scripts/validate_process.sh, issue #11628;
+# S1 in analysis/workflow-optimization-2026-12-23.md, Refs #12583). Anchored
+# at both ends with the optional GitHub timestamp prefix, so `echo ...` lines
+# never match. kind=repo_check lines match neither regex and are skipped.
+# The attempt= number is matched but never stored: every attempt adds to the
+# same phase name.
+VALIDATION_DURATIONS_PREFIX = "VALIDATION_DURATION "
+VALIDATION_DURATION_PHASE_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?VALIDATION_DURATION "
+    r"kind=phase name=([a-z_]{1,40}) secs=([0-9]{1,7}) attempt=[0-9]{1,4}$"
+)
+VALIDATION_DURATION_TOTAL_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?VALIDATION_DURATION "
+    r"kind=total elapsed_secs=([0-9]{1,7}) deadline_secs=([0-9]{1,7}) used_pct=([0-9]{1,4})$"
+)
+VALIDATION_DURATIONS_PHASE_MAX_KEYS = 16
+VALIDATION_DURATIONS_SECS_MAX = 10**7
+VALIDATION_DURATIONS_PCT_MAX = 10**4
+VALIDATION_DURATIONS_PHASE_NAME = re.compile(r"[a-z_]{1,40}")
+VALIDATION_DURATIONS_MAX_LINES_PER_RUN = 2000
 # Memory telemetry lines (scripts/ai_memory.py _emit_telemetry and
 # scripts/memory_helpers.sh, Refs #10290 / issue #10396). Anchored at both
 # ends; the optional prefix is the GitHub Actions log timestamp, so
@@ -844,6 +864,52 @@ def _cached_validation_summary(row: dict[str, Any] | None) -> dict[str, Any] | N
     if not isinstance(row, dict):
         return None
     return _sanitized_validation_summary(row.get("validation_summary"))
+
+
+def _sanitized_validation_durations(value: Any) -> dict[str, Any] | None:
+    """Rebuild a validation_durations dict from phase_secs, total_secs,
+    deadline_secs and deadline_used_pct only (Refs #12583). Each sub-field is kept or dropped on its own: phase_secs
+    keeps at most VALIDATION_DURATIONS_PHASE_MAX_KEYS allowlisted names with
+    int (not bool) secs in 0..VALIDATION_DURATIONS_SECS_MAX; total_secs and
+    deadline_secs use the same bound; deadline_used_pct is an int in
+    0..VALIDATION_DURATIONS_PCT_MAX. Returns a fresh dict, or None when no
+    sub-field survives. Shared by the log parser and every cache path (cached
+    data is untrusted). Never raises."""
+    try:
+        if not isinstance(value, dict):
+            return None
+        cleaned: dict[str, Any] = {}
+        phase_secs = value.get("phase_secs")
+        if isinstance(phase_secs, dict):
+            phases: dict[str, int] = {}
+            for name, secs in phase_secs.items():
+                if len(phases) >= VALIDATION_DURATIONS_PHASE_MAX_KEYS:
+                    break
+                if not isinstance(name, str) or VALIDATION_DURATIONS_PHASE_NAME.fullmatch(name) is None:
+                    continue
+                if type(secs) is not int or not 0 <= secs <= VALIDATION_DURATIONS_SECS_MAX:
+                    continue
+                phases[name] = secs
+            if phases:
+                cleaned["phase_secs"] = phases
+        for key, upper in (
+            ("total_secs", VALIDATION_DURATIONS_SECS_MAX),
+            ("deadline_secs", VALIDATION_DURATIONS_SECS_MAX),
+            ("deadline_used_pct", VALIDATION_DURATIONS_PCT_MAX),
+        ):
+            number = value.get(key)
+            if type(number) is int and 0 <= number <= upper:
+                cleaned[key] = number
+        return cleaned or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _cached_validation_durations(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Re-validate a cached row's validation_durations (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_validation_durations(row.get("validation_durations"))
 
 
 def _sanitized_engine_attempts(value: Any) -> dict[str, dict[str, int]] | None:
@@ -1817,7 +1883,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "validation_durations"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -2155,6 +2221,9 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
     carried_validation_summary = _cached_validation_summary(cached_row)
     if carried_validation_summary is not None:
         row["validation_summary"] = carried_validation_summary
+    carried_validation_durations = _cached_validation_durations(cached_row)
+    if carried_validation_durations is not None:
+        row["validation_durations"] = carried_validation_durations
     carried_engine_attempts = _cached_engine_attempts(cached_row)
     if carried_engine_attempts is not None:
         row["engine_attempts"] = carried_engine_attempts
@@ -3779,6 +3848,108 @@ def _apply_validation_summary_from_full_logs(run: dict[str, Any], full_logs: lis
         run.pop("validation_summary", None)
 
 
+def _validation_durations_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
+    """Parse VALIDATION_DURATION kind=phase / kind=total lines (Refs #12583).
+
+    Returns {"phase_secs": {name: secs summed across attempts}, "total_secs",
+    "deadline_secs", "deadline_used_pct"} with each sub-field present only
+    when a valid line supplied it, or None when no line is valid. phase_secs
+    keeps the first VALIDATION_DURATIONS_PHASE_MAX_KEYS names seen and each
+    sum is capped at VALIDATION_DURATIONS_SECS_MAX; the last valid total line
+    wins. The job-level log repeats each step's lines, so a line in step X is
+    skipped when the same line (timestamp stripped) also appears in a
+    descendant step of X -- the rule _ai_memory_from_full_logs uses. At most
+    VALIDATION_DURATIONS_MAX_LINES_PER_RUN matching lines are read in each of
+    the two passes (dedup index, then parse). Fails
+    open: a malformed line is skipped, and any other error yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        steps: list[dict[str, str]] = []
+        line_step_names: dict[str, set[str]] = {}
+        scanned = 0
+        for raw_step in full_logs:
+            if scanned >= VALIDATION_DURATIONS_MAX_LINES_PER_RUN:
+                break
+            step = _normalized_full_log_step(raw_step)
+            if step is None or VALIDATION_DURATIONS_PREFIX not in step["content"]:
+                continue
+            steps.append(step)
+            for line in step["content"].splitlines():
+                if VALIDATION_DURATIONS_PREFIX not in line:
+                    continue
+                if scanned >= VALIDATION_DURATIONS_MAX_LINES_PER_RUN:
+                    break
+                scanned += 1
+                key = _strip_structured_cost_telemetry_key_timestamp(line.rstrip())
+                line_step_names.setdefault(key, set()).add(step["step_name"])
+
+        phase_secs: dict[str, int] = {}
+        totals: dict[str, int] = {}
+        scanned = 0
+        for step in steps:
+            if scanned >= VALIDATION_DURATIONS_MAX_LINES_PER_RUN:
+                break
+            step_name = step["step_name"]
+            for line in step["content"].splitlines():
+                if VALIDATION_DURATIONS_PREFIX not in line:
+                    continue
+                if scanned >= VALIDATION_DURATIONS_MAX_LINES_PER_RUN:
+                    break
+                scanned += 1
+                try:
+                    line_text = line.rstrip()
+                    key = _strip_structured_cost_telemetry_key_timestamp(line_text)
+                    if _step_name_has_descendant_match(step_name, line_step_names.get(key, set())):
+                        continue
+                    phase_match = VALIDATION_DURATION_PHASE_LINE.match(line_text)
+                    if phase_match is not None:
+                        name = phase_match.group(1)
+                        secs = int(phase_match.group(2))
+                        if name in phase_secs:
+                            phase_secs[name] = min(phase_secs[name] + secs, VALIDATION_DURATIONS_SECS_MAX)
+                        elif len(phase_secs) < VALIDATION_DURATIONS_PHASE_MAX_KEYS:
+                            phase_secs[name] = min(secs, VALIDATION_DURATIONS_SECS_MAX)
+                        continue
+                    total_match = VALIDATION_DURATION_TOTAL_LINE.match(line_text)
+                    if total_match is not None:
+                        candidate_total = {
+                            "total_secs": int(total_match.group(1)),
+                            "deadline_secs": int(total_match.group(2)),
+                            "deadline_used_pct": int(total_match.group(3)),
+                        }
+                        if (
+                            candidate_total["total_secs"] <= VALIDATION_DURATIONS_SECS_MAX
+                            and candidate_total["deadline_secs"] <= VALIDATION_DURATIONS_SECS_MAX
+                            and candidate_total["deadline_used_pct"] <= VALIDATION_DURATIONS_PCT_MAX
+                        ):
+                            totals = candidate_total
+                except Exception:  # noqa: BLE001
+                    continue
+        result: dict[str, Any] = {}
+        if phase_secs:
+            result["phase_secs"] = phase_secs
+        result.update(totals)
+        return _sanitized_validation_durations(result)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_validation_durations_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["validation_durations"] for a trusted-origin run with a valid line; otherwise drop the key."""
+    durations: dict[str, Any] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        durations = _validation_durations_from_full_logs(full_logs)
+    if durations is not None:
+        run["validation_durations"] = durations
+    else:
+        run.pop("validation_durations", None)
+
+
 def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
     """Parse one AI_MEMORY_TELEMETRY line into whitelisted, strictly typed fields.
 
@@ -4452,6 +4623,7 @@ def export_categorized_logs(
                 _apply_resolver_terminal_from_full_logs(run, full_logs)
                 _apply_ai_memory_from_full_logs(run, full_logs)
                 _apply_validation_summary_from_full_logs(run, full_logs)
+                _apply_validation_durations_from_full_logs(run, full_logs)
                 _apply_engine_attempts_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
                 _apply_heal_prompt_from_full_logs(run, full_logs)
@@ -4829,6 +5001,11 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["validation_summary"] = reused_validation_summary
                 else:
                     row_copy.pop("validation_summary", None)
+                reused_validation_durations = _cached_validation_durations(row_copy)
+                if reused_validation_durations is not None:
+                    row_copy["validation_durations"] = reused_validation_durations
+                else:
+                    row_copy.pop("validation_durations", None)
                 reused_engine_attempts = _cached_engine_attempts(row_copy)
                 if reused_engine_attempts is not None:
                     row_copy["engine_attempts"] = reused_engine_attempts
@@ -5062,6 +5239,9 @@ def main(argv: list[str] | None = None) -> int:
                     cached_validation_summary = _cached_validation_summary(cached_row)
                     if cached_validation_summary is not None:
                         run["validation_summary"] = dict(cached_validation_summary)
+                    cached_validation_durations = _cached_validation_durations(cached_row)
+                    if cached_validation_durations is not None:
+                        run["validation_durations"] = _sanitized_validation_durations(cached_validation_durations)
                     cached_engine_attempts = _cached_engine_attempts(cached_row)
                     if cached_engine_attempts is not None:
                         run["engine_attempts"] = _sanitized_engine_attempts(cached_engine_attempts)
@@ -5087,6 +5267,8 @@ def main(argv: list[str] | None = None) -> int:
                             canonical["ai_memory"] = _copy_ai_memory(cached_ai_memory)
                         if cached_validation_summary is not None:
                             canonical["validation_summary"] = dict(cached_validation_summary)
+                        if cached_validation_durations is not None:
+                            canonical["validation_durations"] = _sanitized_validation_durations(cached_validation_durations)
                         if cached_engine_attempts is not None:
                             canonical["engine_attempts"] = _sanitized_engine_attempts(cached_engine_attempts)
                         if cached_implement_commit is not None:
@@ -5109,6 +5291,7 @@ def main(argv: list[str] | None = None) -> int:
                 _apply_resolver_terminal_from_full_logs(run, full_logs)
                 _apply_ai_memory_from_full_logs(run, full_logs)
                 _apply_validation_summary_from_full_logs(run, full_logs)
+                _apply_validation_durations_from_full_logs(run, full_logs)
                 _apply_engine_attempts_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
                 _apply_heal_prompt_from_full_logs(run, full_logs)
@@ -5120,6 +5303,7 @@ def main(argv: list[str] | None = None) -> int:
                 run.pop("resolver_terminal", None)
                 run.pop("ai_memory", None)
                 run.pop("validation_summary", None)
+                run.pop("validation_durations", None)
                 run.pop("engine_attempts", None)
                 run.pop("implement_commit", None)
                 run.pop("heal_prompt", None)
@@ -5153,6 +5337,11 @@ def main(argv: list[str] | None = None) -> int:
                     canonical["validation_summary"] = dict(run["validation_summary"])
                 else:
                     canonical.pop("validation_summary", None)
+                synced_validation_durations = _sanitized_validation_durations(run.get("validation_durations"))
+                if synced_validation_durations is not None:
+                    canonical["validation_durations"] = synced_validation_durations
+                else:
+                    canonical.pop("validation_durations", None)
                 if "engine_attempts" in run:
                     canonical["engine_attempts"] = _sanitized_engine_attempts(run["engine_attempts"])
                 else:
@@ -5196,6 +5385,11 @@ def main(argv: list[str] | None = None) -> int:
                             merged_row["validation_summary"] = dict(run["validation_summary"])
                         else:
                             merged_row.pop("validation_summary", None)
+                        merged_validation_durations = _sanitized_validation_durations(run.get("validation_durations"))
+                        if merged_validation_durations is not None:
+                            merged_row["validation_durations"] = merged_validation_durations
+                        else:
+                            merged_row.pop("validation_durations", None)
                         if "engine_attempts" in run:
                             merged_row["engine_attempts"] = _sanitized_engine_attempts(run["engine_attempts"])
                         else:

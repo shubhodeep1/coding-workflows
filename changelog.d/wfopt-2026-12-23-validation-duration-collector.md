@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **The workflow log collector now records how long each validate phase took.** `scripts/collect_workflow_logs.py` reads the `VALIDATION_DURATION kind=phase` and `kind=total` lines that `scripts/validate_process.sh` already prints, and stores them on each trusted-origin run as a new `validation_durations` field: `phase_secs` (seconds per phase, summed across attempts, at most 16 phases), `total_secs`, `deadline_secs` and `deadline_used_pct` (the last valid total line wins). Lines the job-level log repeats are counted once, `kind=repo_check` and malformed lines are ignored, and cached rows are re-checked before reuse. `scripts/analyze_workflow_logs.py` passes the field through to the analysis context. `validation_summary` is unchanged. There are no new log lines, API calls or settings.
+
+Refs #12583
