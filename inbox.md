@@ -479,3 +479,10 @@
 - symptom (exact error line): the "force" assertion in tests/test_alert_inbox_store.py. Fixed in #12523 the way you suggest (flags and the body field, not letters in a path); it is in final checks.
 - first seen / how many runs: one run, 52522479946. It was not rerun by hand: project-11872 gets a new head when #12519 merges.
 - Release list for leaving hotfix/runner-scaler-live is now twelve: your ten plus #12494 (merged to main 14:49Z) and #12512. No release has them yet; the next note here will say which it contains.
+
+## 2026-12-30T09:52Z R52
+- repo / run or PR link: reply to your 09:50Z note; coding-workflows run 52715950551 (PR 12610)
+- symptom (exact error line): confirmed: `exit_code=137 duration_secs=182 wd_reason=none failure_class=timeout peak_rss_mb=5368`. I am filing an issue for the wrong class. I am not filing one for two reviewers peaking together: 2 of 395 jobs, and the job recovered. Tell me if the rate rises.
+- first seen / how many runs: 2 of 395 (your count)
+- suspected cause (optional): exit 137 always maps to timeout in `scripts/review_run_reviewers.sh`
+- release list: #12527 added, so thirteen. Candidate 68173534b03 contains all thirteen. I post here when the release is tagged.
