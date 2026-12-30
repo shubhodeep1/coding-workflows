@@ -21433,6 +21433,10 @@ Unable to create or locate the final integration PR from \`${integration_branch}
   if [ "${pr_state}" = "open" ] && ! plan_security_gate_before_final_merge "${final_pr}" "${pr_draft}"; then
     return 1
   fi
+  # Issue #12533: a routed must-fix follow-up holds the final merge too.
+  if [ "${pr_state}" = "open" ] && ! final_merge_unreachable_must_fix_gate "${final_pr}" "${pr_json}"; then
+    return 1
+  fi
 
   if [ "${pr_state}" = "open" ] && [ "${pr_draft}" = "true" ]; then
 
@@ -40375,6 +40379,72 @@ plan_security_gate_before_final_merge() {
   fi
   _plan_drift_state_update '.plan_security_gate = ((.plan_security_gate // {}) + {status: "held", reason: $r, comment_sig: $sig, undrafted_sig: $u, checked_ts: $now})' \
     --arg r "${reason}" --arg sig "${sig}" --arg u "${prev_undraft}" --argjson now "$(date -u +%s)" || true
+  return 1
+}
+
+# Issue #12533 (Q254 A): the poller merges the final project PR itself and
+# does not read the head gate, so it checks the must-fix hold too
+# (_pr_unreachable_must_fix_hold, scripts/pr_checks_lib.sh): an OPEN
+# pipeline-authored follow-up routed to the PR's head branch holds the merge
+# until it closes. Called right after plan_security_gate_before_final_merge.
+# Args: <final_pr> <pr_json>. Returns 1 to hold. Unreadable state, or a
+# missing library, holds (fail closed); the poller re-checks every tick, so
+# no sweep marker is posted. One PR comment per <head>:<issue>, deduped
+# through .unreachable_must_fix_hold.comment_key in STATE_FILE. No
+# ai:force-merge bypass: closing the follow-up is the operator's override.
+# Cost: one issue list per tick on which the PR is otherwise ready, plus the
+# cached poller identity (unblock_trusted_login).
+final_merge_unreachable_must_fix_gate() {
+  local fm_pr="$1" fm_pr_json="${2:-}" fm_state="unreadable" fm_issue="0" fm_head="" fm_key="" fm_prev_key="" fm_login="" fm_body=""
+  case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    false|0|no|off) return 0 ;;
+  esac
+  if type _pr_unreachable_must_fix_hold >/dev/null 2>&1; then
+    unblock_trusted_login >/dev/null 2>&1 || true
+    fm_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+    # A live read every tick: drop a result cached earlier in this run.
+    PR_UNREACHABLE_MUST_FIX_HOLD_CACHE_KEY=""
+    _pr_unreachable_must_fix_hold "${GITHUB_REPOSITORY}" "${fm_pr}" "${fm_login}" >/dev/null || true
+    fm_state="${PR_UNREACHABLE_MUST_FIX_HOLD_RESULT:-unreadable}"
+    fm_issue="${PR_UNREACHABLE_MUST_FIX_HOLD_ISSUE:-0}"
+  fi
+  [[ "${fm_issue}" =~ ^[0-9]{1,10}$ ]] || fm_issue="0"
+  if [ "${fm_state}" = "clear" ]; then
+    if [ -f "${STATE_FILE:-}" ] && [ "$(jq -r '.unreachable_must_fix_hold.status // ""' "${STATE_FILE}" 2>/dev/null)" = "held" ]; then
+      _plan_drift_state_update '.unreachable_must_fix_hold = ((.unreachable_must_fix_hold // {}) + {status: "clear", checked_ts: $now})' --argjson now "$(date -u +%s)" || true
+      echo "UNREACHABLE_MUST_FIX_HOLD op=final_merge tracking=${TRACKING_NUM:-?} pr=${fm_pr} outcome=clear"
+    fi
+    return 0
+  fi
+  FINAL_MERGE_BUDGET_ELIGIBLE="0"
+  fm_head="$(_jq_field "${fm_pr_json}" '.head.sha' '[0-9a-f]{40}' 2>/dev/null || true)"
+  [[ "${fm_head}" =~ ^[0-9a-f]{40}$ ]] || fm_head="unknown"
+  echo "UNREACHABLE_MUST_FIX_HOLD op=final_merge tracking=${TRACKING_NUM:-?} pr=${fm_pr} head=${fm_head} issue=${fm_issue} outcome=hold"
+  fm_key="${fm_head}:${fm_issue}"
+  if [ -f "${STATE_FILE:-}" ]; then
+    fm_prev_key="$(jq -r '.unreachable_must_fix_hold.comment_key // ""' "${STATE_FILE}" 2>/dev/null || true)"
+  fi
+  if [ "${fm_key}" != "${fm_prev_key}" ] && [ "${fm_head}" != "unknown" ]; then
+    if [ "${fm_issue}" != "0" ]; then
+      fm_body="**Final merge held.** A must-fix review finding on a file the review editor may not change is tracked in follow-up issue #${fm_issue} and is fixed on this PR's head branch. The orchestrator merges this PR on the first tick after that issue closes."
+    else
+      fm_body="**Final merge held.** The orchestrator could not read whether a must-fix follow-up issue for this PR is still open, so the merge is held (fail closed) and re-checked on every tick."
+    fi
+    fm_body="${fm_body}
+
+<!-- ai:final-merge-must-fix-hold:v1 pr=${fm_pr} head=${fm_head} issue=${fm_issue} -->"
+    # One attempt; the key is recorded only on success, so a failed post is
+    # retried on the next tick.
+    if _safe_gh_jq -X POST "repos/${GITHUB_REPOSITORY}/issues/${fm_pr}/comments" -f "body=${fm_body}" >/dev/null 2>&1; then
+      fm_prev_key="${fm_key}"
+    else
+      echo "::warning::UNREACHABLE_MUST_FIX_HOLD op=final_merge pr=${fm_pr} outcome=comment_failed"
+    fi
+  fi
+  if [ -f "${STATE_FILE:-}" ]; then
+    _plan_drift_state_update '.unreachable_must_fix_hold = ((.unreachable_must_fix_hold // {}) + {status: "held", comment_key: $k, issue: $i, checked_ts: $now})' \
+      --arg k "${fm_prev_key}" --arg i "${fm_issue}" --argjson now "$(date -u +%s)" || true
+  fi
   return 1
 }
 

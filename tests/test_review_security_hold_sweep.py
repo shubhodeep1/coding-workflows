@@ -516,3 +516,139 @@ def test_transient_hold_beyond_comment_window_uses_full_history(monkeypatch, cap
 	else:
 		assert _dispatched(calls)
 		assert f"<!-- ai:security-followup-stale-dispatch:v1 head={HEAD} transient_hold={_hold_key(hold)} -->" in "\n".join(call[-1] for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"])
+
+
+# ---------------------------------------------------------------------------
+# Issue #12533: must-fix hold resume
+# ---------------------------------------------------------------------------
+
+OLD_HEAD = "b" * 40
+
+
+def _mf_hold(issue: int, minutes_old: int, *, head: str = HEAD, login: str = "bot", trailer: str = "") -> dict:
+	return {
+		"author": {"login": login},
+		"body": f"held\n\n<!-- ai:must-fix-hold:v1 head={head} issue={issue} -->{trailer}",
+		"createdAt": (NOW - dt.timedelta(minutes=minutes_old)).isoformat(),
+	}
+
+
+def _mf_dispatch(issue: int, attempt: int, minutes_old: int, *, head: str = HEAD) -> dict:
+	return {
+		"author": {"login": "bot"},
+		"body": f"sent\n\n<!-- ai:must-fix-hold-dispatch:v1 head={head} issue={issue} attempt={attempt} -->",
+		"createdAt": (NOW - dt.timedelta(minutes=minutes_old)).isoformat(),
+	}
+
+
+def test_must_fix_candidates_trust_and_dedupe() -> None:
+	logins = {"bot"}
+	assert SWEEP.must_fix_hold_candidates(_pr(_mf_hold(900, 5)), logins, NOW) == [(42, HEAD, 900, 1)]
+	assert SWEEP.must_fix_hold_candidates(_pr(_mf_hold(900, 5, head=OLD_HEAD)), logins, NOW) == []
+	assert SWEEP.must_fix_hold_candidates(_pr(_mf_hold(900, 5, login="mallory")), logins, NOW) == []
+	assert SWEEP.must_fix_hold_candidates(_pr(_mf_hold(900, 5, trailer="\nquoted later")), logins, NOW) == []
+	assert SWEEP.must_fix_hold_candidates(_pr(_mf_hold(900, 5), _mf_dispatch(900, 1, 1)), logins, NOW) == []
+
+
+def test_must_fix_unreadable_retries_every_30_minutes_up_to_3(capsys) -> None:
+	logins = {"bot"}
+	assert SWEEP.must_fix_hold_candidates(_pr(_mf_hold(0, 10)), logins, NOW) == []
+	assert SWEEP.must_fix_hold_candidates(_pr(_mf_hold(0, 31)), logins, NOW) == [(42, HEAD, 0, 1)]
+	assert SWEEP.must_fix_hold_candidates(_pr(_mf_hold(0, 90), _mf_dispatch(0, 1, 10)), logins, NOW) == []
+	assert SWEEP.must_fix_hold_candidates(_pr(_mf_hold(0, 90), _mf_dispatch(0, 1, 40)), logins, NOW) == [(42, HEAD, 0, 2)]
+	capped = _pr(_mf_hold(0, 200), _mf_dispatch(0, 1, 150), _mf_dispatch(0, 2, 100), _mf_dispatch(0, 3, 50))
+	capsys.readouterr()
+	assert SWEEP.must_fix_hold_candidates(capped, logins, NOW) == []
+	capped_out = capsys.readouterr().out
+	assert "kind=must_fix_hold outcome=skip reason=retry_cap" in capped_out and "::error::PR #42" in capped_out
+	# A newer hold for a real issue supersedes the unreadable one.
+	assert SWEEP.must_fix_hold_candidates(_pr(_mf_hold(0, 90), _mf_hold(901, 5)), logins, NOW) == [(42, HEAD, 901, 1)]
+	# The per-head cap stops further issues too.
+	over_cap = _pr(_mf_hold(902, 5), _mf_dispatch(0, 1, 150), _mf_dispatch(0, 2, 100), _mf_dispatch(901, 1, 50))
+	assert SWEEP.must_fix_hold_candidates(over_cap, logins, NOW) == []
+	assert "kind=must_fix_hold outcome=skip reason=retry_cap" in capsys.readouterr().out
+
+
+def _run_must_fix_main(monkeypatch, comments, *, issue_state_stdout: str, security: str = "false", must_fix: str | None = None):
+	payload = _graphql(*comments)
+	calls: list[list[str]] = []
+
+	def fake_run(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+		calls.append(arguments)
+		if arguments[:2] == ["api", "user"]:
+			return subprocess.CompletedProcess(arguments, 0, "bot\n", "")
+		if arguments[:2] == ["api", "graphql"]:
+			return subprocess.CompletedProcess(arguments, 0, issue_state_stdout, "")
+		return subprocess.CompletedProcess(arguments, 0, "{}", "")
+
+	monkeypatch.setattr(SWEEP, "_run_gh", fake_run)
+	monkeypatch.setattr(SWEEP, "_gh_json", lambda arguments: payload)
+	monkeypatch.setattr(SWEEP.dt, "datetime", type("FixedDateTime", (dt.datetime,), {
+		"now": classmethod(lambda cls, tz=None: NOW),
+	}))
+	monkeypatch.setenv("SINGLE_ISSUE_SECURITY_PASS_ENABLED", security)
+	if must_fix is None:
+		monkeypatch.delenv("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", raising=False)
+	else:
+		monkeypatch.setenv("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", must_fix)
+	monkeypatch.setenv("REPOSITORY", "o/r")
+	monkeypatch.setenv("SECURITY_HOLD_REVIEW_WORKFLOW", "ai-review.yml")
+	monkeypatch.delenv("SECURITY_HOLD_SWEEP_TOKEN_MODE", raising=False)
+	monkeypatch.delenv("AI_COMMENT_SIGNING_SECRET", raising=False)
+	assert SWEEP.main() == 0
+	return calls
+
+
+def test_must_fix_closed_issue_dispatches_once_with_security_pass_off(monkeypatch, capsys) -> None:
+	closed = '{"data":{"repository":{"i900":{"state":"CLOSED"}}}}'
+	calls = _run_must_fix_main(monkeypatch, [_mf_hold(900, 5), _comment("findings", 25)], issue_state_stdout=closed)
+	assert sum(1 for call in calls if call[:3] == ["workflow", "run", "ai-review.yml"]) == 1
+	graphql_calls = [call for call in calls if call[:2] == ["api", "graphql"]]
+	assert len(graphql_calls) == 1 and "i900: issue(number:900){state}" in graphql_calls[0][3]
+	markers = [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+	assert len(markers) == 1 and markers[0][-1].endswith(f"<!-- ai:must-fix-hold-dispatch:v1 head={HEAD} issue=900 attempt=1 -->")
+	# The security part (stale findings marker) did not run.
+	assert not any("ai:security-followup-stale-dispatch:v1" in call[-1] for call in calls)
+	assert "kind=must_fix_hold issue=900 outcome=dispatched marker=posted" in capsys.readouterr().out
+
+
+def test_must_fix_open_issue_or_state_failure_does_not_dispatch(monkeypatch, capsys) -> None:
+	open_state = '{"data":{"repository":{"i900":{"state":"OPEN"}}}}'
+	calls = _run_must_fix_main(monkeypatch, [_mf_hold(900, 5)], issue_state_stdout=open_state)
+	assert not _dispatched(calls)
+	assert "reason=issue_open" in capsys.readouterr().out
+	calls = _run_must_fix_main(monkeypatch, [_mf_hold(900, 5)], issue_state_stdout='{"errors":[{"type":"RATE_LIMITED"}]}')
+	assert not _dispatched(calls)
+	assert "reason=issue_state_unavailable" in capsys.readouterr().out
+
+
+def test_must_fix_deleted_issue_dispatches(monkeypatch) -> None:
+	missing = '{"data":{"repository":{"i900":null}},"errors":[{"type":"NOT_FOUND","path":["repository","i900"]}]}'
+	assert _dispatched(_run_must_fix_main(monkeypatch, [_mf_hold(900, 5)], issue_state_stdout=missing))
+
+
+def test_sweep_skips_when_both_switches_off(monkeypatch, capsys) -> None:
+	calls = _run_must_fix_main(monkeypatch, [_mf_hold(900, 5)], issue_state_stdout="{}", must_fix="false")
+	assert calls == []
+	assert "outcome=skip reason=disabled" in capsys.readouterr().out
+
+
+def test_must_fix_issue_states_one_call_for_many_candidates(monkeypatch) -> None:
+	calls: list[list[str]] = []
+
+	def fake_run(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+		calls.append(arguments)
+		return subprocess.CompletedProcess(arguments, 0, '{"data":{"repository":{"i5":{"state":"OPEN"},"i7":{"state":"CLOSED"}}}}', "")
+
+	monkeypatch.setattr(SWEEP, "_run_gh", fake_run)
+	assert SWEEP._issue_states("o", "r", [7, 5, 7, 0]) == {5: "OPEN", 7: "CLOSED"}
+	assert len(calls) == 1
+
+
+def test_must_fix_marker_post_failure_warns(monkeypatch, capsys) -> None:
+	monkeypatch.setattr(SWEEP, "_post_dispatch_marker", lambda *args, **kwargs: False)
+	closed = '{"data":{"repository":{"i900":{"state":"CLOSED"}}}}'
+	calls = _run_must_fix_main(monkeypatch, [_mf_hold(900, 5)], issue_state_stdout=closed)
+	assert _dispatched(calls)
+	out = capsys.readouterr().out
+	assert "outcome=dispatched marker=failed" in out and "::warning::Dispatched ai-review.yml for the must-fix hold on PR #42" in out
