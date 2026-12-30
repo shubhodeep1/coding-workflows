@@ -2079,3 +2079,31 @@ def test_plan_blob_reads_committed_blob(tmp_path: Path) -> None:
 	assert pa._plan_blob(work, "HEAD", "README.md") == ""
 	assert pa._plan_blob(None, "HEAD", "docs/plans/a.md") == ""
 	assert pa._plan_blob(tmp_path / "nope", "HEAD", "docs/plans/a.md") == ""
+
+
+def test_closed_decision_records_survive_a_later_write_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+	# Issue #12598: a ReadError after one issue closed keeps that issue's record.
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	fake = FakeGh({"POST repos/o/r/issues/4/comments": pa.ReadError("boom")})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	state = {
+		"audit": {"result": _result(applied_decisions=[{"path": "docs/plans/a.md", "issue": 3}, {"path": "docs/plans/b.md", "issue": 4}])},
+		"collect": {"decision_issues": {"docs/plans/a.md": {"number": 3, "comments": 1}, "docs/plans/b.md": {"number": 4, "comments": 1}}, "answers": ["docs/plans/a.md", "docs/plans/b.md"]},
+		"apply": {},
+	}
+	sink: dict[str, Any] = {}
+	with pytest.raises(pa.ReadError):
+		pa.run_decisions("o/r", state, None, sink)
+	assert list(sink) == ["docs/plans/a.md"] and sink["docs/plans/a.md"]["issue"] == 3
+	data = pa.next_state({"gate": {"prior_state": {}}, "decisions": {"applied": sink}, "error": {"stage": "decisions", "reason": "write_failed"}}, NOW)
+	assert list(data[pa.RECENT_APPLIED_KEY]) == ["docs/plans/a.md"]
+
+
+def test_recent_applied_records_keep_the_marker_under_its_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(pa.DECISION_REASK_ENV, raising=False)
+	monkeypatch.setattr(pa, "RECENT_APPLIED_MARKER_MAX_CHARS", 1500)
+	many = {f"docs/plans/p{i:03d}.md": {"issue": i + 1, "pr": "", "closed_at": pa._iso(NOW - dt.timedelta(hours=i / 10)), "blob_before": "", "blob_after": "b" * 40} for i in range(20)}
+	data = pa.next_state({"gate": {"prior_state": {pa.RECENT_APPLIED_KEY: many}}, "decisions": {"applied": {}}}, NOW)
+	kept = data[pa.RECENT_APPLIED_KEY]
+	assert 0 < len(kept) < 20 and "docs/plans/p000.md" in kept and "docs/plans/p019.md" not in kept
+	assert len(pa.render_state_marker(data)) <= 1500

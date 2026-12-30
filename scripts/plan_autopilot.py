@@ -165,6 +165,9 @@ DECISION_LOG_PREFIX = "PLAN_AUTOPILOT_DECISION"
 # Key in the status-issue state marker: {plan: {issue, pr, closed_at, blob_before, blob_after}}.
 RECENT_APPLIED_KEY = "recent_applied_decisions"
 RECENT_APPLIED_MAX = 50
+# The oldest records are dropped while the rendered state marker is longer than
+# this, well under the 60000-char payload cap of STATE_MARKER_RE.
+RECENT_APPLIED_MARKER_MAX_CHARS = 50000
 MAX_RESULT_BYTES = 2 * 1024 * 1024
 MAX_TEXT = 4000
 CAPACITY_WAIT_RC = 80
@@ -2373,7 +2376,7 @@ def _reask_decision(repo: str, entry: dict[str, Any], pr_cache: dict[str, str]) 
 	return False, "plan_changed"
 
 
-def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None) -> dict[str, Any]:
+def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None, applied_sink: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
 	result = (state.get("audit") or {}).get("result") or {}
 	known = dict(((state.get("collect") or {}).get("decision_issues") or {}))
 	pr_number = str((state.get("apply") or {}).get("pr_number") or "")
@@ -2458,7 +2461,9 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None)
 	# The plans the maintenance PR changed: only those name the PR (#12598).
 	edited = set((state.get("apply") or {}).get("edited_plans") or [])
 	head_sha = str(((state.get("collect") or {}).get("input") or {}).get("head_sha") or "")
-	applied: dict[str, dict[str, Any]] = {}
+	# Filled as each issue closes, so cmd_decisions keeps the records of the
+	# issues already closed when a later call fails (issue #12598).
+	applied: dict[str, dict[str, Any]] = applied_sink if applied_sink is not None else {}
 	# An answer applied without a file change opens no PR; it is still
 	# applied, so its issue closes too (apply succeeded, or this step would
 	# not run).
@@ -2513,11 +2518,16 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None)
 
 def cmd_decisions(args: argparse.Namespace) -> int:
 	state = load_state()
+	applied_partial: dict[str, dict[str, Any]] = {}
 	try:
-		state["decisions"] = run_decisions(args.repo, state, Path(args.workdir))
+		state["decisions"] = run_decisions(args.repo, state, Path(args.workdir), applied_partial)
 	except ReadError as exc:
 		print(f"::error::plan autopilot decisions failed: {_one_line(exc, 300)}")
 		state["error"] = {"stage": "decisions", "reason": "write_failed"}
+		if applied_partial:
+			# Issue #12598: these decision issues are already closed; report
+			# still records them so the next audit does not ask them again.
+			state["decisions"] = {"applied": applied_partial}
 		save_state(state)
 		log_line("error", "write_failed", stage="decisions")
 		return 1
@@ -2735,6 +2745,10 @@ def next_state(state: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
 		if len(recent_kept) > RECENT_APPLIED_MAX:
 			newest = sorted(recent_kept, key=lambda k: recent_kept[k]["closed_at"], reverse=True)[:RECENT_APPLIED_MAX]
 			recent_kept = {k: recent_kept[k] for k in newest}
+		# Never let the records push the marker past its parse cap (that would
+		# lose all state); a dropped record only asks again.
+		while recent_kept and len(render_state_marker(dict(data, **{RECENT_APPLIED_KEY: recent_kept}))) > RECENT_APPLIED_MARKER_MAX_CHARS:
+			recent_kept.pop(min(recent_kept, key=lambda k: recent_kept[k]["closed_at"]))
 		if recent_kept:
 			data[RECENT_APPLIED_KEY] = recent_kept
 		else:
