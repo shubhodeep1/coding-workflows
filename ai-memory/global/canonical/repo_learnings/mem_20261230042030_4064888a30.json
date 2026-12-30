@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.65,
+  "details": "Edge cases in refile, no-work decisions and parent-name handling were fixed as narrow changes across these scripts and their tests. When the orchestrator's state machine is involved, plans should check how these scripts interact, including label propagation and tracking-issue protection.",
+  "fingerprint": "bd5e84c8b2bc91eede3120a10934bb5e56fbd96fc45bbd9eb36d1bec3e357d1b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52677113318",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52677113318",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12544",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12552",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12554",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12556",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12564",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12550",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12559",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12561",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12565",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12566"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261230042030_4064888a30",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Orchestrator heal and supersede logic lives in scripts such as plan_superseded_merged_pr.py, orphan_fixup_close.py, files_touched_scope_guard.py and review_rb_judge.sh. Fixes to it must update the paired tests and may add an agents.d fragment.",
+  "timestamps": {
+    "created_at": "2026-12-30T04:20:30Z",
+    "promoted_at": "2026-12-30T04:21:13Z",
+    "superseded_at": null
+  }
+}
