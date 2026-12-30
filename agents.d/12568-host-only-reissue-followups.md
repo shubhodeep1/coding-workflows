@@ -6,7 +6,13 @@ PR only) lists open issues by the pipeline login
 paginated `creator=` listing (at most 2000 records; §14 audit: no existing read
 has them) and keeps those with an exact
 `<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=<n> route=pr_branch blocking=<b> -->` or
-`<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=<n> -->` line (at most 10). They reach
+`<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=<n> -->` line (at most 10; further
+matches go to `review_followups_omitted`, named only). For each kept follow-up
+with comments it reads them once (later review rounds comment on the
+follow-up) and keeps the pipeline login's comments that open with the review
+loop's first line and carry the FOLLOWUP marker line (`review_comments`); an
+unread list sets `review_comments_complete=false`, so that follow-up is quoted
+but never marked or retired. They reach
 `unblock_actions.py` as `review_followups` / `review_followups_login`, validated
 again in `_context`; the body gains
 `## Open review findings of the closed pull request` before the spec (findings
