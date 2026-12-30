@@ -403,6 +403,22 @@ def test_fix_merge_dormant_code_gaps_record_fix_gaps_entry(tmp_path: Path) -> No
 	assert len(sends) == 1 and sends[0].startswith("WARNING|Activation DORMANT: o/r PR #42")
 
 
+def test_fix_merge_many_long_code_gaps_keep_verdict_link_in_entry(tmp_path: Path) -> None:
+	# The writer cuts instructions at 2,000 characters; 20 titles of 200
+	# characters must not push the verdict link or the tick sentence out.
+	gaps = [{"kind": "code", "title": f"Gap {index:02d} " + "x" * 192, "evidence": "a.py:1", "fix": "f"} for index in range(20)]
+	result, state = _verify(tmp_path, dict(DORMANT, gaps=gaps), linked=FIX_LINKED)
+	assert result.returncode == 0
+	assert "op=fix_merge_code_gaps key=fix-gaps-pr-42 count=20 outcome=entry_recorded" in result.stdout
+	verdict_comment = _activation_verdicts(state)[-1]
+	entries = _fix_gaps_entries(state)
+	assert len(entries) == 1
+	entry = entries[0]["body"]
+	assert f"https://github.com/o/r/issues/7#issuecomment-{verdict_comment['id']}" in entry
+	assert "then tick this step." in entry
+	assert "Gap 00 " in entry
+
+
 @pytest.mark.parametrize("verdict", [
 	{"verdict": "LIVE", "trigger": "push", "summary": "Runs on push.", "gaps": []},
 	dict(DORMANT, gaps=[DORMANT["gaps"][1]]),

@@ -1282,14 +1282,20 @@ activation_record_fix_merge_gaps()
 	[[ "${activation_fg_count}" =~ ^[0-9]+$ ]] || activation_fg_count=0
 	# Gap titles are normalised model text; they appear only after the fixed
 	# lead-in, and the writer strips comment markers, so they cannot forge one.
+	# The writer cuts instructions at 2,000 characters (MAX_FIELD in
+	# operator_step_issue.py) and a verdict may hold 20 titles of 200 characters,
+	# so the verdict link and the closing sentence come before the title list,
+	# and the joined titles are capped at 1,400 characters; the verdict comment
+	# keeps the full list.
 	if ! jq --arg source_label "${activation_fg_label}" --arg repo "${REPOSITORY}" --arg link "${activation_fg_link}" '
 		[.gaps[] | select(.kind == "code" and .open_pr == null and .open_issue == null and (.release_pending | not)) | .title] as $titles
 		| [{title: ("Decide on the code gaps left after activation-fix merge " + $source_label + ": open a fix issue, or accept them"),
 			instructions: ("Activation verification of " + $source_label + " in " + $repo + " graded DORMANT. "
-				+ "A merge that closes an activation-fix issue opens no new fix issue, so these code gaps are tracked only here:\n"
-				+ ($titles | map("- " + .) | join("\n"))
-				+ "\nVerdict: " + $link
-				+ "\nOpen an activation-fix issue for the gaps that need code, or accept them, then tick this step."),
+				+ "A merge that closes an activation-fix issue opens no new fix issue, so the code gaps below are tracked only here.\n"
+				+ "Verdict: " + $link
+				+ "\nOpen an activation-fix issue for the gaps that need code, or accept them, then tick this step.\n"
+				+ "Code gaps:\n"
+				+ (($titles | map("- " + .) | join("\n")) | .[0:1400])),
 			dormant_until: ""}]' "${activation_fg_verdict}" > "${activation_fg_steps}" 2>/dev/null; then
 		activation_fg_rc=1
 		echo "could not write the steps file" > "${RUNTIME_DIR}/operator_step_issue.log"
