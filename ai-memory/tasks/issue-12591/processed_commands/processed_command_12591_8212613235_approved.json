@@ -5,13 +5,24 @@
   "entry_id": "processed_command_12591_8212613235_approved",
   "issue_number": 12591,
   "metadata": {
+    "branch": "ai/issue-12591",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-30-unblock-cancel-fixup-retry.md",
+      "scripts/unblock_judge.sh",
+      "tests/test_unblock_judge.py"
+    ],
+    "issue_number": 12591,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12591",
+    "pr_number": 12611,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12611",
+    "run_attempt": "1",
+    "run_id": "52696816223",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52696816223"
   },
   "run_attempt": 1,
   "run_id": "52696816223",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-30T06:46:23Z",
+  "status": "completed",
+  "timestamp": "2026-12-30T07:28:30Z",
   "workflow": "implement"
 }
