@@ -2,48 +2,6 @@
   "deferred": [],
   "running": [
     {
-      "github_issue": 12624,
-      "head_branch": "ai/issue-12624",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52733432257",
-      "issue_status": "done",
-      "local_id": "finalize-wfopt-2026-12-23",
-      "phase": "ai:done",
-      "run_id": 52733432257,
-      "run_status": "in_progress",
-      "started_at": "2026-12-30T10:43:59Z",
-      "tracking_issue": 12582,
-      "wave": 2,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12624,
-      "head_branch": "ai/issue-12624",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52733432308",
-      "issue_status": "done",
-      "local_id": "finalize-wfopt-2026-12-23",
-      "phase": "ai:done",
-      "run_id": 52733432308,
-      "run_status": "in_progress",
-      "started_at": "2026-12-30T10:43:59Z",
-      "tracking_issue": 12582,
-      "wave": 2,
-      "workflow": "CI quick"
-    },
-    {
-      "github_issue": 12624,
-      "head_branch": "ai/issue-12624",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52733714840",
-      "issue_status": "done",
-      "local_id": "finalize-wfopt-2026-12-23",
-      "phase": "ai:done",
-      "run_id": 52733714840,
-      "run_status": "in_progress",
-      "started_at": "2026-12-30T10:45:44Z",
-      "tracking_issue": 12582,
-      "wave": 2,
-      "workflow": "CI [pr:12626]"
-    },
-    {
       "github_issue": 12590,
       "head_branch": "ai/issue-12590",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52730336690",
@@ -62,13 +20,27 @@
       "tracking_issue": 12588,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12590,
+      "head_branch": "ai/issue-12590",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52734497652",
+      "issue_status": "done",
+      "local_id": "implement-noop-hardening",
+      "phase": "ai:done",
+      "run_id": 52734497652,
+      "run_status": "in_progress",
+      "started_at": "2026-12-30T10:50:42Z",
+      "tracking_issue": 12588,
+      "wave": 1,
+      "workflow": "CI [pr:12621] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T10:56:44Z",
+  "tick_at": "2026-12-30T11:13:46Z",
   "totals": {
     "deferred": 0,
-    "running": 4,
+    "running": 2,
     "tokens": {
       "input": 4,
       "output": 2224,
@@ -99,13 +71,13 @@
     },
     {
       "current_wave": 2,
-      "integration_ahead_by": "3",
+      "integration_ahead_by": "4",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 0,
+        "merged": 1,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -113,10 +85,10 @@
       },
       "number": 12582,
       "project_complete": false,
-      "status": "in-progress",
+      "status": "waiting",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-23.md",
       "total_waves": 2,
-      "wave_complete": false
+      "wave_complete": true
     },
     {
       "current_wave": 1,
