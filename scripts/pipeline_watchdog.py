@@ -302,7 +302,7 @@ APPROVAL_OWNER_REASONS = ("path_not_granted", "no_allowlist", "malformed_allowli
 	"workflow_edits_disabled", "untrusted_author")
 # Issue #12594: the watchdog retries the approval once (the issue's source may
 # have been briefly unreadable). When the preflight refuses the watchdog's own
-# retry with the same reason, only a person can clear it (fix the footer or
+# retry with a reason in this list, only a person can clear it (fix the footer or
 # re-file the work), so the item is a kind-6 person wait, not a heal report.
 APPROVAL_RETRY_ONCE_REASONS = ("origin_unverified",)
 # Tags of the original approval that a retry repeats (no other text is copied).
