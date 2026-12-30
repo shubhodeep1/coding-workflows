@@ -6,14 +6,22 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import yaml
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / "scripts" / "drift_audit.sh"
+WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "drift-audit.yml"
+DRIFT_AUDIT_JOB_CONDITION = (
+	"vars.DRIFT_AUDIT_ENABLED == 'true' || vars.DRIFT_AUDIT_ENABLED == '1' "
+	"|| vars.DRIFT_AUDIT_ENABLED == 'yes' || vars.DRIFT_AUDIT_ENABLED == 'on'"
+)
 
 FP_KEY = '["scripts/example.py","EXPECTED_LINE"]'
 PRE_EXISTING_MARKER = (
@@ -1034,7 +1042,40 @@ def test_drift_audit_error_run_omits_uncomputed_coverage_summary() -> None:
 	assert "Missing log run IDs:" not in summary
 
 
+def _load_drift_audit_job() -> dict:
+	workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+	return workflow["jobs"]["drift-audit"]
+
+
+def test_drift_audit_job_skips_unless_enabled() -> None:
+	# The job-level gate keeps a default install from holding a runner slot
+	# every day (CLAUDE.md section 33); the step env stays as a second check.
+	job = _load_drift_audit_job()
+	assert job.get("if") == DRIFT_AUDIT_JOB_CONDITION
+	assert job.get("timeout-minutes") == 60
+	run_steps = [step for step in job.get("steps", []) if step.get("name") == "Run drift audit"]
+	assert len(run_steps) == 1
+	assert run_steps[0]["env"]["DRIFT_AUDIT_ENABLED"] == "${{ vars.DRIFT_AUDIT_ENABLED || 'false' }}"
+
+
+def test_drift_audit_job_condition_mirrors_script_values() -> None:
+	script_lines = SCRIPT_PATH.read_text(encoding="utf-8").splitlines()
+	script_values: set[str] = set()
+	for idx, line in enumerate(script_lines):
+		if "DRIFT_AUDIT_ENABLED" in line and line.lstrip().startswith("case "):
+			arm = re.match(r"^\s*([0-9a-z|]+)\)\s*$", script_lines[idx + 1])
+			assert arm is not None, script_lines[idx + 1]
+			script_values = set(arm.group(1).split("|"))
+			break
+	assert script_values == {"1", "true", "yes", "on"}
+	cond = str(_load_drift_audit_job().get("if", ""))
+	job_values = set(re.findall(r"vars\.DRIFT_AUDIT_ENABLED == '([^']*)'", cond))
+	assert job_values == script_values
+
+
 def main() -> int:
+	test_drift_audit_job_skips_unless_enabled()
+	test_drift_audit_job_condition_mirrors_script_values()
 	test_drift_audit_gate_disabled_skips_without_gh_calls()
 	test_drift_audit_dedups_runs_into_one_tracker_issue()
 	test_drift_audit_edits_existing_issue_instead_of_recreating()
