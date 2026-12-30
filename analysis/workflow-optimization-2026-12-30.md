@@ -318,3 +318,347 @@ Percentages (of lone findings) are shown only for reviewers with at least 20 lon
 | `anthropic/claude-sonnet-5.5` | 2 | 4 | 1 | 1 | 0 |
 | `openai/gpt-6-luna` | 2 | 5 | 2 | 2 | 0 |
 | `z-ai/glm-5.3-flash` | 2 | 2 | 0 | 0 | 0 |
+
+## Deep Audit — Workflows & Scripts (2026-12-30)
+
+### Section 1: Bug & Correctness Sweep
+
+**Scope and data gaps.** This pass went deep on `scripts/gh_helpers.sh` (the retry helpers), `.github/workflows/implement.yml`, `.github/workflows/plan.yml`, the "Resolve integration ref" blocks in five workflows, `scripts/unblock_judge.sh`, `scripts/review_rb_judge.sh`, `scripts/plan_split_dispatch.sh`, `scripts/tg_helpers.sh`, `scripts/workflow_failure_heal_intake.sh` and the scheduled workflows.
+- **`scripts/orchestrate_poll_process.sh` is not in this audit sandbox.** Glob and Grep found no file at that path. It is still referenced by `.github/workflows/orchestrate_poll.yml:1551-1555`, `tests/test_orchestrate_poll_process.py:26` and CLAUDE.md §15. Its loops and its batch helpers (`_fetch_candidate_issue_details_graphql`, `_fetch_linked_pr_status_graphql`) were therefore **not audited** [NEEDS VERIFICATION: sandbox exclusion versus a real relocation].
+- No shell was available, so the byte and character counts in Section 4 are estimates.
+- None of these findings repeats an item in the report's existing sections, which cover collector and telemetry changes S1, S2, C1, R1, R2 and R3.
+
+**BUG-001**
+- **Location:** `.github/workflows/implement.yml:4257-4298`, step "Handle no-op implementation".
+- **Severity:** Medium. **Category:** `bug`.
+- **Description:** In the fall-through path, the step posts the comment, then sets labels, all under `set -euo pipefail` (line 4044).
+  - The comment post `gh_retry gh api "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments" -f body="${noop_body}"` (lines 4281-4282) has no `|| …` guard.
+  - `gh api … -f` is a POST, so `gh_retry` makes a single attempt (`_gh_cmd_is_unsafe_post`, `scripts/gh_helpers.sh:3207-3219`, enforced at 3750-3752).
+  - One transient 5xx therefore ends the step before `ensure_label_exists` and the `--add-label 'ai:implementation-failed'` edits (lines 4287-4298) run. The issue is left without the failure label the orchestrator re-issues from (the comment at 4277 says "Labeling `ai:implementation-failed` for orchestrator re-processing").
+  - The sibling guards in the same step already tolerate this failure: Guard 0 at 4090-4094, and Guard 2 at 4250-4253.
+- **Recommended fix:** Apply the labels first, then post the comment best-effort:
+  ```bash
+  if ! gh_retry gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" -f body="${noop_body}" >/dev/null; then
+  	echo "::warning::Could not post the no-op comment on #${ISSUE_NUMBER}; the ai:implementation-failed label is still applied."
+  fi
+  ```
+  Use `${REPO}`, which is already set at line 4050, in place of `${{ github.repository }}` (see EXPR-003).
+
+**BUG-002**
+- **Location:** `.github/workflows/implement.yml:4042`, `4209-4227`.
+- **Severity:** Low. **Category:** `bug`.
+- **Description:** `IMPL_NOOP_ANCESTRY_THRESHOLD` comes from `vars` (line 4042). The only validation is `[[ "${threshold}" =~ ^[1-9][0-9]*$ ]]` (line 4211), which has no upper bound. `for hop in $(seq 1 "${threshold}")` makes 2 REST calls per hop (lines 4215 and 4219-4220). A mis-set variable such as `500` allows up to 1,000 calls per no-op run against the shared PAT budget. The comment at 4205 assumes "up to 2 * threshold calls".
+- **Recommended fix:** Clamp the value, for example `[ "${threshold}" -le 10 ] || threshold=10`, and log `IMPL_NOOP_ANCESTRY_THRESHOLD clamped=10` when the clamp applies.
+
+**BUG-003**
+- **Location:** `.github/workflows/implement.yml:5268-5282`, step "Collect PR metadata and changed files".
+- **Severity:** Low. **Category:** `bug`.
+- **Description:**
+  - `gh pr view … --json headRefName,files` (line 5270) returns at most the first 100 files, because gh's `files` field is a single GraphQL page [NEEDS VERIFICATION against the installed gh version].
+  - On a PR with more than 100 files, `CHANGED_FILES_FILE` is non-empty but truncated. The `git show` fallback (5277-5281) only runs when the file is empty, so `PR_METADATA_FILE.changed_files` is silently incomplete.
+  - The call is also a raw `gh` call with no retry. A transient failure falls back to `{}`, and then `jq '.files[].path'` errors out (it is masked by `|| true`).
+- **Recommended fix:**
+  - Read the files through the paginated REST pattern already used in `scripts/gh_helpers.sh:2041`: `gh_retry gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[].filename'`.
+  - Keep `headRefName` from a `gh_retry`-wrapped `gh pr view --json headRefName`.
+  - Alternatively, keep the current call and also run the git fallback when exactly 100 paths come back.
+
+**SEC-001**
+- **Locations:**
+  - `.github/workflows/plan.yml:235-238`
+  - `.github/workflows/clarify.yml:157-160`
+  - `.github/workflows/implement.yml:844-847`
+  - `.github/workflows/validate.yml:271-274` and `540-543`
+  - `.github/workflows/orchestrate_clarify_respond.yml:300-303`
+- **Severity:** Medium. **Category:** `security`.
+- **Description:**
+  - Each site builds `printf 'x-access-token:%s' "${GH_TOKEN}" | base64` (the GH_PAT) and passes it to git **on argv**: `git -c "http.extraHeader=Authorization: Basic ${resolver_git_auth_header}" "$@"`.
+  - Problem 1: argv is readable by every process on the runner through `/proc/<pid>/cmdline`, including tools the job launches afterwards.
+  - Problem 2: the base64 form is never registered with `::add-mask::`. Grep finds no `add-mask` in `plan.yml` and none for any `base64` header in `scripts/` or the workflows. Any git trace (`GIT_TRACE`, `GIT_CURL_VERBOSE`) or error echo of the header would print the token unmasked. The clone-log scrubber `sed -E 's#x-access-token:[^@]+@#…#'` (for example `plan.yml:264,277,287`) only matches the URL-embedded form, not the header form.
+  - The repo's own convention is env-only: `scripts/pr_checks_lib.sh:5108-5125` and `scripts/review_merge_train.sh:807-825` say "through GIT_CONFIG_* variables … never argv", and `scripts/alert_self_fix.sh:141-155` follows it.
+- **Recommended fix:**
+  - At each site, emit `echo "::add-mask::${resolver_git_auth_header}"` right after computing it.
+  - Replace the `git -c` wrapper with the `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic …" git "$@"` form, exactly as in `_asf_git_auth`.
+  - See DUP-004 for a shared helper.
+
+**SEC-002**
+- **Location:** `.github/workflows/implement.yml:4209-4227`, plus the marker source at `4261-4282`.
+- **Severity:** Low. **Category:** `security`.
+- **Description:**
+  - Guard 2 closes the current issue with `ai:closed` once `ancestor_noop_count >= threshold`.
+  - It counts an ancestor as a no-op when **any** comment on it matches `test("produced no repository changes"; "i")` (lines 4219-4220). Comment author is not filtered, and there is no machine marker; the fall-through body at 4261 has no HTML marker.
+  - Any user who can comment on the ancestor issues can plant that phrase and force an early `ai:closed` on a later re-issue. *Inference:* the chain only follows `Re-issued from #N` lines in automation-written bodies, so exploiting it takes comments on `threshold` consecutive ancestors.
+  - `plan.yml:413-436` shows the safer pattern: count markers only on comments whose `user.login` equals the GH_PAT login.
+- **Recommended fix:**
+  - Append `<!-- ai:implement-noop:v1 issue=${ISSUE_NUMBER} -->` to `noop_body`.
+  - In the jq filter, require `.user.login == $login` (resolved once with `gh api user --jq .login`, as at `plan.yml:395`) and the marker, instead of the free-text phrase.
+  - Keep the phrase match for one release for older comments, also limited to that login.
+
+**SHELL-001**
+- **Locations:** `.github/workflows/plan.yml:1861-1864` (`for cid in ${CLARIFY_IDS}`) and `.github/workflows/test-and-mark-stable.yml:3356` (`for JOB_ID in ${CAP_JOB_IDS}`).
+- **Severity:** Low. **Category:** `shellcheck`.
+- **Description:** Both loops expand unquoted variables (SC2086) and rely on jq emitting only numeric IDs. The second loop re-validates with `[[ … =~ ^[0-9]+$ ]]`; the first does not. This is safe today but fragile: a jq filter change that emits a non-ID string would be word-split and glob-expanded.
+- **Recommended fix:** Use `mapfile -t clarify_ids < <(jq -r … "${ISSUE_COMMENTS_FILE}")`, then `for cid in "${clarify_ids[@]}"; do [[ "${cid}" =~ ^[0-9]+$ ]] || continue; …`.
+
+### Section 2: GitHub API Call Redundancy Audit
+
+The report's "GH API Call Audit" section found no 429s or retry storms in this window. The items below are structural candidates.
+
+**API-001**
+- **Location:** `scripts/gh_helpers.sh:4017-4091` (`gh_api_json_to_file`).
+- **Severity:** Medium. **Category:** `api-redundancy`, a retry on non-transient errors.
+- **Description:**
+  - `gh_retry` (3815-3822) and `gh_retry_to_file` (3930-3938) call `_is_gh_permanent_failure` before retrying. The comment at 2479-2481 documents that order.
+  - `gh_api_json_to_file` does not. On a 404, 401 or 422 it retries `GH_RETRY_MAX_ATTEMPTS` times (default 5) with 1+2+4+8 = 15 s of sleeps (lines 4070-4077).
+  - Callers that expect a 404 pay for it:
+    - `scripts/workflow_failure_heal_intake.sh:1029` reads `issues/N` and treats a deleted issue as `issue_not_found`.
+    - `scripts/workflow_failure_heal_intake.sh:1049` reads `pulls/N`.
+    - Also lines 2508 and 2539.
+  - Callers already work around the gap with `GH_RETRY_MAX_ATTEMPTS=1` (4566, 4573, 4670, 5298, 5310, 5336, 5891) or bypass the helper entirely (comment at 3370-3375).
+- **Call count:** 5 calls and 15 s per permanent failure now; 1 call and 0 s after the fix.
+- **Recommended fix:** In the non-zero-exit branch (`gh_helpers.sh:4058-4061`), add the same short-circuit as `gh_retry_to_file`, ahead of the rate-limit check:
+  ```bash
+  if _is_gh_permanent_failure "${stderr_content}"; then
+  	echo "::warning::gh command failed with non-retryable error (attempt ${attempt}/${max_attempts}); not retrying: $(_gh_cmd_log_summary "$@")" >&2
+  	rm -f "${stderr_file}"
+  	: > "${outfile}"
+  	return 1
+  fi
+  ```
+  The `GH_RETRY_MAX_ATTEMPTS=1` workarounds can then be removed in a later pass.
+
+**API-002**
+- **Location:** `.github/workflows/implement.yml:4214-4227`.
+- **Severity:** Low. **Category:** `api-batching`.
+- **Description:** Each hop of the ancestor walk issues two REST calls: `issues/${current}` for the body (4215) and a paginated `issues/${parent_num}/comments` (4219-4220). The walk is sequential, because the next parent number comes from the body, so aliasing across hops is not possible. Within a hop, both reads fit in one GraphQL query.
+- **Call count:** 2 × threshold now (4 at the default of 2, more with paginated comments); 1 × threshold after the fix.
+- **Recommended fix:** One query per hop: `repository(owner:,name:){ issue(number:$n){ body comments(last:100){ nodes{ author{login} body } } } }`. Follow the batching-contract docstring convention of `_fetch_candidate_issue_details_graphql` (CLAUDE.md §15). Combine with SEC-002's author filter, and fail open to the existing REST path when the query errors.
+
+**API-003**
+- **Location:** `scripts/unblock_judge.sh:3677-3702`.
+- **Severity:** Low. **Category:** `api-batching`.
+- **Description:**
+  - Up to 10 fix-up issues (`.[:10]`, line 3683) are read one at a time with raw `gh api "repos/${REPOSITORY}/issues/${fixup}"` inside a `for` loop (3686-3689).
+  - The reads bypass `gh_retry`. Elsewhere in the same file, the run read at 6731 uses `gh_retry`. A single transient 5xx therefore returns `read_failed` (return 2) for the whole cancel path.
+- **Call count:** up to 10 now; 1 aliased GraphQL query after the fix.
+- **Recommended fix:**
+  - Build `i0: issue(number:N0){number state stateReason title body author{login} labels(first:50){nodes{name}}} …`, plus `repository{issue(…)}` aliases, in one `gh_retry gh api graphql` call.
+  - Map the result to the REST shape `unblock_actions.py cancel-fixups` reads (`user.login`, `labels[].name`, `state`) [NEEDS VERIFICATION of the fields that helper consumes].
+  - Treat a `null` alias as the current 404 `continue`. Fall back to the REST loop, wrapped in `gh_retry`, when the GraphQL call fails.
+
+**API-004**
+- **Location:** `scripts/plan_split_dispatch.sh:122-135`.
+- **Severity:** Low. **Category:** `api-redundancy`.
+- **Description:** The script makes up to 2 `actions/workflows/<file>` reads (125-126) to find the wrapper, then 1 `repos/${REPO}` read for `default_branch` (134). In consumer repos the first candidate, `internal-orchestrate.yml`, is always a 404.
+- **Call count:** 3 now; 1 after the fix, or 0 for the default branch when it is passed in.
+- **Recommended fix:**
+  - Read `repos/${REPO}/actions/workflows?per_page=100` once and pick `.workflows[] | select(.path | endswith("/internal-orchestrate.yml") or endswith("/ai-orchestrate.yml"))` together with its `.state`.
+  - Take the default branch from the caller's `github.event.repository.default_branch` through `env:` [NEEDS VERIFICATION that the plan.yml caller can export it]. Keep the REST read as the fail-open fallback.
+
+**API-005**
+- **Location:** `scripts/review_rb_judge.sh:1348-1353` and `1382-1387` (`_resilient_phase_swap`).
+- **Severity:** Low. **Category:** `api-redundancy`.
+- **Description:** One `DELETE …/labels/<name>` per stale phase label, inside `while read` loops. N is small, typically 1–3 phase labels. The comment at 1369-1372 says a full-label PUT is deliberately avoided for race safety.
+- **Call count:** N DELETEs now; 1 after the fix.
+- **Recommended fix:** Pass every stale label to one `gh_retry gh issue edit "${_rps_issue}" --repo "${REPOSITORY}" --remove-label a --remove-label b`. That is a single `removeLabelsFromLabelable` mutation, still targeted and never a PUT. Keep the per-label loop as the fallback when the edit fails, so the per-label warnings survive [NEEDS VERIFICATION that gh does not fail the whole edit when one label is already gone].
+
+**BATCH-001**
+- **Location:** `scripts/review_autofix_step_deterministic_skip_merge.sh:433-442`.
+- **Severity:** Low. **Category:** `api-batching`.
+- **Description:** One `POST issues/<n>/labels` per linked closing issue in a `while read` loop. A PR usually links one issue, so the saving is small.
+- **Call count:** N now; 2 after the fix (one label-id lookup plus one aliased `addLabelsToLabelable` mutation) when N is 3 or more.
+- **Recommended fix:** Only worth doing when N ≥ 3. Otherwise document the loop as bounded with a §15 audit comment above it.
+
+### Section 3: Code Duplication & Modularization Opportunities
+
+**DUP-001**
+- **Locations:**
+  - "Resolve integration ref" blocks: `.github/workflows/clarify.yml:115-369`, `.github/workflows/plan.yml:192-510`, `.github/workflows/implement.yml:801-982`, `.github/workflows/validate.yml:208-372`, `.github/workflows/orchestrate_clarify_respond.yml:260-394`.
+  - The `label_missing` hold Python is copied in `clarify.yml:301` and `plan.yml:417`.
+- **Severity:** Medium. **Category:** `duplication`.
+- **Description:**
+  - The same resolver bootstrap appears five times. Each copy defines `resolver_git_auth_header`, `resolver_git()`, `resolver_stage_fail_closed()`, the main-then-pin clone, and the exit-code fan-out for 0, 3 (`pr_not_open` / `label_missing`), 75 and 2. That is about 1,000 workflow lines in total.
+  - The comments already cross-reference each other ("as in clarify", `plan.yml:331,399,414`), and SEC-001 has to be fixed six times.
+  - These copies are also the largest interpolated run bodies (EXPR-001, EXPR-002).
+- **Recommended fix:**
+  - Keep only the bootstrap inline, about 50 lines: clone, pin, and verify `HEAD == resolver_ref`. It must run before any trusted support checkout exists.
+  - Move everything after `chmod +x "${resolver_script}"` into `scripts/resolve_integration_ref_step.sh`, run from the **pinned** `${resolver_stage_primary}` copy, the same trust root as `resolve_integration_ref.sh`.
+  - Signature: `resolve_integration_ref_step.sh --phase clarify|plan|implement|validate|clarify_respond --repo <owner/repo> --issue <n>`.
+  - It writes the existing `GITHUB_OUTPUT` keys unchanged (`ref`, `resolver_status`, `integration_branch_meta`, `pr_not_open`, `pr_not_open_pr`, `label_missing_hold`, `rate_limited_defer`) and `SKIP_PLAN` / phase equivalents to `GITHUB_ENV`.
+  - Pin the key set with a contract test like `tests/test_implement_step_scripts_contract.py`.
+
+**DUP-002**
+- **Locations:**
+  - Inline Telegram alert-relay send blocks: `.github/workflows/implement.yml:4151-4180`, `.github/workflows/update_workflows.yml:2392-2409`, `2448-2465` and `3396-3413`, `.github/workflows/issue_pr_status.yml:1326-1343` and `1723-1737`, `.github/workflows/check_failure_triage.yml:1128-1144`, `.github/workflows/validation-refresh.yml:360-376`, `.github/workflows/test-and-mark-stable.yml:6585-6602`.
+  - Script copies: `scripts/implement_handle_guard_block.sh:76-97` and `scripts/gh_helpers.sh:2887-2903`.
+- **Severity:** Medium. **Category:** `duplication`.
+- **Description:**
+  - There are ten inline workflow copies of the relay-then-direct send, plus two in scripts. The canonical version is `_tg_relay_post` in `scripts/tg_helpers.sh:287-334`.
+  - The copies have drifted. The canonical function validates `ALERT_RELAY_URL` against `^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$` (line 298) before sending `TG_BOT_SECRET` in the URL path. It also emits `ALERT_RELAY_FALLBACK reason=…` (lines 282-285).
+  - The inline copies, for example `implement.yml:4156-4158`, only check the `https://*` prefix and log nothing on fallback.
+  - `implement.yml:4140-4141` gives the reason for inlining: `tg_helpers.sh` "may have been cleaned up by the fetched-manifest step in consumer-repo runs".
+- **Recommended fix:**
+  - Add a self-contained `scripts/tg_relay_send.sh LEVEL TEXT` that sources nothing and re-uses `_tg_relay_post`'s body.
+  - Stage it with the other trusted support files under `IMPLEMENT_STAGED_SUPPORT_RUN_DIR` / `SUPPORT_SCRIPTS_DIR`, so the cleanup cannot remove it, and replace the ten workflow blocks with `bash "${…}/tg_relay_send.sh" CRITICAL "${TG_MSG}" || echo "::warning::…"`.
+  - Keep the `gh_helpers.sh` copy, since the rate-limit alert must not depend on `tg_helpers.sh`, but add the URL regex to it.
+
+**DUP-003**
+- **Locations:** `scripts/review_freshness_ci_failed.sh:62-79`, `scripts/review_autofix_step_changes_lost_redispatch.sh:99-122`, `scripts/review_autofix_step_post_commit_retrigger.sh:183-206`.
+- **Severity:** Low. **Category:** `duplication`.
+- **Description:** The same review-dispatch candidate ordering appears in three scripts: caller if it is a PR-named wrapper, then `ai-review.yml` / `internal-review.yml`, then a differently named caller, then `review_autofix.yml`. `review_freshness_ci_failed.sh:59-61` says it copies the order "Same order as review_autofix_step_post_commit_retrigger.sh".
+- **Recommended fix:**
+  - Add `review_dispatch_candidates <caller_workflow>` to `scripts/pr_checks_lib.sh`. It prints one workflow file name per line and includes the `^[A-Za-z0-9._-]+\.ya?ml$` fallback to `internal-review.yml`.
+  - Callers keep their own `gh workflow run` call and logging, and loop over `mapfile -t candidates < <(review_dispatch_candidates "${caller_workflow}")`.
+
+**DUP-004**
+- **Location:** git Basic-auth header construction, 39 occurrences across 22 files by Grep count.
+  - Private helpers already exist: `_asf_git_auth` (`scripts/alert_self_fix.sh:143-155`), `_abg_git_auth` (`scripts/alert_self_fix_break_glass.sh:375-386`), `scripts/pr_checks_lib.sh:5108-5125` and `scripts/review_merge_train.sh:807-825`.
+  - Other inline copies include `scripts/unblock_judge.sh:934-936` and `scripts/workflow_failure_heal_intake.sh:1527-1529`, `4284-4286` and `6478-6481`.
+- **Severity:** Low. **Category:** `duplication`.
+- **Description:** Every site re-implements the same `AUTHORIZATION: basic $(printf 'x-access-token:%s' … | base64 | tr -d '\n')` construction, with inconsistent placement (argv versus env, see SEC-001) and no masking.
+- **Recommended fix:** Add to `scripts/gh_helpers.sh`:
+  ```bash
+  # git_with_token_header TOKEN SERVER_URL git-args… — token as an env-only
+  # extraheader (never argv), masked in the job log.
+  git_with_token_header()
+  {
+  	local token="$1" server="${2%/}" header
+  	shift 2
+  	header="$(printf 'x-access-token:%s' "${token}" | base64 | tr -d '\n')"
+  	echo "::add-mask::${header}"
+  	GIT_CONFIG_COUNT=1 \
+  	GIT_CONFIG_KEY_0="http.${server}/.extraheader" \
+  	GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${header}" \
+  		git "$@"
+  }
+  ```
+  - Migrate the script call sites first.
+  - The workflow bootstrap sites in SEC-001 cannot source `gh_helpers.sh` before checkout, so they keep an inline copy of the same three lines.
+
+**DUP-005**
+- **Locations:** `.github/workflows/mark-stable.yml:1552-1563` and `.github/workflows/test-and-mark-stable.yml:5840-5851`.
+- **Severity:** Low. **Category:** `duplication`.
+- **Description:** The consumer `repository_dispatch` loop is duplicated in both workflows: the same `REPO_INDEX` counter, the same owner/repo regex, the same warning text and the same `GH_RETRY_IDEMPOTENT=true gh_retry gh api "repos/${REPO}/dispatches"`. Fan-out is inherent here, since `repository_dispatch` has no batch endpoint.
+- **Recommended fix:**
+  - Move the loop to `scripts/dispatch_stable_released.sh <consumer_file> <event_type>` and call it from both steps.
+  - Keep step `name:` / `id:` / `env:` in the workflows (CLAUDE.md §27).
+  - Register the script in the test registry.
+
+### Section 4: Expression Size Limit Risk Assessment
+
+**What the repo already guards.**
+- `tests/test_workflow_file_size_limit.py:28-98` fails CI for any `steps[].run` string that contains `${{` and is at least 18,000 characters (`RUN_EXPRESSION_GUARD_CHARS`). So no run body can be above the High threshold on a green `main`. *Inference:* every candidate below is under 18,000.
+- That test does **not** measure `if:`, `with:`, job-level `env:` or `runs-on:` expressions. A Grep for `if: .{1000,}` matched nothing. The only `if:` line of 800 characters or more is in `.github/workflows/ci.yml`. There is no `actions/github-script` usage. Non-run expressions are therefore low risk today.
+- Workflow file size: the 480,000-byte guard (`test_every_workflow_file_is_below_size_guard`) makes the 800 KB / 1 MB concern unreachable. The largest files by line count are `test-and-mark-stable.yml` (6,612 lines), `implement.yml` (6,185), `ci.yml` (5,928), `plan.yml` (5,884) and `review_autofix.yml` (5,247). The last recorded sizes are `implement.yml` at 404,795 bytes (`tests/test_implement_step_scripts_contract.py:14`) and `review_autofix.yml` at 465,643 bytes (`docs/plans/unattended-claude-pipeline-completion-plan.md:237`). Current byte counts could not be measured in this sandbox [NEEDS VERIFICATION with `wc -c`].
+
+**EXPR-001**
+- **Location:** `.github/workflows/plan.yml:204-509`, step "Resolve integration ref" (`id: refctx`).
+- **Severity:** Medium. **Category:** `expression-limit`.
+- **Description:**
+  - The body is about 306 lines, and `${{ }}` appears at lines 224-225 (`github.repository`, `github.sha`), 315 and 381.
+  - It holds several long prose lines: 445-446 (about 300–370 characters each), 495 (about 210) and 498 (about 430).
+  - **Estimated current size:** 16,000–17,900 characters after indent stripping [NEEDS VERIFICATION: measure `len(run)` as the guard test does].
+  - **Estimated headroom:** about 100–2,000 characters to the CI guard and about 3,100–5,000 to the 21,000 limit.
+- **Recommended fix (smallest):**
+  - Add `RESOLVER_SELF_REPO: ${{ github.repository }}` and `RESOLVER_SELF_SHA: ${{ github.sha }}` to the step's `env:`, which already carries `HOLD_EVENT_NAME` and similar values.
+  - Replace the four inline expressions. The body then contains no `${{`, so the 21,000 limit no longer applies to it.
+  - Longer-term: DUP-001 moves the body into `scripts/`.
+
+**EXPR-002**
+- **Location:** `.github/workflows/clarify.yml:115-369`, step "Resolve integration ref".
+- **Severity:** Low (Medium if the measured size is 15,000 or more). **Category:** `expression-limit`.
+- **Description:** This is a sibling of EXPR-001, about 240 body lines, with `${{ }}` at 146-147, 228 and 271. **Estimated size:** 13,500–16,000 characters; headroom to 21,000 is about 5,000–7,500 [NEEDS VERIFICATION].
+- **Recommended fix:** The same `env:` substitution as EXPR-001.
+
+**EXPR-003**
+- **Location:** `.github/workflows/implement.yml:4043-4298`, step "Handle no-op implementation".
+- **Severity:** Medium. **Category:** `expression-limit`.
+- **Description:**
+  - The body is about 256 lines. `${{ }}` appears at 4048, 4050, 4281, 4289, 4291, 4295 and 4297.
+  - It embeds three prose comment bodies that grow with each incident, the inline Telegram relay (DUP-002), and long one-line strings (4073, 4111, 4116, 4123, 4235, 4237, each about 250–360 characters).
+  - **Estimated size:** 15,000–17,000 characters; headroom to 21,000 is about 4,000–6,000 [NEEDS VERIFICATION].
+- **Recommended fix:**
+  - Replace every inline expression with values the step already has: `${REPO}` (set at 4050, from `GITHUB_REPOSITORY`) and `RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"`. That removes the expression regime entirely.
+  - Then extract the body to `scripts/implement_step_handle_noop.sh`, using the trusted-copy wrapper pattern pinned by `tests/test_implement_step_scripts_contract.py` (#9678, #10409). This also cuts about 14 KB from `implement.yml`.
+
+**EXPR-004**
+- **Location:** `.github/workflows/implement.yml:258-463`, step "Precheck approval phase label".
+- **Severity:** Low. **Category:** `expression-limit`.
+- **Description:** About 205 body lines, with `${{ github.repository }}` at 273, 318, 369, 393 and 405. **Estimated size:** 11,000–14,000 characters; headroom is about 7,000–10,000 [NEEDS VERIFICATION].
+- **Recommended fix:** Swap the five occurrences for `${GITHUB_REPOSITORY}` (a runner default env var), so the body stays outside the expression limit as it grows.
+
+### Section 5: Cross-Cutting Concerns
+
+**DEAD-001**
+- **Location:** `scripts/gh_helpers.sh:2713-2718` (`gh_rate_limit_breaker_tripped`).
+- **Severity:** Low. **Category:** `dead-code`.
+- **Description:** No caller exists in `scripts/`, `.github/workflows/` or `workflow-templates/`; Grep finds only its definition and comments. The comment at 2692-2695 says the only consumer (the `orchestrate_poll.yml` self-retrigger) "has been removed". The breaker file it reads is still written by `_gh_rate_limit_trip_breaker` (2702-2711) and read by `gh_rate_limit_breaker_active`, so only this predicate is unused.
+- **Recommended fix:** Remove the function, or mark it in the header (lines 1-20) as public API kept for consumer repos [NEEDS VERIFICATION of consumer usage].
+
+**CONSIST-001**
+- **Location:** `scripts/gh_helpers.sh:3891-3968` (`gh_retry_to_file`) and `4017-4091` (`gh_api_json_to_file`).
+- **Severity:** Medium. **Category:** `consistency`.
+- **Description:** Only `gh_retry` (3740-3880) has the #12200 rate-limit wait cap (`GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS`, 3753-3755 and 3830-3836, returning 75) and the #9927 `GH_RETRY_AFTER_CALL_HOOK` (3746-3748).
+  - Both file variants call `_gh_rate_limit_wait_for` without `--max-wait` (3945 and 4067), so a caller that sets the cap can still wait a full reset, up to 600 s per attempt (`_sleep_until_reset`, 2506).
+  - Their calls also never reach the hook, which is invoked only in `gh_retry`.
+  - Affected callers include `scripts/review_collect_pr_metadata.sh:135-329` (7 calls) and the 27 `gh_api_json_to_file` calls in `scripts/workflow_failure_heal_intake.sh`.
+- **Recommended fix:** Port the three blocks — hook invocation, `_ghr_max_wait` parsing with `--max-wait` passthrough, and the final 75 exit — into both functions verbatim. Extend the existing gh_helpers tests to cover all three helpers. Combine with API-001.
+
+**CONSIST-002**
+- **Location:** `.github/workflows/sync_ai_labels.yml:137`.
+- **Severity:** Low. **Category:** `consistency`.
+- **Description:** `if [ "${{ inputs.dry_run }}" = "true" ]` interpolates the input inline, while the same input reaches lines 182 and 271 through `env: DRY_RUN`. It is safe because the input is `type: boolean` (lines 11 and 23), but it differs from the repo's env-pass-through convention and puts the body under the expression regime.
+- **Recommended fix:** Add `DRY_RUN: ${{ inputs.dry_run }}` to that step's `env:` and test `"${DRY_RUN}"`.
+
+**CONSIST-003**
+- **Location:** `scripts/unblock_judge.sh:3689` versus `6731`.
+- **Severity:** Low. **Category:** `consistency`.
+- **Description:** The fix-up read uses raw `gh api`, while the run read in the same file uses `gh_retry gh api`. A transient failure on the first aborts `unblock_cancel` with `read_failed` (3693-3694).
+- **Recommended fix:** Wrap the read in `gh_retry`. The 404 `continue` still works, because `gh_retry` returns 1 at once on `HTTP 404` (`_is_gh_permanent_failure`) and keeps stderr in the redirected `err_file` [NEEDS VERIFICATION that gh_retry's escaped stderr warnings still contain `HTTP 404` for the `grep` at 3692]. API-003 supersedes this if adopted.
+
+**TODO/FIXME/HACK markers.** Grep for `\b(TODO|FIXME|HACK|XXX)\b` across `scripts/*.sh`, `scripts/*.py` and `.github/workflows/*.yml` matched only `scripts/files_touched_scope_guard.py:1394`, which is a string-exclusion comment, not a debt marker. No action.
+
+**DEBT-001 (runner concurrency, CLAUDE.md §33)**
+- **Location:** `.github/workflows/drift-audit.yml:3-39`, with `scripts/drift_audit.sh:6-14`.
+- **Severity:** Low. **Category:** `tech-debt`.
+- **Description:** The daily cron (`0 3 * * *`) starts a runner, checks out the repo and runs `drift_audit.sh`, which exits 0 at once unless `DRIFT_AUDIT_ENABLED` is `1`, `true`, `yes` or `on`. The variable defaults to `'false'` (line 30), so a default install spends one runner slot per day doing nothing.
+- **Jobs per event:** 1 now, 0 after the fix when disabled; enabled runs are unchanged. `timeout-minutes: 60` is unchanged and no awaited result moves.
+- **Recommended fix:** Add a job-level condition. GitHub's string `==` is case-insensitive, so this matches the script's parse:
+  `if: vars.DRIFT_AUDIT_ENABLED == 'true' || vars.DRIFT_AUDIT_ENABLED == '1' || vars.DRIFT_AUDIT_ENABLED == 'yes' || vars.DRIFT_AUDIT_ENABLED == 'on'`
+
+**DEBT-002 (runner concurrency, CLAUDE.md §33)**
+- **Location:** `.github/workflows/internal-memory-maintenance.yml:1-27` and `.github/workflows/memory_maintenance.yml`.
+- **Severity:** Low. **Category:** `tech-debt`.
+- **Description:**
+  - This is the only scheduled entry point whose called workflow has no `concurrency:` group at any level. Grep found none in `memory_maintenance.yml`.
+  - Its other trigger is `workflow_dispatch` with `history_trim` / `history_restore` inputs (lines 6-18), which rewrite ai-memory history. A manual restore can therefore overlap the monthly scheduled trim (`0 3 1 * *`).
+  - *Inference:* the lease push in `scripts/ai_memory_history_trim.py apply` (referenced at `memory_maintenance.yml:540-561`) mitigates lost updates [NEEDS VERIFICATION].
+  - For comparison, `internal-orchestrate-poll.yml` inherits a job-level group (`orchestrate_poll.yml:138-143`).
+- **Jobs per event:** unchanged at 1; overlapping runs queue instead of running concurrently. The 20-minute job timeout is unchanged.
+- **Recommended fix:** Add `concurrency: { group: ai-memory-maintenance-${{ github.repository }}, cancel-in-progress: false }` to the `maintenance` job in `memory_maintenance.yml`. It writes state, so it must never cancel in progress.
+
+**Runner-concurrency checks with no finding.**
+- `runner-scaler-health-probe.yml:23-27` already documents its §26 justification for a separate job that runs every 10 minutes.
+- `ci_pr_quick.yml` has `paths-ignore` and a `cancel-in-progress: true` group.
+- The consumer dispatch loops (DUP-005) are inherent fan-out with no batch API.
+- No per-item `gh workflow run` fan-out was found. The three retrigger loops (DUP-003) stop at the first successful candidate.
+
+### Section 6: Summary & Severity Matrix
+
+#### 6A. Findings Summary Table
+
+| Severity | Count | IDs |
+|---|---|---|
+| Critical | 0 | — |
+| High | 0 | — |
+| Medium | 8 | BUG-001, SEC-001, API-001, CONSIST-001, DUP-001, DUP-002, EXPR-001, EXPR-003 |
+| Low | 19 | BUG-002, BUG-003, SEC-002, SHELL-001, API-002, API-003, API-004, API-005, BATCH-001, DUP-003, DUP-004, DUP-005, EXPR-002, EXPR-004, DEAD-001, CONSIST-002, CONSIST-003, DEBT-001, DEBT-002 |
+
+#### 6B. Estimated Remediation Scope
+
+| Category | Files Touched | Estimated Effort |
+|---|---|---|
+| Critical/High bug fixes | None (no Critical/High findings) | Small |
+| API call optimization | `scripts/gh_helpers.sh`, `.github/workflows/implement.yml`, `scripts/unblock_judge.sh`, `scripts/plan_split_dispatch.sh`, `scripts/review_rb_judge.sh`, `scripts/review_autofix_step_deterministic_skip_merge.sh` | Medium |
+| Code modularization | `.github/workflows/{clarify,plan,implement,validate,orchestrate_clarify_respond,update_workflows,issue_pr_status,check_failure_triage,validation-refresh,test-and-mark-stable,mark-stable}.yml`; new `scripts/resolve_integration_ref_step.sh`, `scripts/tg_relay_send.sh`, `scripts/dispatch_stable_released.sh`; `scripts/gh_helpers.sh`, `scripts/pr_checks_lib.sh` and 3 review retrigger scripts | Large |
+| Expression size reduction | `.github/workflows/plan.yml`, `.github/workflows/clarify.yml`, `.github/workflows/implement.yml` | Small |
+| Medium/Low fixes | `.github/workflows/implement.yml`, the 5 resolver workflows (SEC-001), `scripts/gh_helpers.sh`, `.github/workflows/plan.yml`, `.github/workflows/test-and-mark-stable.yml`, `.github/workflows/sync_ai_labels.yml`, `.github/workflows/drift-audit.yml`, `.github/workflows/memory_maintenance.yml`, `scripts/unblock_judge.sh` | Medium |
