@@ -4,33 +4,42 @@
     {
       "github_issue": 12628,
       "head_branch": "ai/issue-12628",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52757012086",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52760422437",
       "issue_status": "done",
       "local_id": "collector-review-signals",
       "phase": "ai:done",
-      "run_id": 52757012086,
+      "run_id": 52760422437,
       "run_status": "in_progress",
-      "started_at": "2026-12-30T13:11:27Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 14,
-        "output": 8211,
-        "total": 8225
-      },
+      "started_at": "2026-12-30T13:31:45Z",
+      "substate": "LaunchingAgentProcess",
       "tracking_issue": 12588,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12628,
+      "head_branch": "ai/issue-12628",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52760422640",
+      "issue_status": "done",
+      "local_id": "collector-review-signals",
+      "phase": "ai:done",
+      "run_id": 52760422640,
+      "run_status": "in_progress",
+      "started_at": "2026-12-30T13:31:45Z",
+      "tracking_issue": 12588,
+      "wave": 2,
+      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T13:33:20Z",
+  "tick_at": "2026-12-30T13:45:36Z",
   "totals": {
     "deferred": 0,
-    "running": 1,
+    "running": 2,
     "tokens": {
-      "input": 14,
-      "output": 8211,
-      "total": 8225
+      "input": 0,
+      "output": 0,
+      "total": 0
     },
     "tracking_issues": 3
   },
