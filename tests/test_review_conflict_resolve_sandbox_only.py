@@ -2584,3 +2584,16 @@ def test_host_only_reissue_followup_comment_read_failure_retires_nothing(tmp_pat
 	other.mkdir()
 	_, zero_calls, _ = _run_reissue_guard(other, login=FOLLOWUP_LOGIN, open_issues=_followup_issues_with_comments(0), open_pulls=FOLLOWUP_PULLS)
 	assert not any("repos/o/r/issues/41/comments -F per_page" in call for call in zero_calls)
+
+
+@needs_jq
+def test_host_only_reissue_followup_over_50_comments_retires_nothing(tmp_path):
+	# More than 50 matching later-round comments: the cut is incomplete, so the
+	# follow-up is quoted but never marked or retired.
+	comments = [{"author": FOLLOWUP_LOGIN, "body": _followup_comment_body()} for _ in range(51)]
+	result, calls, _ = _run_reissue_guard(tmp_path, login=FOLLOWUP_LOGIN, open_issues=_followup_issues_with_comments(51),
+		open_pulls=FOLLOWUP_PULLS, followup_comments=comments)
+	assert _reissue_log_line(result.stdout).endswith(" followups=0"), result.stdout + result.stderr
+	text = "\n".join(calls)
+	assert "## Open review findings of the closed pull request" in text and "ai:reissue-followup:v1" not in text
+	assert not any("PATCH repos/o/r/issues/41" in call or "PATCH repos/o/r/pulls/50" in call for call in calls)
