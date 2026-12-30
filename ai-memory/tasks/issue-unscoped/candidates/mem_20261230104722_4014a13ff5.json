@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/12602-wip-cap-starvation.md:4 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog says an aged release is allowed \"only while fewer than cap + 2 pull requests are in flight\". The last run added `_pipeline_wip_cap_union_implementing` in scripts/plan_base_ci_gate.sh, so the in-flight count now also includes open `ai:implementing` issues. README.md:139 and the agents.d fragment were updated to match, but the changelog was not.\n  WHY: Only the release note is wrong; the code is correct. An operator who sees `PIPELINE_WIP_CAP outcome=held ... in_flight=4 cap=2 reason=cap_reached` with only 3 open pull requests (the case `test_wip_cap_aged_release_counts_implementing_issues_above_the_cap` asserts) cannot explain the hold from the changelog. All four reviewers rated this NIT, which maps to low here; there was no severity disagreement. Suggested fix: change \"cap + 2 pull requests\" to \"cap + 2 pull requests and `ai:implementing` issues\".\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/12602-wip-cap-starvation.md:line 4, \"and only while fewer than cap + 2 pull requests are in flight.\" | severity=NIT | confidence=4\n  PROBLEM: `_pipeline_wip_cap_union_implementing` (scripts/plan_base_ci_gate.sh, lines 1384-1401) is called in the cap-reached branch of `pipeline_wip_cap_hold_check` (lines 1502-1506) before the second `_pipeline_wip_cap_aged_release_ok` check. So the cap + overflow bound now counts open `ai:implementing` issues that have no pull request. The README row for `PIPELINE_WIP_MAX_HOLD_HOURS` and the agents.d \"Aged release\" bullet were updated. The changelog was not (it is not in last_run_changed_files.txt).\n  WHY: The code is correct; only the release note is wrong. An operator who sees `PIPELINE_WIP_CAP outcome=held issue=<n> in_flight=4 cap=2 reason=cap_reached` with only 3 open pipeline pull requests (as `test_wip_cap_aged_release_counts_implementing_issues_above_the_cap` asserts) cannot explain the refused release. Fix: change \"cap + 2 pull requests\" to \"cap + 2 pull requests and `ai:implementing` issues\".\n- TASK COMPLETENESS / INTENT GAPS: NONE. Part (a) follows AD-1 option A. Part (b) follows AD-2 option B. Part (c) is covered by the existing #12469 `followup_of_in_flight_pr` path, and `test_wip_cap_idle_labelled_pr_is_not_in_flight` asserts it.\n- Checks that found no problem (3 related items):\n  - `PIPELINE_WIP_IMPLEMENTING_READ` is set only at lines 1008 and 1399, and nothing resets `PIPELINE_WIP_IN_FLIGHT_CACHE` (the only other write is the append at line 1556).\n  - A failed read or a recount that does not parse falls through to the `cap_reached` hold, which is the safe direction.\n  - The extra read happens only after the first aged-release check succeeds.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/12602-wip-cap-starvation.md:line 4, \"Once the cap is reached, the oldest held plan whose hold is at least 72 hours old passes the cap anyway, at most once per poller or plan process, and only while fewer than cap + 2 pull requests are in flight.\" | severity=NIT | confidence=4\n  PROBLEM: (Filed under NAMING / BACKWARD COMPATIBILITY.) `_pipeline_wip_cap_union_implementing` in `scripts/plan_base_ci_gate.sh` merges open `ai:implementing` issues into the in-flight set before the second `_pipeline_wip_cap_aged_release_ok` check. The README row and the agents.d \"Aged release\" bullet were updated to match; the changelog was not.\n  WHY: The code behaves correctly; only the release note is wrong. `test_wip_cap_aged_release_counts_implementing_issues_above_the_cap` asserts `in_flight=4 cap=2 reason=cap_reached` with only 3 open PRs, and an operator cannot explain that hold from the changelog. Fix: change \"cap + 2 pull requests\" to \"cap + 2 pull requests and `ai:implementing` issues\".\n- TASK COMPLETENESS / INTENT GAPS: NONE. Part (c) is covered by the existing #12469 `followup_of_in_flight_pr` path, documented in the agents.d fragment and tested with the idle-PR case.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/12602-wip-cap-starvation.md:Line 4 says aged release is allowed while fewer than \"cap + 2 pull requests are in flight\"; scripts/plan_base_ci_gate.sh lines 1390-1396 now includes open `ai:implementing` issues in that count. | severity=NIT | confidence=4\n  PROBLEM: The changelog does not describe the in-flight count the implementation uses.\n  WHY: Operators cannot reconcile a cap hold with the changelog when `ai:implementing` issues add to the count. The new test `test_wip_cap_aged_release_counts_implementing_issues_above_the_cap` exercises this behaviour.\n- TASK COMPLETENESS / INTENT GAPS: NONE\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/12602-wip-cap-starvation.md:line 4 | severity=NIT | confidence=4\n  PROBLEM: The changelog still says an aged release happens \"only while fewer than cap + 2 pull requests are in flight\". `_pipeline_wip_cap_union_implementing` (scripts/plan_base_ci_gate.sh:1377-1402) merges open `ai:implementing` issues into the in-flight count before the second `_pipeline_wip_cap_aged_release_ok` check. The test asserts a hold at `in_flight=4 cap=2` with only 3 open PRs. README.md:139 and agents.d/12602-wip-cap-starvation.md were updated; the changelog was not.\n  WHY: No runtime failure; the code is correct and only the release note is wrong. An operator who sees `PIPELINE_WIP_CAP outcome=held ... in_flight=4 cap=2 reason=cap_reached` with only 3 open PRs cannot explain the hold from the changelog. The reviewer confirmed the pass-1 finding against the working tree; the changelog is the only stale surface.\n- TASK COMPLETENESS / INTENT GAPS: NONE\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dd0cc75db9479182a86ac8e75e0c8cc7bd0dbe3b5e5a36e87a075875a8a2ef7d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12618,
+    "run_id": "52731436962",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52731436962",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230104722_4014a13ff5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12618,
+    "run_id": "52731436962"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T10:47:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
