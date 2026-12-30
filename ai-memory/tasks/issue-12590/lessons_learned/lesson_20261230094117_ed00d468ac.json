@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-30T09:41:17Z",
+  "issue_number": 12590,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=tests/test_implement_post_codex_recovery.py:1-1; cited_path=tests/test_implement_post_codex_recovery.py; files_touched=.github/workflows/implement.yml, agents.d/12590-implement-noop-hardening.md, changelog.d/wfopt-2026-12-30-implement-noop-hardening.md, tests/test_implement_noop_handler_contract.py.",
+  "phase": "review_autofix",
+  "pr_number": 12621,
+  "record_id": "lesson_20261230094117_ed00d468ac",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tests/test_implement_post_codex_recovery.py",
+    ".github/workflows/implement.yml",
+    "agents.d/12590-implement-noop-hardening.md",
+    "changelog.d/wfopt-2026-12-30-implement-noop-hardening.md",
+    "tests/test_implement_noop_handler_contract.py"
+  ]
+}
