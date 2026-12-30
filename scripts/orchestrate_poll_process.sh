@@ -23825,6 +23825,11 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     merged|merged_deterministic)
       _VALIDATION_DISPATCH_HEAD_MEMO_KEY=""
       vdh_current_sha=""
+      # A hint the caller set (the moved-head re-dispatch) names the
+      # pre-merge head too. Kept, it would bind this run's pass to a commit
+      # the run never tested, and the pass would be discarded as "head moved"
+      # again and again while the default branch keeps moving.
+      VALIDATION_HEAD_BINDING_DISPATCH_HINT=""
       if validation_dispatch_integration_head "${TRACKING_NUM:-}" "${integration_branch}" >/dev/null; then
         vdh_current_sha="${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}"
       fi
@@ -23856,7 +23861,8 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
   # name the same commit and the dispatch makes no second ref read. Nothing
   # merges into the integration branch between that read and the dispatch.
   # A hint a caller already set (the moved-head re-dispatch in
-  # mark_validation_complete, a fresher read) is kept. An unreadable head
+  # mark_validation_complete, a fresher read) is kept unless the gate above
+  # merged after it, which clears it. An unreadable head
   # leaves the hint empty, so dispatch_validation_workflow reads it itself.
   if [ -z "${VALIDATION_HEAD_BINDING_DISPATCH_HINT:-}" ] && [[ "${vdh_current_sha}" =~ ^[0-9a-f]{40}$ ]]; then
     VALIDATION_HEAD_BINDING_DISPATCH_HINT="${vdh_current_sha}"
