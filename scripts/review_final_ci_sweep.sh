@@ -73,8 +73,8 @@
 # group larger than the cap rotates; priority heads keep coming first in
 # snapshot order, and the order between groups is unchanged. An unreadable
 # or invalid clock means slot 0, offset 0 (the old order). The done line's
-# trailing `rotate_offset=<k>` field is the known-success group's offset
-# (0 when it does not rotate). No API call and no stored state.
+# `rotate_offset=<k>` field (just before the trailing `api_calls=`) is the
+# known-success group's offset (0 when it does not rotate). No API call and no stored state.
 #
 # Base sync after a failed final CI run (final-CI self-heal, 2026-11-17).
 # A head whose only verdict is a failed CI run never gets another one:

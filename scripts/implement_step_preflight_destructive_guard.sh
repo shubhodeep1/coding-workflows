@@ -20,8 +20,9 @@ set -euo pipefail
 # ledger_missing base_missing ledger_invalid automation_path heal_scope_empty
 # out_of_scope heal_scope_error. The line carries no other fields and no
 # user-controlled values. A new non-zero exit must print the line with a new
-# snake_case token, also added to ALLOWED_REASONS in
-# tests/test_implement_preflight_guard_reason.py. Implicit set -e aborts are
+# snake_case token, also added to ALLOWED_REASONS and EXPECTED_REASON_ORDER in
+# tests/test_implement_preflight_guard_reason.py and to
+# IMPLEMENT_PREFLIGHT_GUARD_REASONS in scripts/collect_workflow_logs.py. Implicit set -e aborts are
 # not explicit exits and print no reason line.
 
 TEMP_INDEX_FILE="$(mktemp "${TMPDIR:-/tmp}/implement-preflight-index.XXXXXX")"
