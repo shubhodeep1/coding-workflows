@@ -4,13 +4,13 @@
     {
       "github_issue": 12631,
       "head_branch": "ai/issue-12631",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52794025276",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52797837385",
       "issue_status": "done",
       "local_id": "collector-wait-and-clone-detail",
       "phase": "ai:done",
-      "run_id": 52794025276,
+      "run_id": 52797837385,
       "run_status": "in_progress",
-      "started_at": "2026-12-30T16:40:43Z",
+      "started_at": "2026-12-30T17:02:00Z",
       "substate": "PreparingWorkspace",
       "tracking_issue": 12588,
       "wave": 3,
@@ -18,7 +18,7 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T16:59:27Z",
+  "tick_at": "2026-12-30T17:15:36Z",
   "totals": {
     "deferred": 0,
     "running": 1,
