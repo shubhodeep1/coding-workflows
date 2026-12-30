@@ -1,0 +1,23 @@
+{
+  "discovered_at": "2026-12-30T12:54:02Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/review_findings_record.py:1-1; cited_path=scripts/review_findings_record.py; files_touched=analysis/recommendation-processing-report.md, analysis/workflow-optimization-2026-12-23.md, changelog.d/wfopt-2026-12-23-unblock-invalid-verdict-name.md, changelog.d/wfopt-2026-12-23-validation-duration-collector.md, scripts/analyze_workflow_logs.py, scripts/collect_workflow_logs.py, scripts/unblock_judge.sh, tests/test_analyze_workflow_logs.py, tests/test_collect_workflow_logs.py, tests/test_unblock_judge.py.",
+  "phase": "review_autofix",
+  "pr_number": 12608,
+  "record_id": "lesson_20261230125402_ec90ab9c6b",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/review_findings_record.py",
+    "analysis/recommendation-processing-report.md",
+    "analysis/workflow-optimization-2026-12-23.md",
+    "changelog.d/wfopt-2026-12-23-unblock-invalid-verdict-name.md",
+    "changelog.d/wfopt-2026-12-23-validation-duration-collector.md",
+    "scripts/analyze_workflow_logs.py",
+    "scripts/collect_workflow_logs.py",
+    "scripts/unblock_judge.sh",
+    "tests/test_analyze_workflow_logs.py",
+    "tests/test_collect_workflow_logs.py",
+    "tests/test_unblock_judge.py"
+  ]
+}
