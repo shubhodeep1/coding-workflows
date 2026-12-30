@@ -203,6 +203,18 @@ def test_cleanup_without_helper_unlinks_symlink_and_keeps_outside_paths(tmp_path
 	assert (target / "keep").exists()
 
 
+def test_cleanup_without_helper_refuses_control_character_dir(tmp_path: Path) -> None:
+	# Same control-character rejection as the helper's dir_path_ok.
+	folder = tmp_path / "runner_temp" / "gh-app\tread"
+	folder.mkdir(parents=True)
+	result = _run_step(
+		_step(CLEANUP_STEP)["run"], tmp_path, {"GH_APP_READ_TOKEN_DIR": str(folder)}
+	)
+	assert result.returncode == 0, result.stderr
+	assert "nothing to clean up" in result.stdout
+	assert folder.exists()
+
+
 @pytest.mark.parametrize("name", [FETCH_STEP, CLEANUP_STEP])
 def test_step_body_refuses_symlinked_helper(name: str, tmp_path: Path) -> None:
 	real = _write_stub(tmp_path / "elsewhere", 0)

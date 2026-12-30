@@ -3723,9 +3723,14 @@ jobs:
             case "${gh_app_read_root}" in /*) ;; *) gh_app_read_dir="" ;; esac
             case "${gh_app_read_dir}" in "${gh_app_read_root%/}"/?*) ;; *) gh_app_read_dir="" ;; esac
             case "${gh_app_read_dir}" in */../*|*/./*|*/..|*/.|*//*) gh_app_read_dir="" ;; esac
+            case "${gh_app_read_dir}" in *[[:cntrl:]]*) gh_app_read_dir="" ;; esac
             if [ -n "${gh_app_read_dir}" ] && { [ -L "${gh_app_read_dir}" ] || [ -d "${gh_app_read_dir}" ]; }; then
               rm -rf -- "${gh_app_read_dir}" || true
-              echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; removed the read-only token folder directly."
+              if [ ! -e "${gh_app_read_dir}" ] && [ ! -L "${gh_app_read_dir}" ]; then
+                echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; removed the read-only token folder directly."
+              else
+                echo "::warning::gh_app_read_token.sh is not in the workflow support checkout; the read-only token folder could not be removed."
+              fi
             else
               echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; nothing to clean up."
             fi
