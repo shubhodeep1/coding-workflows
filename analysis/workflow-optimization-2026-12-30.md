@@ -662,3 +662,155 @@ The report's "GH API Call Audit" section found no 429s or retry storms in this w
 | Code modularization | `.github/workflows/{clarify,plan,implement,validate,orchestrate_clarify_respond,update_workflows,issue_pr_status,check_failure_triage,validation-refresh,test-and-mark-stable,mark-stable}.yml`; new `scripts/resolve_integration_ref_step.sh`, `scripts/tg_relay_send.sh`, `scripts/dispatch_stable_released.sh`; `scripts/gh_helpers.sh`, `scripts/pr_checks_lib.sh` and 3 review retrigger scripts | Large |
 | Expression size reduction | `.github/workflows/plan.yml`, `.github/workflows/clarify.yml`, `.github/workflows/implement.yml` | Small |
 | Medium/Low fixes | `.github/workflows/implement.yml`, the 5 resolver workflows (SEC-001), `scripts/gh_helpers.sh`, `.github/workflows/plan.yml`, `.github/workflows/test-and-mark-stable.yml`, `.github/workflows/sync_ai_labels.yml`, `.github/workflows/drift-audit.yml`, `.github/workflows/memory_maintenance.yml`, `scripts/unblock_judge.sh` | Medium |
+## API Call Consolidation & Dead-Call Analysis (2026-12-30)
+
+### Safety Tag Legend
+- **`SAFE_TO_MERGE`**: the implement stage may apply the fix directly. Both calls hit the same endpoint with the same filters, pagination and auth, in the same function or step. Nothing writes in between, failures behave the same, no concurrency boundary is crossed, and every cache contract is kept.
+- **`NEEDS_VERIFICATION`**: the change looks correct, but at least one of those conditions can't be proven by reading the code. The verification steps listed must pass before anyone implements it.
+- **`RISKY_SKIP`**: listed for visibility only and must not be auto-implemented. It touches pagination, retry or rate-limit code, auth probes, race-defending paths, or contractual log keys.
+
+### Consolidation Candidates (MERGE-###)
+
+**MERGE-001: one GraphQL call for closing references plus the body-text fallback in `review_collect_pr_metadata.sh`**
+- **Safety tag:** `NEEDS_VERIFICATION`
+- **Calls involved:**
+  - `scripts/review_collect_pr_metadata.sh:329-334`: the closing-references query.
+  - `scripts/review_collect_pr_metadata.sh:135`: inside `_fetch_linked_issue_bodies_graphql` (lines 80-180), called from line 384 only when the first call returns `[]` (lines 370-396).
+  - The fallback numbers are already known at lines 310-320, before the first call.
+- **Current → proposed call count:** 2 → 1 GraphQL calls per review run when closing references are empty and the PR title or body names an issue. The common path stays at 1.
+- **Endpoint:** `POST /graphql`, using `repository.pullRequest(number).closingIssuesReferences(first:50)` and up to 20 `issueOrPullRequest(number:)` aliases.
+- **Evidence:**
+  ```bash
+  -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){closingIssuesReferences(first:50){nodes{number title body author{login} authorAssociation labels(first:50){nodes{name}}}}}}}' \
+  ```
+  ```bash
+  if [ "${_linked_context_raw}" = "[]" ] && [ "${LINKED_ISSUE_FALLBACK_NUMBERS_JSON}" != "[]" ]; then
+  ```
+  - The two queries select the same fields per node: `number`, `title`, `body`, `author{login}`, `authorAssociation` and `labels(first:50)` (compare lines 98-116 with line 333).
+  - The log at line 393 notes that GitHub leaves closing references empty on a non-default base branch. *Inference:* orchestrator sub-PRs that target `orchestrator/project-*` integration branches pay both calls on every review.
+- **Proposed fix:**
+  1. When `LINKED_ISSUE_FALLBACK_NUMBERS_JSON` is not `[]`, append the `iN: issueOrPullRequest(...)` fragments built at lines 94-117 to the query at line 333. Use the same 20-issue cap as `_FALLBACK_MAX_ISSUES` (line 374), and drop `--jq` so the whole response is kept.
+  2. Split the response into `_linked_raw` (from the closing-references nodes) and `_fallback_json` (from the aliases, using the transform at lines 150-166).
+  3. At line 384, reuse `_fallback_json` instead of calling `_fetch_linked_issue_bodies_graphql` again.
+  4. Keep the function as the fallback when the combined call fails. Document the call contract in the style of the existing docstring (lines 69-79).
+- **Safety rationale:** the endpoint, auth (`GH_TOKEN`) and scope (the script's top level) are the same, but error handling is not. Fallback numbers come from free text and may not exist, and a NOT_FOUND alias can make `gh api graphql` exit non-zero. That would flip `_linked_fetch_ok` (lines 346-355) and stop `LINKED_ISSUES_JSON` from being exported, and `review_autofix_step_cache_linked_issues.sh:16` depends on that export.
+- **Downstream signal (verification):**
+  1. Confirm the exit status of `gh api graphql` when the response has both `data` and an `errors[].type == "NOT_FOUND"` entry for one alias.
+  2. If it exits non-zero, the combined call must fail open by re-running today's closing-references-only query, so `_linked_fetch_ok` and `LINKED_ISSUES_JSON` behave as before.
+  3. Confirm that `${LINKED_ISSUES_RAW_FILE}.status` becomes `ok` under exactly the same conditions as lines 362-369 and 389-392 (no truncation, every fallback alias hydrated).
+
+**MERGE-002: per-issue label reads in the post-merge validate dispatch**
+- **Safety tag:** `NEEDS_VERIFICATION`
+- **Calls involved:**
+  - `scripts/review_autofix_step_post_merge_validate_dispatch.sh:115-130`: a `gh issue view --json labels` read for each issue whose `labels_known != true`.
+  - Line 108 sets `labels: null` for every number found by the PR-text fallback.
+- **Current → proposed call count:** N → ceil(N/20). N is the number of issue references in the PR title or body, and nothing caps it on this path; `review_collect_pr_metadata.sh:374` caps the same parse at 20 elsewhere.
+- **Endpoint:** `POST /graphql` (what `gh issue view --json labels` issues), replaced by aliased `issueOrPullRequest(number:){ ... labels(first:100){nodes{name}} }`.
+- **Evidence:**
+  ```bash
+  issue_nodes_json="$(printf '%s\n' "${issue_numbers}" | jq -Rsc 'split("\n") | map(select(length > 0)) | map({number: tonumber, labels: null})')"
+  ```
+  ```bash
+  if issue_labels="$(gh_retry gh issue view "${issue_number}" --repo "${REPOSITORY}" --json labels --jq '.labels[].name' 2>/dev/null)"; then
+  ```
+  This is a per-item read inside a loop, which CLAUDE.md §15 says should be batched.
+- **Prior verdict:** "intentionally deferred" (`analysis/recommendation-processing-report.md:255`) and "VALID-BUT-RISKY … needs payload-parity verification" (line 589). The body has since moved out of `review_autofix.yml` into this script. The net-new detail is the parity data and fail-open shape below.
+- **Proposed fix:**
+  - Just before the `while` loop (line 115), when any node has `labels == null`, run one `gh_retry gh api graphql` with `iN: issueOrPullRequest(number:N){... on Issue{number labels(first:100){nodes{name}}} ... on PullRequest{number labels(first:100){nodes{name}}}}`. Follow the pattern of `_fetch_linked_issue_bodies_graphql` (`review_collect_pr_metadata.sh:80-180`) and the batch helpers named in CLAUDE.md §15.
+  - Fill `labels` in `issue_nodes_json` only for aliases that came back non-null.
+  - If the batch fails or an alias is null, leave `labels: null`. The existing per-issue read at line 119 then runs, and its warning-and-`continue` path at lines 126-128 is unchanged.
+- **Safety rationale:**
+  - The auth is the same (job `GH_TOKEN: secrets.GH_PAT`, `review_autofix.yml:992`).
+  - The loop's only write (`--remove-label` at line 151) runs on an issue after its own read, so prefetching labels for later issues doesn't change what they would read.
+  - It is not `SAFE_TO_MERGE` because the per-issue `validation_label_unknown` result has to come through a new fallback branch.
+- **Downstream signal (verification):**
+  1. Confirm that the gh version in use reads `labels(first:100)` for `issue view --json labels`, the same as the gate's query (`review_autofix_step_evaluate_gate.sh:252`).
+  2. Confirm that `gh issue view` on a PR number succeeds today, so `issueOrPullRequest` is the matching selector.
+  3. Add a test showing that a failed batch call leads to the same per-issue warnings and the same exit code as today.
+
+**MERGE-003: PR labels read plus PR metadata read in `review_enable_auto_merge.sh`**
+- **Safety tag:** `RISKY_SKIP`
+- **Calls involved:**
+  - `scripts/review_enable_auto_merge.sh:272`: a paginated read of the PR's labels.
+  - `scripts/review_enable_auto_merge.sh:343`: a full PR read.
+  - `scripts/review_enable_auto_merge.sh:172`: a PR head-SHA read, inside `reviewed_head_is_current_for_labels` (lines 163-181), reached on the e2e path at line 275.
+- **Current → proposed call count:** 2 per run (labels at 272, PR at 343) or 2 on the e2e path (272 and 172), down to 1 hypothetical hoisted PR read. Each PR read is plain `gh api`; the labels read paginates at 100 per page.
+- **Endpoints:**
+  - `GET /repos/{o}/{r}/issues/{n}/labels?per_page=100` with `--paginate`.
+  - `GET /repos/{o}/{r}/pulls/{n}` (twice).
+- **Evidence:**
+  - The PR response already carries `labels[]`, and the gate already treats that array as the full label set: `labels: ((.labels // []) | map(.name))` at `review_autofix_step_evaluate_gate.sh:138`, consumed as `pr_labels` at line 166.
+  - Hoisting the line-343 read above the e2e check would cover the label test, the head check at line 172, and the later `head.ref` / `head.sha` / `base.ref` reads (lines 354, 375 and 388).
+- **Proposed fix (not for auto-implementation):** move the line-343 read up to just before line 271. Derive `PR_LABELS_RAW` from `.labels[].name`, and let `reviewed_head_is_current_for_labels` accept the cached `.head.sha` on the e2e path.
+- **Safety rationale:**
+  - **Pagination:** the merge would replace a `--paginate` read. The comment at lines 261-270 shows that read was added for PRs carrying more than 30 labels (Copilot review #3 on PR #1823). That GitHub returns every label on a PR's `labels` array is not verified here.
+  - **Contractual log key:** a failed hoisted read would emit `AUTOFIX_MERGE_SKIPPED … reason=pr_state_unavailable` (line 348, #10260) on paths that log the e2e warning at line 290 today.
+  - **Deliberate freshness:** the read at line 172 is documented as a deliberate fresh read on the early exits (lines 170-171).
+- **Downstream signal (manual review):**
+  1. A maintainer must confirm from GitHub REST docs or a test PR with 100 or more labels that `pulls/{n}.labels` is never truncated.
+  2. They must accept the change in which log line fires for which failure, and update the `AUTOFIX_MERGE_SKIPPED` contract tests.
+  3. Until both are done, leave all three calls as they are.
+
+### Redundant Re-Fetch (REUSE-###)
+
+**REUSE-001: the post-merge validate dispatch re-runs the gate's identical closing-references query**
+- **Safety tag:** `NEEDS_VERIFICATION`
+- **Calls involved:**
+  - `scripts/review_autofix_step_evaluate_gate.sh:248-259`: gate job, step `evaluate`.
+  - `scripts/review_autofix_step_post_merge_validate_dispatch.sh:60-74`: the `post-merge-validate-dispatch` job, which `needs: gate` (`review_autofix.yml:983-999`).
+- **Current → proposed call count:** 2 → 1 per merged PR when the gate's lookup succeeded with `[]` and the PR title or body is non-empty. That is the only state in which the job runs with an empty linked-issue cache; see the job condition at `review_autofix.yml:990` and the `definitely_empty` rule at `evaluate_gate.sh:260-264`.
+- **Endpoint:** `POST /graphql` with `pullRequest.closingIssuesReferences(first:50){nodes{number labels(first:100){nodes{name}}}}`. The query string and `--jq` are byte-for-byte the same at `evaluate_gate.sh:252-253` and `post_merge_validate_dispatch.sh:65-66`.
+- **Evidence:**
+  ```bash
+  # evaluate_gate.sh:255-256 (success, possibly [])
+  POST_MERGE_LINKED_ISSUES_JSON="$(printf '%s' "${_post_merge_linked}" | jq -c '.' 2>/dev/null || echo '[]')"
+  post_merge_linked_issues_cache_known="true"
+  ```
+  ```bash
+  # post_merge_validate_dispatch.sh:60
+  if [ "${issue_nodes_json}" = "[]" ]; then
+  ```
+  The gate exports only the JSON (lines 3222-3224; job outputs at `review_autofix.yml:412-414`). The dispatch job therefore can't tell "known empty" from "lookup failed", so it re-queries in both cases.
+- **Prior verdict:** `analysis/recommendation-processing-report.md:1302` marked "reuse the linked-issue snapshot after merge" as already implemented. That verdict covers a non-empty cache and the both-empty skip. It does not cover the known-empty-with-text case, which `analysis/workflow-optimization-2026-10-17-3.md:719` and `analysis/workflow-optimization-2026-10-23-5.md:659-661` raised without a recorded verdict.
+- **Proposed fix:**
+  - In `evaluate_gate.sh`, next to line 3223, emit `post_merge_linked_issues_known=${post_merge_linked_issues_cache_known}`. The name was grepped: it appears only in `analysis/`, never in `scripts/` or `.github/`. Do not reuse the local variable name as the output name.
+  - In `review_autofix.yml`, add it to the gate `outputs:` block after line 414, and set `POST_MERGE_LINKED_ISSUES_KNOWN: ${{ needs.gate.outputs.post_merge_linked_issues_known }}` after line 999.
+  - Change `post_merge_validate_dispatch.sh:60` to `if [ "${issue_nodes_json}" = "[]" ] && [ "${POST_MERGE_LINKED_ISSUES_KNOWN:-false}" != "true" ]; then`. The `:-false` default follows CLAUDE.md §8.
+- **Safety rationale:**
+  - Both calls use `secrets.GH_PAT`, and the two jobs run one after the other, so no parallel job depends on either.
+  - The gate's read at line 248 is plain `gh api` with no retry, so "known" is set only on success, and a failure still falls back to the live query.
+  - It is not `SAFE_TO_MERGE` because it crosses a job boundary and adds a new output.
+- **Downstream signal (verification):**
+  1. Re-run `rg -n 'post_merge_linked_issues_known|POST_MERGE_LINKED_ISSUES_KNOWN' scripts .github` and confirm there are 0 hits.
+  2. Confirm that `closingIssuesReferences` on an already-merged PR can't change between the gate and dispatch jobs, or accept that edge case in writing.
+  3. Measure `review_autofix.yml` with `wc -c` after the 2-line addition and confirm it stays under the 480,000-byte guard (CLAUDE.md §24).
+  4. Add a test that an unset env var falls through to the live query.
+
+### Dead Calls (DEAD-API-###)
+No findings.
+- A targeted search for GETs whose output and exit status are both thrown away found only `scripts/workflow_failure_heal_intake.sh:6446`.
+- That call is `_branch_exists`, an existence probe whose exit status the caller uses, so it is not dead.
+
+### Cross-References to Deep Audit Section
+- API-001: RISKY_SKIP — the fix changes retry behaviour inside the `gh_api_json_to_file` loop (`gh_helpers.sh:4033-4082`) for every caller. Net-new detail:
+  - `_is_gh_permanent_failure` (`gh_helpers.sh:2487-2490`) doesn't match 403, so rate-limit 403s still reach `_is_gh_rate_limit`, in the same order as `gh_retry_to_file:3930-3940`.
+  - The new check belongs only in the failed-command branch (from line 4058). The invalid-JSON success branch (lines 4036-4057) must keep retrying.
+- API-002: RISKY_SKIP — the proposed `comments(last:100)` replaces a `--paginate` comments read, which changes page boundaries. Issues with more than 100 comments would silently drop older no-op markers.
+- API-003: RISKY_SKIP — this is the unblock judge's cancel path. Net-new detail:
+  - `cancel_fixups` (`scripts/unblock_actions.py:969-989`) reads only `number`, `state == "open"` (lowercase), `user.login`, `body`, and whether a `pull_request` key exists. A GraphQL mapping must lowercase `state` and build `user.login` from `author.login`; `labels`, `title` and `stateReason` are not needed.
+  - A deleted fix-up becomes a NOT_FOUND alias. That must fall back to the REST loop, not return `read_failed`.
+- API-004: NEEDS_VERIFICATION — the proposed listing is a single page (`actions/workflows?per_page=100`). This repo has 70 files under `.github/workflows/` today. Keep the per-file reads at `plan_split_dispatch.sh:125-132` as the fallback when `total_count > 100`. The consumer 404 at line 126 is already a single attempt, because `gh_retry` treats 404 as permanent.
+- API-005: RISKY_SKIP — this is a race-defending path: the comment at `review_rb_judge.sh:1369-1372` and the reconciliation reads at lines 1354 and 1388. Also, `gh issue edit --remove-label` looks up label names itself before the mutation [NEEDS VERIFICATION], so the "1 call" estimate may be 2 or more and saves nothing when N ≤ 2.
+- BATCH-001: NEEDS_VERIFICATION — net-new: add the issue node `id` and an alias `repository{label(name:"ai:ready-to-merge"){id}}` to the existing closing-references query at `review_autofix_step_deterministic_skip_merge.sh:419-425`. The batched `addLabelsToLabelable` mutation then needs no separate lookup: N POSTs become 1 mutation and 0 extra reads. Keep the per-issue warning at line 440 by falling back to the POST loop if the mutation fails.
+
+### Summary Counts
+These counts cover this pass's own findings. The Deep Audit tags are in the cross-reference list above.
+
+| Tag | Count | IDs |
+|---|---|---|
+| SAFE_TO_MERGE | 0 | — |
+| NEEDS_VERIFICATION | 3 | MERGE-001, MERGE-002, REUSE-001 |
+| RISKY_SKIP | 1 | MERGE-003 |
+
+### Implement-Stage Handoff
+- No SAFE_TO_MERGE findings in this pass.
