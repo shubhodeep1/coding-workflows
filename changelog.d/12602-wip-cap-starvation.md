@@ -1,0 +1,6 @@
+<!-- changelog: fixed -->
+- **Plans without `ai:priority` no longer wait behind the work-in-progress cap for days.** Stuck pipeline pull requests kept their cap slots, and `ai:priority` issues took every slot that freed up, so older held plans never reached the front of the queue. In the audit window, holds logged 8 to 35 pull requests in flight against a cap of 5 for nine days (#11636, #11642, #11643, #11658, #11659, #11669). The cap now changes in two ways:
+  - An open `ai/issue-<N>` pull request that carries a stuck label (`ai:review-blocked`, `ai:blocked` or `ai:needs-human` by default) and has not been updated for 24 hours no longer counts as in flight.
+  - Once the cap is reached, the oldest held plan whose hold is at least 72 hours old is approved anyway, at most once per poller tick, and only while fewer than cap + 2 pull requests are in flight.
+
+What this means for operators: look for `reason=aged_release` and the new trailing `idle_excluded=<n>` field on `PIPELINE_WIP_CAP` lines. You can tune both changes with repository variables. `PIPELINE_WIP_IDLE_PR_HOURS` and `PIPELINE_WIP_IDLE_PR_LABELS` control which pull requests count as idle. `PIPELINE_WIP_MAX_HOLD_HOURS` and `PIPELINE_WIP_AGED_OVERFLOW` control aged release. `PIPELINE_WIP_IDLE_PR_HOURS=0` and `PIPELINE_WIP_MAX_HOLD_HOURS=0` turn the two changes off and restore the previous behaviour.
