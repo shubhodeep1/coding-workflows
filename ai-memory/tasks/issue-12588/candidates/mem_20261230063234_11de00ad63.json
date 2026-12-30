@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-30.md\",\"issues\":[{\"id\":\"collector-review-signals\",\"title\":\"Collector: parse AUTOFIX_AUTO_MERGE_CHECKS (auto_merge_wait) and MERGE_DETECT_RESULT (merge_detect_result, merge_detect_error class)\",\"priority\":2},{\"id\":\"collector-wait-and-clone-detail\",\"title\":\"Collector: capacity-wait counts, slowest_step_unattributed_s, and fail_open_clone_details for AI memory telemetry\",\"priority\":3},{\"id\":\"collector-claude-cost-by-step\",\"title\":\"Collector: per-step Claude cost attribution (claude_cost_by_step) passed through the analyzer\",\"priority\":4},{\"id\":\"resolver-closed-pr-clean-exit\",\"title\":\"Review autofix: resolver step exits cleanly (PR_CLOSED=true) when the PR closed during the run\",\"priority\":1},{\"id\":\"implement-noop-hardening\",\"title\":\"implement.yml no-op handler: label before comment, clamp ancestry threshold, trusted marker for no-op ancestry count, runner env vars instead of inline expressions\",\"priority\":1},{\"id\":\"implement-pr-changed-files\",\"title\":\"implement.yml: retried, paginated changed-files read in \\\"Collect PR metadata and changed files\\\"\",\"priority\":3},{\"id\":\"unblock-cancel-fixup-read-retry\",\"title\":\"unblock_judge.sh: read cancel-path fix-up issues through gh_retry\",\"priority\":3},{\"id\":\"drift-audit-skip-when-disabled\",\"title\":\"drift-audit.yml: skip the job (no runner) when DRIFT_AUDIT_ENABLED is off\",\"priority\":4},{\"id\":\"resolver-step-expression-env\",\"title\":\"plan.yml / clarify.yml \\\"Resolve integration ref\\\": pass github.repository/sha through env instead of inline expressions\",\"priority\":4},{\"id\":\"final-report-and-delete-source\",\"title\":\"Record verdicts for workflow-optimization-2026-12-30.md in the processing report and delete the source doc\",\"priority\":6}],\"dependency_edges\":[{\"from\":\"collector-review-signals\",\"to\":\"collector-wait-and-clone-detail\"},{\"from\":\"collector-wait-and-clone-detail\",\"to\":\"collector-claude-cost-by-step\"},{\"from\":\"implement-noop-hardening\",\"to\":\"implement-pr-changed-files\"},{\"from\":\"collector-claude-cost-by-step\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"resolver-closed-pr-clean-exit\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"implement-pr-changed-files\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"unblock-cancel-fixup-read-retry\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"drift-audit-skip-when-disabled\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"resolver-step-expression-env\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"implement-noop-hardening\",\"to\":\"collector-review-signals\"},{\"from\":\"resolver-closed-pr-clean-exit\",\"to\":\"collector-review-signals\"},{\"from\":\"collector-wait-and-clone-detail\",\"to\":\"implement-pr-changed-files\"},{\"from\":\"implement-pr-changed-files\",\"to\":\"collector-claude-cost-by-step\"}]}",
+  "fingerprint": "c7566b9b275caa60c4165a40d81a2915dc85c357017d24d34359fdbf67249916",
+  "lineage": {
+    "issue_number": 12588,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52693999337",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52693999337",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261230063234_11de00ad63",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12588,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52693999337"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-30.md' into 10 issues (tracking #12588)",
+  "timestamps": {
+    "created_at": "2026-12-30T06:32:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
