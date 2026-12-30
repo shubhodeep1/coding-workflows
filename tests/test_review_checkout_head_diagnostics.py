@@ -35,7 +35,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / "scripts" / "review_autofix_step_checkout_pr_head_branch.sh"
 SUMMARY_RE = re.compile(
 	r"^REVIEW_HEAD_CHECKOUT stage=(?P<stage>[a-z_]+) "
-	r"outcome=(?P<outcome>ok|skipped_stale|skipped_no_push|failed) "
+	r"outcome=(?P<outcome>ok|skipped_stale|skipped_no_push|skipped_closed|failed) "
 	r"duration_ms=(?P<duration_ms>[0-9]+) "
 	r"fetch_ms=(?P<fetch_ms>[0-9]+|na) "
 	r"switch_ms=(?P<switch_ms>[0-9]+|na) "
@@ -54,6 +54,7 @@ REAL_GIT = shutil.which("git")
 # FAKE_GIT_FETCH_STDERR_FILE, fails FAKE_GIT_FAIL_SUBCMD, and otherwise
 # delegates to the real git. sleep: records the backoff, never waits.
 FAKE_FUNCTIONS = """git() {
+  if [ -n "${FAKE_GIT_TOKEN_LOG:-}" ]; then echo "token=${GH_TOKEN:+set}" >> "${FAKE_GIT_TOKEN_LOG}"; fi
   if [ "${1:-}" = "fetch" ] && [ -n "${FAKE_GIT_FETCH_COUNTER:-}" ]; then
     local fake_git_failed=0
     if [ -f "${FAKE_GIT_FETCH_COUNTER}" ]; then fake_git_failed="$(cat "${FAKE_GIT_FETCH_COUNTER}")"; fi
@@ -73,6 +74,20 @@ sleep() {
   echo "$*" >> "${FAKE_SLEEP_LOG}"
   return 0
 }
+timeout() {
+  echo "$*" >> "${FAKE_TIMEOUT_LOG}"
+  shift
+  "$@"
+}
+gh() {
+  echo "$* token=${GH_TOKEN:+set}" >> "${FAKE_GH_LOG}"
+  if [ -n "${FAKE_GH_RC:-}" ] && [ "${FAKE_GH_RC}" != "0" ]; then
+    echo "fake gh: failed" >&2
+    return "${FAKE_GH_RC}"
+  fi
+  printf '%s\\n' "${FAKE_GH_STATE:-}"
+  return 0
+}
 """
 
 
@@ -89,6 +104,9 @@ class Layout:
 		self.sleep_log = root / "sleep.log"
 		self.fetch_counter = root / "fetch_counter"
 		self.fetch_stderr = root / "fetch_stderr.txt"
+		self.gh_log = root / "gh.log"
+		self.timeout_log = root / "timeout.log"
+		self.git_token_log = root / "git_token.log"
 		self.reviewed_sha = ""
 
 	def git(self, *args: str, cwd: Path | None = None) -> str:
@@ -129,6 +147,10 @@ class Layout:
 			"RUNNER_TEMP": str(self.runner_temp), "FAKE_SLEEP_LOG": str(self.sleep_log),
 			"FAKE_GIT_FETCH_COUNTER": str(self.fetch_counter),
 			"FAKE_GIT_FETCH_STDERR_FILE": str(self.fetch_stderr),
+			# Never let a real runner token reach the step under test.
+			"GH_TOKEN": "",
+			"FAKE_GH_LOG": str(self.gh_log), "FAKE_TIMEOUT_LOG": str(self.timeout_log),
+			"FAKE_GIT_TOKEN_LOG": str(self.git_token_log),
 		}
 		env.update(overrides)
 		return env
@@ -402,3 +424,114 @@ def test_script_contract_is_additive() -> None:
 	handler = text[text.index("review_head_checkout_on_exit()"):text.index("REVIEW_HEAD_CHECKOUT_START_MS=")]
 	assert "exit " not in handler
 	assert "REVIEW_CHECKOUT_SHA=" not in text
+
+
+# Issue #12509: run 52488362256 failed at "Checkout PR head branch" because the
+# PR closed after "Collect PR metadata"; the head ref fetch then reported
+# not_found. One bounded `gh pr view` now turns CLOSED/MERGED into a clean skip.
+NOT_FOUND_STDERR = "fatal: couldn't find remote ref refs/heads/review/head\n"
+
+
+def _gh_calls(layout: Layout) -> list[str]:
+	if not layout.gh_log.exists():
+		return []
+	return layout.gh_log.read_text().splitlines()
+
+
+@pytest.mark.parametrize("state", ["CLOSED", "MERGED"])
+def test_not_found_on_closed_or_merged_pr_reports_skipped_closed(layout: Layout, state: str) -> None:
+	layout.fetch_stderr.write_text(NOT_FOUND_STDERR)
+	result = layout.run(FAKE_GIT_FETCH_FAILURES="99", GH_TOKEN="test-token", FAKE_GH_STATE=state)
+	assert result.returncode == 0, result.stderr
+	line, fields = _summary(result)
+	assert fields["stage"] == "pr_closed"
+	assert fields["outcome"] == "skipped_closed"
+	assert fields["git_exit_class"] == "not_found"
+	assert fields["fetch_attempts"] == "1"
+	assert fields["exit_code"] == "0"
+	assert fields["switch_ms"] == "na"
+	assert "test-token" not in result.stdout + result.stderr
+	github_env = layout.github_env.read_text()
+	assert "PR_CLOSED=true" in github_env
+	assert "CAN_PUSH" not in github_env and "TARGET_BRANCH=" not in github_env
+	assert _gh_calls(layout) == ["pr view 42 --repo o/r --json state --jq .state token=set"]
+	timeout_calls = layout.timeout_log.read_text().splitlines()
+	assert len(timeout_calls) == 1 and timeout_calls[0].startswith("30 gh pr view 42")
+	assert not layout.sleep_log.exists()
+	# git (fetch, rev-parse, ...) never saw the PAT.
+	assert layout.git_token_log.read_text().splitlines()
+	assert set(layout.git_token_log.read_text().splitlines()) == {"token="}
+	_assert_no_temp_files(layout)
+
+
+def test_not_found_on_closed_pr_reports_once_when_sourced(layout: Layout) -> None:
+	layout.fetch_stderr.write_text(NOT_FOUND_STDERR)
+	result = layout.run(sourced=True, FAKE_GIT_FETCH_FAILURES="99", GH_TOKEN="test-token", FAKE_GH_STATE="CLOSED")
+	assert result.returncode == 0, result.stderr
+	_, fields = _summary(result)
+	assert (fields["stage"], fields["outcome"], fields["exit_code"]) == ("pr_closed", "skipped_closed", "0")
+	assert "PR_CLOSED=true" in layout.github_env.read_text()
+
+
+@pytest.mark.parametrize(
+	"gh_overrides",
+	[
+		{"FAKE_GH_STATE": "OPEN"},
+		{"FAKE_GH_RC": "1"},
+		{"FAKE_GH_STATE": ""},
+		{"FAKE_GH_STATE": "PR_CLOSED=true"},
+	],
+)
+def test_not_found_on_open_pr_or_gh_failure_keeps_retry_and_fails(layout: Layout, gh_overrides: dict[str, str]) -> None:
+	layout.fetch_stderr.write_text(NOT_FOUND_STDERR)
+	result = layout.run(FAKE_GIT_FETCH_FAILURES="99", GH_TOKEN="test-token", **gh_overrides)
+	assert result.returncode == 1
+	_, fields = _summary(result)
+	assert (fields["stage"], fields["outcome"], fields["exit_code"]) == ("fetch", "failed", "1")
+	assert fields["fetch_attempts"] == "4"
+	assert fields["git_exit_class"] == "not_found"
+	assert layout.sleep_log.read_text().split() == ["2", "4", "8"]
+	assert "PR_CLOSED" not in layout.github_env.read_text()
+	# At most one state check per step run, even across 4 not_found attempts.
+	assert len(_gh_calls(layout)) == 1
+	_assert_no_temp_files(layout)
+
+
+@pytest.mark.parametrize(
+	"stderr_text",
+	[
+		"fatal: unable to access 'x': The requested URL returned error: 500",
+		"fatal: unable to access 'x': The requested URL returned error: 403",
+		"fatal: unable to access 'x': Could not resolve host: github.com",
+		"fatal: something unexpected happened",
+	],
+)
+def test_non_not_found_class_never_calls_gh(layout: Layout, stderr_text: str) -> None:
+	layout.fetch_stderr.write_text(stderr_text + "\n")
+	result = layout.run(FAKE_GIT_FETCH_FAILURES="99", GH_TOKEN="test-token", FAKE_GH_STATE="CLOSED")
+	assert result.returncode == 1
+	_, fields = _summary(result)
+	assert fields["git_exit_class"] != "not_found"
+	assert fields["fetch_attempts"] == "4"
+	assert _gh_calls(layout) == []
+	assert "PR_CLOSED" not in layout.github_env.read_text()
+
+
+@pytest.mark.parametrize(
+	"overrides",
+	[
+		{"PR_NUMBER": "abc", "GH_TOKEN": "test-token"},
+		{"PR_NUMBER": "42; echo pwned", "GH_TOKEN": "test-token"},
+		{"GH_TOKEN": ""},
+	],
+)
+def test_non_numeric_pr_number_or_missing_token_never_calls_gh(layout: Layout, overrides: dict[str, str]) -> None:
+	layout.fetch_stderr.write_text(NOT_FOUND_STDERR)
+	result = layout.run(FAKE_GIT_FETCH_FAILURES="99", FAKE_GH_STATE="CLOSED", **overrides)
+	assert result.returncode == 1
+	_, fields = _summary(result)
+	assert (fields["stage"], fields["outcome"], fields["git_exit_class"]) == ("fetch", "failed", "not_found")
+	assert fields["fetch_attempts"] == "4"
+	assert _gh_calls(layout) == []
+	assert not layout.timeout_log.exists()
+	assert "PR_CLOSED" not in layout.github_env.read_text()

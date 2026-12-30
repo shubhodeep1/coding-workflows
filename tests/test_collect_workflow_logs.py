@@ -3876,6 +3876,50 @@ def test_root_failure_class_promote_envgap_precedence():
 		assert untrusted_row["root_failure_class"] is None
 
 
+def test_root_failure_class_runner_setup_failed_fallback():
+	assert collector.RUNNER_SETUP_STEP_NAME == "Set up job"
+	assert collector.RUNNER_SETUP_FAILED_ROOT_FAILURE_CLASS == "runner_setup_failed"
+	setup_point = {"job_name": "tests-system-python (4)", "step_name": "Set up job"}
+	plain_logs = [{"step_name": "s", "content": "plain\n"}]
+	trusted = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": setup_point}
+	row = dict(trusted)
+	collector._apply_root_failure_class_from_full_logs(row, plain_logs)
+	assert row["root_failure_class"] == "runner_setup_failed"
+	# Marker-derived classes keep precedence over the runner-setup fallback.
+	promote_step = {"step_name": "p", "content": _promote_failed_line("smoke_gate_failed", _PROMOTE_SPACED_DETAIL)}
+	env_gap_step = {"step_name": "e", "content": _env_gap_line("gaps")}
+	for logs, expected in (
+		([{"step_name": "a", "content": _summary_line('{"finalize_reason":"editor_changes_lost"}')}], "editor_changes_lost"),
+		([{"step_name": "a", "content": _implement_result_line("failure", "blocked")}], "blocked"),
+		([promote_step], "smoke_gate_failed"),
+		([env_gap_step], "env_gap_gaps"),
+	):
+		row = dict(trusted)
+		collector._apply_root_failure_class_from_full_logs(row, logs)
+		assert row["root_failure_class"] == expected
+	# Other step names and malformed failure points stay None.
+	for step_name in (collector.PRE_RUNNER_FAILURE_STEP_NAME, "Run tests", "set up job", None, 7):
+		row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": step_name}}
+		collector._apply_root_failure_class_from_full_logs(row, plain_logs)
+		assert row["root_failure_class"] is None, step_name
+	for failure_point in (None, "Set up job", ["Set up job"]):
+		row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": failure_point}
+		collector._apply_root_failure_class_from_full_logs(row, plain_logs)
+		assert row["root_failure_class"] is None, failure_point
+	row = {"origin_trust": "trusted", "conclusion": "failure"}
+	collector._apply_root_failure_class_from_full_logs(row, plain_logs)
+	assert row["root_failure_class"] is None
+	# Untrusted, successful and cancelled runs stay None.
+	for other_row in (
+		{"origin_trust": "fork", "conclusion": "failure", "failure_point": dict(setup_point)},
+		{"origin_trust": "trusted", "conclusion": "failure", "log_download_status": "excluded_untrusted_origin", "failure_point": dict(setup_point)},
+		{"origin_trust": "trusted", "conclusion": "success", "failure_point": dict(setup_point)},
+		{"origin_trust": "trusted", "conclusion": "cancelled", "failure_point": dict(setup_point)},
+	):
+		collector._apply_root_failure_class_from_full_logs(other_row, plain_logs)
+		assert other_row["root_failure_class"] is None, other_row
+
+
 def test_main_root_failure_class_from_promote_cycle_failed():
 	log_text = "step output\n" + _promote_failed_line("smoke_gate_failed", _PROMOTE_SPACED_DETAIL) + "trailer\n"
 	rc, report, fetched, _stderr = _run_main_with_runs(

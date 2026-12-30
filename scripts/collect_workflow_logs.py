@@ -1947,6 +1947,9 @@ def _fetch_run_log_archive(
 # A failed job none of whose steps reached one of these conclusions failed
 # while queued or before a runner picked it up (only skipped/null steps).
 PRE_RUNNER_FAILURE_STEP_NAME = "pre_runner_failure"
+# GitHub's runner-provisioning step; a failure there gets this root failure class.
+RUNNER_SETUP_STEP_NAME = "Set up job"
+RUNNER_SETUP_FAILED_ROOT_FAILURE_CLASS = "runner_setup_failed"
 _PRE_RUNNER_STEP_CONCLUSIONS = frozenset(
     {"success", "failure", "cancelled", "neutral", "timed_out", "action_required", "startup_failure"}
 )
@@ -3332,6 +3335,18 @@ def _apply_root_failure_class_from_full_logs(run: dict[str, Any], full_logs: lis
             root_failure_class = _root_failure_class_from_promote_cycle_failed(full_logs)
         if root_failure_class is None:
             root_failure_class = _root_failure_class_from_env_gap_check(full_logs)
+        # A failed runner "Set up job" step emits no log marker (CI run 52471256480,
+        # tests-system-python (4)); see analysis/workflow-optimization-2026-12-29.md
+        # Reliability item 4. Failure only: a cancelled run's failure_point names the
+        # cancelled step, which is not a runner setup failure.
+        failure_point = run.get("failure_point")
+        if (
+            root_failure_class is None
+            and (run.get("conclusion") or "").lower() == "failure"
+            and isinstance(failure_point, dict)
+            and failure_point.get("step_name") == RUNNER_SETUP_STEP_NAME
+        ):
+            root_failure_class = _root_failure_class_from_value(RUNNER_SETUP_FAILED_ROOT_FAILURE_CLASS)
     run["root_failure_class"] = root_failure_class
     run["symptom_step"] = (
         _symptom_step_from_row(run) if run.get("origin_trust", "trusted") == "trusted" else None

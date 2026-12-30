@@ -158,6 +158,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-26.md`
 - `analysis/workflow-optimization-2026-12-27.md`
 - `analysis/workflow-optimization-2026-12-28.md`
+- `analysis/workflow-optimization-2026-12-29.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2627,3 +2628,18 @@ Source commit: `1c1980c22d0e1a46b2dcdab324b779f0d452d14b`
 | No-change sections (model, context and Semble/Serena picture; Other signals; AI Memory Health; Prompt Cache; GH API audit poller note on `process_tracking`, decided at O2; Orchestrator Health indicators; Pipeline Flow; per-repo restatements; Metrics Appendix; Reviewer Findings) | rejected | The doc proposes no separate change. |
 | Doc-dropped "already fixed on this ref" (Semble `target=overflow` runtime fallbacks, PR 12077) | already-implemented | Already on the ref, per the doc's own notes. |
 | Doc-dropped "previously decided" (tier1 consumer zero-second runs; consumer npm/dependency audit and Finalize Project 26; CI runner queue and re-sharding; Semble bootstrap/index cache; poller `SEMBLE_AVAILABLE=false`; issue-comment fan-out skipped runs; auto-heal reconcile starvation; promote/stable lag as an operational action) | rejected | Decided earlier, as the doc itself records. |
+
+### `analysis/workflow-optimization-2026-12-29.md`
+Source doc: `analysis/workflow-optimization-2026-12-29.md`
+Processed: 2026-12-29
+Source commit: `1230022a7b975acf7caa71c429d725407e1e437b`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| R1 / S1 (Reliability 1 / Speed 1): AI-memory read clone timeout, `AI_MEMORY_READ_CLONE_TIMEOUT_SECS` default 120, `_run_git` `timeout` | applied | `AI_MEMORY_READ_CLONE_TIMEOUT_SECS` and the `_run_git` timeout in `scripts/ai_memory_lib.py`; a timeout counts as a `network` failure for the existing read retry. Changelog `changelog.d/wfopt-2026-12-29-memory-read-clone-timeout.md`, fragment `agents.d/wfopt-2026-12-29-memory-read-clone-timeout.md`. Merged as PR 12518 (issue 12508). |
+| R2 / S2 (Reliability 2 / Speed 2): closed-PR clean exit | applied | The `not_found` PR-state recheck in `scripts/review_autofix_step_checkout_pr_head_branch.sh` logs `REVIEW_HEAD_CHECKOUT stage=pr_closed outcome=skipped_closed`; `GH_TOKEN` comes from `GH_PAT` on the step in `.github/workflows/review_autofix.yml`. Changelog `changelog.d/wfopt-2026-12-29-review-checkout-pr-closed.md`, fragment `agents.d/wfopt-2026-12-29-review-checkout-pr-closed.md`. Merged as PR 12522 (issue 12509). |
+| R3 (Reliability 3): Python Semble overflow fallback `cause=` parity | applied | `cause=` on the overflow `SEMBLE_FALLBACK reason=binary-unavailable` line in `scripts/targeted_file_context.py`, matching `semble_query_block` in `scripts/semble_helpers.sh`. Changelog `changelog.d/wfopt-2026-12-29-semble-python-fallback-cause.md`; no agents fragment. Merged as PR 12516 (issue 12510). |
+| R4 (Reliability 4): collector `runner_setup_failed` `root_failure_class` | applied | The `runner_setup_failed` fallback class in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-29-collector-runner-setup-failed.md`; no agents fragment. Merged as PR 12540 (issue 12539). |
+| Cost Optimizations, AI Memory Health push contention, GH API Call Audit, Prompt Cache & Memory System, Orchestrator Health, Pipeline Flow, Per-Repo restatements, Reviewer Findings, Data gaps | rejected | The doc proposes no separate change. |
+| Doc-dropped "already fixed on this ref" (overflow Semble fallback volume, PR 12077; `consolidator_missing` detail already printed as `warnings=` in `scripts/review_findings_record.py`; reviewer `memory_limit` attribution, PR 11945) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (CI runner queue and re-sharding; fun-token-multi-chain dependency audit gate; Semble bootstrap and index cache; clarify prompt-cache layout; memory push batching and contention; skipped-run fan-out and comment router; consumer lint step for run 52481848586; poller `SEMBLE_AVAILABLE=false` under lazy mode) | rejected | Decided earlier, as the doc itself records. |

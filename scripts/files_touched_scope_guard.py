@@ -208,11 +208,12 @@ ORIGIN_REFERENCE_PATTERNS = (
 	# implement-diagnose fix-up; also the footer of a plan.yml heal re-file (#11636)
 	re.compile(r"^-\s*Source issue:\s*#([1-9][0-9]{0,9})\b", re.MULTILINE),
 	re.compile(r"Accepted with this follow-up by the unblock judge \(#([1-9][0-9]{0,9})\)"),  # unblock accept_with_followup
-	re.compile(r"^-\s*Parent issue:\s*#([1-9][0-9]{0,9})\b", re.MULTILINE),  # review-blocked merge_with_followup
+	# review-blocked merge_with_followup: the parent issue, or the source PR when no issue is linked (#12544)
+	re.compile(r"^-\s*Parent issue:\s*#([1-9][0-9]{0,9})\b", re.MULTILINE),
 )
-# A review-blocked re-issue or follow-up whose metadata footer names no issue
-# names only its PR, so its source cannot be checked: it gets no automation
-# paths. The named-source line must sit in the same `---`-delimited block as
+# A review-blocked re-issue or follow-up whose metadata footer names no number
+# (written before #11465 / #12544, which name the PR itself when no issue is
+# linked) cannot have its source checked: it gets no automation paths. The named-source line must sit in the same `---`-delimited block as
 # the last `- Type:` line of that kind (the pipeline-written footer); a match
 # in the model-written prose above it only adds a check, never names a source.
 ORIGIN_UNNAMED_PATTERN = re.compile(r"^-\s*Type:\s*review-blocked-reissue\s*$", re.MULTILINE)
@@ -226,8 +227,9 @@ ORIGIN_MAX_DEPTH = 4
 ORIGIN_MAX_ISSUES = 8
 ORIGIN_REASONS = ("untrusted_origin", "origin_unverified")
 # A source may be a pull request (a review-blocked re-issue of a PR with no
-# linked issue names the PR in `- Replaces: #<PR>`; the issues endpoint serves
-# PRs too, #11465). A pipeline-authored PR is walked through its body's origin
+# linked issue names the PR in `- Replaces: #<PR>`, #11465, and a follow-up in
+# `- Parent issue: #<PR>`, #12544; the issues endpoint serves PRs too, so both
+# are walked the same way). A pipeline-authored PR is walked through its body's origin
 # references plus the issues its Closes/Fixes/Resolves/Refs lines name: the
 # `#N` form, or an issue URL in the PR's own repository (implement PR bodies
 # say `Closes https://github.com/<repo>/issues/N`). The two sets are unioned,
