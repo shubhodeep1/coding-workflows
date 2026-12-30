@@ -19,7 +19,9 @@ Eligibility (clarification Q1):
     judge from #N", "- Replaces: #N"). Follow-up references ("Accepted with
     this follow-up ...", "- Parent issue:", "- Source issue:", unblock fix-up
     markers) are not followed: they mark different work, and following them
-    would close #7216 itself. Every branch of the walk must end at a trusted
+    would close #7216 itself. A review-blocked follow-up's `- Parent issue:`
+    line may name a pull request (#12544, when the PR had no linked issue);
+    it is still never followed, so such a follow-up is not a candidate. Every branch of the walk must end at a trusted
     triage issue, and all of them must name the same pull request and check;
     anything else plans as usual.
 
