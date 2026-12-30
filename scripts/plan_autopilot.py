@@ -2486,12 +2486,13 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None,
 		else:
 			comment = "The plan autopilot applied this decision; it needed no file change, so there is no maintenance PR."
 		gh_api(f"repos/{repo}/issues/{number}/comments", "POST", {"body": comment})
-		gh_api(f"repos/{repo}/issues/{number}", "PATCH", {"state": "closed", "state_reason": "completed"})
-		closed.append(number)
-		known.pop(item["path"], None)
 		# Persisted by report in the state marker; the next collect compares
 		# these blobs with the plan at its audit base (issue #12598). After
 		# apply, HEAD is the last maintenance commit (or the audit head).
+		# Recorded before the close PATCH, so a close GitHub accepted whose
+		# response was lost (ReadError) still keeps its record. A close that
+		# really failed leaves the issue open: the next collect lists it, and
+		# the re-ask guard only runs for plans with no open decision issue.
 		applied[item["path"]] = {
 			"issue": number,
 			"pr": pr_number if item["path"] in edited else "",
@@ -2499,6 +2500,9 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None,
 			"blob_before": _plan_blob(workdir, head_sha, item["path"]),
 			"blob_after": _plan_blob(workdir, "HEAD", item["path"]),
 		}
+		gh_api(f"repos/{repo}/issues/{number}", "PATCH", {"state": "closed", "state_reason": "completed"})
+		closed.append(number)
+		known.pop(item["path"], None)
 	# A trusted answer collected this run but not closed (not applied, or the
 	# plan was asked again) must reach a later audit: keep the earlier answer
 	# window and force the next collect to re-read the comments (-1 never

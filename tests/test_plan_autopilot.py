@@ -2107,3 +2107,20 @@ def test_recent_applied_records_keep_the_marker_under_its_cap(monkeypatch: pytes
 	kept = data[pa.RECENT_APPLIED_KEY]
 	assert 0 < len(kept) < 20 and "docs/plans/p000.md" in kept and "docs/plans/p019.md" not in kept
 	assert len(pa.render_state_marker(data)) <= 1500
+
+
+def test_record_kept_when_close_response_is_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+	# Issue #12598: a close PATCH that raises (the response may be lost after
+	# GitHub accepted it) still leaves the record for report to persist.
+	monkeypatch.setattr(pa, "_now", lambda: NOW)
+	fake = FakeGh({"PATCH repos/o/r/issues/3": pa.ReadError("timeout")})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	state = {
+		"audit": {"result": _result(applied_decisions=[{"path": "docs/plans/a.md", "issue": 3}])},
+		"collect": {"decision_issues": {"docs/plans/a.md": {"number": 3, "comments": 1}}, "answers": ["docs/plans/a.md"]},
+		"apply": {},
+	}
+	sink: dict[str, Any] = {}
+	with pytest.raises(pa.ReadError):
+		pa.run_decisions("o/r", state, None, sink)
+	assert list(sink) == ["docs/plans/a.md"] and sink["docs/plans/a.md"]["issue"] == 3
