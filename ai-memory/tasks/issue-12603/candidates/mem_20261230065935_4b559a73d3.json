@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nThe exemption the audit asks for is already in the code. `_pipeline_wip_cap_inflight_followup` in `scripts/plan_base_ci_gate.sh` (lines 719\u2013804) matches the route marker with blocking above 0 and requires the matching follow-up marker for the same PR. That PR must be in the open-PR cache, and the check fails closed when the cache is empty. It is called at line 1248 and logs the reason `followup_of_in_flight_pr`. The GitHub facts show it merged in #12472 on 2026-12-29.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The plan's AUD-001 change is already on `main`. `_pipeline_wip_cap_inflight_followup` (`scripts/plan_base_ci_gate.sh` lines 719\u2013804) requires exactly one `AI_REVIEW_UNREACHABLE_ROUTE pr=N route=pr_branch blocking=B` line with B > 0. It also requires exactly one `AI_REVIEW_UNREACHABLE_FOLLOWUP pr=N` marker for the same N, and N must be in `PIPELINE_WIP_OPEN_PR_CACHE`; with that cache empty the check fails closed (line 764). It is called at line 1248 and sets `PIPELINE_WIP_HOLD_REASON=\"followup_of_in_flight_pr\"`, delivered by the merged #12472 for issue #12469. Option B only adds a cosmetic second log token, which brings registry and test churn for no fix. Option C would loosen the `- **Target branch:**` line check (lines 758 and 780), which the shipped code requires on purpose. The safe choice is to build nothing: no repository files change, and the pipeline records this issue as already delivered by #12472.",
+  "fingerprint": "bf69db8c3e166fec17b173a8be7d8ad2a4cdad4536746625b47dbde7cc2d86bf",
+  "lineage": {
+    "issue_number": 12603,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52697644143",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52697644143",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12603"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261230065935_4b559a73d3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12603,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52697644143"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12603",
+  "timestamps": {
+    "created_at": "2026-12-30T06:59:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
