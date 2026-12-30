@@ -371,6 +371,48 @@ def test_shared_fix_key_never_bare_when_class_header_is_beyond_scan_window(tmp_p
 	assert harness.identity(_finding(423, file="app/near.py"), head)["symbol"] == "run"
 
 
+def test_shared_fix_key_never_bare_when_flush_left_string_cuts_the_scope_walk(tmp_path: Path) -> None:
+	"""Flush-left text inside a triple-quoted string is not a top-level boundary."""
+	in_window = (
+		"def run(x):\n"
+		"    return eval(x)\n"
+		"\n"
+		"class A:\n"
+		"    def helper(self):\n"
+		'        return """\n'
+		"SELECT *\n"
+		"FROM t\n"
+		'"""\n'
+		"\n"
+		"    def run(self, x):\n"
+		"        return eval(x)\n"
+	)
+	beyond_window = (
+		"def run(x):\n"
+		"    return eval(x)\n"
+		"\n"
+		"class Big:\n"
+		"    def pad(self):\n"
+		+ "        x = 1\n" * 450
+		+ "    def sql(self):\n"
+		"        return '''\n"
+		"SELECT 1\n"
+		"'''\n"
+		"    def run(self, x):\n"
+		"        return eval(x)\n"
+	)
+	repo = tmp_path / "repo"
+	head = _commit(repo, {"app/a.py": in_window, "app/big.py": beyond_window})
+	harness = _Harness(tmp_path, repo)
+	for path, source in (("app/a.py", in_window), ("app/big.py", beyond_window)):
+		cited = source.count("\n")
+		top = harness.identity(_finding(2, file=path), head)
+		method = harness.identity(_finding(cited, file=path), head)
+		assert top["symbol"] == "run", path
+		assert method["symbol"] == "" and method["anchor"] == f"lines:{cited // 50}", path
+		assert method["key"] != top["key"], path
+
+
 def test_shared_fix_reissue_paths_keep_security_label_and_absent_rows_stay_legacy() -> None:
 	text = POLLER_PATH.read_text(encoding="utf-8")
 	assert text.count('security: ([.labels[]?.name] | index("ai:security") != null)') >= 3

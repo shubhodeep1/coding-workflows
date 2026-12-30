@@ -11606,7 +11606,8 @@ ${status_lines}" || true
 # cited line.  Python files: the nearest `def`/`class` indented less than
 # every non-blank line between it and the cited line, qualified with its
 # enclosing `def`/`class` names (`Class.method`); an enclosing scope beyond
-# the 400-line window gives no symbol (bucket key), never a bare name.  Other files: the
+# the 400-line window, or one cut short by a flush-left line inside an open
+# triple-quoted string, gives no symbol (bucket key), never a bare name.  Other files: the
 # nearest shell `name() {` / `function name`, JS/TS `function name` or Go
 # `func (recv) name` header with no column-0 `}` line between it and the cited
 # line.  The name keeps [A-Za-z0-9_:.$-], at most 120 characters.  No match or
@@ -11696,6 +11697,24 @@ def python_header_at_or_above(lines: list[str], index: int, limit: int, floor: i
 	return None
 
 
+TRIPLE_QUOTE_RE = re.compile(r"\"\"\"|'''")
+
+
+def in_open_string(lines: list[str], stop: int) -> bool:
+	"""True when a triple-quoted string is still open at the start of lines[stop].
+
+	Approximate (quotes in comments or one-line strings can miscount); every
+	caller treats True as "scope unknown" and falls back to the line bucket,
+	the safe direction (a duplicate issue, never two defects merged)."""
+	state = None
+	for quote in TRIPLE_QUOTE_RE.finditer("\n".join(lines[:stop])):
+		if state is None:
+			state = quote.group(0)
+		elif quote.group(0) == state:
+			state = None
+	return state is not None
+
+
 def python_symbol(lines: list[str], index: int) -> str:
 	floor = max(0, index - SCAN_LIMIT)
 	match = PY_HEADER_RE.match(lines[index])
@@ -11713,16 +11732,26 @@ def python_symbol(lines: list[str], index: int) -> str:
 	position = found[0]
 	while indent_of(lines[position]) > 0:
 		outer = python_header_at_or_above(lines, position, indent_of(lines[position]), floor)
+		if outer is not None and in_open_string(lines, outer[0]):
+			# A `def`/`class` line inside a string literal is not a scope.
+			return ""
 		if outer is None:
 			# Scan cut at the floor with no top-level line seen: the enclosing
 			# scope is unknown, so a bare name could merge two defects' keys.
 			# No symbol (line-bucket key) instead; a real top-level boundary
-			# (a column-0 line in range) keeps the name found so far.
-			if floor > 0 and not any(
-				candidate.strip() and indent_of(candidate) == 0
-				and not candidate.lstrip().startswith(("#", "@"))
-				for candidate in lines[floor:position]
-			):
+			# (a column-0 line in range) keeps the name found so far.  The
+			# stopping column-0 line counts only when it is code, not the
+			# flush-left content of an open triple-quoted string.
+			stop = next(
+				(
+					candidate_index
+					for candidate_index in range(position - 1, floor - 1, -1)
+					if lines[candidate_index].strip() and indent_of(lines[candidate_index]) == 0
+					and not lines[candidate_index].lstrip().startswith(("#", "@"))
+				),
+				None,
+			)
+			if (stop is None and floor > 0) or (stop is not None and in_open_string(lines, stop)):
 				return ""
 			break
 		position = outer[0]
