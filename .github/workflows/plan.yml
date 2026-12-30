@@ -5585,8 +5585,32 @@ jobs:
                   -F "body=@${root_comment_file}" >/dev/null 2>&1; then
                   scope_root_reused="true"
                 else
-                  echo "::warning::Could not add the held plan of #${ISSUE_NUMBER} to open re-file #${new_issue}; filing a new re-file."
-                  new_issue=""
+                  # gh_retry runs a POST once: a lost response may hide a copy
+                  # GitHub accepted. One read of #M for this plan's copy marker
+                  # (from the pipeline login, as the last line) before re-filing.
+                  copy_marker="$(tail -n 1 "${root_comment_file}" 2>/dev/null)"
+                  copy_comments="${RUNTIME_DIR}/plan_heal_scope_refile_root_copy_check.json"
+                  if [ -n "${copy_marker}" ] && gh_retry gh api --paginate "repos/${REPO_SLUG}/issues/${new_issue}/comments?per_page=100" > "${copy_comments}" 2>/dev/null \
+                    && python3 -I -B -c '
+          import json, sys
+          text, decoder, pos, found = open(sys.argv[1], encoding="utf-8").read(), json.JSONDecoder(), 0, False
+          while True:
+              while pos < len(text) and text[pos].isspace():
+                  pos += 1
+              if pos >= len(text):
+                  break
+              page, pos = decoder.raw_decode(text, pos)
+              for item in page if isinstance(page, list) else []:
+                  lines = (item.get("body") or "").strip().splitlines() if isinstance(item, dict) else []
+                  if lines and (item.get("user") or {}).get("login") == sys.argv[2] and lines[-1].strip() == sys.argv[3]:
+                      found = True
+          sys.exit(0 if found else 1)
+          ' "${copy_comments}" "${login}" "${copy_marker}" 2>/dev/null; then
+                    scope_root_reused="true"
+                  else
+                    echo "::warning::Could not add the held plan of #${ISSUE_NUMBER} to open re-file #${new_issue}; filing a new re-file. The comment may have been posted to #${new_issue}; check it for a duplicate held-plan comment."
+                    new_issue=""
+                  fi
                 fi
               fi
             fi

@@ -1723,3 +1723,29 @@ def test_heal_scope_refile_step_root_reuse_close_failure_rerun_keeps_wording(tmp
 	assert len(posts) == 1 and "earlier heal generation" in posts[0]
 	assert "The new issue carries the held plan" not in posts[0]
 	assert "outcome=closed" in github_output.splitlines()
+
+
+def test_heal_scope_refile_step_root_hit_lost_copy_response_reuses_the_refile(tmp_path):
+	# The copy POST "fails" but GitHub accepted it: the one read of #M finds the
+	# pipeline-login copy marker, so no second re-file is created.
+	root = "f" * 64
+	heal_body = f"<!-- workflow-failure-heal:root={root} -->\n" + HR_HEAL_BODY
+	covering = {"number": 11702, "state": "open", "user": {"login": PIPELINE},
+		"body": f"x\n\n- `scripts/foo.py`\n\n<!-- ai:heal-scope-refile-root:v1 root={root} -->"}
+	copy = {"id": 70, "created_at": "2026-12-10T11:00:00Z", "user": {"login": PIPELINE}, "author_association": "OWNER",
+		"body": f"> plan\n\n<!-- ai:heal-scope-refile-plan:v1 heal={HSR_ISSUE} plan_comment=777 -->"}
+	proc, calls, github_output, _created = _run_hsr_step(tmp_path, comments=[_hsr_hold(), copy], search=[covering],
+		heal_body=heal_body, env_extra={"FAKE_COMMENT_FAIL": "1"})
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert not [call for call in calls if _hr_is_create(call)]
+	assert [call for call in calls if "--paginate" in call and f"repos/{REPO}/issues/11702/comments?per_page=100" in call]
+	assert "new_issue=11702" in github_output.splitlines()
+	# The same marker from another author does not count.
+	run_dir = tmp_path / "forged"
+	run_dir.mkdir()
+	forged = dict(copy, user={"login": "mallory"})
+	proc, calls, github_output, _created = _run_hsr_step(run_dir, comments=[_hsr_hold(), forged], search=[covering],
+		heal_body=heal_body, env_extra={"FAKE_COMMENT_FAIL": "1"})
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert [call for call in calls if _hr_is_create(call)]
+	assert "may have been posted to #11702" in proc.stdout + proc.stderr
