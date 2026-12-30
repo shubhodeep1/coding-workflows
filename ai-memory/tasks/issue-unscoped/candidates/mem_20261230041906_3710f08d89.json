@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Collector classification gaps surface through periodic workflow-optimization analysis reports. They are fixed as small, targeted changes to scripts/collect_workflow_logs.py plus a changelog fragment named wfopt-<date>-<slug>. Plans for log-analysis improvements should extend the existing classifier rather than add new scripts.",
+  "fingerprint": "fcd040fc63085ea85a5201d2916e6702e3023f0c2591dc22bac445d7020ffc68",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52677113318",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52677113318",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12544",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12552",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12554",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12556",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12564",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12550",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12559",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12561",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12565",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12566"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261230041906_3710f08d89",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "collect_workflow_logs.py is repeatedly extended by workflow-optimization (wfopt) follow-up issues. These add failure classification, such as runner-setup-failed and preflight root-failure detection, together with tests in test_collect_workflow_logs.py.",
+  "timestamps": {
+    "created_at": "2026-12-30T04:19:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
