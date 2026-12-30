@@ -1201,7 +1201,9 @@ def _heal_identity(entry: dict[str, Any], settings: dict[str, Any]) -> tuple[str
 
 def _heal_identity_short(identity: tuple[str, str]) -> tuple[str, str]:
 	"""12-hex prefixes of a ``_heal_identity`` result, as kept in the state's
-	``recent_titles`` rows (#12600). Live and state comparisons cut alike."""
+	``recent_titles`` rows (#12600). An item's live identity is cut the same
+	way only before it is compared with a state peer; two live peers still
+	compare full identities."""
 	fingerprint, group = identity
 	return fingerprint[:12], (group[:12] if group else "")
 
