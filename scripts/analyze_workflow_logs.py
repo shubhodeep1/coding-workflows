@@ -589,7 +589,9 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 			step_cost = cost_step_totals.get("claude_cost_usd")
 			step_turns = cost_step_totals.get("claude_num_turns")
 			step_duration_ms = cost_step_totals.get("claude_duration_ms")
-			if type(step_cost) not in (int, float) or not math.isfinite(step_cost) or step_cost < 0:
+			# Bound the value before math.isfinite: an oversized int (e.g. 10**400)
+			# would raise OverflowError there instead of being dropped.
+			if type(step_cost) not in (int, float) or not 0 <= step_cost <= 1e9 or not math.isfinite(step_cost):
 				continue
 			if type(step_turns) is not int or step_turns < 0:
 				continue

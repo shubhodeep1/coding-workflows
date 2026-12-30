@@ -1493,6 +1493,7 @@ def test_normalized_run_view_passes_through_claude_cost_by_step():
 		"neg cost": dict(entry, claude_cost_usd=-1.0),
 		"nan cost": dict(entry, claude_cost_usd=float("nan")),
 		"inf cost": dict(entry, claude_cost_usd=float("inf")),
+		"huge int cost": dict(entry, claude_cost_usd=10**400),
 		"float turns": dict(entry, claude_num_turns=1.0),
 		"bool turns": dict(entry, claude_num_turns=True),
 		"neg duration": dict(entry, claude_duration_ms=-5),

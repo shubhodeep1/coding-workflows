@@ -9084,32 +9084,6 @@ def test_slow_jobs_fetch_marks_full_first_page():
 	assert rows[0]["jobs_fetch_status"] == "success"
 	assert rows[0]["diagnostic_failure_reason"] == "jobs: first_page_only"
 
-def main() -> int:
-	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-	passed = 0
-	failed = 0
-	for func in test_funcs:
-		name = func.__name__
-		try:
-			if func is test_pat_budget_daily_main_collects_wrapper_runs_without_duplicate_archives:
-				with tempfile.TemporaryDirectory() as test_dir:
-					func(Path(test_dir))
-			else:
-				func()
-			print(f"  PASS  {name}")
-			passed += 1
-		except Exception as exc:  # noqa: BLE001
-			print(f"  FAIL  {name}: {exc}")
-			failed += 1
-
-	print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
-	return 1 if failed > 0 else 0
-
-
-if __name__ == "__main__":
-	raise SystemExit(main())
-
-
 # ---------- claude_cost_by_step (workflow-optimization-2026-12-30 C1, Refs #12635) ----------
 
 
@@ -9221,6 +9195,7 @@ def test_cached_claude_cost_by_step_drops_forged_values():
 		dict(valid_entry, claude_cost_usd=-0.1),
 		dict(valid_entry, claude_cost_usd=float("nan")),
 		dict(valid_entry, claude_cost_usd=float("inf")),
+		dict(valid_entry, claude_cost_usd=10**400),
 		dict(valid_entry, claude_num_turns=1.0),
 		dict(valid_entry, claude_num_turns=True),
 		dict(valid_entry, claude_num_turns=-1),
@@ -9323,3 +9298,29 @@ def test_main_claude_cost_by_step_on_trusted_run_only():
 			assert "claude_cost_by_step" not in report["runs"][0], cached_value
 		else:
 			assert report["runs"][0]["claude_cost_by_step"] == expected
+
+
+def main() -> int:
+	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+	passed = 0
+	failed = 0
+	for func in test_funcs:
+		name = func.__name__
+		try:
+			if func is test_pat_budget_daily_main_collects_wrapper_runs_without_duplicate_archives:
+				with tempfile.TemporaryDirectory() as test_dir:
+					func(Path(test_dir))
+			else:
+				func()
+			print(f"  PASS  {name}")
+			passed += 1
+		except Exception as exc:  # noqa: BLE001
+			print(f"  FAIL  {name}: {exc}")
+			failed += 1
+
+	print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
+	return 1 if failed > 0 else 0
+
+
+if __name__ == "__main__":
+	raise SystemExit(main())

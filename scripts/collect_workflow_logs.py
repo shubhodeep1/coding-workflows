@@ -4602,7 +4602,9 @@ def _sanitized_claude_cost_by_step(value: Any) -> dict[str, dict[str, Any]] | No
         cost = totals.get("claude_cost_usd")
         turns = totals.get("claude_num_turns")
         duration_ms = totals.get("claude_duration_ms")
-        if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+        # Bound the value before math.isfinite / float(): an oversized JSON int
+        # (e.g. 10**400) would raise OverflowError there instead of being dropped.
+        if type(cost) not in (int, float) or not 0 <= cost <= 1e9 or not math.isfinite(cost):
             continue
         if type(turns) is not int or turns < 0 or type(duration_ms) is not int or duration_ms < 0:
             continue
