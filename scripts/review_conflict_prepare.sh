@@ -1315,6 +1315,286 @@ if [ "${_resolver_allowlist_count}" -gt 0 ] \
   fi
 fi
 # <<< .gitleaksignore union
+# >>> consumer activation gate list union (issue #12579)
+# Integration-sync PR #12423 (orchestrator/project-12405, run 52679864017)
+# failed closed with sandbox_path_host_only on
+# .github/ai/consumer_activation_gates.json: both sides had added a different
+# default-off variable to the sorted not_consumer_opt_in list (the CI test
+# test_every_default_off_switch_is_classified forces every new flag into this
+# one file), the resolver sandbox refuses every .github/ai/ path, and the
+# host-only take-base is off on orchestrator/project-* heads because taking
+# main's copy would drop the project's entries. Resolve it here, on the
+# trusted runner, as a keyed JSON union by `variable`: the base branch's
+# (MERGE_HEAD, index stage 3) file is kept entry for entry and byte for byte,
+# and each entry only the PR / integration side (HEAD, stage 2) has is added
+# (a `gates` entry appended, a `not_consumer_opt_in` entry inserted at its
+# sorted slot without reordering the base side). Only this one path is
+# touched, and only when every check holds; any other shape leaves it
+# unmerged, so the existing fail-closed path applies:
+#   - index stages exactly "1 2 3" or "2 3" (reason=stage_shape);
+#   - every stage a regular 100644 blob (reason=not_regular);
+#   - stage 3 is MERGE_HEAD's blob (reason=base_mismatch);
+#   - the schema validator loads from the trusted SUPPORT_SCRIPTS_DIR, never
+#     the PR worktree (reason=validator_unavailable);
+#   - every stage is JSON without duplicate keys (reason=malformed) and passes
+#     consumer_activation_gates.validate_gate_list (reason=invalid);
+#   - top-level keys other than the two lists are equal (reason=top_level_edit);
+#   - stage 3 is in the committed 2-space format (reason=noncanonical);
+#   - neither side dropped a merge-base variable (reason=deletion);
+#   - a variable on both sides sits in the same list (reason=cross_list) with
+#     identical content (reason=same_key_edit).
+# Blobs are read from the index (git show :<stage>:), never the worktree. The
+# staged blob must pass the validator, hold every stage 2 and stage 3 entry
+# unchanged in its list and in stage 3's order, and the path must no longer be
+# unmerged; otherwise the step exits 1 before any resolver run. When nothing
+# else is unmerged the merge is committed here, or on orchestrator/project-*
+# after the integration fingerprint check below (where the verified path is
+# exempt from re-expansion); otherwise the path drops out of the resolver
+# allowlist, prompt and snapshot.
+# Switch: CONFLICT_ACTIVATION_GATES_UNION_ENABLED (default true; unset, empty
+# or true in any case is on, false off, anything else off with a warning).
+# Log key: CONFLICT_RESOLVER_ACTIVATION_GATES_UNION pr=<n> outcome=merged|skip
+#   reason=<token> stages=<s> added=<count>
+_cag_resolved=false
+_cag_defer_commit=false
+_cag_pr="${PR_NUMBER:-none}"
+_cag_path=".github/ai/consumer_activation_gates.json"
+_cag_switch="$(printf '%s' "${CONFLICT_ACTIVATION_GATES_UNION_ENABLED-}" | tr '[:upper:]' '[:lower:]')"
+_cag_enabled=false
+_cag_switch_reason="disabled"
+case "${_cag_switch}" in
+  ''|true) _cag_enabled=true ;;
+  false) ;;
+  *)
+    _cag_switch_reason="switch_invalid"
+    echo "::warning::consumer activation gate list union: CONFLICT_ACTIVATION_GATES_UNION_ENABLED has an unrecognised value; the union is off."
+    ;;
+esac
+_cag_merge_py='
+import copy, json, os, sys
+mode, d, stages, support = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+LISTS = ("gates", "not_consumer_opt_in")
+def done(line):
+	print(line)
+	sys.exit(0)
+fail_line = "result=fail" if mode == "verify" else "result=skip reason=validator_unavailable"
+try:
+	sys.path.insert(0, support)
+	from consumer_activation_gates import validate_gate_list, GateListError
+except Exception:
+	done(fail_line)
+def no_dupes(pairs):
+	obj = {}
+	for k, v in pairs:
+		if k in obj:
+			raise ValueError("duplicate key")
+		obj[k] = v
+	return obj
+def no_constant(name):
+	raise ValueError("constant")
+def load(name):
+	with open(os.path.join(d, name), "rb") as fh:
+		raw = fh.read()
+	return raw, json.loads(raw.decode("utf-8"), object_pairs_hook=no_dupes, parse_constant=no_constant)
+def canonical(obj):
+	return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+def valid(obj):
+	try:
+		validate_gate_list(obj)
+	except (GateListError, TypeError, ValueError, AttributeError):
+		return False
+	return True
+def top(obj):
+	return {k: v for k, v in obj.items() if k not in LISTS}
+def key(entry):
+	return json.dumps(entry, sort_keys=True, ensure_ascii=False)
+def index(obj):
+	out = {}
+	for name in LISTS:
+		for entry in obj[name]:
+			out[entry["variable"]] = (name, entry)
+	return out
+names = ["2", "3"] + (["1"] if stages == "1 2 3" else [])
+try:
+	docs = {n: load(n) for n in names}
+except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+	done("result=fail" if mode == "verify" else "result=skip reason=malformed")
+for n in names:
+	if not valid(docs[n][1]):
+		done("result=fail" if mode == "verify" else "result=skip reason=invalid")
+theirs_b, theirs = docs["3"]
+ours = docs["2"][1]
+om, tm = index(ours), index(theirs)
+if mode == "verify":
+	try:
+		staged_b, staged = load("0")
+	except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+		done("result=fail")
+	if not valid(staged) or staged_b != canonical(staged) or top(staged) != top(theirs):
+		done("result=fail")
+	sm = index(staged)
+	if set(sm) != set(om) | set(tm):
+		done("result=fail")
+	for side in (om, tm):
+		for var, (name, entry) in side.items():
+			if sm[var][0] != name or key(sm[var][1]) != key(entry):
+				done("result=fail")
+	for name in LISTS:
+		base_order = [e["variable"] for e in theirs[name]]
+		kept = [e["variable"] for e in staged[name] if e["variable"] in tm]
+		if kept != base_order:
+			done("result=fail")
+	done("result=ok")
+for n in names:
+	if top(docs[n][1]) != top(theirs):
+		done("result=skip reason=top_level_edit")
+if theirs_b != canonical(theirs):
+	done("result=skip reason=noncanonical")
+if "1" in docs:
+	for var in index(docs["1"][1]):
+		if var not in om or var not in tm:
+			done("result=skip reason=deletion")
+for var in set(om) & set(tm):
+	if om[var][0] != tm[var][0]:
+		done("result=skip reason=cross_list")
+for var in set(om) & set(tm):
+	if key(om[var][1]) != key(tm[var][1]):
+		done("result=skip reason=same_key_edit")
+merged = copy.deepcopy(theirs)
+added = 0
+for name in LISTS:
+	for entry in ours[name]:
+		var = entry["variable"]
+		if var in tm:
+			continue
+		entry = copy.deepcopy(entry)
+		target = merged[name]
+		if name == "gates":
+			target.append(entry)
+		else:
+			pos = len(target)
+			for i, other in enumerate(target):
+				if other["variable"] > var:
+					pos = i
+					break
+			target.insert(pos, entry)
+		added += 1
+if not valid(merged):
+	done("result=skip reason=invalid")
+with open(os.path.join(d, "merged"), "wb") as fh:
+	fh.write(canonical(merged))
+done("result=merged added=%d" % added)
+'
+if [ "${_resolver_allowlist_count}" -gt 0 ] \
+   && grep -Fxq -- "${_cag_path}" "${RESOLVER_ALLOWLIST_FILE}" 2>/dev/null; then
+  _cag_stages="$(git ls-files -u -s -- "${_cag_path}" | awk '{print $3}' | sort -u | tr '\n' ' ')"
+  _cag_stages="${_cag_stages% }"
+  _cag_reason=""
+  _cag_added=0
+  _cag_support="${SUPPORT_SCRIPTS_DIR:-}"
+  if [ "${_cag_enabled}" != "true" ]; then
+    _cag_reason="${_cag_switch_reason}"
+  elif ! git rev-parse -q --verify 'MERGE_HEAD^{commit}' >/dev/null 2>&1; then
+    _cag_reason="base_mismatch"
+  else
+    case "${_cag_stages}" in
+      '1 2 3'|'2 3') ;;
+      *) _cag_reason="stage_shape" ;;
+    esac
+  fi
+  if [ -z "${_cag_reason}" ] \
+     && [ -n "$(git ls-files -u -s -- "${_cag_path}" | awk '$1 != "100644"')" ]; then
+    _cag_reason="not_regular"
+  fi
+  if [ -z "${_cag_reason}" ]; then
+    _cag_base_oid="$(git rev-parse -q --verify "MERGE_HEAD:${_cag_path}" 2>/dev/null || true)"
+    _cag_stage3_oid="$(git rev-parse -q --verify ":3:${_cag_path}" 2>/dev/null || true)"
+    if [ -z "${_cag_base_oid}" ] || [ "${_cag_base_oid}" != "${_cag_stage3_oid}" ]; then
+      _cag_reason="base_mismatch"
+    fi
+  fi
+  # The schema validator is trusted code: load it only from the support
+  # checkout (absolute path, regular non-symlink modules), never the PR
+  # worktree, the same rule as _conflict_prepare_guard_hook_pairs.
+  if [ -z "${_cag_reason}" ]; then
+    case "${_cag_support}" in
+      /*)
+        for _cag_mod in consumer_activation_gates.py operator_step_issue.py; do
+          if [ ! -f "${_cag_support}/${_cag_mod}" ] || [ -L "${_cag_support}/${_cag_mod}" ]; then
+            echo "::warning::consumer activation gate list union: trusted module ${_cag_mod} is missing from SUPPORT_SCRIPTS_DIR or is a symlink; the union is off."
+            _cag_reason="validator_unavailable"
+          fi
+        done
+        ;;
+      *)
+        echo "::warning::consumer activation gate list union: SUPPORT_SCRIPTS_DIR is unset or not absolute; the union is off."
+        _cag_reason="validator_unavailable"
+        ;;
+    esac
+  fi
+  if [ -z "${_cag_reason}" ]; then
+    _cag_dir="$(mktemp -d)"
+    _cag_result=""
+    if { [ "${_cag_stages}" != "1 2 3" ] || git show ":1:${_cag_path}" > "${_cag_dir}/1"; } \
+       && git show ":2:${_cag_path}" > "${_cag_dir}/2" \
+       && git show ":3:${_cag_path}" > "${_cag_dir}/3"; then
+      _cag_result="$(PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c "${_cag_merge_py}" merge "${_cag_dir}" "${_cag_stages}" "${_cag_support}" 2>/dev/null || true)"
+    fi
+    case "${_cag_result}" in
+      'result=merged added='*)
+        _cag_added="${_cag_result##*added=}"
+        [[ "${_cag_added}" =~ ^[0-9]+$ ]] || _cag_added=0
+        _cag_oid="$(git hash-object -w --no-filters --stdin < "${_cag_dir}/merged" 2>/dev/null || true)"
+        if [ -z "${_cag_oid}" ] \
+           || ! git update-index --force-remove -- "${_cag_path}" \
+           || ! git update-index --add --cacheinfo "100644,${_cag_oid},${_cag_path}" \
+           || ! git checkout-index -f -- "${_cag_path}"; then
+          echo "::error::consumer activation gate list union: staging the merged blob failed; refusing to dispatch resolver."
+          rm -rf -- "${_cag_dir}"
+          exit 1
+        fi
+        _cag_verify=""
+        if [ -z "$(git ls-files -u -- "${_cag_path}" 2>/dev/null || echo error)" ] \
+           && git show ":0:${_cag_path}" > "${_cag_dir}/0" 2>/dev/null; then
+          _cag_verify="$(PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c "${_cag_merge_py}" verify "${_cag_dir}" "${_cag_stages}" "${_cag_support}" 2>/dev/null || true)"
+        fi
+        if [ "${_cag_verify}" != "result=ok" ]; then
+          echo "::error::consumer activation gate list union: the staged blob is unmerged, invalid or lost an entry from either side; refusing to dispatch resolver."
+          rm -rf -- "${_cag_dir}"
+          exit 1
+        fi
+        _cag_resolved=true
+        ;;
+      'result=skip reason='*)
+        _cag_reason="${_cag_result##*reason=}"
+        ;;
+      *)
+        _cag_reason="malformed"
+        ;;
+    esac
+    rm -rf -- "${_cag_dir}"
+  fi
+  if [ "${_cag_resolved}" = "true" ]; then
+    echo "CONFLICT_RESOLVER_ACTIVATION_GATES_UNION pr=${_cag_pr} outcome=merged reason=union stages=${_cag_stages} added=${_cag_added}"
+    git diff --name-only --diff-filter=U | sort -u > "${RESOLVER_ALLOWLIST_FILE}" || true
+    _resolver_allowlist_count="$(wc -l < "${RESOLVER_ALLOWLIST_FILE}" | tr -d '[:space:]')"
+    echo "consumer activation gate list union: ${_resolver_allowlist_count} unmerged path(s) remain."
+    if [ "${_resolver_allowlist_count}" -eq 0 ]; then
+      case "${TARGET_BRANCH:-${HEAD_REF:-}}" in
+        orchestrator/project-*)
+          _cag_defer_commit=true
+          echo "consumer activation gate list union: integration-sync branch; deferring the merge commit until the integration fingerprint check has run on the merged tree."
+          ;;
+        *)
+          _conflict_prepare_commit_deterministic_merge "Consumer activation gate list union"
+          ;;
+      esac
+    fi
+  else
+    echo "CONFLICT_RESOLVER_ACTIVATION_GATES_UNION pr=${_cag_pr} outcome=skip reason=${_cag_reason:-malformed} stages=${_cag_stages:-none} added=0"
+  fi
+fi
+# <<< consumer activation gate list union
 # >>> additive pre-pass (issue #11513)
 # Merges where both sides only appended (a README row or paragraph, new tests
 # at the end of a test file) spent the integration resolver's attempt budget
@@ -1917,6 +2197,7 @@ _det_commit_path="${_det_commit_path:-${MANIFEST_UNION_PATH}}"
 if [ "${_ghm_resolved:-false}" = "true" ] && [ "${_resolver_allowlist_count}" -eq 0 ] \
    && [ "${_mu_resolved}" != "true" ] && [ "${_ff_defer_commit}" != "true" ] \
    && [ "${_gl_resolved:-false}" != "true" ] \
+   && [ "${_cag_resolved:-false}" != "true" ] \
    && [ "${_ap_resolved:-false}" != "true" ] \
    && [ "${_mdd_resolved:-false}" != "true" ] \
    && [ "${_ai_resolved:-false}" != "true" ]; then
@@ -1983,6 +2264,21 @@ if [ "${_resolver_allowlist_count}" -eq 0 ] && [ "${_mu_defer_commit}" != "true"
   _det_commit_scope="gitleaksignore-only"
   _det_commit_path=".gitleaksignore${_ghm_resolved_paths:+ ${_ghm_resolved_paths}}"
   echo ".gitleaksignore union: deferring the merge commit until the integration fingerprint check has run on the merged tree."
+fi
+
+# Consumer activation gate list union (issue #12579) on an integration-sync
+# branch, when it resolved the last unmerged path: commit after the
+# fingerprint check below.
+if [ "${_resolver_allowlist_count}" -eq 0 ] && [ "${_mu_defer_commit}" != "true" ] && [ "${_ff_defer_commit}" != "true" ] \
+   && [ "${_cag_defer_commit:-false}" = "true" ]; then
+  _mu_defer_commit=true
+  _det_commit_label="Consumer activation gate list union"
+  _det_commit_scope="activation-gates-only"
+  _det_commit_path=".github/ai/consumer_activation_gates.json${_ghm_resolved_paths:+ ${_ghm_resolved_paths}}"
+  if [ "${_gl_resolved:-false}" = "true" ]; then
+    _det_commit_path="${_det_commit_path} .gitleaksignore"
+  fi
+  echo "consumer activation gate list union: deferring the merge commit until the integration fingerprint check has run on the merged tree."
 fi
 
 # Additive pre-pass (issue #11513) on an integration-sync branch, when it
@@ -2666,6 +2962,17 @@ if [ "${IS_INTEGRATION_SYNC:-false}" = "true" ] \
     rm -f -- "${_gl_fp_tmp}"
     echo "::warning::.gitleaksignore union: waived a merged sub-issue fingerprint violation on .gitleaksignore (exempt from fingerprint re-expansion); the union verified every fingerprint line from both sides and the base bytes."
   fi
+  # Same waiver for the consumer activation gate list (issue #12579): the
+  # union verified every entry of both sides, and the resolver sandbox refuses
+  # .github/ai/ paths as host-only, so re-expansion could never resolve it.
+  if [ "${_cag_resolved:-false}" = "true" ] && [ -s "${_fp_violated_tmp}" ] \
+     && grep -Fxq -- ".github/ai/consumer_activation_gates.json" "${_fp_violated_tmp}"; then
+    _cag_fp_tmp="$(mktemp)"
+    grep -Fxv -- ".github/ai/consumer_activation_gates.json" "${_fp_violated_tmp}" > "${_cag_fp_tmp}" || true
+    cat "${_cag_fp_tmp}" > "${_fp_violated_tmp}"
+    rm -f -- "${_cag_fp_tmp}"
+    echo "::warning::consumer activation gate list union: waived a merged sub-issue fingerprint violation on .github/ai/consumer_activation_gates.json (exempt from fingerprint re-expansion); the union verified every entry from both sides and the base entries."
+  fi
   if [ "${_fp_list_exit}" -eq 0 ] && [ -s "${_fp_violated_tmp}" ]; then
     sort -u -o "${_fp_violated_tmp}" "${_fp_violated_tmp}"
     # Subtract files that were already reported as unmerged by git —
@@ -2743,6 +3050,15 @@ if [ "${_mu_defer_commit}" = "true" ] || [ "${_ff_defer_commit}" = "true" ]; the
      && [ "${_ff_defer_commit}" != "true" ] \
      && [ -n "${FP_VIOLATED_FILES_LIST}" ] && [ "${_mu_remaining_unmerged}" -eq 0 ]; then
     echo "::warning::.gitleaksignore union: the merged tree fails merged sub-issue fingerprints; handing the violating path(s) to the resolver instead of committing."
+    _mu_defer_commit=false
+  fi
+  # Same hand-off for a deferred consumer activation gate list union (issue
+  # #12579): the verified gate list stays staged and exempt, and the other
+  # violating path(s) go to the resolver, which records retry state.
+  if [ "${_det_commit_scope:-}" = "activation-gates-only" ] && [ "${_mu_defer_commit}" = "true" ] \
+     && [ "${_ff_defer_commit}" != "true" ] \
+     && [ -n "${FP_VIOLATED_FILES_LIST}" ] && [ "${_mu_remaining_unmerged}" -eq 0 ]; then
+    echo "::warning::consumer activation gate list union: the merged tree fails merged sub-issue fingerprints; handing the violating path(s) to the resolver instead of committing."
     _mu_defer_commit=false
   fi
   # Same hand-off for a deferred additive pre-pass (issue #11513): its paths
