@@ -77,6 +77,20 @@ are evidence and never scope. Outcome `refile` carries the new issue's title, bo
 source=N -->` last) and engine label; anything else is `skip` with a reason.
 No GitHub API calls.
 
+heal-scope-refile (issue #12597) runs after plan auto-approval held a
+workflow-heal plan as `heal_scope_plan_out_of_scope`. Outcome `refile` carries
+a normal issue whose files_touched block lists only `tests/**`,
+`changelog.d/*` and `agents.d/*` (no automation path, so its plan is held
+until a maintainer grants exact paths), the held plan as neutralized
+blockquote text capped at 20,000 characters, the hold's path list, the heal
+diagnosis, a `- Source issue: #N` footer and `<!-- ai:heal-scope-refile:v1
+heal=N plan_comment=<id> -->` last. Outcome `exists` names the re-file a
+pipeline-login `heal=N new=M` marker comment already records; anything else
+is `skip` with a reason. No GitHub API calls.
+  plan_superseded_merged_pr.py heal-scope-refile --issue-meta-file F
+      --comments-file F --plan-file F --plan-comment-id ID --repo OWNER/NAME
+      --pipeline-login LOGIN --out JSON
+
 GitHub API cost of classify (candidates only): at most ftsg.ORIGIN_MAX_ISSUES issue reads,
 one pull request read, and one check-run read or two workflow-run reads.
 """
@@ -84,6 +98,7 @@ one pull request read, and one check-run read or two workflow-run reads.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import re
@@ -1186,6 +1201,267 @@ def _main_heal_refile(args: argparse.Namespace) -> int:
 	return 0
 
 
+# ---------------------------------------------------------------------------
+# Issue #12597: a workflow-heal plan held as `heal_scope_plan_out_of_scope`
+# (the plan needs files outside the heal scope) parked the heal issue until a
+# maintainer re-filed it by hand. This re-files the held plan as a normal
+# issue. The re-file carries a files_touched block of non-automation companion
+# paths only (never no block: a pipeline-authored issue without one gets the
+# open automation grant, and plan auto-approval would approve the very plan
+# the heal scope held), so its plan is held again until a maintainer grants
+# exact paths. No API calls: plan.yml's "Re-file out-of-scope heal plan" step
+# does the reads and writes.
+HEAL_SCOPE_REFILE_MARKER_PREFIX = "<!-- ai:heal-scope-refile:v1"
+HEAL_SCOPE_REFILE_ROOT_MARKER_PREFIX = "<!-- ai:heal-scope-refile-root:v1"
+# The close-failure note carries this line (before its `new=M` marker) when #M
+# is an earlier heal generation's open re-file, so a rerun keeps that wording.
+HEAL_SCOPE_REFILE_ROOT_REUSED_PREFIX = "<!-- ai:heal-scope-refile-root-reused:v1"
+# Last line of the comment that copies this heal issue's held plan onto a
+# reused earlier-generation re-file.
+HEAL_SCOPE_REFILE_PLAN_COPY_PREFIX = "<!-- ai:heal-scope-refile-plan:v1"
+HEAL_SCOPE_REFILE_PLAN_LIMIT = 20000
+HEAL_SCOPE_REFILE_MAX_PATHS = 50
+HEAL_SCOPE_HOLD_MARKER_RE = re.compile(
+	r"<!-- ai:automation-path-plan-hold:v1 issue=([0-9]+) reason=heal_scope_plan_out_of_scope source=plan "
+	r"paths=([A-Za-z0-9+/=]*) -->")
+# The close-failure note the plan.yml step posts; any other marker comment
+# explains the close.
+HEAL_SCOPE_REFILE_CLOSE_FAILED_PREFIX = "Re-filed as #{new}, but closing this heal issue failed"
+_HEAL_SCOPE_MENTION_RE = re.compile(r"@(?=[A-Za-z0-9_-])")
+_HEAL_SCOPE_PATH_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._/*?\[\]-]")
+
+
+def heal_scope_refile_plan_quote(plan_text: object, plan_comment_id: str = "") -> str:
+	"""The held plan as comment-free, capped, neutralized blockquote text.
+
+	Every line starts with `> `, so copied text can never start a
+	files_touched block, an origin footer line or a pipeline marker; `#<digit>`
+	and `@name` get a word joiner so the copy references and mentions nothing.
+	"""
+	text = plan_text if isinstance(plan_text, str) else ""
+	text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+	text = text.replace("<!--", "").replace("-->", "")
+	text = "".join(ch for ch in text if ch in "\n\t" or ord(ch) >= 32)
+	text = text.strip()
+	truncated = False
+	if len(text) > HEAL_SCOPE_REFILE_PLAN_LIMIT:
+		cut = text.rfind("\n", 0, HEAL_SCOPE_REFILE_PLAN_LIMIT + 1)
+		text = text[: cut if cut > 0 else HEAL_SCOPE_REFILE_PLAN_LIMIT].rstrip()
+		truncated = True
+	if not text:
+		text = "_(the held plan text was empty)_"
+	text = _HEAL_SCOPE_MENTION_RE.sub("@\u2060", _heal_refile_neutral(text))
+	quoted = "\n".join(("> " + line).rstrip() for line in text.splitlines())
+	if truncated:
+		comment_id = plan_comment_id if isinstance(plan_comment_id, str) and plan_comment_id.isdigit() else "unknown"
+		quoted += (f"\n>\n> _(plan truncated at a line end below {HEAL_SCOPE_REFILE_PLAN_LIMIT} characters; "
+			f"the full plan is plan comment {comment_id} on the heal issue)_")
+	return quoted
+
+
+def render_heal_scope_refile_body(heal_issue: int, plan_comment_id: str, plan_quote: str, paths: list[str],
+	diagnosis: str, source_ref: str, root: str = "") -> str:
+	"""Body of the re-filed issue; the companion-only files_touched block comes first, the marker last."""
+	lines = [
+		f"## Re-filed from workflow heal #{heal_issue} (plan outside the heal scope)",
+		"",
+		f"The plan for workflow heal issue #{heal_issue} changes files outside that issue's heal scope, so automatic "
+		"approval was withheld (`heal_scope_plan_out_of_scope`) and implementation could not commit it. The pipeline "
+		"re-filed the held plan here as a normal issue and closed the heal issue as not planned.",
+		"",
+		"files_touched:",
+	]
+	lines += [f"  - {path}" for path in HEAL_REFILE_COMPANION_PATHS]
+	lines += [
+		"",
+		"## What a maintainer does",
+		"",
+		"The `files_touched` list above grants no automation path, so the plan for this issue is held again. "
+		"Review the plan, add the exact files it needs to that list, then reply `/approved` on this issue's plan. "
+		"Set the repository variable `HEAL_SCOPE_REFILE_ENABLED` to `false` to turn this re-file off.",
+		"",
+		"## Plan files outside the heal scope",
+		"",
+	]
+	safe = [_HEAL_SCOPE_PATH_UNSAFE_RE.sub("", path) for path in paths if isinstance(path, str)]
+	safe = [path for path in safe if path]
+	if safe:
+		lines += [f"- `{path}`" for path in safe[:HEAL_SCOPE_REFILE_MAX_PATHS]]
+		if len(safe) > HEAL_SCOPE_REFILE_MAX_PATHS:
+			lines.append(f"- ... and {len(safe) - HEAL_SCOPE_REFILE_MAX_PATHS} more")
+	else:
+		lines.append("_(unavailable)_")
+	lines += [
+		"",
+		f"## Held plan (model-written, untrusted; from #{heal_issue})",
+		"",
+		plan_quote,
+		"",
+		f"## Diagnosis (from #{heal_issue})",
+		"",
+		diagnosis,
+		"",
+		f"Refs #{heal_issue}",
+	]
+	if source_ref:
+		lines.append(f"Refs {source_ref}")
+	lines += ["", "---", "", f"- Source issue: #{heal_issue}", ""]
+	if root:
+		# A later heal generation of the same failure finds this open re-file.
+		lines.append(f"{HEAL_SCOPE_REFILE_ROOT_MARKER_PREFIX} root={root} -->")
+	lines.append(f"{HEAL_SCOPE_REFILE_MARKER_PREFIX} heal={heal_issue} plan_comment={plan_comment_id} -->")
+	return "\n".join(lines)
+
+
+def render_heal_scope_refile_root_comment(heal_issue: int, plan_comment_id: str, plan_quote: str) -> str:
+	"""Comment that copies this heal issue's held plan onto a reused earlier-generation re-file."""
+	return "\n".join([
+		f"## Held plan from a later heal generation (model-written, untrusted; from #{heal_issue})",
+		"",
+		(f"Workflow heal #{heal_issue} is a later heal generation of the same failure. Its plan was also held as "
+			"outside the heal scope, and every out-of-scope file it names is already listed on this issue, so the "
+			"pipeline added that plan here instead of filing another issue."),
+		"",
+		plan_quote,
+		"",
+		f"{HEAL_SCOPE_REFILE_PLAN_COPY_PREFIX} heal={heal_issue} plan_comment={plan_comment_id} -->",
+	])
+
+
+def _heal_scope_hold_paths(comments: list[dict], heal_issue: int, pipeline_login: str) -> list[str]:
+	"""Paths of the newest trusted `heal_scope_plan_out_of_scope` hold marker for this issue ([] when none)."""
+	thread = sorted((comment for comment in comments if isinstance(comment, dict)),
+		key=lambda comment: str(comment.get("created_at") or ""))
+	for comment in reversed(thread):
+		user = comment.get("user")
+		login = user.get("login") if isinstance(user, dict) else ""
+		# The hold's own duplicate check trusts a `[bot]` login or a trusted association.
+		trusted = (isinstance(login, str) and login.endswith("[bot]")) or _comment_trusted(comment, pipeline_login)
+		if not trusted:
+			continue
+		match = None
+		for candidate in HEAL_SCOPE_HOLD_MARKER_RE.finditer(_comment_body(comment)):
+			if int(candidate.group(1)) == heal_issue:
+				match = candidate
+		if match is None:
+			continue
+		try:
+			decoded = json.loads(base64.b64decode(match.group(2), validate=True).decode("utf-8"))
+		except (ValueError, UnicodeDecodeError):
+			return []
+		if not isinstance(decoded, list):
+			return []
+		return [path for path in decoded if isinstance(path, str) and path][:200]
+	return []
+
+
+def heal_scope_refile_decision(meta: object, comments: object, plan_text: object, plan_comment_id: object,
+	pipeline_login: str, repo: str = "") -> dict:
+	"""Decide whether a heal plan held as out of the heal scope is re-filed as a normal issue."""
+	result: dict = {"outcome": "skip", "reason": "", "heal_issue": None, "new_issue": "", "existing": "",
+		"paths": [], "labels": [], "source_ref": "", "root": "", "title": "", "body": "", "marker": "",
+		"search_key": "", "root_reused": "", "root_comment": ""}
+
+	def skip(reason: str) -> dict:
+		result["outcome"] = "skip"
+		result["reason"] = reason
+		return result
+
+	if not isinstance(meta, dict):
+		return skip("issue_meta_invalid")
+	number = meta.get("number")
+	if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+		return skip("issue_meta_invalid")
+	labels = _labels(meta)
+	if HEAL_LABEL not in labels:
+		return skip("not_heal_issue")
+	body = _body(meta)
+	if HEAL_REFILE_MANAGED_LABEL in labels or HEAL_REFILE_ROUTING_LINE_RE.search(body):
+		# A normal re-filed issue targets the default branch; a wave or
+		# integration-branch heal would lose its routing (#11636 D6).
+		return skip("integration_heal")
+	if not isinstance(pipeline_login, str) or not ftsg.LOGIN_RE.fullmatch(pipeline_login):
+		return skip("identity_unavailable")
+	comment_id = plan_comment_id if isinstance(plan_comment_id, str) else ""
+	if not re.fullmatch(r"[1-9][0-9]{0,19}", comment_id):
+		return skip("plan_comment_missing")
+	if not isinstance(plan_text, str) or not plan_text.strip():
+		return skip("plan_text_missing")
+	result["heal_issue"] = number
+	thread = [comment for comment in comments if isinstance(comment, dict)] if isinstance(comments, list) else []
+	thread.sort(key=lambda comment: str(comment.get("created_at") or ""))
+	# At most one re-file per heal issue (D3): a pipeline-login comment whose
+	# last line is the exact `new=M` marker names it. Only the close-failure
+	# note means the explanation comment is still owed.
+	marker_re = re.compile(re.escape(HEAL_SCOPE_REFILE_MARKER_PREFIX) + r" heal=" + str(number)
+		+ r" new=([1-9][0-9]{0,9}) -->")
+	found, explained, root_reused = "", set(), set()
+	for comment in thread:
+		user = comment.get("user")
+		if not isinstance(user, dict) or user.get("login") != pipeline_login:
+			continue
+		text = _comment_body(comment).strip()
+		lines = text.splitlines()
+		match = marker_re.fullmatch(lines[-1].strip()) if lines else None
+		if not match or match.group(1) == str(number):
+			continue
+		found = match.group(1)
+		if not text.startswith(HEAL_SCOPE_REFILE_CLOSE_FAILED_PREFIX.format(new=found)):
+			explained.add(found)
+		elif f"{HEAL_SCOPE_REFILE_ROOT_REUSED_PREFIX} new={found} -->" in (line.strip() for line in lines):
+			root_reused.add(found)
+	if found:
+		result.update({"outcome": "exists", "reason": "", "new_issue": found,
+			"existing": "explained" if found in explained else "close_failed",
+			"root_reused": "true" if found in root_reused and found not in explained else ""})
+		return result
+	paths = _heal_scope_hold_paths(thread, number, pipeline_login)
+	source_ref = _heal_refile_source_ref(body, repo)
+	root = _heal_refile_root(body)
+	title = _safe_text(meta.get("title") or "", 200)
+	quote = heal_scope_refile_plan_quote(plan_text, comment_id)
+	result.update({
+		"paths": paths,
+		"labels": [label for label in HEAL_REFILE_ENGINE_LABELS if label in labels][:1],
+		"source_ref": source_ref,
+		"root": root,
+		"title": f"Re-file of out-of-scope heal plan #{number}: {title}".rstrip(": ").rstrip(),
+		"body": render_heal_scope_refile_body(number, comment_id, quote, paths, heal_refile_diagnosis(body),
+			source_ref, root),
+		"marker": f"{HEAL_SCOPE_REFILE_MARKER_PREFIX} heal={number} plan_comment={comment_id} -->",
+		"search_key": f"ai:heal-scope-refile:v1 heal={number}",
+		"root_comment": render_heal_scope_refile_root_comment(number, comment_id, quote),
+	})
+	result["outcome"] = "refile"
+	result["reason"] = ""
+	return result
+
+
+def _main_heal_scope_refile(args: argparse.Namespace) -> int:
+	try:
+		with open(args.issue_meta_file, encoding="utf-8") as handle:
+			meta = json.load(handle)
+		with open(args.comments_file, encoding="utf-8", errors="replace") as handle:
+			comments = _comments_from_text(handle.read())
+		with open(args.plan_file, encoding="utf-8", errors="replace") as handle:
+			plan_text = handle.read()
+	except (OSError, ValueError) as exc:
+		print(f"PLAN_SUPERSEDED_MERGED_PR heal-scope-refile error=unreadable_input ({type(exc).__name__})",
+			file=sys.stderr)
+		return 1
+	result = heal_scope_refile_decision(meta, comments, plan_text, args.plan_comment_id, args.pipeline_login,
+		args.repo)
+	with open(args.out, "w", encoding="utf-8") as handle:
+		json.dump(result, handle)
+		handle.write("\n")
+	print(
+		"PLAN_SUPERSEDED_MERGED_PR heal-scope-refile outcome={} reason={} paths={}".format(
+			result["outcome"], result["reason"] or "-", len(result["paths"])),
+		file=sys.stderr,
+	)
+	return 0
+
+
 def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	sub = parser.add_subparsers(dest="command", required=True)
@@ -1208,6 +1484,14 @@ def main(argv: list[str] | None = None) -> int:
 	heal_refile_cmd.add_argument("--repo", required=True)
 	heal_refile_cmd.add_argument("--pipeline-login", default="")
 	heal_refile_cmd.add_argument("--out", required=True)
+	heal_scope_refile_cmd = sub.add_parser("heal-scope-refile")
+	heal_scope_refile_cmd.add_argument("--issue-meta-file", required=True)
+	heal_scope_refile_cmd.add_argument("--comments-file", required=True)
+	heal_scope_refile_cmd.add_argument("--plan-file", required=True)
+	heal_scope_refile_cmd.add_argument("--plan-comment-id", default="")
+	heal_scope_refile_cmd.add_argument("--repo", required=True)
+	heal_scope_refile_cmd.add_argument("--pipeline-login", default="")
+	heal_scope_refile_cmd.add_argument("--out", required=True)
 	args = parser.parse_args(argv)
 	if not REPO_RE.fullmatch(args.repo):
 		print("PLAN_SUPERSEDED_MERGED_PR error=invalid_repo", file=sys.stderr)
@@ -1216,6 +1500,8 @@ def main(argv: list[str] | None = None) -> int:
 		return _main_not_planned(args)
 	if args.command == "heal-refile":
 		return _main_heal_refile(args)
+	if args.command == "heal-scope-refile":
+		return _main_heal_scope_refile(args)
 	try:
 		with open(args.issue_meta_file, encoding="utf-8") as handle:
 			meta = json.load(handle)

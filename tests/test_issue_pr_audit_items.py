@@ -199,6 +199,32 @@ def test_fix_not_filed_and_out_of_scope_post_nothing(tmp_path: Path) -> None:
 	assert transport2.posts == [] and any("reason=fix_out_of_scope" in line for line in lines2)
 
 
+def test_fix_that_is_the_item_itself_places_no_hold(tmp_path: Path) -> None:
+	entry = _entry(7)
+	for name, cause in (("a", f"https://github.com/{HOST}/issues/7"), ("b", f"https://github.com/{HOST.upper()}/issues/7")):
+		work = _workdir(tmp_path / name, [entry], [_action(entry, cause=cause)])
+		transport = FakeTransport()
+		lines, result = _run(work, transport)
+		assert transport.posts == [], cause
+		assert result["items"][0]["outcome"] == "skipped"
+		assert result["items"][0]["reason"] == "fix_is_item", cause
+		assert any("outcome=skipped reason=fix_is_item" in line for line in lines), cause
+
+
+def test_an_open_hold_on_the_item_itself_is_ended_without_a_read(tmp_path: Path) -> None:
+	entry = _entry(7, comments=[_hold_comment(7, fix=f"{HOST}#7")], actionable=False)
+	work = _workdir(tmp_path, [entry])
+	transport = FakeTransport(issues={f"repos/{HOST}/issues/7": _fix_issue(state="open", merged=False)})
+	lines, result = _run(work, transport)
+	assert transport.gets == []
+	assert len(transport.posts) == 1
+	endpoint, payload = transport.posts[0]
+	assert endpoint == f"repos/{HOST}/issues/7/comments"
+	assert payload["body"].rstrip().endswith(f"fix={HOST}#7 cycle=1 state=expired -->")
+	assert result["items"][0]["outcome"] == "failed" and result["items"][0]["reason"] == "fix_is_item"
+	assert any("outcome=failed reason=fix_is_item" in line for line in lines)
+
+
 def test_an_open_hold_gives_exists_and_no_second_hold(tmp_path: Path) -> None:
 	entry = _entry(7, comments=[_hold_comment(7)], actionable=False)
 	work = _workdir(tmp_path, [entry], [_action(entry, cause=f"https://github.com/{HOST}/issues/55")])

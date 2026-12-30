@@ -5454,8 +5454,300 @@ jobs:
               ;;
           esac
 
+      - name: Re-file out-of-scope heal plan
+        id: heal_scope_refile
+        # Issue #12597: a workflow-heal plan held as heal_scope_plan_out_of_scope
+        # is re-filed as a normal issue whose files_touched grants no automation
+        # path, and the heal issue is closed as not planned. Any failure keeps
+        # today's hold and operator step.
+        if: env.SKIP_PLAN != 'true' && steps.auto_approve.outputs.auto_approve_hold_reason == 'heal_scope_plan_out_of_scope'
+        continue-on-error: true
+        env:
+          # A PAT-created issue (not GITHUB_TOKEN) starts the clarify wrapper on `issues: opened`.
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          HEAL_SCOPE_REFILE_ENABLED: ${{ vars.HEAL_SCOPE_REFILE_ENABLED || 'true' }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -uo pipefail
+          log() { echo "HEAL_SCOPE_REFILE issue=${ISSUE_NUMBER} $*"; }
+          out() { echo "$1" >> "$GITHUB_OUTPUT"; }
+          skip() {
+            out "outcome=skipped"
+            log "new=- outcome=skipped reason=${1:-helper_failed}"
+            exit 0
+          }
+          case "$(printf '%s' "${HEAL_SCOPE_REFILE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs)" in
+            false|0|no|off) skip disabled ;;
+          esac
+          # Run only the verified support copy, never the checkout's scripts/ (#7159).
+          helper=""
+          for candidate in "$(pwd)/.codex-workflow-src/scripts/plan_superseded_merged_pr.py" \
+            "$(pwd)/.codex-workflow-src-main/scripts/plan_superseded_merged_pr.py"; do
+            if [ -f "${candidate}" ] && [ ! -L "${candidate}" ]; then
+              helper="${candidate}"
+              break
+            fi
+          done
+          [ -n "${helper}" ] || skip helper_missing
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
+          type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
+          # §14: the auto-approve step exports neither the login nor the
+          # comments it read, so this step reads each once.
+          login="$(gh_retry gh api user --jq .login 2>/dev/null || true)"
+          [[ "${login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] || skip identity_unavailable
+          # One paginated read: it holds the hold marker just posted and any
+          # earlier `heal=N new=M` re-file marker comment.
+          fresh_comments="${RUNTIME_DIR}/plan_heal_scope_refile_comments.json"
+          if ! gh_retry gh api --paginate "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${fresh_comments}" 2>/dev/null; then
+            skip comments_refresh_failed
+          fi
+          result_file="${RUNTIME_DIR}/plan_heal_scope_refile.json"
+          if ! python3 -I -B "${helper}" heal-scope-refile --issue-meta-file "${ISSUE_META_FILE}" \
+            --comments-file "${fresh_comments}" --plan-file "${CODEX_OUTPUT_FILE:-}" \
+            --plan-comment-id "${PLAN_COMMENT_ID:-}" --repo "${REPO_SLUG}" --pipeline-login "${login}" \
+            --out "${result_file}"; then
+            skip helper_failed
+          fi
+          field() {
+            python3 -I -B -c 'import json, sys; value = json.load(open(sys.argv[1], encoding="utf-8")).get(sys.argv[2]); sys.stdout.write("" if value is None else str(value))' "${result_file}" "$1"
+          }
+          outcome="$(field outcome 2>/dev/null)" || outcome=""
+          case "${outcome}" in
+            refile|exists) ;;
+            "") skip helper_failed ;;
+            *) skip "$(field reason | tr -cd 'a-z_:' | cut -c1-80)" ;;
+          esac
+          heal_issue="$(field heal_issue | tr -cd '0-9' | cut -c1-10)"
+          [ "${heal_issue}" = "${ISSUE_NUMBER}" ] || skip helper_failed
+          new_issue=""
+          heal_comment="absent"
+          result="filed"
+          scope_root_reused=""
+          if [ "${outcome}" = "exists" ]; then
+            new_issue="$(field new_issue | tr -cd '0-9' | cut -c1-10)"
+            [[ "${new_issue}" =~ ^[1-9][0-9]*$ ]] || skip helper_failed
+            result="exists"
+            # Only a close-failure marker comment: reuse #M, and still post the
+            # explanation once the close succeeds.
+            heal_comment="marker"
+            [ "$(field existing)" = "explained" ] && heal_comment="present"
+            # The close-failure note records a reused earlier-generation re-file.
+            [ "$(field root_reused)" = "true" ] && scope_root_reused="true"
+          else
+            issue_marker="$(field marker)"
+            marker_line_prefix="<!-- ai:heal-scope-refile:v1 heal=${ISSUE_NUMBER} plan_comment="
+            case "${issue_marker}" in
+              "${marker_line_prefix}"*" -->") ;;
+              *) skip helper_failed ;;
+            esac
+            heal_root="$(field root | tr -cd '0-9a-f' | cut -c1-64)"
+            [ "${#heal_root}" -eq 64 ] || heal_root=""
+            # Prints the lowest issue number by the pipeline login, not a PR, not
+            # this heal issue, with a body line starting with $2 ($3 = open: open
+            # issues only whose body lists every hold path of this plan as a
+            # "- `path`" line, so a lineage-root hit is reused only when it already
+            # covers this plan's out-of-scope files, as refile_search_pick does).
+            # Exit 1 on a malformed search reply.
+            scope_refile_pick() {
+              python3 -I -B -c '
+          import json, re, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          items = data.get("items") if isinstance(data, dict) else None
+          if not isinstance(items, list):
+              sys.exit(1)
+          numbers = []
+          shown = []
+          if sys.argv[5] == "open":
+              paths = json.load(open(sys.argv[6], encoding="utf-8")).get("paths")
+              # Same sanitizing and 50-path cap (HEAL_SCOPE_REFILE_MAX_PATHS) as
+              # render_heal_scope_refile_body, which lists only the first 50.
+              shown = [re.sub(r"[^A-Za-z0-9._/*?\[\]-]", "", path) for path in paths] if isinstance(paths, list) and all(isinstance(path, str) for path in paths) else []
+              shown = [path for path in shown if path][:50]
+          for item in items:
+              if not isinstance(item, dict) or "pull_request" in item:
+                  continue
+              if sys.argv[5] == "open" and item.get("state") != "open":
+                  continue
+              number = item.get("number")
+              if (item.get("user") or {}).get("login") != sys.argv[2] or type(number) is not int or str(number) == sys.argv[4]:
+                  continue
+              lines = [line.strip() for line in (item.get("body") or "").splitlines()]
+              if sys.argv[5] == "open":
+                  if not shown or not all("- `" + path + "`" in lines for path in shown):
+                      continue
+              if any(line.startswith(sys.argv[3]) for line in lines):
+                  numbers.append(number)
+          print(min(numbers) if numbers else "")
+          ' "$1" "${login}" "$2" "${ISSUE_NUMBER}" "$3" "${result_file}" 2>/dev/null
+            }
+            # The issue may exist while its heal comment failed: one search for
+            # the body marker of this heal issue. A failed search writes nothing.
+            search_file="${RUNTIME_DIR}/plan_heal_scope_refile_search.json"
+            if ! gh_retry gh api -X GET search/issues \
+              -f q="repo:${REPO_SLUG} is:issue in:body \"ai:heal-scope-refile:v1 heal=${ISSUE_NUMBER}\" author:${login}" \
+              -f per_page=100 > "${search_file}" 2>/dev/null; then
+              skip search_failed
+            fi
+            new_issue="$(scope_refile_pick "${search_file}" "${marker_line_prefix}" any)" || skip search_failed
+            if [ -z "${new_issue}" ] && [ -n "${heal_root}" ]; then
+              # A later heal generation of the same failure reuses the open re-file.
+              root_search_file="${RUNTIME_DIR}/plan_heal_scope_refile_root_search.json"
+              if ! gh_retry gh api -X GET search/issues \
+                -f q="repo:${REPO_SLUG} is:issue is:open in:body \"ai:heal-scope-refile-root:v1 root=${heal_root}\" author:${login}" \
+                -f per_page=100 > "${root_search_file}" 2>/dev/null; then
+                skip search_failed
+              fi
+              new_issue="$(scope_refile_pick "${root_search_file}" "<!-- ai:heal-scope-refile-root:v1 root=${heal_root} -->" open)" || skip search_failed
+              if [ -n "${new_issue}" ]; then
+                # #M does not carry this plan's text: copy the neutralized plan
+                # onto #M first. If that fails, file a new re-file instead.
+                root_comment_file="${RUNTIME_DIR}/plan_heal_scope_refile_root_comment.md"
+                field root_comment > "${root_comment_file}"
+                if [ -s "${root_comment_file}" ] && gh_retry gh api "repos/${REPO_SLUG}/issues/${new_issue}/comments" \
+                  -F "body=@${root_comment_file}" >/dev/null 2>&1; then
+                  scope_root_reused="true"
+                else
+                  # gh_retry runs a POST once: a lost response may hide a copy
+                  # GitHub accepted. One read of #M for this plan's copy marker
+                  # (from the pipeline login, as the last line) before re-filing.
+                  copy_marker="$(tail -n 1 "${root_comment_file}" 2>/dev/null)"
+                  copy_comments="${RUNTIME_DIR}/plan_heal_scope_refile_root_copy_check.json"
+                  if [ -n "${copy_marker}" ] && gh_retry gh api --paginate "repos/${REPO_SLUG}/issues/${new_issue}/comments?per_page=100" > "${copy_comments}" 2>/dev/null \
+                    && python3 -I -B -c '
+          import json, sys
+          text, decoder, pos, found = open(sys.argv[1], encoding="utf-8").read(), json.JSONDecoder(), 0, False
+          while True:
+              while pos < len(text) and text[pos].isspace():
+                  pos += 1
+              if pos >= len(text):
+                  break
+              page, pos = decoder.raw_decode(text, pos)
+              for item in page if isinstance(page, list) else []:
+                  lines = (item.get("body") or "").strip().splitlines() if isinstance(item, dict) else []
+                  if lines and (item.get("user") or {}).get("login") == sys.argv[2] and lines[-1].strip() == sys.argv[3]:
+                      found = True
+          sys.exit(0 if found else 1)
+          ' "${copy_comments}" "${login}" "${copy_marker}" 2>/dev/null; then
+                    scope_root_reused="true"
+                  else
+                    echo "::warning::Could not add the held plan of #${ISSUE_NUMBER} to open re-file #${new_issue}; filing a new re-file. The comment may have been posted to #${new_issue}; check it for a duplicate held-plan comment."
+                    new_issue=""
+                  fi
+                fi
+              fi
+            fi
+            [ -n "${new_issue}" ] && result="exists"
+          fi
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/tg_helpers.sh" 2>/dev/null || true
+          if [ -z "${new_issue}" ]; then
+            title_file="${RUNTIME_DIR}/plan_heal_scope_refile_title.txt"
+            body_file="${RUNTIME_DIR}/plan_heal_scope_refile_body.md"
+            field title > "${title_file}"
+            field body > "${body_file}"
+            [ -s "${title_file}" ] || skip helper_failed
+            grep -qxF -- "${issue_marker}" "${body_file}" || skip helper_failed
+            engine_label="$(python3 -I -B -c 'import json, sys; v = json.load(open(sys.argv[1], encoding="utf-8")).get("labels") or []; print(v[0] if isinstance(v, list) and v and v[0] in ("ai:engine-claude", "ai:codex") else "")' "${result_file}" 2>/dev/null || true)"
+            create_args=(api "repos/${REPO_SLUG}/issues" -F "title=@${title_file}" -F "body=@${body_file}" --jq .number)
+            [ -n "${engine_label}" ] && create_args+=(-f "labels[]=${engine_label}")
+            # One attempt, no gh_retry: a retried create after a lost response
+            # would file twice; a rerun finds a lost create through the search.
+            new_issue="$(gh "${create_args[@]}" 2>/dev/null | tr -cd '0-9' | cut -c1-10)" || new_issue=""
+            if ! [[ "${new_issue}" =~ ^[1-9][0-9]*$ ]]; then
+              out "outcome=failed"
+              log "new=- outcome=failed reason=create_failed"
+              if type tg_send_tracked >/dev/null 2>&1; then
+                tg_send_tracked "${ISSUE_NUMBER}" "Out-of-scope heal plan re-file for #${ISSUE_NUMBER} could not create the new issue; the plan hold stays."$'\n'"Issue: ${ISSUE_URL:-}" "WARNING" || true
+              fi
+              exit 0
+            fi
+          fi
+          # Write order (#11636 D5, no decision label: there was no answered
+          # decision): close, then the ai:closed swap; the comment goes last.
+          close_state="done"
+          closed_label_state="applied"
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/label_helpers.sh" 2>/dev/null || true
+          if type ensure_label_exists >/dev/null 2>&1; then
+            ensure_label_exists "ai:closed" "${REPO_SLUG}" || true
+          fi
+          if ! gh_retry gh issue close "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" --reason "not planned" >/dev/null 2>&1; then
+            close_state="failed"
+          elif ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" \
+            --add-label 'ai:closed' \
+            --remove-label 'ai:planning' \
+            --remove-label 'ai:clarification' \
+            --remove-label 'ai:awaiting-approval' \
+            --remove-label 'ai:blocked' \
+            --remove-label 'ai:waiting-on-dependency' >/dev/null 2>&1; then
+            if ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" --add-label 'ai:closed' >/dev/null 2>&1; then
+              closed_label_state="failed"
+            fi
+            echo "::warning::Heal issue #${ISSUE_NUMBER} was closed as not planned, but the ai:closed label swap failed (ai:closed=${closed_label_state})."
+          fi
+          out "new_issue=${new_issue}"
+          if [ "${close_state}" != "done" ]; then
+            log "new=${new_issue} outcome=failed reason=close_failed"
+            if [ "${heal_comment}" = "absent" ]; then
+              # The marker lets a rerun find #M from the comment read, without
+              # waiting for search indexing.
+              marker_body="Re-filed as #${new_issue}, but closing this heal issue failed; a rerun reuses #${new_issue}."$'\n\n'
+              if [ "${scope_root_reused}" = "true" ]; then
+                marker_body+="<!-- ai:heal-scope-refile-root-reused:v1 new=${new_issue} -->"$'\n'
+              fi
+              marker_body+="<!-- ai:heal-scope-refile:v1 heal=${ISSUE_NUMBER} new=${new_issue} -->"
+              gh_retry gh api "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments" -f body="${marker_body}" >/dev/null 2>&1 \
+                || echo "::warning::Heal issue #${ISSUE_NUMBER}: the re-file marker comment for #${new_issue} could not be posted."
+            fi
+            out "outcome=failed"
+            echo "::warning::Heal issue #${ISSUE_NUMBER} was re-filed as #${new_issue} but could not be closed."
+            if type tg_send_tracked >/dev/null 2>&1; then
+              tg_send_tracked "${ISSUE_NUMBER}" "Out-of-scope heal plan #${ISSUE_NUMBER} was re-filed as #${new_issue}, but the close failed."$'\n'"Issue: ${ISSUE_URL:-}" "WARNING" || true
+            fi
+            exit 0
+          fi
+          comment="${heal_comment}"
+          if [ "${heal_comment}" != "present" ]; then
+            scope_carries_text="The new issue carries the held plan, the plan's out-of-scope files and the diagnosis."
+            if [ "${scope_root_reused}" = "true" ]; then
+              # #M is an earlier heal generation's re-file: it lists every
+              # out-of-scope file this plan names; this plan was added as a comment.
+              scope_carries_text="#${new_issue} is the open re-file of an earlier heal generation of the same failure and already lists every out-of-scope file this plan names; this heal issue's held plan was added to #${new_issue} as a comment."
+            fi
+            comment_body="Re-filed as #${new_issue}: the held plan changes files outside this heal issue's scope, so it cannot be implemented here."$'\n\n'"${scope_carries_text} Its \`files_touched\` list grants no automation path, so a maintainer adds the exact files the plan needs and replies \`/approved\` there. This heal issue was closed as not planned. If that is wrong, reopen this issue, remove \`ai:closed\`, add \`ai:planning\`, and reply with \`/reclarify\`. Set the repository variable \`HEAL_SCOPE_REFILE_ENABLED\` to \`false\` to turn the re-file off."$'\n\n'"<!-- ai:heal-scope-refile:v1 heal=${ISSUE_NUMBER} new=${new_issue} -->"
+            if gh_retry gh api "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments" -f body="${comment_body}" >/dev/null; then
+              comment="posted"
+            else
+              comment="failed"
+              echo "::warning::Heal issue #${ISSUE_NUMBER} was re-filed as #${new_issue} and closed, but its explanation comment could not be posted."
+            fi
+          fi
+          log "new=${new_issue} outcome=${result} reason=- comment=${comment} closed_label=${closed_label_state}"
+          # Best effort: tick the approve-<issue> operator step the hold recorded.
+          (
+            op_helper="${SUPPORT_SCRIPTS_DIR:-scripts}/operator_step_issue.py"
+            op_head="$(git rev-parse HEAD 2>/dev/null || true)"
+            if [ -f "${op_helper}" ] && [ ! -L "${op_helper}" ] && [[ "${op_head}" =~ ^[0-9a-f]{40}$ ]]; then
+              python3 -I -B "${op_helper}" done --repo "${REPO_SLUG}" --key "approve-${ISSUE_NUMBER}" \
+                --head "${op_head}" --reason heal_scope_refiled --trusted-login "${login}" >/dev/null \
+                || echo "::warning::Could not mark operator step approve-${ISSUE_NUMBER} done."
+            fi
+          ) || true
+          out "outcome=closed"
+          if type tg_send_tracked >/dev/null 2>&1; then
+            if [ "${closed_label_state}" = "failed" ] || [ "${comment}" = "failed" ]; then
+              tg_send_tracked "${ISSUE_NUMBER}" "Re-filed out-of-scope heal plan #${ISSUE_NUMBER} as #${new_issue} and closed it, but ai:closed=${closed_label_state} comment=${comment}."$'\n'"Issue: ${ISSUE_URL:-}" "WARNING" || true
+            else
+              tg_send_tracked "${ISSUE_NUMBER}" "Re-filed out-of-scope heal plan #${ISSUE_NUMBER} as #${new_issue} and closed it as not planned." "DEBUG" || true
+            fi
+          fi
+
       - name: Telegram plan notification
-        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked != 'true' && steps.parse_plan.outputs.needs_clarification != 'true' && steps.auto_approve.outputs.auto_approved != 'true' && steps.auto_approve.outputs.plan_split != 'true' && steps.auto_approve.outputs.late_comment_replan != 'true'
+        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked != 'true' && steps.parse_plan.outputs.needs_clarification != 'true' && steps.auto_approve.outputs.auto_approved != 'true' && steps.auto_approve.outputs.plan_split != 'true' && steps.auto_approve.outputs.late_comment_replan != 'true' && steps.heal_scope_refile.outputs.outcome != 'closed'
         env:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
