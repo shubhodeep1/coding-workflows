@@ -1645,3 +1645,34 @@ def test_heal_scope_refile_step_without_helper_skips(tmp_path):
 	assert proc.returncode == 0
 	assert not (tmp_path / "gh.log").exists()
 	assert f"HEAL_SCOPE_REFILE issue={HSR_ISSUE} new=- outcome=skipped reason=helper_missing" in proc.stdout
+
+
+def test_heal_scope_refile_step_root_hit_reused_only_when_it_covers_the_plan_paths(tmp_path):
+	root = "c" * 64
+	heal_body = f"<!-- workflow-failure-heal:root={root} -->\n" + HR_HEAL_BODY
+	root_line = f"<!-- ai:heal-scope-refile-root:v1 root={root} -->"
+	covering = {"number": 11702, "state": "open", "user": {"login": PIPELINE},
+		"body": f"x\n\n- `scripts/foo.py`\n\n{root_line}\n<!-- ai:heal-scope-refile:v1 heal=11000 plan_comment=1 -->"}
+	proc, calls, github_output, _created = _run_hsr_step(tmp_path, search=[covering], heal_body=heal_body)
+	output = proc.stdout + proc.stderr
+	assert proc.returncode == 0, output
+	assert not [call for call in calls if _hr_is_create(call)]
+	assert len([call for call in calls if "search/issues" in call]) == 2
+	assert "new_issue=11702" in github_output.splitlines()
+	posts = _hsr_comment_posts(calls)
+	assert len(posts) == 1 and posts[0].startswith("body=Re-filed as #11702:")
+	assert "earlier heal generation" in posts[0] and "plan comment 777" in posts[0]
+	assert "The new issue carries the held plan" not in posts[0]
+	assert f"HEAL_SCOPE_REFILE issue={HSR_ISSUE} new=11702 outcome=exists reason=- comment=posted" in output
+	# An open root hit that does not list this plan's out-of-scope files is not
+	# reused: a new re-file carrying this plan is created.
+	run_dir = tmp_path / "uncovered"
+	run_dir.mkdir()
+	other = dict(covering, body=covering["body"].replace("scripts/foo.py", "scripts/other.py"))
+	proc, calls, github_output, created = _run_hsr_step(run_dir, search=[other], heal_body=heal_body)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert [call for call in calls if _hr_is_create(call)]
+	assert "new_issue=11700" in github_output.splitlines()
+	assert root_line in created.splitlines()
+	posts = _hsr_comment_posts(calls)
+	assert len(posts) == 1 and "The new issue carries the held plan" in posts[0]

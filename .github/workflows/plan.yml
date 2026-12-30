@@ -5500,6 +5500,7 @@ jobs:
           new_issue=""
           heal_comment="absent"
           result="filed"
+          scope_root_reused=""
           if [ "${outcome}" = "exists" ]; then
             new_issue="$(field new_issue | tr -cd '0-9' | cut -c1-10)"
             [[ "${new_issue}" =~ ^[1-9][0-9]*$ ]] || skip helper_failed
@@ -5519,10 +5520,13 @@ jobs:
             [ "${#heal_root}" -eq 64 ] || heal_root=""
             # Prints the lowest issue number by the pipeline login, not a PR, not
             # this heal issue, with a body line starting with $2 ($3 = open: open
-            # issues only). Exit 1 on a malformed search reply.
+            # issues only whose body lists every hold path of this plan as a
+            # "- `path`" line, so a lineage-root hit is reused only when it already
+            # covers this plan's out-of-scope files, as refile_search_pick does).
+            # Exit 1 on a malformed search reply.
             scope_refile_pick() {
               python3 -I -B -c '
-          import json, sys
+          import json, re, sys
           data = json.load(open(sys.argv[1], encoding="utf-8"))
           items = data.get("items") if isinstance(data, dict) else None
           if not isinstance(items, list):
@@ -5536,10 +5540,18 @@ jobs:
               number = item.get("number")
               if (item.get("user") or {}).get("login") != sys.argv[2] or type(number) is not int or str(number) == sys.argv[4]:
                   continue
-              if any(line.strip().startswith(sys.argv[3]) for line in (item.get("body") or "").splitlines()):
+              lines = [line.strip() for line in (item.get("body") or "").splitlines()]
+              if sys.argv[5] == "open":
+                  paths = json.load(open(sys.argv[6], encoding="utf-8")).get("paths")
+                  # Same sanitizing as render_heal_scope_refile_body.
+                  shown = [re.sub(r"[^A-Za-z0-9._/*?\[\]-]", "", path) for path in paths] if isinstance(paths, list) and all(isinstance(path, str) for path in paths) else []
+                  shown = [path for path in shown if path]
+                  if not shown or not all("- `" + path + "`" in lines for path in shown):
+                      continue
+              if any(line.startswith(sys.argv[3]) for line in lines):
                   numbers.append(number)
           print(min(numbers) if numbers else "")
-          ' "$1" "${login}" "$2" "${ISSUE_NUMBER}" "$3" 2>/dev/null
+          ' "$1" "${login}" "$2" "${ISSUE_NUMBER}" "$3" "${result_file}" 2>/dev/null
             }
             # The issue may exist while its heal comment failed: one search for
             # the body marker of this heal issue. A failed search writes nothing.
@@ -5559,6 +5571,7 @@ jobs:
                 skip search_failed
               fi
               new_issue="$(scope_refile_pick "${root_search_file}" "<!-- ai:heal-scope-refile-root:v1 root=${heal_root} -->" open)" || skip search_failed
+              [ -n "${new_issue}" ] && scope_root_reused="true"
             fi
             [ -n "${new_issue}" ] && result="exists"
           fi
@@ -5626,7 +5639,13 @@ jobs:
           fi
           comment="${heal_comment}"
           if [ "${heal_comment}" != "present" ]; then
-            comment_body="Re-filed as #${new_issue}: the held plan changes files outside this heal issue's scope, so it cannot be implemented here."$'\n\n'"The new issue carries the held plan, the plan's out-of-scope files and the diagnosis. Its \`files_touched\` list grants no automation path, so a maintainer adds the exact files the plan needs and replies \`/approved\` there. This heal issue was closed as not planned. If that is wrong, reopen this issue, remove \`ai:closed\`, add \`ai:planning\`, and reply with \`/reclarify\`. Set the repository variable \`HEAL_SCOPE_REFILE_ENABLED\` to \`false\` to turn the re-file off."$'\n\n'"<!-- ai:heal-scope-refile:v1 heal=${ISSUE_NUMBER} new=${new_issue} -->"
+            scope_carries_text="The new issue carries the held plan, the plan's out-of-scope files and the diagnosis."
+            if [ "${scope_root_reused}" = "true" ]; then
+              # #M is an earlier heal generation's re-file: it lists every
+              # out-of-scope file this plan names, but not this plan's text.
+              scope_carries_text="#${new_issue} is the open re-file of an earlier heal generation of the same failure and already lists every out-of-scope file this plan names; this heal issue's plan stays in plan comment $(printf '%s' "${PLAN_COMMENT_ID:-unknown}" | tr -cd '0-9a-z' | cut -c1-20) here."
+            fi
+            comment_body="Re-filed as #${new_issue}: the held plan changes files outside this heal issue's scope, so it cannot be implemented here."$'\n\n'"${scope_carries_text} Its \`files_touched\` list grants no automation path, so a maintainer adds the exact files the plan needs and replies \`/approved\` there. This heal issue was closed as not planned. If that is wrong, reopen this issue, remove \`ai:closed\`, add \`ai:planning\`, and reply with \`/reclarify\`. Set the repository variable \`HEAL_SCOPE_REFILE_ENABLED\` to \`false\` to turn the re-file off."$'\n\n'"<!-- ai:heal-scope-refile:v1 heal=${ISSUE_NUMBER} new=${new_issue} -->"
             if gh_retry gh api "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments" -f body="${comment_body}" >/dev/null; then
               comment="posted"
             else
