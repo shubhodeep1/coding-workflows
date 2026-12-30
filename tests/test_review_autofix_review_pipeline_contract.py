@@ -8419,6 +8419,10 @@ def _run_auto_merge_helper_with_fake_gh(
 			        sys.exit(1)
 			    sys.stderr.write("unhandled gh api path: %r\\n" % (path,))
 			    sys.exit(1)
+			if args[:2] == ["issue", "list"]:
+			    # Must-fix hold read (#12533): no open unreachable follow-up issue.
+			    sys.stdout.write("[]")
+			    sys.exit(0)
 			if args[:2] == ["pr", "merge"]:
 			    sys.exit(1 if args[-1] == "f" * 40 else 0)
 			sys.stderr.write("unhandled gh invocation: %r\\n" % (args,))
