@@ -22,25 +22,40 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
+      "github_issue": 12589,
+      "head_branch": "ai/issue-12589",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52720231439",
+      "issue_status": "done",
+      "local_id": "resolver-closed-pr-clean-exit",
+      "phase": "ai:done",
+      "run_id": 52720231439,
+      "run_status": "in_progress",
+      "started_at": "2026-12-30T09:21:40Z",
+      "tracking_issue": 12588,
+      "wave": 1,
+      "workflow": "CI [pr:12616] [delta]"
+    },
+    {
       "github_issue": 12590,
       "head_branch": "ai/issue-12590",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52719675890",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52719676639",
       "issue_status": "done",
       "local_id": "implement-noop-hardening",
       "phase": "ai:done",
-      "run_id": 52719675890,
+      "run_id": 52719676639,
       "run_status": "in_progress",
       "started_at": "2026-12-30T09:18:14Z",
+      "substate": "StreamingTurn",
       "tracking_issue": 12588,
       "wave": 1,
-      "workflow": "CI quick"
+      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T09:27:19Z",
+  "tick_at": "2026-12-30T09:36:11Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 3,
     "tokens": {
       "input": 4,
       "output": 1894,
