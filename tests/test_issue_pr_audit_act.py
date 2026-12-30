@@ -72,6 +72,15 @@ class FakeTransport:
 		self.calls: list[tuple[str, str]] = []
 		self.created: list[dict] = []
 		self.counts = {"rest": 0, "graphql": 0, "failed": 0}
+		# #12595: the delivered check; a payload dict, an ApiError to raise, or None (no data).
+		self.graphql_payload: object = {"data": {"repository": {}}}
+		self.graphql_queries: list[str] = []
+
+	def graphql(self, query: str):
+		self.graphql_queries.append(query)
+		if isinstance(self.graphql_payload, Exception):
+			raise self.graphql_payload
+		return self.graphql_payload
 
 	def rest(self, endpoint: str):
 		self.calls.append(("GET", endpoint))
@@ -116,8 +125,8 @@ def _sources(tmp_path: Path, reports: dict[str, str], processed: set[str] | None
 	return out
 
 
-def _file(transport, sources, digest=None, cap=10, logs=None, max_open=0):
-	return act.file_issues(transport, sources, digest if digest is not None else {"audit_fix_listing_ok": True, "audit_fix_markers": {}}, host=HOST, login=LOGIN, run_url=RUN_URL, cap=cap, log=(logs.append if logs is not None else (lambda line: None)), max_open=max_open)
+def _file(transport, sources, digest=None, cap=10, logs=None, max_open=0, today_name=""):
+	return act.file_issues(transport, sources, digest if digest is not None else {"audit_fix_listing_ok": True, "audit_fix_markers": {}}, host=HOST, login=LOGIN, run_url=RUN_URL, cap=cap, log=(logs.append if logs is not None else (lambda line: None)), max_open=max_open, today_name=today_name)
 
 
 # --- parsing -------------------------------------------------------------------------
@@ -172,7 +181,7 @@ def test_twelve_plans_file_ten_then_two_newest_report_first(tmp_path: Path) -> N
 	assert state["filed_reports"] == ["issue-pr-audit-2026-11-30.md"]
 	remaining = [source for source in sources if source["name"] not in state["filed_reports"]]
 	second = _file(transport, remaining, digest={"audit_fix_listing_ok": False})
-	assert second["counts"] == {"filed": 2, "exists": 5, "tracked": 0, "capped": 0, "failed": 0}
+	assert second["counts"] == {"filed": 2, "exists": 5, "tracked": 0, "capped": 0, "failed": 0, "delivered": 0}
 	assert second["complete_reports"] == ["issue-pr-audit-2026-11-29.md"]
 	third = _file(transport, sources, digest={"audit_fix_listing_ok": False})
 	assert third["counts"]["filed"] == 0 and third["counts"]["exists"] == 12
@@ -792,3 +801,220 @@ def test_cli_default_open_limit_stops_filing_at_ten_open(tmp_path: Path) -> None
 	assert "ISSUE_PR_AUDIT_ACT op=backlog open=10 limit=10 cap=0" in proc.stdout
 	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=0 exists=10 tracked=0 capped=2 failed=0" in proc.stdout
 	assert len(json.loads((tmp_path / "issues.json").read_text(encoding="utf-8"))) == 10
+
+
+# --- #12595: skip plans a merged pull request has already delivered --------------------
+
+
+def _pr(number: int, merged_at: str, head: str = "fix/branch", repo: str = HOST, merged: bool = True) -> dict:
+	return {"__typename": "PullRequest", "number": number, "merged": merged, "mergedAt": merged_at, "headRefName": head, "repository": {"nameWithOwner": repo}}
+
+
+def _xref(pr: dict, created_at: str, cross: bool = False) -> dict:
+	return {"__typename": "CrossReferencedEvent", "createdAt": created_at, "isCrossRepository": cross, "source": pr}
+
+
+def _delivered_payload(events_by_number: dict[int, list[dict]]) -> dict:
+	repository = {f"e{number}": {"__typename": "Issue", "number": number, "issueTimelineItems": {"nodes": events}} for number, events in events_by_number.items()}
+	return {"data": {"repository": repository}}
+
+
+def _windowed_report(titles: list[str], evidence: str, window_end: str = "2026-11-29T06:00:00Z") -> str:
+	text = _report(titles, evidence=evidence)
+	return text.replace("<!-- issue-pr-audit: window_start=x -->", f"<!-- issue-pr-audit: window_start=x window_end={window_end} run=1 repos=1 -->", 1)
+
+
+EVIDENCE_77 = f"https://github.com/{HOST}/issues/77"
+TODAY_NAME = "analysis/issue-pr-audit-2026-12-03.md"
+
+
+def test_older_plan_with_merged_referencing_pr_is_delivered(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _windowed_report(["Fixed meanwhile"], EVIDENCE_77)})
+	transport = FakeTransport()
+	transport.graphql_payload = _delivered_payload({77: [_xref(_pr(90, "2026-11-30T10:00:00Z"), "2026-11-30T09:00:00Z")]})
+	logs: list[str] = []
+	result = _file(transport, sources, logs=logs, today_name=TODAY_NAME)
+	entry = result["issues"]["issue-pr-audit-2026-11-29.md|AUD-001"]
+	assert entry["outcome"] == "delivered" and entry["pr"] == 90 and entry["number"] is None and entry["url"] == ""
+	assert transport.created == []
+	assert not any(method == "POST" for method, _ in transport.calls)
+	assert any("op=file_issue report=issue-pr-audit-2026-11-29.md aud=AUD-001" in line and line.endswith("outcome=delivered pr=90") for line in logs)
+	assert "ISSUE_PR_AUDIT_ACT op=delivered_check refs=1 queries=1 outcome=ok" in logs
+	assert result["counts"]["delivered"] == 1
+	assert logs[-1].endswith("failed=0 delivered=1")
+	assert result["complete_reports"] == ["issue-pr-audit-2026-11-29.md"]
+	assert "e77: issueOrPullRequest(number: 77)" in transport.graphql_queries[0]
+	assert 'repository(owner: "owner", name: "host")' in transport.graphql_queries[0]
+
+
+def test_same_day_report_files_without_delivered_query(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {
+		"issue-pr-audit-2026-12-03.md": _windowed_report(["Today plan"], EVIDENCE_77, "2026-12-03T06:00:00Z"),
+		"issue-pr-audit-2026-12-03-2.md": _windowed_report(["Today second plan"], EVIDENCE_77, "2026-12-03T07:00:00Z"),
+	})
+	transport = FakeTransport()
+	transport.graphql_payload = _delivered_payload({77: [_xref(_pr(90, "2026-12-03T10:00:00Z"), "2026-12-03T09:00:00Z")]})
+	logs: list[str] = []
+	result = _file(transport, sources, logs=logs, today_name="analysis/issue-pr-audit-2026-12-03-2.md")
+	assert transport.graphql_queries == []
+	assert result["counts"]["filed"] == 2 and result["counts"]["delivered"] == 0
+	assert "ISSUE_PR_AUDIT_ACT op=delivered_check refs=0 queries=0 outcome=skipped reason=no_candidates" in logs
+
+
+def test_delivered_check_failure_files_as_today(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _windowed_report(["Plan"], EVIDENCE_77)})
+	for payload in (ApiError("gh_api_failed status=502"), {"errors": [{"message": "x"}]}, {"data": {"repository": {"e77": {"__typename": "Issue", "issueTimelineItems": "bad"}}}}):
+		transport = FakeTransport()
+		transport.graphql_payload = payload
+		logs: list[str] = []
+		result = _file(transport, sources, logs=logs, today_name=TODAY_NAME)
+		assert "ISSUE_PR_AUDIT_ACT op=delivered_check refs=1 queries=1 outcome=failed" in logs, payload
+		assert result["issues"]["issue-pr-audit-2026-11-29.md|AUD-001"]["outcome"] == "filed"
+		assert len(transport.created) == 1
+
+
+def test_report_complete_when_only_other_plan_is_delivered(tmp_path: Path) -> None:
+	text = _windowed_report(["Already filed", "Fixed meanwhile"], EVIDENCE_77)
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": text})
+	markers = {act.plan_fp({"title": "Already filed"}): {"number": 5, "url": "u5"}}
+	transport = FakeTransport()
+	transport.graphql_payload = _delivered_payload({77: [_xref(_pr(90, "2026-11-30T10:00:00Z"), "2026-11-30T09:00:00Z")]})
+	result = _file(transport, sources, digest={"audit_fix_listing_ok": True, "audit_fix_markers": markers}, today_name=TODAY_NAME)
+	assert result["issues"]["issue-pr-audit-2026-11-29.md|AUD-001"]["outcome"] == "exists"
+	assert result["issues"]["issue-pr-audit-2026-11-29.md|AUD-002"]["outcome"] == "delivered"
+	assert result["complete_reports"] == ["issue-pr-audit-2026-11-29.md"]
+	# Only delivered plans are new: no label call, no create.
+	assert transport.calls == []
+
+
+def test_delivered_check_ignores_early_chore_and_cross_repo_prs(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _windowed_report(["Still broken"], EVIDENCE_77)})
+	events = [
+		_xref(_pr(91, "2026-11-29T05:00:00Z"), "2026-11-29T04:00:00Z"),
+		_xref(_pr(92, "2026-11-30T10:00:00Z", head="auto/issue-pr-audit-report-1-1"), "2026-11-30T09:00:00Z"),
+		_xref(_pr(93, "2026-11-30T10:00:00Z", repo="other/repo"), "2026-11-30T09:00:00Z", cross=True),
+		_xref(_pr(94, "2026-11-30T10:00:00Z"), "2026-11-30T11:00:00Z"),
+		_xref(_pr(95, "2026-11-30T10:00:00Z", merged=False), "2026-11-30T09:00:00Z"),
+		_xref(_pr(77, "2026-11-30T10:00:00Z"), "2026-11-30T09:00:00Z"),
+	]
+	transport = FakeTransport()
+	transport.graphql_payload = _delivered_payload({77: events})
+	result = _file(transport, sources, today_name=TODAY_NAME)
+	assert result["issues"]["issue-pr-audit-2026-11-29.md|AUD-001"]["outcome"] == "filed"
+	assert len(transport.graphql_queries) == 1
+
+
+def test_delivered_check_batches_one_query_for_all_plans(tmp_path: Path) -> None:
+	def evidence(number: int) -> str:
+		return f"https://github.com/{HOST}/issues/{number} https://github.com/other/repo/issues/{number + 1}"
+	reports = {
+		"issue-pr-audit-2026-11-28.md": _windowed_report(["Plan a"], evidence(10), "2026-11-28T06:00:00Z"),
+		"issue-pr-audit-2026-11-29.md": _windowed_report(["Plan b", "Plan c"], evidence(20)),
+		"issue-pr-audit-2026-11-30.md": _report(["Tracked plan"], tracking={1: f"https://github.com/{HOST}/pull/1"}, evidence=evidence(30)),
+		"issue-pr-audit-2026-12-01.md": _report(["Known plan"], evidence=evidence(40)),
+	}
+	sources = _sources(tmp_path, reports)
+	markers = {act.plan_fp({"title": "Known plan"}): {"number": 5, "url": "u5"}}
+	transport = FakeTransport()
+	transport.graphql_payload = _delivered_payload({10: [], 20: [{"__typename": "ClosedEvent", "createdAt": "2026-11-30T10:00:05Z", "closer": _pr(99, "2026-11-30T10:00:00Z")}]})
+	result = _file(transport, sources, digest={"audit_fix_listing_ok": True, "audit_fix_markers": markers}, today_name=TODAY_NAME)
+	assert len(transport.graphql_queries) == 1
+	query = transport.graphql_queries[0]
+	assert set(re.findall(r"\be([0-9]+): issueOrPullRequest", query)) == {"10", "20"}
+	assert result["issues"]["issue-pr-audit-2026-11-28.md|AUD-001"]["outcome"] == "filed"
+	assert result["issues"]["issue-pr-audit-2026-11-29.md|AUD-001"]["outcome"] == "delivered"
+	assert result["issues"]["issue-pr-audit-2026-11-29.md|AUD-001"]["pr"] == 99
+	assert result["issues"]["issue-pr-audit-2026-11-29.md|AUD-002"]["outcome"] == "delivered"
+
+
+def test_delivered_query_batches_and_caps_refs() -> None:
+	transport = FakeTransport()
+	logs: list[str] = []
+	found = act.fetch_delivered(transport, HOST, list(range(1, 151)), log=logs.append)
+	assert len(transport.graphql_queries) == 2
+	assert sorted(found) == list(range(1, 101))
+	assert "ISSUE_PR_AUDIT_ACT op=delivered_check refs=100 queries=2 outcome=ok" in logs
+
+
+def test_report_cutoff_reads_window_end_and_falls_back() -> None:
+	marker = "<!-- issue-pr-audit: window_start=a window_end=2026-11-29T06:19:07Z run=1 repos=2 -->\nbody"
+	assert act._report_cutoff(marker, "issue-pr-audit-2026-11-29.md") == "2026-11-29T06:19:07Z"
+	assert act._report_cutoff("<!-- issue-pr-audit: window_start=a -->", "issue-pr-audit-2026-11-29-2.md") == "2026-11-30T00:00:00Z"
+	assert act._report_cutoff("# no marker\nwindow_end=2026-11-01T00:00:00Z ", "issue-pr-audit-2026-11-29.md") == "2026-11-30T00:00:00Z"
+	# A window_end before the report date never moves the cutoff earlier.
+	early = "<!-- issue-pr-audit: window_end=2026-11-01T00:00:00Z run=1 -->"
+	assert act._report_cutoff(early, "issue-pr-audit-2026-11-29.md") == "2026-11-29T00:00:00Z"
+
+
+def test_host_evidence_numbers_only_this_repository() -> None:
+	plan = {"fields": {"evidence": f"https://github.com/OWNER/HOST/pull/3 https://github.com/o/r/issues/4 https://github.com/{HOST}/issues/3 https://github.com/{HOST}/issues/9"}}
+	assert act._host_evidence_numbers(plan, HOST) == [3, 9]
+
+
+class _NotFoundTransport(FakeTransport):
+	"""Fails any query that names a number in ``bad`` (GitHub NOT_FOUND makes gh exit non-zero)."""
+
+	def __init__(self, bad: set[int], events: dict[int, list[dict]] | None = None) -> None:
+		super().__init__()
+		self.bad = bad
+		self.events = events or {}
+
+	def graphql(self, query: str):
+		self.graphql_queries.append(query)
+		numbers = {int(n) for n in re.findall(r"\be([0-9]+): issueOrPullRequest", query)}
+		if numbers & self.bad:
+			raise ApiError("gh_api_failed status=unknown")
+		return _delivered_payload({number: self.events.get(number, []) for number in numbers})
+
+
+def test_delivered_check_isolates_unresolvable_number() -> None:
+	merged = [_xref(_pr(90, "2026-11-30T10:00:00Z"), "2026-11-30T09:00:00Z")]
+	transport = _NotFoundTransport({7}, {77: merged})
+	logs: list[str] = []
+	found = act.fetch_delivered(transport, HOST, list(range(1, 51)) + [77], log=logs.append)
+	assert found is not None and 7 not in found and found[77][0]["pr"] == 90
+	assert set(found) == set(range(1, 51)) - {7} | {77}
+	assert len(transport.graphql_queries) <= act.DELIVERED_QUERY_MAX_READS
+	assert any(line.startswith("ISSUE_PR_AUDIT_ACT op=delivered_check refs=51 ") and line.endswith("outcome=ok") for line in logs)
+
+
+def test_delivered_check_stops_on_http_error() -> None:
+	"""An HTTP status is a service failure, not an unresolvable number: no split."""
+	transport = FakeTransport()
+	transport.graphql_payload = ApiError("gh_api_failed status=502")
+	logs: list[str] = []
+	assert act.fetch_delivered(transport, HOST, list(range(1, 11)), log=logs.append) is None
+	assert len(transport.graphql_queries) == 1
+	assert "ISSUE_PR_AUDIT_ACT op=delivered_check refs=10 queries=1 outcome=failed" in logs
+
+
+def test_delivered_check_two_bad_numbers_in_different_halves() -> None:
+	"""Review fix: bad numbers in both halves of batch 1 neither fail the check nor starve batch 2."""
+	merged = [_xref(_pr(90, "2026-11-30T10:00:00Z"), "2026-11-30T09:00:00Z")]
+	transport = _NotFoundTransport({7, 40}, {77: merged, 13: merged})
+	logs: list[str] = []
+	found = act.fetch_delivered(transport, HOST, list(range(1, 101)), log=logs.append)
+	assert found is not None and 7 not in found and 40 not in found
+	assert set(range(51, 101)) <= set(found) and found[77][0]["pr"] == 90 and found[13][0]["pr"] == 90
+	assert len(transport.graphql_queries) <= act.DELIVERED_QUERY_MAX_READS
+	assert any(line.startswith("ISSUE_PR_AUDIT_ACT op=delivered_check refs=100 ") and line.endswith("outcome=ok") for line in logs)
+
+
+def test_delivered_check_unknown_failures_stay_within_read_budget() -> None:
+	transport = FakeTransport()
+	transport.graphql_payload = ApiError("gh_api_failed status=unknown")
+	logs: list[str] = []
+	assert act.fetch_delivered(transport, HOST, list(range(1, 51)), log=logs.append) is None
+	assert len(transport.graphql_queries) == act.DELIVERED_QUERY_MAX_READS
+	assert f"ISSUE_PR_AUDIT_ACT op=delivered_check refs=50 queries={act.DELIVERED_QUERY_MAX_READS} outcome=failed" in logs
+
+
+def test_delivered_check_stops_splitting_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+	"""Review fix: a slow (hung) first read is not followed by split reads."""
+	monkeypatch.setattr(act, "DELIVERED_QUERY_MAX_SECONDS", -1)
+	transport = FakeTransport()
+	transport.graphql_payload = ApiError("gh_api_failed status=unknown")
+	logs: list[str] = []
+	assert act.fetch_delivered(transport, HOST, list(range(1, 51)), log=logs.append) is None
+	assert len(transport.graphql_queries) == 1
+	assert "ISSUE_PR_AUDIT_ACT op=delivered_check refs=50 queries=1 outcome=failed" in logs
