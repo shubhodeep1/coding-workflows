@@ -423,7 +423,6 @@ VALIDATION_DURATION_TOTAL_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?VALIDATION_DURATION "
     r"kind=total elapsed_secs=([0-9]{1,7}) deadline_secs=([0-9]{1,7}) used_pct=([0-9]{1,4})$"
 )
-VALIDATION_DURATIONS_KEYS = ("phase_secs", "total_secs", "deadline_secs", "deadline_used_pct")
 VALIDATION_DURATIONS_PHASE_MAX_KEYS = 16
 VALIDATION_DURATIONS_SECS_MAX = 10**7
 VALIDATION_DURATIONS_PCT_MAX = 10**4
@@ -868,8 +867,8 @@ def _cached_validation_summary(row: dict[str, Any] | None) -> dict[str, Any] | N
 
 
 def _sanitized_validation_durations(value: Any) -> dict[str, Any] | None:
-    """Rebuild a validation_durations dict from VALIDATION_DURATIONS_KEYS only
-    (Refs #12583). Each sub-field is kept or dropped on its own: phase_secs
+    """Rebuild a validation_durations dict from phase_secs, total_secs,
+    deadline_secs and deadline_used_pct only (Refs #12583). Each sub-field is kept or dropped on its own: phase_secs
     keeps at most VALIDATION_DURATIONS_PHASE_MAX_KEYS allowlisted names with
     int (not bool) secs in 0..VALIDATION_DURATIONS_SECS_MAX; total_secs and
     deadline_secs use the same bound; deadline_used_pct is an int in
@@ -3860,7 +3859,8 @@ def _validation_durations_from_full_logs(full_logs: Any) -> dict[str, Any] | Non
     wins. The job-level log repeats each step's lines, so a line in step X is
     skipped when the same line (timestamp stripped) also appears in a
     descendant step of X -- the rule _ai_memory_from_full_logs uses. At most
-    VALIDATION_DURATIONS_MAX_LINES_PER_RUN matching lines are read. Fails
+    VALIDATION_DURATIONS_MAX_LINES_PER_RUN matching lines are read in each of
+    the two passes (dedup index, then parse). Fails
     open: a malformed line is skipped, and any other error yields None.
     """
     try:

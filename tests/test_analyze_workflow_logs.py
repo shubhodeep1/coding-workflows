@@ -768,9 +768,19 @@ def test_normalized_run_view_passes_through_validation_durations():
 	)
 	assert partial["validation_durations"] == {"phase_secs": {"ok": 3}}
 	cap = analyzer.VALIDATION_DURATIONS_PHASE_MAX_KEYS
-	many = {"phase_secs": {f"phase_{i}": i for i in range(cap + 4)}}
+	phase_names = [f"phase_{chr(ord('a') + i)}" for i in range(cap + 4)]
+	many = {"phase_secs": {name: i for i, name in enumerate(phase_names)}}
 	capped = analyzer._normalized_run_view({"run_id": 1, "validation_durations": many})
-	assert list(capped["validation_durations"]["phase_secs"]) == [f"phase_{i}" for i in range(cap)]
+	assert list(capped["validation_durations"]["phase_secs"]) == phase_names[:cap]
+	out_of_bounds = analyzer._normalized_run_view(
+		{"run_id": 1, "validation_durations": {
+			"phase_secs": {"ok": 3, "Bad Name": 1, "phase_1": 1, "negative": -1,
+				"huge": analyzer.VALIDATION_DURATIONS_SECS_MAX + 1},
+			"total_secs": -1, "deadline_secs": analyzer.VALIDATION_DURATIONS_SECS_MAX + 1,
+			"deadline_used_pct": analyzer.VALIDATION_DURATIONS_PCT_MAX + 1,
+		}}
+	)
+	assert out_of_bounds["validation_durations"] == {"phase_secs": {"ok": 3}}
 	for bad in (
 		{}, [durations], "x", None, 5, {"extra": 1}, {"phase_secs": {}},
 		{"phase_secs": {"flag": True}, "total_secs": "1"},
@@ -792,6 +802,12 @@ def test_validation_durations_phase_cap_matches_collector():
 	match = re.search(r"^VALIDATION_DURATIONS_PHASE_MAX_KEYS = (\d+)$", collector_text, re.MULTILINE)
 	assert match is not None
 	assert int(match.group(1)) == analyzer.VALIDATION_DURATIONS_PHASE_MAX_KEYS
+	assert "VALIDATION_DURATIONS_SECS_MAX = 10**7\n" in collector_text
+	assert "VALIDATION_DURATIONS_PCT_MAX = 10**4\n" in collector_text
+	assert 'VALIDATION_DURATIONS_PHASE_NAME = re.compile(r"[a-z_]{1,40}")\n' in collector_text
+	assert analyzer.VALIDATION_DURATIONS_SECS_MAX == 10**7
+	assert analyzer.VALIDATION_DURATIONS_PCT_MAX == 10**4
+	assert analyzer.VALIDATION_DURATIONS_PHASE_NAME.pattern == "[a-z_]{1,40}"
 
 
 # ---------- root_failure_class + failing_test (workflow-optimization-2026-12-22 R4)
