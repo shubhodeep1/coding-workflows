@@ -24,7 +24,7 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "review_autofix.yml"
 FETCH_STEP = "Fetch read-only GitHub App token"
 CLEANUP_STEP = "Clean up read-only GitHub App token"
 SIZE_GUARD = 480_000
-SPARSE_PATHS = ("scripts/gh_app_read_token.sh", ".github/ai/claude_engine.json")
+SPARSE_PATHS = ("scripts/gh_app_read_token.sh", ".github/ai/claude_engine.json", "scripts/claude_engine.py")
 
 # (job, anchor step the fetch follows, helper path, gate expression)
 CASES = [
@@ -265,3 +265,26 @@ def test_real_helper_disabled_by_default_never_fails(job: str, tmp_path: Path) -
 		assert result.returncode == 0, (name, result.stderr)
 		assert "GH_APP_READ_TOKEN op=" in result.stdout + result.stderr
 	assert not (tmp_path / "runner_temp" / "gh-app-read").exists()
+
+
+@pytest.mark.parametrize("job", sorted(SPARSE_CHECKOUT_STEPS))
+def test_enabled_fetch_resolves_route_from_sparse_files_only(job: str, tmp_path: Path) -> None:
+	# The helper needs scripts/claude_engine.py to read the broker URL; with only
+	# the sparse files staged, an enabled fetch must get past route resolution.
+	root = tmp_path / _case(job)[2].split("/", 1)[0]
+	for rel in SPARSE_PATHS:
+		(root / rel).parent.mkdir(parents=True, exist_ok=True)
+		shutil.copyfile(REPO_ROOT / rel, root / rel)
+	# A failing curl stub keeps the run offline and past the curl_missing check.
+	stub_bin = tmp_path / "stub_bin"
+	stub_bin.mkdir()
+	(stub_bin / "curl").write_text("#!/usr/bin/env bash\nexit 7\n", encoding="utf-8")
+	(stub_bin / "curl").chmod(0o755)
+	env = {"GH_APP_READ_ENABLED": "true", "ACTIONS_ID_TOKEN_REQUEST_URL": "http://127.0.0.1:9/oidc", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "dummy"}
+	env["PATH"] = f"{stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}"
+	result = _run_step(_step(job, FETCH_STEP)["run"], tmp_path, env)
+	assert result.returncode == 0, result.stderr
+	out = result.stdout + result.stderr
+	assert "GH_APP_READ_TOKEN op=fetch" in out, out
+	assert "reason=config_invalid" not in out and "reason=config_missing" not in out, out
+	assert "reason=oidc_request_failed_000" in out, out

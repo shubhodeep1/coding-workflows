@@ -730,6 +730,7 @@ jobs:
             scripts/review_autofix_step_fingerprint_cap_check_run.sh
             scripts/gh_app_read_token.sh
             .github/ai/claude_engine.json
+            scripts/claude_engine.py
           sparse-checkout-cone-mode: false
 
       - name: Verify head-gate helper identity
@@ -1338,6 +1339,7 @@ jobs:
             workflow-templates/.claude/hooks/prepush_affected_tests.py
             scripts/gh_app_read_token.sh
             .github/ai/claude_engine.json
+            scripts/claude_engine.py
           sparse-checkout-cone-mode: false
 
       - name: Fetch read-only GitHub App token
