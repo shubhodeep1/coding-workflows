@@ -181,6 +181,12 @@ echo "REGION_FELL_THROUGH"
 	env["STUB_GATE_LOG"] = str(tmp / "gate.log")
 	env["STUB_GATE_STATUS"] = gate_status
 	env["STUB_GATE_MODE"] = gate_mode
+	# The prepare script's bare `mktemp`/`mktemp -d` honour TMPDIR; keep them in
+	# the test's scratch dir so a full shared /tmp (ENOSPC on write) cannot turn
+	# every staged file into reason=unreadable.
+	scratch_tmpdir = tmp / "tmpdir"
+	scratch_tmpdir.mkdir(exist_ok=True)
+	env["TMPDIR"] = str(scratch_tmpdir)
 	if switch is not None:
 		env["CONFLICT_ADDITIVE_PREPASS_ENABLED"] = switch
 	result = subprocess.run(["bash", "-c", script], cwd=repo, env=env, text=True, capture_output=True)

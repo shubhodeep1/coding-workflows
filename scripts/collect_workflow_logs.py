@@ -4434,8 +4434,10 @@ def build_pat_budget_report(
     ]
     eligible.sort(key=lambda run: (_to_int(run.get("run_id"), 0), _to_int(run.get("run_attempt"), 1)))
     totals: dict[tuple[str, str, str], list[int]] = defaultdict(lambda: [0, 0])
-    # (workflow, job) -> [calls, paginated, pat, github_token, other, jobs, pages]
-    call_totals: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0, 0, 0])
+    # (workflow, job) -> [calls, paginated, pat, github_token, other, jobs, pages, app]
+    # Issue #12529: app (read-only GitHub App token calls) is appended last so
+    # indices 0-6 keep their meaning; lines without app: count 0 there.
+    call_totals: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0, 0, 0, 0])
     without_calls = 0
     missing = 0
     unmeasured = 0
@@ -4492,10 +4494,11 @@ def build_pat_budget_report(
                         call_entry[2] += by_token.get("pat", 0)
                         call_entry[3] += by_token.get("github_token", 0)
                         call_entry[4] += sum(
-                            count for name, count in by_token.items() if name not in ("pat", "github_token")
+                            count for name, count in by_token.items() if name not in ("pat", "github_token", "app")
                         )
                         call_entry[5] += 1
                         call_entry[6] += pages
+                        call_entry[7] += by_token.get("app", 0)
                     if amount is None:
                         unknown += 1
                         continue
@@ -4539,17 +4542,17 @@ def build_pat_budget_report(
         "Pages counts every page those calls fetched (lower bound for older lines).",
         f"Coverage: {without_calls} job-end lines without calls_in_job.",
         "",
-        "| Rank | Workflow / job | gh calls | Paginated | PAT | GITHUB_TOKEN | Other | Measured jobs | Pages |",
-        "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Rank | Workflow / job | gh calls | Paginated | PAT | GITHUB_TOKEN | Other | Measured jobs | Pages | App |",
+        "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ])
     ranked_consumers = sorted(call_totals.items(), key=lambda item: (-item[1][0], item[0][0], item[0][1]))
     for rank, ((workflow, job), values) in enumerate(ranked_consumers[:PAT_BUDGET_TOP_CONSUMERS_LIMIT], start=1):
-        calls, paginated, pat_calls, token_calls, other_calls, job_count, page_count = values
+        calls, paginated, pat_calls, token_calls, other_calls, job_count, page_count, app_calls = values
         lines.append(
-            f"| {rank} | {workflow} / {job} | {calls} | {paginated} | {pat_calls} | {token_calls} | {other_calls} | {job_count} | {page_count} |"
+            f"| {rank} | {workflow} / {job} | {calls} | {paginated} | {pat_calls} | {token_calls} | {other_calls} | {job_count} | {page_count} | {app_calls} |"
         )
     if not call_totals:
-        lines.append("| No jobs reported calls_in_job | | | | | | | | |")
+        lines.append("| No jobs reported calls_in_job | | | | | | | | | |")
     return "\n".join(lines) + "\n"
 
 

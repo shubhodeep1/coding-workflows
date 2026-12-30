@@ -7527,6 +7527,47 @@ def test_pat_budget_line_parses_paginated_pages_and_triage_heal_workflows():
 	assert "| 2 | workflow_failure_heal / report | 4 | 0 | 4 | 0 | 0 | 1 | 0 |" in report
 
 
+def test_pat_budget_line_parses_app_kind():
+	"""Issue #12529: calls_by_token may end with app:<n>; older lines parse with App 0."""
+	head = "GH_PAT_BUDGET phase=end workflow=clarify job=clarify remaining=10 reset=500 used_in_job=4"
+	app_line = head + " calls_in_job=10 paginated_in_job=1 calls_by_token=pat:1,github_token:2,other:3,app:4 paginated_pages=2"
+	old_line = head + " calls_in_job=5 paginated_in_job=0 calls_by_token=pat:3,github_token:1,other:1"
+	match = collector.PAT_BUDGET_LINE.fullmatch(app_line)
+	assert match is not None
+	assert match.group(7) == "pat:1,github_token:2,other:3,app:4"
+	assert collector.PAT_BUDGET_LINE.fullmatch(old_line).group(7) == "pat:3,github_token:1,other:1"
+
+	day = datetime(2026, 12, 29, tzinfo=timezone.utc)
+	texts = {
+		1: "2026-12-29T01:20:00Z " + app_line + "\n",
+		2: "2026-12-29T01:30:00Z " + old_line.replace("job=clarify", "job=respond") + "\n",
+	}
+	runs = [
+		{"repository": "owner/repo", "run_id": run_id, "run_attempt": 1,
+			"workflow_path": ".github/workflows/internal-clarify.yml",
+			"created_at": "2026-12-29T01:00:00Z", "updated_at": "2026-12-29T01:49:00Z"}
+		for run_id in texts
+	]
+
+	def archive_for(run_id: int) -> bytes:
+		buffer = io.BytesIO()
+		with zipfile.ZipFile(buffer, mode="w") as zipped:
+			zipped.writestr("job/step.log", texts[run_id])
+		return buffer.getvalue()
+
+	with patch.object(collector, "_fetch_run_log_archive", side_effect=lambda repo, run_id, **kwargs: archive_for(run_id)):
+		report = collector.build_pat_budget_report(runs, day, "test-token", None)
+	assert "| Rank | Workflow / job | gh calls | Paginated | PAT | GITHUB_TOKEN | Other | Measured jobs | Pages | App |" in report
+	assert "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |" in report
+	# Other leaves out app; App is the last column.
+	assert "| 1 | clarify / clarify | 10 | 1 | 1 | 2 | 3 | 1 | 2 | 4 |" in report
+	assert "| 2 | clarify / respond | 5 | 0 | 3 | 1 | 1 | 1 | 0 | 0 |" in report
+
+	with patch.object(collector, "_fetch_run_log_archive", side_effect=RuntimeError("unavailable")):
+		empty = collector.build_pat_budget_report(runs[:1], day, "test-token", None)
+	assert "| No jobs reported calls_in_job | | | | | | | | | |" in empty
+
+
 def test_main_coverage_pat_budget_missing_workflow_file_is_not_truncated() -> None:
 	"""Issue #11106: a 404 for a workflow file the repository lacks is an empty listing."""
 	with tempfile.TemporaryDirectory() as td:

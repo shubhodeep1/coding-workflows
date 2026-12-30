@@ -114,6 +114,8 @@ jobs:
     timeout-minutes: 60
     env:
       AI_ENGINE_FALLBACK_POLICY: ${{ vars.AI_ENGINE_FALLBACK_POLICY || 'capacity' }}
+      GH_APP_READ_ENABLED: ${{ vars.GH_APP_READ_ENABLED || 'false' }}
+      GH_RETRY_READ_ROUTING_ENABLED: ${{ vars.GH_RETRY_READ_ROUTING_ENABLED || 'false' }}
     steps:
       - name: Bootstrap GitHub API retry helper
         continue-on-error: true
@@ -253,6 +255,27 @@ jobs:
             echo "::error::Security audit support checkout is not the approved commit."
             exit 1
           fi
+
+      # Read-only GitHub App token, Refs #12405 (Phase 3 step 9), issue #12555.
+      # Runs only the copy in the verified trusted support checkout, before the
+      # audit-data checkout, never an audited-branch script.
+      # A symlinked helper is refused. The helper writes its folder under
+      # RUNNER_TEMP, which is never mounted into the isolated agent containers,
+      # exports only GH_APP_READ_TOKEN_DIR and always exits 0. Its stdout is
+      # never captured, so its ::add-mask:: line reaches the runner. Off until
+      # GH_APP_READ_ENABLED.
+      - name: Fetch read-only GitHub App token
+        id: gh_app_read_fetch
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          gh_app_read_helper="${GITHUB_WORKSPACE}/scripts/gh_app_read_token.sh"
+          if [ ! -f "${gh_app_read_helper}" ] || [ -L "${gh_app_read_helper}" ]; then
+            echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; the read-only GitHub App token is not fetched."
+            exit 0
+          fi
+          bash "${gh_app_read_helper}" fetch --scope own || true
+          exit 0
 
       - name: Resolve audit target
         env:
@@ -721,3 +744,20 @@ jobs:
         if: always()
         continue-on-error: true
         uses: ./.github/actions/upload-web-egress-records
+
+      # Read-only GitHub App token cleanup, Refs #12405 (Phase 3 step 10), issue
+      # #12555. always(), but only when the fetch step ran: a skipped fetch
+      # (an earlier step failed) leaves no folder, and the helper is then never
+      # run from a checkout that was not verified. Never fails.
+      - name: Clean up read-only GitHub App token
+        if: always() && steps.gh_app_read_fetch.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          gh_app_read_helper="${GITHUB_WORKSPACE}/scripts/gh_app_read_token.sh"
+          if [ -f "${gh_app_read_helper}" ] && [ ! -L "${gh_app_read_helper}" ]; then
+            bash "${gh_app_read_helper}" cleanup || true
+          else
+            echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; nothing to clean up."
+          fi
+          exit 0

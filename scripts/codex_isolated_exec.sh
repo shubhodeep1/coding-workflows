@@ -558,6 +558,23 @@ valid_path()
 {
 	[[ "$1" =~ ^/[A-Za-z0-9._@+/-]+$ ]] && [[ "$1" != *,* ]] && [[ "$1" != *"/../"* ]] && [[ "$1" != *"/.." ]]
 }
+
+# GitHub App read-token folder (#12484, Refs #12405): scripts/gh_app_read_token.sh
+# keeps the token in ${GH_APP_READ_TOKEN_DIR}/token (default folder
+# ${RUNNER_TEMP:-/tmp}/gh-app-read). A path that is that folder, sits inside
+# it, or contains it never becomes an include, static-context file or home
+# mount. Nothing is checked while the folder does not exist; the path is
+# never printed.
+gh_app_read_dir_guard()
+{
+	local token_dir candidate
+	token_dir="$(realpath -e -- "${GH_APP_READ_TOKEN_DIR:-${RUNNER_TEMP:-/tmp}/gh-app-read}" 2>/dev/null)" || return 0
+	[ -n "${token_dir}" ] || return 0
+	candidate="$(realpath -m -- "$1" 2>/dev/null)" || candidate="$1"
+	case "${candidate%/}/" in "${token_dir%/}/"*) fail "path reaches the App read-token folder" ;; esac
+	case "${token_dir%/}/" in "${candidate%/}/"*) fail "path reaches the App read-token folder" ;; esac
+	return 0
+}
 [ -d "${sandbox_parent}" ] && valid_path "${sandbox_parent}" || fail "sandbox parent path rejected: ${sandbox_parent}"
 
 # Only a root this helper created may be reused or removed: a direct child
@@ -1036,6 +1053,7 @@ while IFS= read -r static_context_src; do
 	[ ! -L "${static_context_src}" ] && [ -f "${static_context_src}" ] || fail "static context file rejected"
 	static_context_src="$(realpath -e -- "${static_context_src}" 2>/dev/null)" || fail "static context file rejected"
 	valid_path "${static_context_src}" || fail "static context file rejected"
+	gh_app_read_dir_guard "${static_context_src}"
 	static_context_name="$(basename -- "${static_context_src}")"
 	case "${static_context_name}" in
 		agents_canonical.md|agents.rendered.md) ;;
@@ -1062,6 +1080,7 @@ if [ -n "${codex_home}" ]; then
 	chmod 0700 "${codex_home}"
 	codex_home="$(realpath -e -- "${codex_home}")"
 	valid_path "${codex_home}" || fail "codex home path rejected"
+	gh_app_read_dir_guard "${codex_home}"
 	case "${codex_home}" in "${workdir}"|"${workdir}"/*) fail "codex home must be outside the workdir" ;; esac
 	mounts+=(--mount "type=bind,src=${codex_home},dst=/home/agent/.codex")
 fi
@@ -1071,6 +1090,7 @@ if [ -n "${claude_home}" ]; then
 	chmod 0700 "${claude_home}"
 	claude_home="$(realpath -e -- "${claude_home}")"
 	valid_path "${claude_home}" || fail "claude home path rejected"
+	gh_app_read_dir_guard "${claude_home}"
 	case "${claude_home}" in "${workdir}"|"${workdir}"/*) fail "claude home must be outside the workdir" ;; esac
 	mounts+=(--mount "type=bind,src=${claude_home},dst=/home/agent/.claude")
 fi
@@ -1085,9 +1105,15 @@ for include in "${includes[@]}"; do
 			# Inside the workdir: a workspace copy already holds it; a
 			# read-only snapshot (tracked files only) gets it added.
 			[ "${mode}" = read-only ] || continue
+			# #12484: refuse with the guard's path-free message before
+			# copy-include's refusal would print the folder path below.
+			gh_app_read_dir_guard "${include}"
 			workspace_py copy-include "${include}" "${root}/work/${include#"${workdir}"/}" || fail "include rejected: ${include}"
 			continue ;;
 	esac
+	# Outside the workdir: mounted on its own, so it must not reach the App
+	# read-token folder (#12484). Inside the workdir the snapshot skips it.
+	gh_app_read_dir_guard "${include}"
 	workspace_py copy-include "${include}" "${root}/include${include}" || fail "include rejected: ${include}"
 	mounts+=(--mount "type=bind,src=${root}/include${include},dst=${include},readonly")
 done
@@ -1302,6 +1328,8 @@ else
 fi
 # No host checkout, .git, HOME, Docker socket, token or Git remote is
 # mounted, and no runner environment variable is passed in.
+# GH_APP_READ_TOKEN_DIR and every other GH_APP_READ_* setting stay out for
+# the same `env -i` reason; the token folder is never a mount (#12484).
 rc=0
 env -i PATH="${PATH}" HOME="${HOME:-/tmp}" docker run --rm -i --init \
 	--name "${container}" --label "coding-workflows.codex-isolated.root=${root}" \

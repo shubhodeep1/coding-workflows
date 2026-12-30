@@ -1059,7 +1059,7 @@ claude_settings.json.tmpl codex_heartbeat.sh
 codex_helpers.sh codex_model_catalog.json codex_stall_guard.sh codex_thread_reuse.sh
 collect_pr_check_runs_context.py comment_signature.py cost_audit.py dependency_registry_proxy.py
 detect_editor_changes_lost.sh emit_event.sh files_touched_scope_guard.py
-generate_symbol_diff_summary.py gh_api_retry.py gh_helpers.sh git_ref_health_check.sh
+generate_symbol_diff_summary.py gh_api_retry.py gh_app_read_token.sh gh_helpers.sh git_ref_health_check.sh
 emit_event.py implement_staged_support_workspace.sh implement_step_prepush_test_gate.sh install_semble.sh
 mcp_handshake_probe.py serena_stats_emit.py setup_serena.sh
 label_helpers.sh ledger_emit_substate.sh lint_pr_body_auto_close.py load_workflow_overlay.py

@@ -21,7 +21,7 @@ SHIM = SCRIPTS / "gh_call_counter" / "gh"
 SUMMARY = SCRIPTS / "gh_call_counter" / "gh-call-counter-summary"
 HELPERS = SCRIPTS / "gh_helpers.sh"
 UNKNOWN = "calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown paginated_pages=unknown"
-LOG_LINE = re.compile(r"^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)( step=[A-Za-z0-9_-]{1,64})?$")
+LOG_LINE = re.compile(r"^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other|app)( step=[A-Za-z0-9_-]{1,64})?$")
 STEP_LINE = re.compile(
 	r"^GH_PAT_STEP_CALLS job=[A-Za-z0-9_-]+ top=(none|unknown|[A-Za-z0-9_-]+:[0-9]+(,[A-Za-z0-9_-]+:[0-9]+){0,4})$"
 )
@@ -209,6 +209,122 @@ def test_shim_never_logs_arguments_or_values(tmp_path: Path) -> None:
 	assert all(LOG_LINE.match(line) for line in lines)
 
 
+APP_TOKEN = "ghs_APPSECRETVALUE123"
+
+
+def _app_token_dir(tmp_path: Path, token: str = APP_TOKEN) -> Path:
+	"""Write the App token file the way scripts/gh_app_read_token.sh does."""
+	directory = tmp_path / "runner" / "gh-app-read"
+	directory.mkdir(parents=True, exist_ok=True)
+	(directory / "token").write_text(token)
+	return directory
+
+
+@pytest.mark.parametrize(
+	("case", "expected"),
+	[
+		("gh_token_match", "app"),
+		("github_token_only_match", "app"),
+		("tag_other_match", "app"),
+		("tag_github_token_match", "github_token"),
+		("tag_app_alone", "app"),
+		("mismatch", "pat"),
+		("switch_unset", "pat"),
+		("switch_false", "pat"),
+		("switch_upper", "app"),
+		("token_symlink", "pat"),
+		("dir_relative", "pat"),
+		("gh_token_differs_github_token_matches", "pat"),
+		("default_dir_match", "app"),
+		("token_with_trailing_newline_match", "app"),
+	],
+)
+def test_shim_counts_app_token_by_token_file(tmp_path: Path, case: str, expected: str) -> None:
+	"""Issue #12529: a call made with the App token counts as `app`."""
+	bin_dir = tmp_path / "bin"
+	_fake_gh(bin_dir)
+	counter = _counter_dir(tmp_path)
+	app_dir = _app_token_dir(tmp_path)
+	extra: dict[str, str] = {"GH_APP_READ_ENABLED": "true", "GH_APP_READ_TOKEN_DIR": str(app_dir), "GH_TOKEN": APP_TOKEN}
+	if case == "github_token_only_match":
+		extra.pop("GH_TOKEN")
+		extra["GITHUB_TOKEN"] = APP_TOKEN
+	elif case == "tag_other_match":
+		extra["GH_CALL_COUNTER_TOKEN_KIND"] = "other"
+	elif case == "tag_github_token_match":
+		extra["GH_CALL_COUNTER_TOKEN_KIND"] = "github_token"
+	elif case == "tag_app_alone":
+		extra = {"GH_CALL_COUNTER_TOKEN_KIND": "app", "GH_TOKEN": "ghp_pat"}
+	elif case == "mismatch":
+		extra["GH_TOKEN"] = "ghp_pat"
+	elif case == "switch_unset":
+		extra.pop("GH_APP_READ_ENABLED")
+	elif case == "switch_false":
+		extra["GH_APP_READ_ENABLED"] = "false"
+	elif case == "switch_upper":
+		extra["GH_APP_READ_ENABLED"] = "TRUE"
+	elif case == "token_symlink":
+		real = tmp_path / "real_token"
+		real.write_text(APP_TOKEN)
+		(app_dir / "token").unlink()
+		(app_dir / "token").symlink_to(real)
+	elif case == "dir_relative":
+		extra["GH_APP_READ_TOKEN_DIR"] = "runner/gh-app-read"
+	elif case == "gh_token_differs_github_token_matches":
+		extra["GH_TOKEN"] = "ghp_pat"
+		extra["GITHUB_TOKEN"] = APP_TOKEN
+	elif case == "default_dir_match":
+		extra.pop("GH_APP_READ_TOKEN_DIR")
+	elif case == "token_with_trailing_newline_match":
+		(app_dir / "token").write_text(APP_TOKEN + "\n")
+		extra["GH_TOKEN"] = APP_TOKEN + "\n"
+	env = _base_env(tmp_path, bin_dir, **extra)
+	env["PATH"] = f"{counter}:{env['PATH']}"
+	result = subprocess.run(["gh", "api", "x"], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+	assert result.returncode == 7 and result.stdout == "out:api\n"
+	lines = _log_lines(tmp_path)
+	assert lines == [f"v1 cmd=api paginate=0 token={expected} step=unknown"]
+	assert all(LOG_LINE.match(line) for line in lines)
+
+
+def test_shim_app_token_file_over_cap_does_not_match(tmp_path: Path) -> None:
+	bin_dir = tmp_path / "bin"
+	_fake_gh(bin_dir)
+	counter = _counter_dir(tmp_path)
+	long_token = "a" * 5000
+	app_dir = _app_token_dir(tmp_path, long_token)
+	env = _base_env(tmp_path, bin_dir, GH_APP_READ_ENABLED="true", GH_APP_READ_TOKEN_DIR=str(app_dir),
+		GH_TOKEN=long_token[:4097])
+	env["PATH"] = f"{counter}:{env['PATH']}"
+	_run(["gh", "api", "x"], env)
+	assert _log_lines(tmp_path) == ["v1 cmd=api paginate=0 token=pat step=unknown"]
+
+
+def test_shim_never_writes_app_token(tmp_path: Path) -> None:
+	bin_dir = tmp_path / "bin"
+	_fake_gh(bin_dir, body="cat >/dev/null\nexit 0\n")
+	counter = _counter_dir(tmp_path)
+	app_dir = _app_token_dir(tmp_path)
+	env = _base_env(tmp_path, bin_dir, GH_APP_READ_ENABLED="true", GH_APP_READ_TOKEN_DIR=str(app_dir),
+		GH_TOKEN=APP_TOKEN, SHELLOPTS="xtrace")
+	env["PATH"] = f"{counter}:{env['PATH']}"
+	outputs = []
+	for argv in (["gh", "api", "x"], ["gh", "api", "--paginate", "x"], ["gh", "pr", "list"]):
+		result = _run(argv, env)
+		assert result.returncode == 0
+		outputs.append(result.stdout + result.stderr)
+	text = (tmp_path / "counter.log").read_text()
+	assert "APPSECRET" not in text
+	assert all("APPSECRET" not in output for output in outputs)
+	lines = text.splitlines()
+	assert lines == [
+		"v1 cmd=api paginate=0 token=app step=unknown",
+		"v1 cmd=api paginate=1 token=app step=unknown",
+		"v1pages pages=0 step=unknown",
+		"v1 cmd=pr paginate=0 token=app step=unknown",
+	]
+
+
 def test_kill_switch_execs_target_without_logging(tmp_path: Path) -> None:
 	bin_dir = tmp_path / "bin"
 	_fake_gh(bin_dir)
@@ -333,11 +449,43 @@ def test_summary_paginated_pages_sum_and_lower_bound(tmp_path: Path) -> None:
 	result = _run([str(SUMMARY)], env)
 	assert result.returncode == 0
 	assert result.stdout == (
-		"calls_in_job=4 paginated_in_job=3 calls_by_token=pat:3,github_token:1,other:0 paginated_pages=7\n"
+		"calls_in_job=4 paginated_in_job=3 calls_by_token=pat:3,github_token:1,other:0,app:0 paginated_pages=7\n"
 	)
 	# v1pages lines never count as calls in --steps mode either.
 	steps = _run([str(SUMMARY), "--steps", "poll"], env)
 	assert steps.stdout == "GH_PAT_STEP_CALLS job=poll top=a:2,b:1,unknown:1\n"
+
+
+def test_summary_counts_app_kind_last(tmp_path: Path) -> None:
+	"""Issue #12529: app is counted and printed after the first three kinds."""
+	log = tmp_path / "counter.log"
+	log.write_text(
+		"v1 cmd=api paginate=0 token=app step=poll\n"
+		"v1 cmd=api paginate=1 token=app step=poll\n"
+		"v1pages pages=3 step=poll\n"
+		"v1 cmd=api paginate=0 token=app\n"
+		# Old-format lines (no app, no step) still count.
+		"v1 cmd=pr paginate=0 token=pat\n"
+		"v1 cmd=pr paginate=0 token=github_token step=scan\n"
+		"v1 cmd=pr paginate=0 token=other step=scan\n"
+		"v1 cmd=api paginate=0 token=App step=poll\n"
+		"v1 cmd=api paginate=0 token=apps step=poll\n"
+	)
+	env = {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(log)}
+	result = _run([str(SUMMARY)], env)
+	assert result.returncode == 0
+	assert result.stdout == (
+		"calls_in_job=6 paginated_in_job=1 calls_by_token=pat:1,github_token:1,other:1,app:3 paginated_pages=3\n"
+	)
+	steps = _run([str(SUMMARY), "--steps", "poll"], env)
+	assert steps.stdout == "GH_PAT_STEP_CALLS job=poll top=poll:2,scan:2,unknown:2\n"
+	# The shell helper accepts the four-kind value unchanged.
+	bin_dir = tmp_path / "bin"
+	bin_dir.mkdir()
+	shutil.copyfile(SUMMARY, bin_dir / "gh-call-counter-summary")
+	(bin_dir / "gh-call-counter-summary").chmod(0o755)
+	helper = _run(f'source "{HELPERS}"\ngh_call_counter_summary\n', _base_env(tmp_path, bin_dir))
+	assert helper.stdout == result.stdout
 
 
 def test_summary_helper_accepts_three_and_four_key_forms(tmp_path: Path) -> None:
@@ -374,7 +522,7 @@ def test_summary_counts_and_skips_malformed_lines(tmp_path: Path) -> None:
 	)
 	result = _run([str(SUMMARY)], {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(log)})
 	assert result.returncode == 0
-	assert result.stdout == "calls_in_job=4 paginated_in_job=1 calls_by_token=pat:2,github_token:1,other:1 paginated_pages=1\n"
+	assert result.stdout == "calls_in_job=4 paginated_in_job=1 calls_by_token=pat:2,github_token:1,other:1,app:0 paginated_pages=1\n"
 
 
 def test_summary_default_output_counts_old_and_new_lines(tmp_path: Path) -> None:
@@ -389,7 +537,7 @@ def test_summary_default_output_counts_old_and_new_lines(tmp_path: Path) -> None
 	)
 	result = _run([str(SUMMARY)], {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(log)})
 	assert result.returncode == 0
-	assert result.stdout == "calls_in_job=3 paginated_in_job=2 calls_by_token=pat:2,github_token:1,other:0 paginated_pages=2\n"
+	assert result.stdout == "calls_in_job=3 paginated_in_job=2 calls_by_token=pat:2,github_token:1,other:0,app:0 paginated_pages=2\n"
 
 
 def test_summary_steps_mode_top_five(tmp_path: Path) -> None:
@@ -446,7 +594,7 @@ gh_pat_budget end orchestrate_poll poll "{tmp_path / 'snap'}"
 	assert out[0] == "GH_PAT_STEP_CALLS job=poll top=unknown"
 	assert out[-2] == (
 		"GH_PAT_BUDGET phase=end workflow=orchestrate_poll job=poll remaining=900 reset=1000 used_in_job=unknown "
-		"calls_in_job=3 paginated_in_job=0 calls_by_token=pat:3,github_token:0,other:0 paginated_pages=0"
+		"calls_in_job=3 paginated_in_job=0 calls_by_token=pat:3,github_token:0,other:0,app:0 paginated_pages=0"
 	)
 	assert out[-1] == "GH_PAT_STEP_CALLS job=poll top=process_tracking:2,unknown:1"
 
@@ -513,7 +661,7 @@ def test_summary_reports_unknown_without_log(tmp_path: Path) -> None:
 	empty = tmp_path / "empty.log"
 	empty.write_text("")
 	result = _run([str(SUMMARY)], {"PATH": "/usr/bin:/bin", "GH_CALL_COUNTER_LOG": str(empty)})
-	assert result.stdout == "calls_in_job=0 paginated_in_job=0 calls_by_token=pat:0,github_token:0,other:0 paginated_pages=0\n"
+	assert result.stdout == "calls_in_job=0 paginated_in_job=0 calls_by_token=pat:0,github_token:0,other:0,app:0 paginated_pages=0\n"
 
 
 # ---------------------------------------------------------------------------
@@ -543,7 +691,7 @@ gh_call_counter_summary
 	assert out[0].split(":")[0] == persisted[0]
 	assert out[0].count("/gh_call_counter.") == 1
 	# The first install truncated the stale log; one call was counted after it.
-	assert out[-1] == "calls_in_job=1 paginated_in_job=0 calls_by_token=pat:1,github_token:0,other:0 paginated_pages=0"
+	assert out[-1] == "calls_in_job=1 paginated_in_job=0 calls_by_token=pat:1,github_token:0,other:0,app:0 paginated_pages=0"
 	# A later step: PATH already carries the dir, so nothing new is written.
 	later_env = {**env, "PATH": f"{persisted[0]}:{env['PATH']}"}
 	later = _run(f'source "{HELPERS}"\ngh_call_counter_install\ngh_call_counter_summary\n', later_env)

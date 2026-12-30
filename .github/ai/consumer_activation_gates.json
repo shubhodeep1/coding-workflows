@@ -97,6 +97,14 @@
       "reason": "rollout_flag: default-off staged rollout switch read by implement.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },
     {
+      "variable": "GH_APP_READ_ENABLED",
+      "reason": "rollout_flag: owner-controlled rollout switch, turned on per repository only after the App is created and the broker is configured (plan Rollout)"
+    },
+    {
+      "variable": "GH_RETRY_READ_ROUTING_ENABLED",
+      "reason": "rollout_flag: owner-controlled rollout switch, turned on per repository only after the App is created and the broker is configured (plan Rollout)"
+    },
+    {
       "variable": "INTEGRATION_JUDGE_SUPERSEDE_ENABLED",
       "reason": "rollout_flag: default-off staged switch for the integration judge's supersede_with_base verdict (Refs #11872 plan D2), read by orchestrate_poll.yml for the poller; an operator turns it on per repository, it is not a consumer opt-in a release expects"
     },

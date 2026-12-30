@@ -1,0 +1,4 @@
+<!-- changelog: added -->
+- **The Claude pool broker can now hand out a read-only GitHub App token.** The new route `POST /v1/github-read-token` gives a trusted Actions job of a listed coding-workflows workflow a token that can only read: its own repository plus coding-workflows, or, for the three fleet workflows run by coding-workflows, every registered consumer too. The route checks the job's identity the same way the Claude pool route does, but it uses its own OIDC audience and its own list of workflows, so neither grant implies the other. A GitHub answer that grants anything beyond read is refused. Refs #12405.
+
+What this means for operators: nothing changes yet. The App settings in the Worker are empty, so the route answers 503 `github_read_not_configured` until the owner sets `GH_READ_APP_ID`, `GH_READ_APP_INSTALLATION_ID` and the `GH_READ_APP_PRIVATE_KEY` secret (PKCS#8) and deploys the Worker. No workflow calls the route yet.
