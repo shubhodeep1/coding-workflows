@@ -12859,7 +12859,8 @@ _HOSTILE_INVALID_VERDICT = "Retry Budget; $(id) `rm -rf /` verdict=close extra_"
 
 def _sanitized_invalid_verdict_name(raw: str) -> str:
 	first = raw.split("\n", 1)[0]
-	token = "".join(ch for ch in first if ch == "_" or "a" <= ch <= "z")[:32]
+	lowered = "".join(ch.lower() if "A" <= ch <= "Z" else ch for ch in first)
+	token = "".join(ch for ch in lowered if ch == "_" or "a" <= ch <= "z")[:32]
 	return token or "none"
 
 
@@ -12873,8 +12874,10 @@ def _sanitized_invalid_verdict_name(raw: str) -> str:
 		('{"reason": "x"}', "none"),
 		({"verdict": _HOSTILE_INVALID_VERDICT, "reason": "r", "instructions": ""}, _sanitized_invalid_verdict_name(_HOSTILE_INVALID_VERDICT)),
 		({"verdict": 5, "reason": "r"}, "none"),
+		# ASCII capitals are lowercased, not dropped (Descope -> descope).
+		({"verdict": "Descope", "reason": "r", "instructions": ""}, "descope"),
 	],
-	ids=["empty_instructions", "not_json", "no_verdict_key", "hostile_value", "non_string_verdict"],
+	ids=["empty_instructions", "not_json", "no_verdict_key", "hostile_value", "non_string_verdict", "mixed_case"],
 )
 def test_invalid_verdict_skip_line_names_the_sanitized_verdict(tmp_path: Path, verdict, expected: str) -> None:
 	if not shutil.which("jq"):
