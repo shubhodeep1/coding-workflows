@@ -1233,6 +1233,86 @@ fi
 #   comment, and one REVIEW_UNREACHABLE log line.
 # - fail-open: a failed call leaves the entries "pending" for the next round;
 #   this function never fails the editor stage.
+#
+# Issue #12533: review_unreachable_followup_route_patch is called from the
+# comment path of review_unreachable_followup_sync (dynamic scope: reads
+# ru_followup, ru_repo, ru_pr, ru_blocking, ru_route_head; sets
+# ru_route_logged). When the open follow-up has no
+# AI_REVIEW_UNREACHABLE_ROUTE line and no "Target branch:" line, it puts the
+# route lines the create renderer writes in front of the body with one
+# single-attempt PATCH. A failed read or PATCH warns and keeps today's
+# behaviour (the poller's unreachable_followup_route stays the backstop).
+review_unreachable_followup_route_patch() {
+  local rp_json="" rp_state="" rp_body_file="" rp_new_file="" rp_blocking=0 rp_decision=""
+  [[ "${ru_followup:-}" =~ ^[1-9][0-9]{0,9}$ ]] || return 0
+  [[ "${ru_pr:-}" =~ ^[1-9][0-9]{0,9}$ ]] || return 0
+  [[ "${ru_blocking:-0}" =~ ^[1-9][0-9]{0,6}$ ]] || return 0
+  rp_blocking="$((10#${ru_blocking}))"
+  [[ "${ru_route_head:-}" =~ ^[A-Za-z0-9._/+-]{1,200}$ ]] || return 0
+  if ! rp_json="$(gh_retry gh issue view "${ru_followup}" --repo "${ru_repo}" --json body,state 2>/dev/null)"; then
+    echo "::warning::review_unreachable_followup route_patch_failed=1 pr=${ru_pr} followup=${ru_followup} reason=read_failed"
+    return 0
+  fi
+  rp_state="$(printf '%s' "${rp_json}" | jq -r '.state // ""' 2>/dev/null || true)"
+  [ "${rp_state}" = "OPEN" ] || return 0
+  rp_body_file="$(mktemp)" || return 0
+  rp_new_file="$(mktemp)" || { rm -f "${rp_body_file}"; return 0; }
+  if ! printf '%s' "${rp_json}" | jq -r '.body // ""' > "${rp_body_file}" 2>/dev/null; then
+    rm -f "${rp_body_file}" "${rp_new_file}"
+    return 0
+  fi
+  # Skip when the body already routes itself or names a branch. The route
+  # marker counts only on a line outside code fences, as the hold reader
+  # (_pr_must_fix_hold_candidates in pr_checks_lib.sh) reads it, so a marker
+  # quoted in a fenced reviewer excerpt cannot suppress the real one. Branch
+  # lines use the poller's patterns (Integration branch: and Target branch:,
+  # INTEGRATION_BRANCH_LINE_RE / TARGET_BRANCH_LINE_RE in
+  # scripts/dependency_wait_resume.py), so no second branch line is added;
+  # they too count only outside code fences, so a branch line quoted in a
+  # fenced reviewer excerpt cannot suppress the route lines (fail-open).
+  # A failed check keeps today's behaviour (no PATCH).
+  rp_decision="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c '
+import re, sys
+body = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+branch_re = re.compile(r"^\s*(?:-\s*)?(?:\*\*(?:Integration|Target) branch:\*\*|(?:Integration|Target) branch:)", re.IGNORECASE)
+route_re = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=[0-9]{1,10} route=[a-z_]{1,32} blocking=[0-9]{1,7} -->")
+fence_re = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+fence = None
+for raw in body.splitlines():
+	match = fence_re.match(raw)
+	if fence is None:
+		if match:
+			fence = match.group(1)
+			continue
+		if route_re.fullmatch(raw.strip()) or branch_re.match(raw):
+			print("skip")
+			sys.exit(0)
+	elif match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and not match.group(2).strip():
+		fence = None
+print("patch")
+' "${rp_body_file}" 2>/dev/null)" || rp_decision=""
+  if [ "${rp_decision}" != "patch" ]; then
+    rm -f "${rp_body_file}" "${rp_new_file}"
+    return 0
+  fi
+  {
+    printf "This follow-up holds %s finding(s) that keep PR #%s blocked, so it is fixed on that PR's head branch. Do not wait for PR #%s to merge.\n" "${rp_blocking}" "${ru_pr}" "${ru_pr}"
+    printf '\n'
+    printf -- '- **Target branch:** `%s`\n' "${ru_route_head}"
+    printf '<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=%s route=pr_branch blocking=%s -->\n' "${ru_pr}" "${rp_blocking}"
+    printf '\n'
+    cat "${rp_body_file}"
+  } > "${rp_new_file}"
+  # One attempt; the next comment round re-checks the body anyway.
+  if gh api -X PATCH "repos/${ru_repo}/issues/${ru_followup}" -F "body=@${rp_new_file}" >/dev/null 2>&1; then
+    ru_route_logged="pr_branch"
+  else
+    echo "::warning::review_unreachable_followup route_patch_failed=1 pr=${ru_pr} followup=${ru_followup}"
+  fi
+  rm -f "${rp_body_file}" "${rp_new_file}"
+  return 0
+}
+
 review_unreachable_followup_sync() {
   local ru_enabled="${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}"
   local ru_new_file="${RUNTIME_DIR}/review_unreachable_new.tsv"
@@ -2084,6 +2164,16 @@ PY
         fi
       elif gh_retry gh issue comment "${ru_followup}" --repo "${ru_repo}" --body-file "${ru_body_file}" >/dev/null 2>&1; then
         ru_recorded=1
+        # Issue #12533: a comment round with blocking findings routes an
+        # existing open follow-up that has no route yet, so the merge hold
+        # (_pr_unreachable_must_fix_hold in pr_checks_lib.sh) sees it. §14
+        # audit: the ledger path makes no list call and the open lookup keeps
+        # only the number, so no earlier call holds the body; one GET here,
+        # one PATCH only when the route lines are missing. A body that names
+        # any target branch (another branch included) is never touched.
+        if [ "${ru_route}" = "pr_branch" ] && [ -n "${ru_route_head}" ]; then
+          review_unreachable_followup_route_patch || true
+        fi
       fi
     fi
     rm -f "${ru_body_file}"
@@ -2204,9 +2294,10 @@ PY
   fi
   # Issue #11514: one route line per round in which a follow-up was created or
   # commented on (its number is known). route=pr_branch only when this round
-  # created the follow-up with the route lines; a comment round writes none
-  # (the dependency-wait poller routes a parked follow-up from its trusted
-  # comments' blocking bullets), so it logs after_merge.
+  # created the follow-up with the route lines, or (issue #12533) a comment
+  # round added them to an unrouted open follow-up; any other comment round
+  # writes none (the dependency-wait poller routes a parked follow-up from
+  # its trusted comments' blocking bullets), so it logs after_merge.
   if [ -n "${ru_recorded}" ] && [[ "${ru_followup}" =~ ^[1-9][0-9]{0,9}$ ]]; then
     echo "REVIEW_UNREACHABLE_ROUTE pr=${ru_pr} issue=${ru_followup} route=${ru_route_logged} blocking=${ru_blocking}"
   fi
