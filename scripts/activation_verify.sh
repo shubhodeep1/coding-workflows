@@ -263,7 +263,13 @@
 # gap dedup is off, no fix issue is searched for, opened or noted, code gaps stay
 # in the verdict comment (op=fix_merge_code_gaps count= outcome=left_in_comment)
 # with a note that no fix issue is opened, and operator gaps go to the pr-<n>
-# entry. Logs: op=unverified_entry key= outcome=recorded|unconfirmed|failed reason=.
+# entry. Issue #12564: when such a merge is graded DORMANT with untracked code
+# gaps, the posted verdict is followed by one ai:operator-step entry
+# fix-gaps-<key> ("Decide on the code gaps left after activation-fix merge
+# ...", listing the gap titles and linking the verdict comment; no
+# --source-sha, so no promote cycle ticks it); the WARNING stays. Log:
+# op=fix_merge_code_gaps key=fix-gaps-<key> count= outcome=entry_recorded|entry_failed
+# reason=tracker_unconfirmed|invalid_key. Logs: op=unverified_entry key= outcome=recorded|unconfirmed|failed reason=.
 # Log: ACTIVATION_VERIFY mode= item= verdict= code_gaps= operator_gaps= outcome= reason=
 set -uo pipefail
 
@@ -1018,11 +1024,16 @@ activation_sandbox_error_seen()
 # the issue and retried once only when no trusted comment ends in that marker;
 # when the listing fails it is not retried (fail closed against a duplicate).
 # $4 and $5 are the mode and item for the log. Returns 0 when posted.
+# Optional $6 (issue #12564): a file that receives the numeric id of the comment
+# a successful POST created; it is left empty when the comment was only found by
+# listing or the response has no numeric id. Without $6 the POST output is
+# discarded as before.
 activation_post_comment_reconciled()
 {
 	local activation_post_target="$1" activation_post_body="$2" activation_post_key="$3" activation_post_mode="$4" activation_post_item="$5"
+	local activation_post_id_file="${6:-}"
 	local activation_post_marker activation_post_recheck_rc
-	if gh api "repos/${REPOSITORY}/issues/${activation_post_target}/comments" -f body="${activation_post_body}" >/dev/null 2>&1; then
+	if activation_post_comment_once "${activation_post_target}" "${activation_post_body}" "${activation_post_id_file}"; then
 		return 0
 	fi
 	activation_post_marker="${activation_post_body##*$'\n'}"
@@ -1040,7 +1051,7 @@ activation_post_comment_reconciled()
 			;;
 		1)
 			activation_log "mode=${activation_post_mode} item=${activation_post_item} op=verdict_comment_retry"
-			if gh api "repos/${REPOSITORY}/issues/${activation_post_target}/comments" -f body="${activation_post_body}" >/dev/null 2>&1; then
+			if activation_post_comment_once "${activation_post_target}" "${activation_post_body}" "${activation_post_id_file}"; then
 				return 0
 			fi
 			;;
@@ -1049,6 +1060,24 @@ activation_post_comment_reconciled()
 			;;
 	esac
 	return 1
+}
+
+# One comment POST for activation_post_comment_reconciled (issue #12564).
+# Args: target issue, body, [id file]. With an id file, the created comment's
+# numeric id is written to it (empty when the response has none); without one,
+# the output is discarded as before. Returns the POST's status.
+activation_post_comment_once()
+{
+	local activation_post_once_target="$1" activation_post_once_body="$2" activation_post_once_id_file="${3:-}"
+	local activation_post_once_response
+	if [ -z "${activation_post_once_id_file}" ]; then
+		gh api "repos/${REPOSITORY}/issues/${activation_post_once_target}/comments" -f body="${activation_post_once_body}" >/dev/null 2>&1
+		return $?
+	fi
+	activation_post_once_response="$(gh api "repos/${REPOSITORY}/issues/${activation_post_once_target}/comments" -f body="${activation_post_once_body}" 2>/dev/null)" || return 1
+	printf '%s' "${activation_post_once_response}" | jq -r 'if (.id | type) == "number" then .id else empty end' > "${activation_post_once_id_file}" 2>/dev/null \
+		|| : > "${activation_post_once_id_file}"
+	return 0
 }
 
 # One codex retry without codex's own sandbox (issue #11310), run after a first
@@ -1231,6 +1260,60 @@ activation_record_no_verdict()
 	return 0
 }
 
+# Issue #12564: the merge of a trusted activation fix was graded DORMANT with
+# untracked code gaps, which open no fix issue (no loop, issue #11312). Writes
+# the ai:operator-step entry fix-gaps-<key> with one step asking a person to
+# open a fix issue or accept the gaps; its instructions list the gap titles
+# (the activation_issue_gaps selector) and link the verdict comment. No
+# --source-sha, so the promote cycle never ticks it. Single attempt; never
+# fails the run.
+# Args: mode, item, key (pr-<n>|project-<n>), item label, verdict file, verdict link.
+activation_record_fix_merge_gaps()
+{
+	local activation_fg_mode="$1" activation_fg_item="$2" activation_fg_key="$3" activation_fg_label="$4" activation_fg_verdict="$5" activation_fg_link="$6"
+	local activation_fg_entry_key activation_fg_steps activation_fg_rc=0 activation_fg_count
+	if ! [[ "${activation_fg_key}" =~ ^(pr|project)-[0-9]+$ ]]; then
+		activation_log "mode=${activation_fg_mode} item=${activation_fg_item} op=fix_merge_code_gaps outcome=entry_failed reason=invalid_key"
+		return 0
+	fi
+	activation_fg_entry_key="fix-gaps-${activation_fg_key}"
+	activation_fg_steps="${RUNTIME_DIR}/activation_fix_gaps_steps.json"
+	activation_fg_count="$(jq '[.gaps[] | select(.kind == "code" and .open_pr == null and .open_issue == null and (.release_pending | not))] | length' "${activation_fg_verdict}" 2>/dev/null)"
+	[[ "${activation_fg_count}" =~ ^[0-9]+$ ]] || activation_fg_count=0
+	# Gap titles are normalised model text; they appear only after the fixed
+	# lead-in, and the writer strips comment markers, so they cannot forge one.
+	if ! jq --arg source_label "${activation_fg_label}" --arg repo "${REPOSITORY}" --arg link "${activation_fg_link}" '
+		[.gaps[] | select(.kind == "code" and .open_pr == null and .open_issue == null and (.release_pending | not)) | .title] as $titles
+		| [{title: ("Decide on the code gaps left after activation-fix merge " + $source_label + ": open a fix issue, or accept them"),
+			instructions: ("Activation verification of " + $source_label + " in " + $repo + " graded DORMANT. "
+				+ "A merge that closes an activation-fix issue opens no new fix issue, so these code gaps are tracked only here:\n"
+				+ ($titles | map("- " + .) | join("\n"))
+				+ "\nVerdict: " + $link
+				+ "\nOpen an activation-fix issue for the gaps that need code, or accept them, then tick this step."),
+			dormant_until: ""}]' "${activation_fg_verdict}" > "${activation_fg_steps}" 2>/dev/null; then
+		activation_fg_rc=1
+		echo "could not write the steps file" > "${RUNTIME_DIR}/operator_step_issue.log"
+	else
+		PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_DIR}/scripts/operator_step_issue.py" upsert --repo "${REPOSITORY}" --key "${activation_fg_entry_key}" \
+			--source "Activation of ${activation_fg_label}" --steps-file "${activation_fg_steps}" >"${RUNTIME_DIR}/operator_step_issue.log" 2>&1 \
+			|| activation_fg_rc=$?
+	fi
+	case "${activation_fg_rc}" in
+		0)
+			activation_log "mode=${activation_fg_mode} item=${activation_fg_item} op=fix_merge_code_gaps key=${activation_fg_entry_key} count=${activation_fg_count} outcome=entry_recorded"
+			;;
+		3)
+			echo "::warning::The ai:operator-step entry ${activation_fg_entry_key} was posted, but the tracker could not be confirmed open: $(tr '\r\n' '  ' < "${RUNTIME_DIR}/operator_step_issue.log" | cut -c1-300)"
+			activation_log "mode=${activation_fg_mode} item=${activation_fg_item} op=fix_merge_code_gaps key=${activation_fg_entry_key} count=${activation_fg_count} outcome=entry_recorded reason=tracker_unconfirmed"
+			;;
+		*)
+			echo "::warning::Could not update the ai:operator-step issue for ${activation_fg_entry_key}: $(tr '\r\n' '  ' < "${RUNTIME_DIR}/operator_step_issue.log" | cut -c1-300)"
+			activation_log "mode=${activation_fg_mode} item=${activation_fg_item} op=fix_merge_code_gaps key=${activation_fg_entry_key} count=${activation_fg_count} outcome=entry_failed"
+			;;
+	esac
+	return 0
+}
+
 # Issue #11312 (unexpected error): activation_main arms this with the source
 # key once the merge is known to need grading (after the exempt, skip-label,
 # sync-PR and empty-diff checks), and disarms it when the verdict is posted or
@@ -1268,6 +1351,7 @@ activation_main()
 	local activation_source_sha=""
 	local verdict code_gaps operator_gaps model reasoning comment_body fix_body steps_file tg_level item_label
 	local activation_files_json activation_files_response activation_fix_lookup_ok
+	local activation_fix_gaps_comment_id activation_fix_gaps_link
 	local activation_engine_labels="" activation_sync_label=""
 	local activation_exempt_json activation_split_json
 	local activation_gap_dedup_enabled="true" activation_gap_listing_file="" activation_gap_context_file activation_gap_split_json=""
@@ -1934,7 +2018,8 @@ activation_main()
 	# the issue's comments for the exact marker this run posts before retrying
 	# once; when the listing fails, it does not retry (fail closed against a
 	# duplicate verdict).
-	if activation_post_comment_reconciled "${target_issue}" "${comment_body}" "${key}" "${mode}" "${item}"; then
+	: > "${RUNTIME_DIR}/activation_verdict_comment_id"
+	if activation_post_comment_reconciled "${target_issue}" "${comment_body}" "${key}" "${mode}" "${item}" "${RUNTIME_DIR}/activation_verdict_comment_id"; then
 		activation_verdict_posted="true"
 		activation_nv_guard_key=""
 	fi
@@ -1964,6 +2049,17 @@ activation_main()
 	else
 		# A graded re-run ticks the entry an earlier unverified run wrote (issue #11310).
 		activation_tick_unverified_entry "${mode}" "${item}" "${key}" "${activation_source_sha}"
+	fi
+
+	# Issue #12564: a fix merge's code gaps open no fix issue, so track them in
+	# one ai:operator-step entry that links the verdict comment just posted.
+	if [ "${activation_fix_merge}" = "true" ] && [ "${verdict}" = "DORMANT" ] && [ "${activation_issue_gaps}" -gt 0 ]; then
+		activation_fix_gaps_comment_id="$(head -n 1 "${RUNTIME_DIR}/activation_verdict_comment_id" 2>/dev/null || true)"
+		activation_fix_gaps_link="https://github.com/${REPOSITORY}/issues/${target_issue}"
+		if [[ "${activation_fix_gaps_comment_id}" =~ ^[0-9]+$ ]]; then
+			activation_fix_gaps_link="${activation_fix_gaps_link}#issuecomment-${activation_fix_gaps_comment_id}"
+		fi
+		activation_record_fix_merge_gaps "${mode}" "${item}" "${key}" "${item_label}" "${verdict_file}" "${activation_fix_gaps_link}"
 	fi
 
 	# DEBUG when the pipeline owns every gap: code gaps went to the fix issue
