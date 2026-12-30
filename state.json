@@ -11,21 +11,40 @@
       "run_id": 52797837385,
       "run_status": "in_progress",
       "started_at": "2026-12-30T17:02:00Z",
-      "substate": "PreparingWorkspace",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1551,
+        "total": 1555
+      },
       "tracking_issue": 12588,
       "wave": 3,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12631,
+      "head_branch": "ai/issue-12631",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52801219390",
+      "issue_status": "done",
+      "local_id": "collector-wait-and-clone-detail",
+      "phase": "ai:done",
+      "run_id": 52801219390,
+      "run_status": "in_progress",
+      "started_at": "2026-12-30T17:20:32Z",
+      "tracking_issue": 12588,
+      "wave": 3,
+      "workflow": "CI [pr:12632] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T17:15:36Z",
+  "tick_at": "2026-12-30T17:26:32Z",
   "totals": {
     "deferred": 0,
-    "running": 1,
+    "running": 2,
     "tokens": {
-      "input": 0,
-      "output": 0,
-      "total": 0
+      "input": 4,
+      "output": 1551,
+      "total": 1555
     },
     "tracking_issues": 1
   },
