@@ -1,0 +1,322 @@
+<!-- issue-pr-audit: window_start=2026-12-07T06:29:11Z window_end=2026-12-10T06:25:20Z run=48484043706 repos=105 -->
+I have enough evidence to write the report. Most flags are covered by the two open earlier reports (PRs #10998 and #10921) or by unapplied plans in `analysis/`, so I'm writing one new fix plan.
+
+## Executive Summary
+- 671 items were in the window across 105 audited repositories (130 discovered, 25 archived and skipped). Tier-1 flagged 160 and 80 were deep-reviewed. 48 items are blocked: 35 newly latched and 13 known. 511 items were clean.
+- The biggest source of audit noise is stuck behind one deadlock. The tracker-label exemption for the blocked latch (Phase 1 of project #10453, #10454) was merged only into `orchestrator/project-10453`. That integration branch hit its lifetime dispatch cap (#10453 `ai:needs-human`), and its squash PR #10511 is stalled. So `scripts/issue_pr_audit.py` on main (`blocked_latch`, lines 870-895) still latches every idle `ai:security-audit`, `ai:operator-step`, `ai:retro` and `ai:auto-heal-source` issue: 30 of the 48 blocked lines. The way out, port #10981, has been in the merge-lease queue since 2026-12-08. The lasting fix is #10973.
+- **Incorrectly resolved: #11026.** It is the generation-2 heal for the consumer implement crash loop (5 paid Claude attempts per run). It closed `completed`, but fixes 1 and 2 were never delivered because they live in `scripts/ai_engine.sh` and `scripts/implement_step_run_codex_implementation.sh`, outside its frozen heal scope (`.github/workflows/implement.yml,tests/**,changelog.d/*.md`). No follow-up was filed. The cause is already planned in the 2026-12-07 report ("heal scope leaves out the pipeline helper scripts") and in PR #10921 (deferred heal items dropped).
+- **Also incorrectly resolved: #10918.** It merged into the integration branch, which the poller never runs from, so it needed a manual port (#10981). Tracked by #10973.
+- **Unnecessary items:** forward-merge PRs #10810 and #10836 merged with 0 changed files (2026-12-07 report plan on stale forward-merge PRs). PR #10883 was superseded by main's #10875 (tracked in #11003). Heal duplicates #10922 and #10923 duplicate #10910 (PR #10998 plan on the heal-intake duplicate gate). Private review-loop duplicates were already covered by PRs #10921 and #10998.
+- **One new plan, AUD-001.** Tier-1 `duplicate_title` flags later generations of one heal lineage, because heal intake reuses the same title on purpose (#11002, generation 3 of 3).
+
+## Coverage
+- shubhodeep1/coding-workflows: items 234, flagged 43, deep-reviewed 43, blocked 11, read failures 0 (cursor 2026-12-07T06:29:11Z, not clamped)
+- private:ededf892: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:93b4e916: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d3b0a60b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d358a171: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- FunTokenHubs/axelar-configs: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f6d1069f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:5668f5e5: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:7f209803: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:65c42009: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- FunTokenHubs/ccxt: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:b55b4966: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:24ea2ca7: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:3d02ce78: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f3124e14: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- FunTokenHubs/freqtrade: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:78e941a7: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6a6d1fa5: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ab5e2d8f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1674e8f9: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:bf594f45: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:62a8b826: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1a12ff5e: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6ce5e85a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0e317736: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f2f1edbb: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:29da452c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:2808a7f0: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:45ad16fa: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1f9ae246: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8c9a6b34: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1faefb40: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:78f38329: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:27fae29a: items 1, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:47833e27: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:c32401c9: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:aee34434: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:3362a64b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:b23baa89: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:97dbf470: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6fbdfab7: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:725135b2: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:b4bdd94d: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d50a6050: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a17ae4e2: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a8566cab: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0d70e9a9: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:628047a6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:5d57490c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0c7d4751: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:67503001: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:dbbb3b32: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:abaaa7dd: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:558c2d16: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:91fa4591: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:04117890: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:150f9389: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a64c9611: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0a47de6a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8fa0f406: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:18397c32: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8654e44a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:68c58cd6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0a9486bc: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ce2df271: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:90683527: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:5219426b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:54b71b64: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:09c50986: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:e2a3f892: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6fcb8d06: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0ffdd245: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:73c1da30: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8283cd1e: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a0a74a70: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a7d344a1: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:817e133b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d111d998: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6dba2a5c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:787c63c6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:c4450c33: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:83678c25: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:641fdf7f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d485ce79: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:4149a181: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ce75fa04: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:c1e3d9f5: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:119e5578: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:4acdd7c6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:49947757: items 3, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1dfdb202: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:4978fd1c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0 (cursor 2026-12-09T06:25:20Z, a later start than the other repositories, so only one day of this window was read)
+- private:64eb8aad: items 55, flagged 4, deep-reviewed 4, blocked 7, read failures 0
+- private:1e3b8be2: items 5, flagged 3, deep-reviewed 3, blocked 2, read failures 0
+- private:eebf006f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:aa1bda27: items 4, flagged 2, deep-reviewed 2, blocked 5, read failures 0
+- private:ff011075: items 104, flagged 49, deep-reviewed 18, blocked 1, read failures 0. **Coverage gap:** 31 flagged items were not deep-reviewed.
+- private:56b362ee: items 9, flagged 0, deep-reviewed 0, blocked 0, read failures 0 (cursor 2026-12-09T06:25:20Z, later start)
+- private:0219c49d: items 9, flagged 0, deep-reviewed 0, blocked 0, read failures 0 (cursor 2026-12-09T06:25:20Z, later start)
+- shubhodeep1/mailhub-site: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:fa127352: items 5, flagged 2, deep-reviewed 0, blocked 4, read failures 0. **Coverage gap:** 2 flagged items were not deep-reviewed.
+- private:57126e9c: items 5, flagged 3, deep-reviewed 1, blocked 2, read failures 0. **Coverage gap:** 2 flagged items were not deep-reviewed.
+- private:d2870d93: items 3, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:97b772f2: items 234, flagged 54, deep-reviewed 9, blocked 16, read failures 0. **Coverage gap:** 45 flagged items were not deep-reviewed.
+- private:f9436282: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- Discovery: 130 repositories discovered, 105 audited, 25 archived and skipped, 0 excluded. `truncated_by_repo_cap=0`, so no repository was cut by the repository cap. The audit data reports no failed repository listing (`fallback`). Every repository reported `status=ok`, with no cursor clamp and no truncated listing. The only gaps are the deep-review shortfalls named above and the later cursors of three repositories.
+- Open earlier audit report PRs have not merged, so this window re-reads their windows:
+  - https://github.com/shubhodeep1/coding-workflows/pull/10998 (analysis/issue-pr-audit-2026-12-09.md)
+  - https://github.com/shubhodeep1/coding-workflows/pull/10921 (analysis/issue-pr-audit-2026-12-08.md)
+  - Items and causes those PRs already cover are cited to them rather than planned again.
+
+## Unnecessary Items
+- https://github.com/shubhodeep1/coding-workflows/pull/10810 — creator shubhodeep1 via auto:forward-merge-stable — fallback PR to forward-merge `stable` source 7f4a56b0 into `main` — merged with 0 changed files (tier-1 `noop`), because newer forward-merge PRs already carried that tip — analysis/issue-pr-audit-2026-12-07.md plan 2 (forward-merge fallback leaves the older PR open); also covered by PR #10998
+- https://github.com/shubhodeep1/coding-workflows/pull/10836 — creator shubhodeep1 via auto:forward-merge-stable — fallback PR for `stable` source aed697bb (conflicts in two test files) — stayed open until 2026-12-08 11:25 and merged with 0 changed files, after #10854 (merged 2026-12-07 16:17) and #10874 (merged 2026-12-08 00:57) had already forwarded `stable` — analysis/issue-pr-audit-2026-12-07.md plan 2; covered by PR #10998
+- https://github.com/shubhodeep1/coding-workflows/issues/10817 — creator shubhodeep1 via the PR #10812 review loop (tier-1 attribution: none) — follow-up for two findings the autofix editor could not reach (text-override JSON encoding, and the consumer renderer/template mismatch) — closed not_planned together with its PR. Its renderer half overlaps #10878, which main's #10875 superseded. The fate of the JSON-encoding finding is not in the audit data (low confidence) — PR #10921 plan 1 (unreachable-findings follow-up filed without checking other open follow-ups); covered by PR #10998
+- https://github.com/shubhodeep1/coding-workflows/pull/10855 — creator shubhodeep1 via ai-implement — implementation for #10817 — closed unmerged and `CONFLICTING` on 2026-12-07 20:16, two seconds before its issue closed; the work overlapped the renderer fix line (low confidence) — PR #10921 plan 1; covered by PR #10998
+- https://github.com/shubhodeep1/coding-workflows/pull/10883 — creator shubhodeep1 via ai-implement — implementation for #10878 (consumer renderer/template mismatch) — closed unmerged on 2026-12-09 as superseded, because main's #10875 had already fixed the same mismatch; its last head could not even start final CI (`update_branch_refused`) — https://github.com/shubhodeep1/coding-workflows/issues/11003
+- https://github.com/shubhodeep1/coding-workflows/issues/10922 — creator shubhodeep1 via workflow-heal:shubhodeep1 — heal for promote cycle run 47965141027 (`smoke_gate_timeout`) — its gate failed on the clarify runner wait that #10910 already tracked; closed duplicate of #10910 after 40 minutes — PR #10998 plan 1 (heal-intake duplicate gate misses open non-heal issues)
+- https://github.com/shubhodeep1/coding-workflows/issues/10923 — creator shubhodeep1 via workflow-heal:shubhodeep1 — heal for release gate run 47966939488 — same gate run and cause as #10910; closed duplicate after 9 minutes (`fast_close`) — PR #10998 plan 1
+- https://github.com/shubhodeep1/coding-workflows/issues/10965 — creator shubhodeep1 via workflow-heal:shubhodeep1 — heal for stable release gate run 48065670073 (runner-wait gaps in Phase 4 and the alt-model wait) — closed not_planned with `ai:blocked`, carrying the same title as the open heal #10541. Low confidence: it names two gate defects that #10910 does not cover, and whether #10541 or #10924 carries them is not in the audit data — covered by PR #10998
+- private:ff011075#1018 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed not_planned — covered by PR #10921 and PR #10998
+- private:ff011075#1020 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed not_planned — covered by PR #10921 and PR #10998
+- private:ff011075#1021 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed not_planned — covered by PR #10921 and PR #10998
+- private:ff011075#1023 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed not_planned — covered by PR #10921 and PR #10998
+- private:ff011075#1024 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed not_planned — covered by PR #10921 and PR #10998
+- private:ff011075#1027 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed not_planned — covered by PR #10921 and PR #10998
+- private:ff011075#1046 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed not_planned — covered by PR #10921 and PR #10998
+- private:ff011075#1049 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed not_planned — covered by PR #10921 and PR #10998
+- private:ff011075#1050 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed not_planned — covered by PR #10998
+- private:ff011075#1052 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed not_planned — covered by PR #10998
+- private:ff011075#1055 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed not_planned — covered by PR #10998
+- private:ff011075#1056 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed as duplicate — covered by PR #10998
+- private:ff011075#1057 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed as duplicate — covered by PR #10998
+- private:ff011075#1061 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed as duplicate — covered by PR #10998
+- private:97b772f2#6227 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed as duplicate — covered by PR #10998
+- private:97b772f2#6267 — creator not disclosed (private) via not disclosed — metadata only — duplicate-title issue closed as duplicate (same shape as private:97b772f2#6227) — observation: the cause cannot be placed from metadata
+
+## Incorrectly Resolved Items
+- https://github.com/shubhodeep1/coding-workflows/issues/11026 — creator shubhodeep1 via workflow-heal:shubhodeep1 — generation-2 heal for the consumer implement crash loop (`outcome=crashed reason=result_success exit_code=1`, 5 of 5 attempts in each of 4 runs, about $10 per run). Expected: fix 3 (surface the isolation stderr) plus fixes 1 and 2 (stop retrying a deterministic crash, and relabel it). Fix 3 shipped in #11028, but the issue closed `completed` at 2026-12-10 02:36 with fixes 1 and 2 undelivered. The clarify-respond answer says they live in `scripts/ai_engine.sh` and `scripts/implement_step_run_codex_implementation.sh`, outside the frozen scope `.github/workflows/implement.yml,tests/**,changelog.d/*.md`, and "the pipeline cannot file the follow-up". No follow-up exists, and the consumer keeps paying for 5 attempts per run — analysis/issue-pr-audit-2026-12-07.md plan 1 (heal scope leaves out helper scripts) and PR #10921 plan 4 (deferred heal items outside the heal scope are dropped)
+- https://github.com/shubhodeep1/coding-workflows/issues/10527 — creator shubhodeep1 via workflow-heal:shubhodeep1 — heal for `broker_unavailable_503`, expected to deliver every in-scope fix. PR #10639 delivered the broker retry, but its partial-delivery marker deferred the stale broker comment (`tools/claude-pool-broker/src/index.ts:35-37`). After `/reclarify` the heal closed `completed` through the no-op path (REFRAME) with no follow-up for that item. Low impact (a comment only), same cause as #11026 — PR #10921 plan 4; covered by PR #10998
+- https://github.com/shubhodeep1/coding-workflows/pull/10918 — creator shubhodeep1 via ai-implement — fix for #10912, meant to let `/judge_resume --reset-recovery` clear the integration dispatch cap. It merged into `orchestrator/project-10453`, but the self-hosted poller runs from `main`, so it never took effect. A manual port (#10981, still open in the merge-lease queue) was needed, and #10453 stays deadlocked (tier-1 `follow_up_fix`) — https://github.com/shubhodeep1/coding-workflows/issues/10973
+
+## Blocked Items
+- private:64eb8aad#316 — blocked since 2026-12-06 (3 days) — stalled_pipeline:ai:security-audit — security-audit tracker that is idle between audits by design; the tracker-label latch exemption is merged only on the deadlocked integration branch of #10453 — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only. The only `ai:` label is the tracker label. `scripts/issue_pr_audit.py:892-894` latches any idle `ai:` label.
+- private:64eb8aad#839 — blocked since 2026-12-07 (3 days) — stalled_pipeline:ai:plan-autopilot — autopilot status issue that is idle by design, not a stall — PR #10921 plan 5 (tracker exemption leaves out `ai:plan-autopilot`)
+  - Metadata only.
+- private:64eb8aad#841 — blocked since 2026-12-07 (2 days) — stalled_pipeline:ai:plan-decision — waits for a member's answer to a plan decision by design — PR #10998 plan 4 (blocked latch reports `ai:plan-decision`)
+  - Metadata only.
+- private:64eb8aad#842 — blocked since 2026-12-07 (2 days) — stalled_pipeline:ai:plan-decision — waits for a member's answer by design — PR #10998 plan 4
+  - Metadata only.
+- private:64eb8aad#843 — blocked since 2026-12-07 (2 days) — stalled_pipeline:ai:plan-decision — waits for a member's answer by design — PR #10998 plan 4
+  - Metadata only.
+- private:64eb8aad#844 — blocked since 2026-12-07 (2 days) — stalled_pipeline:ai:plan-decision — waits for a member's answer by design — PR #10998 plan 4
+  - Metadata only.
+- private:1e3b8be2#482 — blocked since 2026-12-08 (1 day) — stalled_pipeline:ai:security-audit — security-audit tracker idle by design; the exemption is not on main — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- https://github.com/shubhodeep1/coding-workflows/issues/10453 — blocked since 2026-12-09 (1 day) — label:ai:needs-human — integration sync hit its lifetime dispatch cap; `/judge_resume --reset-recovery` can clear it only after port #10981 lands on `main`, and that PR has waited in the merge-lease queue since 2026-12-08 — https://github.com/shubhodeep1/coding-workflows/issues/10973
+  - Waves 1 to 7 are ticked. The round-2 descope fix-up #10851 merged on 2026-12-07, but the cap still blocks the sync.
+  - #10918 (the reset fix) merged only into the integration branch. See Incorrectly Resolved.
+- https://github.com/shubhodeep1/coding-workflows/pull/10511 — blocked since 2026-12-08 (1 day) — stalled_pipeline:ai:engine-claude — eager squash PR of project #10453, which cannot move while the integration branch is deadlocked. The latch reason is only the engine label, but the stall is real — https://github.com/shubhodeep1/coding-workflows/issues/10973
+  - The validation status block still reads `pending`, cycle 1.
+- https://github.com/shubhodeep1/coding-workflows/issues/10802 — blocked since 2026-12-07 (3 days) — stalled_pipeline:ai:awaiting-approval,ai:workflow-heal — heal plan waits for a maintainer `/approved`. Its fix (solc install in the sandbox build) is in `scripts/codex_isolated_exec.sh`, outside the heal scope, and the same defect was fixed by hand in #10800 and stable hotfix #10803 — analysis/issue-pr-audit-2026-12-07.md plan 1; covered by PR #10998
+  - The body cites consumer pin `d5a1608b` and `CODEX_ISOLATION image_build attempt=3/3 outcome=fail`.
+- https://github.com/shubhodeep1/coding-workflows/pull/10814 — blocked since 2026-12-07 (2 days) — label:ai:needs-human — person-authored pre-push hook fix, escalated to `ai:needs-human` while it held `ai:merge-lease-wait` — covered by PR #10998
+  - The audit data does not show the escalation reason.
+- https://github.com/shubhodeep1/coding-workflows/issues/10830 — blocked since 2026-12-07 (3 days) — stalled_pipeline:ai:awaiting-approval — merge-with-followup issue whose required change edits `.github/workflows/ci.yml`, held at `ai:awaiting-approval` for a maintainer — covered by PR #10998 (see also PR #10921 plan 3, `origin_unverified` hold)
+  - Source PR #10798; "Parent issue" is empty in the metadata.
+- https://github.com/shubhodeep1/coding-workflows/issues/10858 — blocked since 2026-12-07 (2 days) — stalled_pipeline:ai:operator-step — operator-step tracker that waits for a person by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - The body is the `ai:operator-step:v1` tracker template.
+- https://github.com/shubhodeep1/coding-workflows/issues/10916 — blocked since 2026-12-09 (1 day) — stalled_pipeline:ai:done,ai:engine-claude — `ai:done` means the implementation PR stage; the stall state comment shows `stall_recovery_count: 1` on `ai:done`, so the latch reports the issue, not its live PR — PR #10998 plan 3 (`ai:done` latch)
+  - The plan was auto-approved on 2026-12-08 05:53.
+- https://github.com/shubhodeep1/coding-workflows/issues/10944 — blocked since 2026-12-09 (1 day) — stalled_pipeline:ai:done,ai:engine-claude — implementation PR stage, false latch on `ai:done` — PR #10998 plan 3
+  - The plan was auto-approved on 2026-12-08 14:51 after the auto-decisions AD-1 and AD-2.
+- https://github.com/shubhodeep1/coding-workflows/issues/10963 — blocked since 2026-12-09 (1 day) — stalled_pipeline:ai:done,ai:engine-claude — implementation PR stage, false latch on `ai:done` — PR #10998 plan 3
+  - The plan was auto-approved on 2026-12-08 19:07.
+- private:aa1bda27#20 — blocked since 2026-12-06 (3 days) — stalled_pipeline:ai:security-audit — security-audit tracker idle by design; the exemption is not on main — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:ff011075#640 — blocked since 2026-12-06 (3 days) — stalled_pipeline:ai:security-audit — security-audit tracker idle by design; the exemption is not on main — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:fa127352#50 — blocked since 2026-12-09 (1 day) — stalled_pipeline:ai:security-audit — security-audit tracker idle by design; the exemption is not on main — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only. This item is not in either open earlier report.
+- private:57126e9c#255 — blocked since 2026-12-06 (3 days) — stalled_pipeline:ai:security-audit — security-audit tracker idle by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:97b772f2#4572 — blocked since 2026-12-06 (3 days) — stalled_pipeline:ai:security-audit — security-audit tracker idle by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:97b772f2#6063 — blocked since 2026-12-06 (3 days) — stalled_pipeline:ai:auto-heal-source — source issue parked while its heal runs in this repository; the `stable` release that would carry heal fixes has been stale since 2026-12-07 (#11002) — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:97b772f2#6064 — blocked since 2026-12-06 (3 days) — stalled_pipeline:ai:auto-heal-source — parked heal source, waiting on the stale `stable` release — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:97b772f2#6068 — blocked since 2026-12-06 (3 days) — stalled_pipeline:ai:auto-heal-source — parked heal source, waiting on the stale `stable` release — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:97b772f2#6069 — blocked since 2026-12-06 (3 days) — stalled_pipeline:ai:auto-heal-source — parked heal source, waiting on the stale `stable` release — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:97b772f2#6095 — blocked since 2026-12-07 (3 days) — stalled_pipeline:ai:auto-heal-source — parked heal source, waiting on the stale `stable` release — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:97b772f2#6096 — blocked since 2026-12-07 (3 days) — stalled_pipeline:ai:auto-heal-source — parked heal source, waiting on the stale `stable` release — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:97b772f2#6104 — blocked since 2026-12-07 (3 days) — stalled_pipeline:ai:auto-heal-source — parked heal source, waiting on the stale `stable` release — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:97b772f2#6129 — blocked since 2026-12-07 (2 days) — stalled_pipeline:ai:auto-heal-source — parked heal source, waiting on the stale `stable` release — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:97b772f2#6136 — blocked since 2026-12-07 (2 days) — stalled_pipeline:ai:auto-heal-source — parked heal source, waiting on the stale `stable` release — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:97b772f2#6137 — blocked since 2026-12-10 (0 days) — label:ai:scope-blocked — implementation stopped by the scope guard; the cause cannot be read from metadata — covered by PR #10998
+  - Metadata only.
+- private:97b772f2#6161 — blocked since 2026-12-08 (2 days) — stalled_pipeline:ai:auto-heal-source — parked heal source, waiting on the stale `stable` release — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:97b772f2#6174 — blocked since 2026-12-08 (1 day) — stalled_pipeline:ai:auto-heal-source — parked heal source, waiting on the stale `stable` release — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only.
+- private:97b772f2#6186 — blocked since 2026-12-08 (1 day) — stalled_pipeline:ai:auto-heal-source — parked heal source, waiting on the stale `stable` release — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only. Not in either open earlier report.
+- private:97b772f2#6194 — blocked since 2026-12-08 (1 day) — stalled_pipeline:ai:auto-heal-source — parked heal source, waiting on the stale `stable` release — https://github.com/shubhodeep1/coding-workflows/issues/10454
+  - Metadata only. Not in either open earlier report.
+- private:64eb8aad#744 — blocked since 2026-11-24 (16 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:1e3b8be2#495 — blocked since 2026-10-29 (42 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- https://github.com/shubhodeep1/coding-workflows/issues/3576 — blocked since 2026-11-29 (11 days) — label:ai:needs-human — security-audit tracker carrying the hard `ai:needs-human` label — observation: tracker escalation kept by design until a person clears it; covered by PR #10998
+- https://github.com/shubhodeep1/coding-workflows/issues/3577 — blocked since 2026-11-30 (9 days) — stalled_pipeline:ai:retro — weekly retro tracker, idle between posts by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:aa1bda27#9 — blocked since 2026-11-22 (18 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:aa1bda27#16 — blocked since 2026-11-30 (9 days) — stalled_pipeline:ai:retro — retro tracker idle by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:aa1bda27#51 — blocked since 2026-11-22 (17 days) — label:ai:needs-human — consumer item escalated to a person; metadata only — observation
+- private:aa1bda27#54 — blocked since 2026-11-22 (17 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:fa127352#38 — blocked since 2026-11-30 (9 days) — stalled_pipeline:ai:retro — retro tracker idle by design — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:fa127352#41 — blocked since 2026-11-28 (11 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:fa127352#79 — blocked since 2026-12-04 (6 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:57126e9c#268 — blocked since 2026-11-25 (14 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+- private:97b772f2#4749 — blocked since 2026-12-04 (6 days) — stalled_pipeline:ai:operator-step — operator-step tracker waiting for a person — https://github.com/shubhodeep1/coding-workflows/issues/10454
+
+## Fix Plans
+### AUD-001: Tier-1 `duplicate_title` flags later generations of one workflow-heal lineage, whose title the heal intake reuses by design
+- **Root cause:**
+  - `waste_signals` (`scripts/issue_pr_audit.py:796-809`) adds `duplicate_title` whenever an item's normalized title matches a peer created within `RECENT_TITLE_DAYS` (7, line 154). The only exemption is the generated-chore head ref (line 785, `GENERATED_CHORE_REF_RE` at line 110).
+  - The heal intake (`scripts/workflow_failure_heal.py`) files generation 2 and 3 of one lineage with the same title. Each body carries `<!-- workflow-failure-heal:gen=N -->` and the lineage's `<!-- workflow-failure-heal:root=<fp> -->` (rendered around lines 8554-8779). Release-blocker titles are fixed per reason and branch.
+  - So every later generation is flagged as a duplicate of its own closed predecessor and spends a deep-review slot. The real-duplicate signal (`issue_duplicate`, line 794) already covers heals closed as duplicates, such as #10922 and #10923.
+- **Evidence:**
+  - https://github.com/shubhodeep1/coding-workflows/issues/11002 ("Release blocker: stable_release_stale on stable (Auto release stable)"). It carries markers `gen=3` and `root=7fc5ac12…`, and its body names the earlier generations #10324 and #10758, which have the same title. It was flagged only for `duplicate_title`.
+- **Change:**
+  - In `scripts/issue_pr_audit.py`, next to line 110, add a uniquely named regex, for example `HEAL_LINEAGE_MARKER_RE`, that reads `workflow-failure-heal:gen=([1-9][0-9]{0,2})` and `workflow-failure-heal:root=([0-9a-f]{64})` from the body. The markers sit at the top of the body, so the `BODY_MAX * 2` cut (line 144) does not hide them.
+  - In lines 796-809, skip `duplicate_title` for a peer when all of these hold:
+    - the item is not a PR;
+    - it carries `ai:workflow-heal`;
+    - it is written by a trusted author (`is_trusted_author`, line 633, with `settings["pipeline_login"]`);
+    - its `gen` is at least 2;
+    - the matching peer is either a state peer (title hash only, so its root cannot be read) or an in-window issue whose `root=` marker equals the item's.
+  - Keep `issue_duplicate`, `noop`, `long_cycle` and every other signal unchanged. Add a one-line comment naming this finding, update the README tier-1 list, and add a `changelog.d/` fragment.
+- **Tests:** in `tests/test_issue_pr_audit.py`:
+  - a trusted gen-3 heal whose in-window peer has the same `root=` gets no `duplicate_title`;
+  - a gen-2 heal matched only by a state title-hash peer gets none;
+  - a gen-1 heal with the same title as an open heal with a different root (the #10965 / #10541 shape) keeps `duplicate_title`;
+  - an untrusted author with copied markers keeps it;
+  - a heal closed as duplicate still gets `issue_duplicate`.
+- **Expected saving:** one deep-review slot per later heal generation. That is one item in this window, and one to two a week across release-blocker and consumer heal lineages.
+- **Risk:** low, reporting only. A gen-2+ heal that really duplicates a different lineage under the same title is no longer flagged by this rule. `issue_duplicate` and the blocked latch still surface it.
+- **Existing tracking:** none.
+  - The 2026-12-01 report's plan 4 (forward-merge refs and re-issues) and PR #10998 plan 5 (activation-log PRs) exempt other fixed-title producers. Neither covers heal lineages.
+  - Both of those plans are also still unapplied on main: `GENERATED_CHORE_REF_RE`, line 110, still lacks `forward-merge-stable`, which is why #10854 and #10874 were flagged again.
+
+## Observations
+- **Runner queue saturation.** Saturation of the GitHub-hosted runner queue on the account drove most of this window's release-gate and lease delays:
+  - the clarify runner waited 29.5 minutes (#10910);
+  - the review run waited about 93 minutes (#10965);
+  - holders kept the merge lease for hours with failed jobs (#10963 evidence: 55 queued runs, #10845 and #10850).
+  The pipeline's own responses are tracked by #10910 (merged), #10916 and #10963. The capacity itself is outside the automation.
+- **Shared token rate limit.** The shared `GH_PAT` hit GitHub's primary rate limit (#10957, `API rate limit exceeded`, HTTP 403). The single-attempt create in `gh_retry` is planned in PR #10998 plan 2. The limit itself is GitHub's.
+- **Consumer lockfile.** The consumer behind #11014 and #11026 (`shubhodeep1/fun-token-multi-chain`, named in those public heal bodies) has a `package.json` / `package-lock.json` mismatch (`npm ci can only install packages when … in sync`). That is consumer application state. The pipeline only logs it as a warning.
+- **Stale stable release.** `stable` has had no release since 2026-12-07 (tag at d13f0987, while consumers on that pin still lack #11017 and #11028). This is pipeline state tracked by the open heals https://github.com/shubhodeep1/coding-workflows/issues/11002 and https://github.com/shubhodeep1/coding-workflows/issues/10987.
+  - #11002 is at generation 3 of 3. It is held for a maintainer by the counterfactual gate, because the reporter's decision log and the list of gate runs over the unreleased range were not in its evidence. Its own plan adds that evidence to `scripts/auto_release_stable.sh:657-713`.
+- **Private consumer items.** private:aa1bda27#51 (`ai:needs-human`) and private:97b772f2#6137 (`ai:scope-blocked`) are blocked in private consumer repositories. The audit has metadata only, so their causes cannot be placed in this repository's automation.
+
+## Clean Items
+- **Counts from the audit data:** `ai_implement_pr_clean` 131, `generated_chore_clean` 11, `human_issue_clean` 133, `human_pr_clean` 122, `orchestrator_issue_clean` 74, `release_gate_fixture_clean` 37, `workflow_heal_shubhodeep1_issue_clean` 3 (511 total). The last category name comes from `creating_automation` (`scripts/issue_pr_audit.py:650`), which captures the heal's source owner, not a heal kind. This is cosmetic only.
+- **Sample verdicts (no tier-1 miss found):**
+  - https://github.com/shubhodeep1/coding-workflows/issues/10970: clean. It is an E2E orchestrate smoke fixture (`e2e-smoke-test`) closed by gate cleanup after 90 seconds, correctly exempt.
+  - https://github.com/shubhodeep1/coding-workflows/pull/10981: clean for tier-1 purposes. It is an open port PR in `ai:merge-lease-wait`, with a clean security pass on 2026-12-09, and it has not been idle 24 hours. Its importance to #10453 is noted under Blocked Items.
+  - private:ff011075#1005, private:ff011075#1011, private:56b362ee#3, private:97b772f2#6100, private:97b772f2#6162, private:97b772f2#6251, private:97b772f2#6293, private:97b772f2#6298: clean on metadata. Closed issues and PRs show no waste signal in their stats.
+- **Reviewed — no issue:**
+  - **Activation-log PRs** (`duplicate_title` is a false alarm for the fixed `/deploy-activate` title, PR #10998 plan 5): https://github.com/shubhodeep1/coding-workflows/pull/10837, https://github.com/shubhodeep1/coding-workflows/pull/10857, https://github.com/shubhodeep1/coding-workflows/pull/10919, https://github.com/shubhodeep1/coding-workflows/pull/10941, https://github.com/shubhodeep1/coding-workflows/pull/11032
+  - **Forward-merge PRs with real content** (`duplicate_title` is a false alarm; the 2026-12-01 report's plan 4 is unapplied): https://github.com/shubhodeep1/coding-workflows/pull/10854, https://github.com/shubhodeep1/coding-workflows/pull/10874
+  - **Orchestrator integration and tracking items:**
+    - https://github.com/shubhodeep1/coding-workflows/pull/10726: merged after validation; `many_review_rounds` on an integration PR (2026-12-06 report plan 4).
+    - https://github.com/shubhodeep1/coding-workflows/issues/10719: closed `ai:validated`.
+    - https://github.com/shubhodeep1/coding-workflows/pull/10940 and https://github.com/shubhodeep1/coding-workflows/issues/10895: the project is in progress; the plan-drift gap is tracked by #10944.
+    - https://github.com/shubhodeep1/coding-workflows/issues/10851: the descope fix-up merged; its title repeats round 1 by design.
+  - **AI implementation PRs** (`many_review_rounds` or `long_cycle`; each merged or is progressing with clean security passes and 0 PR-caused gate failures):
+    - https://github.com/shubhodeep1/coding-workflows/pull/10639: partial delivery; the deferred comment item is reported with #10527.
+    - Merged: https://github.com/shubhodeep1/coding-workflows/pull/10794, https://github.com/shubhodeep1/coding-workflows/pull/10751, https://github.com/shubhodeep1/coding-workflows/pull/10773, https://github.com/shubhodeep1/coding-workflows/pull/10849, https://github.com/shubhodeep1/coding-workflows/pull/10845, https://github.com/shubhodeep1/coding-workflows/pull/10867, https://github.com/shubhodeep1/coding-workflows/pull/10885.
+    - https://github.com/shubhodeep1/coding-workflows/pull/10807: 3-day cycle from its delta final CI failing on its own new test and from merge-lease waits; both are tracked by #10916 and #10963.
+    - Open: https://github.com/shubhodeep1/coding-workflows/pull/10880, https://github.com/shubhodeep1/coding-workflows/pull/10850, https://github.com/shubhodeep1/coding-workflows/pull/11018, https://github.com/shubhodeep1/coding-workflows/pull/10868 (partial delivery with `Refs`, so the issue stays open).
+  - **Person PR:** https://github.com/shubhodeep1/coding-workflows/pull/10870 (ledger-preserving `git clean`, merged).
+  - **Issues:**
+    - https://github.com/shubhodeep1/coding-workflows/issues/10693: delivered by #10807 after 7 stall-judge rounds.
+    - https://github.com/shubhodeep1/coding-workflows/issues/10910: merged fix.
+    - https://github.com/shubhodeep1/coding-workflows/issues/10942: the CI-on-main heal merged.
+    - https://github.com/shubhodeep1/coding-workflows/issues/10957: the in-scope fix shipped in #10964; the `gh_retry` remainder is PR #10998 plan 2.
+    - https://github.com/shubhodeep1/coding-workflows/issues/11014: diagnostics shipped in #11017, and the next generation was filed as designed.
+    - https://github.com/shubhodeep1/coding-workflows/issues/11002: open generation-3 heal; `duplicate_title` is a false alarm, see AUD-001.
+  - **Private, on metadata, covered by PR #10998:** private:64eb8aad#229, private:64eb8aad#858, private:64eb8aad#862, private:64eb8aad#898, private:1e3b8be2#425, private:1e3b8be2#629, private:1e3b8be2#632, private:aa1bda27#58, private:aa1bda27#61, private:ff011075#337, private:ff011075#1063, private:57126e9c#132, private:97b772f2#6078, private:97b772f2#3529, private:97b772f2#6047
+  - **Private, metadata only, low confidence** (closed unmerged or not planned; the verdicts are carried by PR #10998 and PR #10921, and the metadata gives no new evidence): private:ff011075#999, private:ff011075#987, private:97b772f2#5816, private:97b772f2#6124, private:97b772f2#5817, private:97b772f2#5811
+
+## Metrics Appendix
+
+- API calls: rest=134 graphql=20 failed=0
+- Items in window: 671; flagged: 160; deep-reviewed: 80; blocked: 48
+- Left out at the model input size cap: new blocked 0; flagged 0; clean sample 0; known blocked 0
+- Open earlier audit report PRs (window re-read): 2
+- engine rc: 0
+- model attempt: 1
+- model cost: unavailable
+- model seconds: 557
+- model tokens: unavailable

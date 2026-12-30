@@ -1,0 +1,467 @@
+<!-- issue-pr-audit: window_start=2026-12-23T08:23:38Z window_end=2026-12-25T06:26:04Z run=51736119869 repos=106 -->
+## Executive Summary
+- 122 items were flagged and 80 deep-reviewed in the window. 26 flagged items appear below; 54 more were cut by the input size cap. All 73 blocked items are classified: 21 new and 52 known actionable. 3 items were unnecessary and 2 were resolved incorrectly. The rest of the flagged items were false alarms.
+- The main cause is the WIP cap on pipeline work in flight. About 60 ready plans sit at `ai:awaiting-approval` behind it, some since 2026-12-16, and on 2026-12-24 the hold comments counted 76 queued holds. Items labelled `ai:priority` skip the cap but still count as in flight, so ordinary plans almost never get a free slot (AUD-001). The queue includes orchestrator sub-issues (#11873, #11874) and fix-ups meant for a PR's own branch (#11608, #11627).
+- Two PRs merged while still labelled `ai:acceptance-unmet` (#11240, #11797). The label is re-checked only when a review commits, and only the merge lease reads it (AUD-003).
+- The audit's own rules add noise:
+  - The plan-autopilot status tracker and WIP-queued plans are reported as "blocked" (AUD-002).
+  - Recurring plan-autopilot PRs and plan-decision issues trip `duplicate_title` (AUD-005).
+  - The plan autopilot's money-word check matched the word "routing", so #11851 waits for a person (AUD-004).
+- Two heal issues duplicated open heal #11821, which has the same pre-push test timeout cause; the fix is in PR #11798. Open audit fix #11918 and the previous report's heal-grouping plan already cover this. The re-filed #11802 is already fixed on main by #11870.
+
+## Coverage
+- private:64eb8aad private pass: items=1 actions=1
+- private:97b772f2 private pass: items=4 actions=4
+- private:ff011075 private pass: items=1 actions=1
+- shubhodeep1/coding-workflows: items in window 236, flagged 64, deep-reviewed 53, blocked 67, read failures 0; cursor 2026-12-23T08:58:00Z, not clamped
+- private:97b772f2: items 114, flagged 57, deep-reviewed 26, blocked 4, read failures 0; not clamped
+- private:64eb8aad: items 10, flagged 0, deep-reviewed 0, blocked 1, read failures 0
+- private:1e3b8be2: items 2, flagged 1, deep-reviewed 1, blocked 0, read failures 0
+- private:f96a5f99: items 5, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ff011075: items 1, flagged 0, deep-reviewed 0, blocked 1, read failures 0
+- private:56b362ee: items 2, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ededf892: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:93b4e916: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d3b0a60b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d358a171: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- FunTokenHubs/axelar-configs: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f6d1069f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:5668f5e5: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:7f209803: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:65c42009: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- FunTokenHubs/ccxt: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:b55b4966: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:24ea2ca7: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:3d02ce78: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f3124e14: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- FunTokenHubs/freqtrade: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:78e941a7: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6a6d1fa5: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ab5e2d8f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1674e8f9: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:bf594f45: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:62a8b826: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1a12ff5e: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6ce5e85a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0e317736: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f2f1edbb: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:29da452c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:2808a7f0: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:45ad16fa: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1f9ae246: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8c9a6b34: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1faefb40: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:78f38329: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:27fae29a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:47833e27: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:c32401c9: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:aee34434: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:3362a64b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:b23baa89: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:97dbf470: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6fbdfab7: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:725135b2: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:b4bdd94d: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d50a6050: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a17ae4e2: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a8566cab: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0d70e9a9: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:628047a6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:5d57490c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0c7d4751: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:67503001: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:dbbb3b32: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:abaaa7dd: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:558c2d16: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:91fa4591: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:04117890: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:150f9389: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a64c9611: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0a47de6a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8fa0f406: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:18397c32: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8654e44a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:68c58cd6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0a9486bc: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ce2df271: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:90683527: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:5219426b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:54b71b64: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:09c50986: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:e2a3f892: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6fcb8d06: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0ffdd245: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:73c1da30: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8283cd1e: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a0a74a70: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a7d344a1: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:817e133b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d111d998: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6dba2a5c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:787c63c6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:c4450c33: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:83678c25: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:641fdf7f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d485ce79: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:4149a181: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ce75fa04: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:c1e3d9f5: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:119e5578: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:4acdd7c6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:49947757: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1dfdb202: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:4978fd1c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:eebf006f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:aa1bda27: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0219c49d: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- shubhodeep1/mailhub-site: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:fa127352: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:57126e9c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d2870d93: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f9436282: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- Discovery: 131 repositories discovered, 106 audited, 25 skipped as archived, 0 excluded. None were cut by the repository cap (`truncated_by_repo_cap=0`) and the repository listing did not fall back.
+- Coverage gaps:
+  - No cursor clamps, truncated listings or read failures were reported.
+  - The input size cap left out 64 items: 54 flagged items and 10 clean-sample items. They are not reviewed here.
+- No earlier audit report PRs are open, so this run re-read no other window.
+
+## Unnecessary Items
+- https://github.com/shubhodeep1/coding-workflows/issues/11802 — creator shubhodeep1 via the `budget-watch` job of `.github/workflows/ci.yml` (`scripts/ci_budget_watch.py`); the audit data records it as "none (person)", see https://github.com/shubhodeep1/coding-workflows/issues/11924 — filed as an urgent finding, 67m54s against a 45-minute limit, from measured run 51100997092 — this is the same measurement and job as #11788. #11788 closed as completed 23 minutes earlier (#11792 merged; the split shipped in #11674). The pipeline closed #11802 as not planned 17 minutes later, after spending a clarify-respond run and a plan run — observation: already fixed on main by the #11870 stale-measurement guard (`scripts/ci_budget_watch.py` lines 68-83, `closed_after_measurement` near line 807), no new plan
+- https://github.com/shubhodeep1/coding-workflows/issues/11837 — creator shubhodeep1 via workflow-heal:shubhodeep1 — filed after one inconclusive `conflict_resolver_combined_unverified` failure on tele-funtoken-msg-scoring PR 6983 — it duplicates open heal issue #11821, with the same cause (`PREPUSH_TEST_GATE ... reason=container_rc_124`, fixed in PR #11798). Its plan changed nothing, the counterfactual gate held it, and it was closed as not planned — https://github.com/shubhodeep1/coding-workflows/issues/11918
+- https://github.com/shubhodeep1/coding-workflows/issues/11864 — creator shubhodeep1 via workflow-heal:shubhodeep1 — filed after one `conflict_resolver_combined_unverified` failure on tele-funtoken-msg-scoring PR 6915 — it duplicates #11821 (same step, same `container_rc_124` line) and was closed after 10 minutes, once a clarify run had been spent. The heal fingerprint differs for each source PR — https://github.com/shubhodeep1/coding-workflows/issues/11918 (also covered by the previous report's plan to stop heal grouping per pull request)
+
+## Incorrectly Resolved Items
+- https://github.com/shubhodeep1/coding-workflows/pull/11240 — creator shubhodeep1 via ai-implement — expected to merge only after the plan's done-check (acceptance tests) was met — it merged on 2026-12-23 at 14:42 still labelled `ai:acceptance-unmet`, after 4 syncs from `main` and a stall-judge `attempt_merge`. Its pre-push gate result was `unverified` with 103 unverified checks. The approved-head merge path ("only waits for CI and then merges") never re-checked acceptance — AUD-003
+- https://github.com/shubhodeep1/coding-workflows/pull/11797 — creator shubhodeep1 via ai-implement — expected to merge only after the done-check was met — it merged at 20:27 labelled `ai:acceptance-unmet` and `ai:final-ci-merge-pending`, with pre-push status `unverified`. Activation verification then filed a follow-up gap, #11861 (`MERGE_LEASE_HOLD_LABELS` is not forwarded to `unblock_judge.yml`) — AUD-003
+
+## Blocked Items
+- https://github.com/shubhodeep1/coding-workflows/issues/11076 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — plan ready, held by the WIP cap with 7 in flight against a cap of 5; ordinary plans wait behind items labelled `ai:priority` — AUD-001
+  - Hold comment 2026-12-23T07:10Z. The earlier lost phase label is diagnosed in #11780.
+- https://github.com/shubhodeep1/coding-workflows/issues/11704 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — plan ready, held by the WIP cap (7 in flight, cap 5) — AUD-001
+  - Re-planned after `/reclarify`; WIP hold at 07:09Z.
+- https://github.com/shubhodeep1/coding-workflows/issues/11710 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — plan ready since 2026-12-22, held by the WIP cap (18 in flight, cap 5) — AUD-001
+  - The owner added new failure evidence on 2026-12-23 (TFMS project 6843); the plan was still not approved.
+- https://github.com/shubhodeep1/coding-workflows/issues/11772 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — plan ready, held by the WIP cap (6 in flight, cap 5) — AUD-001
+  - WIP hold 05:39Z; four operator-step entries are waiting on this workflow.
+- https://github.com/shubhodeep1/coding-workflows/issues/11779 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — plan ready, held by the WIP cap (7 in flight, cap 5) — AUD-001
+  - WIP hold 07:10Z.
+- https://github.com/shubhodeep1/coding-workflows/issues/11780 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — plan ready, held by the WIP cap (7 in flight, cap 5) — AUD-001
+  - WIP hold 07:17Z. This issue is itself the fix for approved plans that are dropped silently.
+- https://github.com/shubhodeep1/coding-workflows/issues/11793 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — plan ready, held by the WIP cap (9 in flight, cap 5) — AUD-001
+  - WIP hold 09:18Z.
+- https://github.com/shubhodeep1/coding-workflows/issues/11800 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — plan ready, held by the WIP cap (10 in flight, cap 5) — AUD-001
+  - WIP hold 12:06Z.
+- https://github.com/shubhodeep1/coding-workflows/issues/11813 — blocked since 2026-12-23 — ai:plan-autopilot (stalled_pipeline) — not blocked: this is the plan autopilot's status tracker, which the poller rewrites on every run (last outcome `skip reason=project_open`) — AUD-002
+  - The body says it is updated by the `plan_autopilot` job of `orchestrate_poll.yml`; it is not a work item.
+- https://github.com/shubhodeep1/coding-workflows/issues/11844 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — plan ready, held by the WIP cap (10 in flight, cap 5); the defect it fixes keeps making duplicate project issues meanwhile — AUD-001
+  - WIP hold 18:11Z.
+- https://github.com/shubhodeep1/coding-workflows/issues/11851 — blocked since 2026-12-23 — ai:plan-decision (stalled_pipeline) — Q9 waits for a member because the money-word check (`HUMAN_ONLY_GUARD_RE`) matched "routing" in a question about review-autofix routing — AUD-004
+  - "Auto-decided: none ... Waiting for you: Q9 (funds, trading behaviour, keys, wallets or accounts)". The question contains no money terms.
+- https://github.com/shubhodeep1/coding-workflows/issues/11861 — blocked since 2026-12-23 — ai:awaiting-approval (stalled_pipeline) — activation-gap fix, plan ready, held by the WIP cap (9 in flight, cap 5) — AUD-001
+  - WIP hold 20:51Z.
+- https://github.com/shubhodeep1/coding-workflows/issues/11862 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — re-filed by hand from heal #11841 (out of heal scope); plan ready, held by the WIP cap (9 in flight, cap 5) — AUD-001
+  - WIP hold 21:06Z.
+- https://github.com/shubhodeep1/coding-workflows/issues/11865 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — plan ready, held by the WIP cap (8 in flight, cap 5) — AUD-001
+  - WIP hold 22:06Z.
+- https://github.com/shubhodeep1/coding-workflows/issues/11866 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — its dependency (#11836) resolved, plan ready, then held by the WIP cap (8 in flight, cap 5) — AUD-001
+  - WIP hold 22:56Z.
+- https://github.com/shubhodeep1/coding-workflows/issues/11873 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude, ai:orchestrator-managed (stalled_pipeline) — sub-issue of orchestrator project #11872, held by the WIP cap (7 in flight, cap 5), so the project's wave stalls — AUD-001
+  - WIP hold 23:36Z.
+- https://github.com/shubhodeep1/coding-workflows/issues/11874 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude, ai:orchestrator-managed (stalled_pipeline) — sub-issue of project #11872, held by the WIP cap (7 in flight, cap 5) — AUD-001
+  - WIP hold 23:38Z.
+- https://github.com/shubhodeep1/coding-workflows/issues/11886 — blocked since 2026-12-24 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — plan ready, held by the WIP cap (7 in flight, cap 5) — AUD-001
+  - WIP hold 01:08Z; the flaky test it fixes already turned final CI red on #11773.
+- https://github.com/shubhodeep1/coding-workflows/issues/11892 — blocked since 2026-12-24 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — plan ready, held with reason `queue_waiting`: 4 in flight plus 76 older holds — AUD-001
+  - "4 pipeline pull requests in review or CI plus 76 older held issues fill the cap (5)".
+- https://github.com/shubhodeep1/coding-workflows/issues/11893 — blocked since 2026-12-24 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — plan ready, held with reason `queue_waiting` (75 older holds) — AUD-001
+  - WIP hold 02:07Z.
+- https://github.com/shubhodeep1/coding-workflows/issues/11897 — blocked since 2026-12-24 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — re-filed by hand from heal #11118 (out of heal scope); held by the WIP cap (5 in flight, cap 5) — AUD-001
+  - WIP hold 03:15Z.
+- private:64eb8aad#1009 — blocked since 2026-12-22 — stalled_pipeline:ai:plan-decision — a plan decision waits for a member; metadata only — observation
+- https://github.com/shubhodeep1/coding-workflows/issues/10830 — blocked since 2026-12-07 — ai:awaiting-approval (stalled_pipeline) — automation-path plan hold (`origin_unverified` for `.github/workflows/ci.yml`); it needs a maintainer `/approved` or an exact `files_touched` grant — observation (safety gate)
+  - Hold comment 2026-12-07T04:40Z; no approval since.
+- https://github.com/shubhodeep1/coding-workflows/issues/11398 — blocked since 2026-12-16 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (20 in flight, cap 5), 9 days old — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11403 — blocked since 2026-12-17 — ai:awaiting-approval (stalled_pipeline) — WIP-cap hold (17 in flight, cap 5) on a test-only rename — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11411 — blocked since 2026-12-16 — ai:awaiting-approval (stalled_pipeline) — WIP-cap hold (23 in flight, cap 5) on a README-only fix — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11430 — blocked since 2026-12-17 — ai:awaiting-approval (stalled_pipeline) — WIP-cap hold (17 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11432 — blocked since 2026-12-17 — ai:awaiting-approval (stalled_pipeline) — WIP-cap hold (17 in flight, cap 5); the baseline branch of closed PR #11399 may be stale by now — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11434 — blocked since 2026-12-17 — ai:awaiting-approval (stalled_pipeline) — WIP-cap hold (17 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11436 — blocked since 2026-12-17 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (15 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11452 — blocked since 2026-12-17 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (18 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11456 — blocked since 2026-12-17 — ai:awaiting-approval (stalled_pipeline) — WIP-cap hold (17 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11460 — blocked since 2026-12-17 — ai:awaiting-approval, ai:ci-budget (stalled_pipeline) — WIP-cap hold (15 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11462 — blocked since 2026-12-17 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (13 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11463 — blocked since 2026-12-18 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (13 in flight, cap 5); this issue itself reports that WIP-held heal issues fill the heal budget — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11464 — blocked since 2026-12-18 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (13 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11470 — blocked since 2026-12-22 — ai:awaiting-approval, ai:workflow-heal (stalled_pipeline) — the heal plan needs files outside its heal scope (`heal_scope_plan_out_of_scope`) and is also WIP-held. The underlying pre-push gate failure is likely the one #11821 tracks — https://github.com/shubhodeep1/coding-workflows/issues/11821 (the parked out-of-scope plan is covered by the previous report's heal-scope plan)
+- https://github.com/shubhodeep1/coding-workflows/issues/11495 — blocked since 2026-12-18 — ai:awaiting-approval (stalled_pipeline) — held for a red `main` (heal #11292), then by the WIP cap (20 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11528 — blocked since 2026-12-19 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (25 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11531 — blocked since 2026-12-19 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (27 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11542 — blocked since 2026-12-19 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — it changes a security filter and the issue requires the owner's approval ("do not auto-approve"); the WIP cap holds it as well — observation (safety gate)
+- https://github.com/shubhodeep1/coding-workflows/issues/11586 — blocked since 2026-12-21 — ai:awaiting-approval (stalled_pipeline) — a fix-up for PR #11582's own branch, held by the WIP cap; PR #11582 merged on 2026-12-23 with green checks, so the follow-up is probably obsolete — https://github.com/shubhodeep1/coding-workflows/issues/11917
+- https://github.com/shubhodeep1/coding-workflows/issues/11600 — blocked since 2026-12-20 — ai:awaiting-approval, ai:ci-budget (stalled_pipeline) — red-base hold, then WIP-cap hold (20 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11603 — blocked since 2026-12-20 — ai:awaiting-approval, ai:ci-budget (stalled_pipeline) — red-base hold, then WIP-cap hold (20 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11608 — blocked since 2026-12-20 — ai:awaiting-approval (stalled_pipeline) — a fix-up for PR #11607's own branch, held by the WIP cap (20 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11616 — blocked since 2026-12-21 — ai:awaiting-approval (stalled_pipeline) — WIP-cap hold (19 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11617 — blocked since 2026-12-21 — ai:awaiting-approval (stalled_pipeline) — WIP-cap hold (18 in flight, cap 5) on a README fix — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11627 — blocked since 2026-12-21 — ai:awaiting-approval (stalled_pipeline) — a fix-up for PR #11626's own branch (security findings), held by the WIP cap (17 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11642 — blocked since 2026-12-21 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (15 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11643 — blocked since 2026-12-21 — ai:awaiting-approval, ai:check-triage (stalled_pipeline) — a CI repair for integration branch `orchestrator/project-11258`, held by the WIP cap (12 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11658 — blocked since 2026-12-21 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (11 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11659 — blocked since 2026-12-22 — ai:awaiting-approval, ai:ci-budget (stalled_pipeline) — WIP-cap hold (10 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11669 — blocked since 2026-12-22 — ai:awaiting-approval (stalled_pipeline) — WIP-cap hold (8 in flight, cap 5) on a one-sentence documentation fix — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11702 — blocked since 2026-12-22 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (18 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11705 — blocked since 2026-12-22 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (18 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11709 — blocked since 2026-12-22 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (18 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11711 — blocked since 2026-12-22 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (18 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11715 — blocked since 2026-12-22 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (17 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11719 — blocked since 2026-12-22 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (16 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11723 — blocked since 2026-12-22 — ai:awaiting-approval (stalled_pipeline) — WIP-cap hold (14 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11751 — blocked since 2026-12-22 — ai:awaiting-approval, ai:ci-budget (stalled_pipeline) — WIP-cap hold (13 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11754 — blocked since 2026-12-22 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (11 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11761 — blocked since 2026-12-23 — ai:awaiting-approval, ai:ci-budget (stalled_pipeline) — WIP-cap hold (8 in flight, cap 5); the job is at 19m55s of its 20-minute timeout — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11762 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (8 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11763 — blocked since 2026-12-23 — ai:awaiting-approval, ai:ci-budget (stalled_pipeline) — WIP-cap hold (7 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11768 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (6 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11770 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (6 in flight, cap 5) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/11771 — blocked since 2026-12-23 — ai:awaiting-approval, ai:engine-claude (stalled_pipeline) — WIP-cap hold (6 in flight, cap 5) — AUD-001
+- private:ff011075#1118 — blocked since 2026-12-15 — stalled_pipeline:ai:awaiting-approval — waiting on plan approval in a private repository where the WIP cap defaults to off; metadata only — observation (safety gate)
+- private:97b772f2#6137 — blocked since 2026-12-08 — label:ai:scope-blocked — the scope gate needs a maintainer decision; metadata only — observation (safety gate)
+- private:97b772f2#6425 — blocked since 2026-12-11 — stalled_pipeline:ai:awaiting-approval — waiting on plan approval; metadata only — observation (safety gate)
+- private:97b772f2#6511 — blocked since 2026-12-15 — stalled_pipeline:ai:plan-autopilot — most likely the plan-autopilot status tracker, which is not a work item; metadata only — AUD-002
+- private:97b772f2#6515 — blocked since 2026-12-15 — stalled_pipeline:ai:plan-decision — a plan decision waits for a member; metadata only — observation
+
+## Fix Plans
+### AUD-001: Items labelled `ai:priority` skip the WIP cap but still count in it, so ordinary plans wait for days
+- **Root cause:**
+  - In `scripts/plan_base_ci_gate.sh`, `pipeline_wip_cap_hold_check` passes any issue with an exempt label (`ai:priority`, `ai:comprehensive-test-pending`) at lines 899-903.
+  - Their pull requests still count in the in-flight number `wip_others` (line 915).
+  - The `cap_reached` and `queue_waiting` checks (lines 940-964) then hold every ordinary plan while the in-flight count is at or above the cap.
+  - In this window the hold comments recorded 5 to 10 in flight against a cap of 5, and on 2026-12-24 a queue of 75 to 76 older holds. Some ordinary plans have been held since 2026-12-16.
+  - New `ai:priority` work kept flowing past the queue: #11834 was created at 15:53Z and auto-approved at 18:15Z. In the audit data, only owner `/approved` comments released held items (#11340, #11279).
+  - Orchestrator sub-issues (#11873, #11874), a CI repair for an integration branch (#11643) and fix-ups for an open PR's own branch (#11608, #11627) sit in the same queue, so their projects or PRs stall too.
+- **Evidence:** about 60 items. Every Blocked Items line above that cites AUD-001, for example https://github.com/shubhodeep1/coding-workflows/issues/11398, https://github.com/shubhodeep1/coding-workflows/issues/11892 and https://github.com/shubhodeep1/coding-workflows/issues/11873.
+- **Change:**
+  - `scripts/plan_base_ci_gate.sh` `pipeline_wip_cap_hold_check` (lines 874-968) and `_pipeline_wip_cap_load_in_flight`: tag in-flight items that carry an exempt label, reusing the open-pulls read, which already returns labels, so no new API call.
+  - Hold an ordinary plan only when exempt items leave no reserved slot. Add `PIPELINE_WIP_QUEUE_RESERVED_SLOTS`, default `1`, so the oldest FIFO hold can always take one slot.
+  - Log `PIPELINE_WIP_CAP ... reason=reserved_slot`.
+  - Add a queue-age signal: when the oldest `held_at` in `PIPELINE_WIP_QUEUE_CACHE` is older than `PIPELINE_WIP_QUEUE_AGE_ALERT_HOURS` (default `72`), log `PIPELINE_WIP_QUEUE_AGED oldest=<n> hours=<h> queued=<k>` and send one deduplicated daily WARNING.
+  - Update the header comment (lines 325-411) and add a log-prefix fragment under `agents.d/`.
+- **Tests:** `tests/test_plan_base_ci_gate.py` covering:
+  - exempt items fill the cap and the oldest ordinary hold still passes through the reserved slot;
+  - with no exempt items in flight, behaviour is unchanged;
+  - reserved slots set to 0 restores today's behaviour;
+  - the aged-queue log fires once;
+  - an in-flight read failure still fails open.
+- **Expected saving:** waits of up to 9 days drop to the cap's natural turnover for about 60 items. Orchestrator projects stop stalling behind unrelated priority work.
+- **Risk:** in-flight work can exceed the nominal cap by the reserved count while exempt items are present, which costs some runner concurrency (§26). It is bounded by the default of 1.
+- **Existing tracking:** none for the starvation itself. The fix-ups for an open PR's own branch are also covered by the previous report's follow-up exemption plan and by https://github.com/shubhodeep1/coding-workflows/issues/11917.
+
+### AUD-002: The audit reports WIP-queued plans and the plan-autopilot status tracker as blocked
+- **Root cause:**
+  - `blocked_latch` in `scripts/issue_pr_audit.py` (lines 1151-1178) marks any open item with an `ai:` label as `stalled_pipeline` after `stall_hours`.
+  - `TRACKER_PARKING_LABELS` (lines 123-132) does not include `ai:plan-autopilot`, so the status tracker that the poller rewrites every run is reported as blocked.
+  - An issue waiting in the FIFO approval queue has a path to completion, but it is reported the same way as a dead item. That hides real blockers among about 60 queue entries.
+- **Evidence:** https://github.com/shubhodeep1/coding-workflows/issues/11813, private:97b772f2#6511, and the WIP-held items listed under AUD-001.
+- **Change:**
+  - `scripts/issue_pr_audit.py` lines 123-132: add `ai:plan-autopilot`.
+  - In `blocked_latch`: when the comments already fetched for the item show a trusted `<!-- ai:pipeline-wip-cap-hold:v1 -->` newer than the newest plan comment, with no later trusted `/approved`, return a separate latch `queued:wip_cap`.
+  - Count `queued:wip_cap` items in Coverage, and report them as blocked only past `ISSUE_PR_AUDIT_QUEUED_MAX_HOURS` (default `168`).
+  - When the comments are not available, keep today's behaviour (fail open).
+- **Tests:** `tests/test_issue_pr_audit.py` covering:
+  - the plan-autopilot tracker is never blocked;
+  - a fresh WIP-hold queue entry is `queued:wip_cap`;
+  - an entry older than the limit is blocked;
+  - an approval after the hold clears it;
+  - missing comments keep `stalled_pipeline`.
+- **Expected saving:** about 60 fewer blocked entries and actions per daily report, which leaves room under the input size cap (54 flagged items were cut this run).
+- **Risk:** low. It only changes how the audit classifies items; aged queue entries are still surfaced.
+- **Existing tracking:** none.
+
+### AUD-003: PRs merge while labelled `ai:acceptance-unmet`, because only the merge lease reads the label
+- **Root cause:**
+  - The "Sync done-check label" step in `.github/workflows/review_autofix.yml` (lines 4016-4030) re-checks acceptance only when the run committed (`steps.commit_changes.outputs.did_commit == 'true'`).
+  - Only `_merge_lease_not_ready_class` in `scripts/pr_checks_lib.sh` (lines 8379-8419) reads the label.
+  - Two merge paths do not read it: the approved-head path after a sync from `main` ("only waits for CI and then merges") and the stall judge's `attempt_merge`. A PR labelled at implement time can therefore merge without its done-check being re-scored.
+  - The audit's `FAILED_LABEL_RE` (`scripts/issue_pr_audit.py` line 139, `^ai:.+-failed$`) does not match `ai:acceptance-unmet`, so `failure_label_at_close` never fired for these PRs.
+- **Evidence:** https://github.com/shubhodeep1/coding-workflows/pull/11240 and https://github.com/shubhodeep1/coding-workflows/pull/11797. Both merged with the label still set and pre-push status `unverified`. #11797 was followed by activation gap #11861.
+- **Change:**
+  - Before enabling auto-merge in the `deterministic-skip-merge` job and the approved-head merge path of `.github/workflows/review_autofix.yml`, and in stall-judge `attempt_merge` handling: when the PR carries `ai:acceptance-unmet`, re-score acceptance on the current head with the existing `acceptance_label` step mode (`scripts/review_autofix_step_prepush_test_gate.sh` lines 1374-1430). Merge only when the result is `met`.
+  - Otherwise hand the PR back to review through the existing `acceptance_unmet` route (`scripts/review_merge_train.sh` lines 1953-1966).
+  - Add the label to the audit's failure-at-close check.
+  - Workflow edits must stay under the §24 size guard (move logic into a step script if needed).
+- **Tests:**
+  - A labelled approved head is re-scored before merge; `met` merges and clears the label; `unmet` hands back.
+  - An unlabelled PR is unchanged.
+  - `tests/test_issue_pr_audit.py` flags a PR merged with the label.
+- **Expected saving:** prevents merging changes whose done-check is unproven, and the follow-up fixes that come after (#11861).
+- **Risk:** merges of PRs whose label is merely stale are delayed by one acceptance re-score; the re-score is bounded by the existing pre-push gate time limits.
+- **Existing tracking:** none.
+
+### AUD-004: The plan autopilot's money-word check matches ordinary software words and holds technical decisions for a person
+- **Root cause:**
+  - `HUMAN_ONLY_GUARD_RE` in `scripts/plan_autopilot.py` (lines 190-202) treats any mention of `routing`, `budgets`, `size`, `keys`, `tokens`, `edges`, `positions` or `orders` as money-related.
+  - On #11851, Q9 is about review-autofix "terminal routing to ai:review-blocked". It was refused auto-decision with the money and trading reason and now waits for a member.
+- **Evidence:** https://github.com/shubhodeep1/coding-workflows/issues/11851 ("Auto-decided: none ... Waiting for you: Q9 (funds, trading behaviour, ...)").
+- **Change:**
+  - In `scripts/plan_autopilot.py`, split the pattern into strong money terms (funds, capital, wallet, balance, withdraw, deposit, leverage, slippage, treasury, liquidity, trade or trading, price or pricing) and ambiguous software terms (routing, budget, size, keys, tokens, edges, positions, orders, allocations, transfer).
+  - Treat a question as human-only when it has a strong term, or an ambiguous term plus a strong term. Keep the model's `human_only` tag as an independent trigger.
+  - Add `PLAN_AUTOPILOT_MONEY_REPOS` (default empty). In a listed repository, the full current pattern still applies, so money repositories keep today's strictness.
+  - Log the matched word in the decision comment so a person can see why a question was held.
+- **Tests:**
+  - The #11851 Q9 text is auto-decided in a repository that is not listed.
+  - "position sizing for the BTC ladder" stays human-only everywhere.
+  - Any ambiguous word stays human-only in a listed repository.
+  - The `human_only` tag still holds a question.
+- **Expected saving:** removes person waits on purely technical plan decisions in non-money repositories.
+- **Risk:** a money question that uses only ambiguous words in an unlisted repository could be auto-decided. The model tag and the per-repository list are the controls (§6), so the orchestrator should check whether consumer repositories that handle money need listing before this ships.
+- **Existing tracking:** none. The previous report's plan about re-opened decision issues is a different cause.
+
+### AUD-005: `duplicate_title` flags recurring plan-autopilot PRs and plan-decision issues
+- **Root cause:**
+  - The audit's title-duplicate rule (`scripts/issue_pr_audit.py` lines 1050-1084) skips only `generated_chore` head refs, which `GENERATED_CHORE_REF_RE` defines at line 143.
+  - It has no identity marker for plan-autopilot PRs (head ref `ai/plan-autopilot-<date>-<sha>`, fixed title) or for plan-decision issues (title "Plan decision needed: <plan>", body marker `ai:plan-decision:v1 plan=`).
+  - Each such item takes a deep-review slot while other flagged items are cut by the input size cap.
+- **Evidence:** https://github.com/shubhodeep1/coding-workflows/pull/11814, https://github.com/shubhodeep1/coding-workflows/pull/11824, https://github.com/shubhodeep1/coding-workflows/pull/11843, https://github.com/shubhodeep1/coding-workflows/pull/11847, https://github.com/shubhodeep1/coding-workflows/pull/11871, https://github.com/shubhodeep1/coding-workflows/issues/11818, https://github.com/shubhodeep1/coding-workflows/issues/11825.
+- **Change:**
+  - Add `ai/plan-autopilot-[0-9]{8}-[0-9a-f]{7}` to `GENERATED_CHORE_REF_RE` (line 143).
+  - For trusted `ai:plan-decision` issues, compare the `plan=` marker value instead of the title, following the `_heal_identity` pattern at lines 1053-1071.
+  - Keep comparing `ai:ci-budget` issues by marker plus job, so true re-files such as #11788 and #11802 still flag.
+- **Tests:** two autopilot PRs on one day do not flag; two decision issues for different plans do not flag; two for the same plan do; same-subject `ai:ci-budget` issues still flag.
+- **Expected saving:** 7 fewer false flags in this window, which frees deep-review slots.
+- **Risk:** low; trusted-author checks stay as they are.
+- **Existing tracking:** none.
+
+## Observations
+- The heal duplicates #11837 and #11864 come from the pre-push test container timing out (`container_rc_124`). That is already tracked by open heal https://github.com/shubhodeep1/coding-workflows/issues/11821 and PR #11798. The per-PR grouping is covered by the previous report's heal-grouping plan and by https://github.com/shubhodeep1/coding-workflows/issues/11918.
+- The heal-scope parking behind #11841 (re-filed by hand as #11862), #11118 (re-filed as #11897) and #11470 recurs. It is covered by the previous report's plan for heal plans that need files outside the heal scope.
+- Operator settings, not code defects:
+  - PR #11582 is DORMANT until an operator sets `CI_QUICK_SELF_HOSTED_ENABLED` and `REVIEW_AGENT_SELF_HOSTED_ENABLED`.
+  - PR #11783 is DORMANT because the live runner-scaler app deploys from `hotfix/runner-scaler-live`, not `stable`.
+- Causes outside this repository's automation:
+  - #11893: GitHub changed the wording of its self-hosted "runner lost" annotation.
+  - #11866: GitHub's `GET /rate_limit` disagrees with response headers.
+  - #11704 / #11700: the tele-funtoken-msg-scoring repository grew close to the review snapshot size limit.
+- PR #11582 merged with a stale `ai:review-blocked` label, and its follow-up #11586 is still open; see the Blocked Items line.
+
+## Clean Items
+- Clean item counts:
+  - ai_implement_pr_clean 87
+  - auto_update_workflows_194b6045ffb3_pr_clean 1
+  - generated_chore_clean 7
+  - human_issue_clean 66
+  - human_pr_clean 23
+  - orchestrator_issue_clean 28
+  - release_gate_fixture_clean 34
+  - workflow_heal_shubhodeep1_issue_clean 2
+- Sample verdicts: no clean-sample items were provided; all 10 were cut by the input size cap, so no tier-1 miss could be checked this run.
+- Reviewed — no issue:
+  - https://github.com/shubhodeep1/coding-workflows/pull/10511 — the project PR merged green and tracking issue #10453 is validated. The long cycle came from the red integration branch that #11340 fixed.
+  - https://github.com/shubhodeep1/coding-workflows/issues/10453 — closed as completed with `ai:validated`.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11340 — delivered (`ai:merged`). The long cycle was a WIP-cap hold from 2026-12-15 until the owner's `/approved` on 2026-12-22 (AUD-001).
+  - https://github.com/shubhodeep1/coding-workflows/issues/11788 — delivered by PR #11792. The duplicate is #11802.
+  - https://github.com/shubhodeep1/coding-workflows/pull/11706 — the project PR merged green.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11279 — delivered. The long cycle was an approval that was never retried, which #11780 tracks.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11239 — closed when PR #11240 merged (see AUD-003 for the PR).
+  - https://github.com/shubhodeep1/coding-workflows/pull/11814 — routine plan-autopilot PR, verdict LIVE (AUD-005 noise).
+  - https://github.com/shubhodeep1/coding-workflows/pull/11824 — routine plan-autopilot PR, verdict LIVE (AUD-005 noise).
+  - https://github.com/shubhodeep1/coding-workflows/pull/11843 — routine plan-autopilot PR, verdict LIVE (AUD-005 noise).
+  - https://github.com/shubhodeep1/coding-workflows/pull/11847 — routine plan-autopilot PR (AUD-005 noise).
+  - https://github.com/shubhodeep1/coding-workflows/pull/11871 — routine plan-autopilot PR (AUD-005 noise).
+  - https://github.com/shubhodeep1/coding-workflows/issues/11818 — the decision was auto-decided and applied in #11843 (AUD-005 noise).
+  - https://github.com/shubhodeep1/coding-workflows/issues/11825 — the decisions were auto-decided and applied in #11843 (AUD-005 noise).
+  - https://github.com/shubhodeep1/coding-workflows/pull/11582 — merged with green checks, verdict DORMANT for operator reasons only. The stale label and follow-up are noted above.
+  - https://github.com/shubhodeep1/coding-workflows/pull/11783 — merged. The pending checks rollup at snapshot time does not, by itself, show anything wrong; no revert or follow-up fix was found.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11841 — needed. It was closed and re-filed as #11862 because of the heal-scope limit (previous report's heal-scope plan).
+  - https://github.com/shubhodeep1/coding-workflows/issues/11834 — delivered (`ai:merged`). The label churn came from the normal plan, approve and implement flow.
+  - private:1e3b8be2#639 — metadata only; no evidence of a problem beyond label churn.
+  - private:97b772f2#6925 — metadata only; no evidence of a problem beyond the tier-1 signals.
+  - private:97b772f2#6960 — metadata only; no evidence of a problem beyond the tier-1 signals.
+
+## Actions
+- https://github.com/shubhodeep1/coding-workflows/issues/11076 — fix_issue — pipeline_defect — AUD-001 — Plan ready but held by the WIP cap; items labelled ai:priority fill the cap, so ordinary plans wait.
+- https://github.com/shubhodeep1/coding-workflows/issues/11704 — fix_issue — pipeline_defect — AUD-001 — Plan ready but held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11710 — fix_issue — pipeline_defect — AUD-001 — Plan ready since 2026-12-22, held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11772 — fix_issue — pipeline_defect — AUD-001 — Plan ready but held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11779 — fix_issue — pipeline_defect — AUD-001 — Plan ready but held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11780 — fix_issue — pipeline_defect — AUD-001 — Plan ready but held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11793 — fix_issue — pipeline_defect — AUD-001 — Plan ready but held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11800 — fix_issue — pipeline_defect — AUD-001 — Plan ready but held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11813 — report_only — not_blocked — AUD-002 — Plan autopilot status tracker rewritten by the poller each run; not a work item.
+- https://github.com/shubhodeep1/coding-workflows/issues/11844 — fix_issue — pipeline_defect — AUD-001 — Plan ready but held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11851 — operator_step — operator_action — AUD-004 — Q9 is technical but the money-word check matched 'routing', so it waits for a member.
+- https://github.com/shubhodeep1/coding-workflows/issues/11861 — fix_issue — pipeline_defect — AUD-001 — Activation-gap fix with a ready plan, held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11862 — fix_issue — pipeline_defect — AUD-001 — Re-filed heal plan, ready, held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11865 — fix_issue — pipeline_defect — AUD-001 — Plan ready but held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11866 — fix_issue — pipeline_defect — AUD-001 — Dependency resolved and plan ready, held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11873 — fix_issue — pipeline_defect — AUD-001 — Orchestrator sub-issue held by the WIP cap, which stalls project 11872.
+- https://github.com/shubhodeep1/coding-workflows/issues/11874 — fix_issue — pipeline_defect — AUD-001 — Orchestrator sub-issue held by the WIP cap, which stalls project 11872.
+- https://github.com/shubhodeep1/coding-workflows/issues/11886 — fix_issue — pipeline_defect — AUD-001 — Plan ready but held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11892 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held as queue_waiting behind 76 older WIP holds.
+- https://github.com/shubhodeep1/coding-workflows/issues/11893 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held as queue_waiting behind 75 older WIP holds.
+- https://github.com/shubhodeep1/coding-workflows/issues/11897 — fix_issue — pipeline_defect — AUD-001 — Re-filed heal plan, ready, held by the WIP cap behind priority items.
+- private:64eb8aad#1009 — report_only — product_decision — none — Plan decision waits for a repository member; metadata only.
+- https://github.com/shubhodeep1/coding-workflows/issues/10830 — approval_step — safety_gate — none — Automation-path plan hold (origin_unverified for ci.yml) needs a maintainer approval or an exact files_touched grant.
+- https://github.com/shubhodeep1/coding-workflows/issues/11398 — fix_issue — pipeline_defect — AUD-001 — Plan ready since 2026-12-16, held by the WIP cap behind priority items.
+- https://github.com/shubhodeep1/coding-workflows/issues/11403 — fix_issue — pipeline_defect — AUD-001 — Test-only follow-up held by the WIP cap since 2026-12-17.
+- https://github.com/shubhodeep1/coding-workflows/issues/11411 — fix_issue — pipeline_defect — AUD-001 — README-only fix held by the WIP cap since 2026-12-16.
+- https://github.com/shubhodeep1/coding-workflows/issues/11430 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-17.
+- https://github.com/shubhodeep1/coding-workflows/issues/11432 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-17; its baseline branch may be stale by now.
+- https://github.com/shubhodeep1/coding-workflows/issues/11434 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-17.
+- https://github.com/shubhodeep1/coding-workflows/issues/11436 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-17.
+- https://github.com/shubhodeep1/coding-workflows/issues/11452 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-17.
+- https://github.com/shubhodeep1/coding-workflows/issues/11456 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-17.
+- https://github.com/shubhodeep1/coding-workflows/issues/11460 — fix_issue — pipeline_defect — AUD-001 — CI-budget fix with a ready plan, held by the WIP cap since 2026-12-17.
+- https://github.com/shubhodeep1/coding-workflows/issues/11462 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-17.
+- https://github.com/shubhodeep1/coding-workflows/issues/11463 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-18.
+- https://github.com/shubhodeep1/coding-workflows/issues/11464 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-18.
+- https://github.com/shubhodeep1/coding-workflows/issues/11470 — fix_issue — pipeline_defect — https://github.com/shubhodeep1/coding-workflows/issues/11821 — Heal plan is outside the heal scope and WIP-held; the pre-push gate failure is likely the cause tracked by heal 11821 and PR 11798.
+- https://github.com/shubhodeep1/coding-workflows/issues/11495 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-18.
+- https://github.com/shubhodeep1/coding-workflows/issues/11528 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-19.
+- https://github.com/shubhodeep1/coding-workflows/issues/11531 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-19.
+- https://github.com/shubhodeep1/coding-workflows/issues/11542 — approval_step — safety_gate — none — Changes a security filter; the issue requires the owner's approval of the plan before implementation.
+- https://github.com/shubhodeep1/coding-workflows/issues/11586 — operator_step — operator_action — none — Fix-up for PR 11582's branch; that PR merged green on 2026-12-23, so the follow-up is probably obsolete. Tracked by audit fix 11917.
+- https://github.com/shubhodeep1/coding-workflows/issues/11600 — fix_issue — pipeline_defect — AUD-001 — Red-base hold, then WIP-cap hold since 2026-12-20.
+- https://github.com/shubhodeep1/coding-workflows/issues/11603 — fix_issue — pipeline_defect — AUD-001 — Red-base hold, then WIP-cap hold since 2026-12-20.
+- https://github.com/shubhodeep1/coding-workflows/issues/11608 — fix_issue — pipeline_defect — AUD-001 — Fix-up for PR 11607's own branch, held by the WIP cap although it only finishes an open PR.
+- https://github.com/shubhodeep1/coding-workflows/issues/11616 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-21.
+- https://github.com/shubhodeep1/coding-workflows/issues/11617 — fix_issue — pipeline_defect — AUD-001 — README fix held by the WIP cap since 2026-12-21.
+- https://github.com/shubhodeep1/coding-workflows/issues/11627 — fix_issue — pipeline_defect — AUD-001 — Security fix-up for PR 11626's own branch, held by the WIP cap.
+- https://github.com/shubhodeep1/coding-workflows/issues/11642 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-21.
+- https://github.com/shubhodeep1/coding-workflows/issues/11643 — fix_issue — pipeline_defect — AUD-001 — CI repair for an integration branch, held by the WIP cap, which stalls project 11258.
+- https://github.com/shubhodeep1/coding-workflows/issues/11658 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-21.
+- https://github.com/shubhodeep1/coding-workflows/issues/11659 — fix_issue — pipeline_defect — AUD-001 — CI-budget fix with a ready plan, held by the WIP cap since 2026-12-22.
+- https://github.com/shubhodeep1/coding-workflows/issues/11669 — fix_issue — pipeline_defect — AUD-001 — Documentation fix held by the WIP cap since 2026-12-22.
+- https://github.com/shubhodeep1/coding-workflows/issues/11702 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-22.
+- https://github.com/shubhodeep1/coding-workflows/issues/11705 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-22.
+- https://github.com/shubhodeep1/coding-workflows/issues/11709 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-22.
+- https://github.com/shubhodeep1/coding-workflows/issues/11711 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-22.
+- https://github.com/shubhodeep1/coding-workflows/issues/11715 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-22.
+- https://github.com/shubhodeep1/coding-workflows/issues/11719 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-22.
+- https://github.com/shubhodeep1/coding-workflows/issues/11723 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-22.
+- https://github.com/shubhodeep1/coding-workflows/issues/11751 — fix_issue — pipeline_defect — AUD-001 — CI-budget fix with a ready plan, held by the WIP cap since 2026-12-22.
+- https://github.com/shubhodeep1/coding-workflows/issues/11754 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-22.
+- https://github.com/shubhodeep1/coding-workflows/issues/11761 — fix_issue — pipeline_defect — AUD-001 — CI-budget fix for a job at 19m55s of its 20-minute limit, held by the WIP cap.
+- https://github.com/shubhodeep1/coding-workflows/issues/11762 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-23.
+- https://github.com/shubhodeep1/coding-workflows/issues/11763 — fix_issue — pipeline_defect — AUD-001 — CI-budget fix with a ready plan, held by the WIP cap since 2026-12-23.
+- https://github.com/shubhodeep1/coding-workflows/issues/11768 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-23.
+- https://github.com/shubhodeep1/coding-workflows/issues/11770 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-23.
+- https://github.com/shubhodeep1/coding-workflows/issues/11771 — fix_issue — pipeline_defect — AUD-001 — Plan ready, held by the WIP cap since 2026-12-23.
+- private:ff011075#1118 — approval_step — safety_gate — none — Waiting on plan approval in a private repository where the WIP cap defaults to off; metadata only.
+- private:97b772f2#6137 — approval_step — safety_gate — none — Scope gate (ai:scope-blocked) needs a maintainer decision; metadata only.
+- private:97b772f2#6425 — approval_step — safety_gate — none — Waiting on plan approval; metadata only.
+- private:97b772f2#6511 — report_only — not_blocked — AUD-002 — The plan-autopilot latch most likely marks the autopilot status tracker, which is not a work item; metadata only.
+- private:97b772f2#6515 — report_only — product_decision — none — Plan decision waits for a repository member; metadata only.
+
+## Metrics Appendix
+
+- API calls: rest=132 graphql=20 failed=0
+- Items in window: 370; flagged: 122; deep-reviewed: 80; blocked: 73
+- Left out at the model input size cap: new blocked 0; flagged 54; clean sample 10; known blocked 0
+- Open earlier audit report PRs (window re-read): 0
+- Actions: actions=73 actions_dropped=0
+- engine rc: 0
+- model attempt: 1
+- model cost: unavailable
+- model seconds: 500
+- model tokens: unavailable

@@ -1,0 +1,123 @@
+---
+name: Operator step done
+run-name: Operator step done ${{ inputs.request_id }}
+
+# Marks named operator-step entries done, in this repository or a registered
+# consumer, with the unchanged `scripts/operator_step_issue.py done` logic
+# (issue #11772, Refs #11183).
+#
+# Caller: the scheduled daily activation audit. It runs in a cloud session
+# without AI_COMMENT_SIGNING_SECRET, so it cannot verify an entry the pipeline
+# posted with a signed job-token comment (`ai-comment-sig:v1`), and `done`
+# answers `unverified` for it. This job holds the secret and verifies the
+# signature in-process; the caller proves the step is live before it
+# dispatches.
+#
+# Input `requests`: a JSON array of 1 to 50 objects with exactly the string
+# keys repo, key, head and reason. `repo` must be this repository or listed in
+# .github/ai/consumer_repos.json. The whole list is validated before any API
+# call. Input `request_id` (optional, ^[A-Za-z0-9._-]{1,64}$) shows in the run
+# name so the caller can find its run.
+#
+# Secrets: GH_PAT (GH_TOKEN; posts the tick as the PAT login, which every
+# reader trusts) and AI_COMMENT_SIGNING_SECRET (verification only).
+# The comment job-token variable is left unset on purpose: the job token
+# cannot post into a consumer repository.
+#
+# Exit contract of `done-batch`: 0 when every entry is done or already_done;
+# 1 when validation fails (nothing written); 2 when any entry is unverified,
+# no_entry, no_tracker or error. A repeat dispatch is safe. Each entry logs
+# OPERATOR_STEP_DONE_BATCH repo= key= outcome=, plus one op=summary line.
+
+"on":
+  workflow_dispatch:
+    inputs:
+      requests:
+        description: "JSON array of 1-50 {repo, key, head, reason} objects."
+        required: true
+        type: string
+      request_id:
+        description: "Optional caller id shown in the run name (^[A-Za-z0-9._-]{1,64}$)."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# The run writes tracker comments: never cancel one in progress.
+concurrency:
+  group: operator-step-done
+  cancel-in-progress: false
+
+jobs:
+  done:
+    # A dispatch from another branch must not run modified script code with the secrets.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Validate inputs
+        env:
+          OPERATOR_STEP_DONE_REQUEST_ID: ${{ inputs.request_id }}
+          GH_PAT_PRESENT: ${{ secrets.GH_PAT != '' }}
+          SIGNING_SECRET_PRESENT: ${{ secrets.AI_COMMENT_SIGNING_SECRET != '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "${OPERATOR_STEP_DONE_REQUEST_ID}" ] && ! [[ "${OPERATOR_STEP_DONE_REQUEST_ID}" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+            echo "::error::request_id must match ^[A-Za-z0-9._-]{1,64}\$"
+            exit 1
+          fi
+          if [ "${GH_PAT_PRESENT}" != "true" ]; then
+            echo "::error::GH_PAT is not set"
+            exit 1
+          fi
+          if [ "${SIGNING_SECRET_PRESENT}" != "true" ]; then
+            echo "::error::AI_COMMENT_SIGNING_SECRET is not set"
+            exit 1
+          fi
+
+      - name: Mark entries done
+        id: done
+        env:
+          OPERATOR_STEP_DONE_REQUESTS: ${{ inputs.requests }}
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          requests_file="${RUNNER_TEMP}/operator-step-done-requests.json"
+          results_file="${RUNNER_TEMP}/operator-step-done-results.jsonl"
+          printf '%s' "${OPERATOR_STEP_DONE_REQUESTS}" > "${requests_file}"
+          python3 scripts/operator_step_issue.py done-batch \
+            --requests-file "${requests_file}" \
+            --registry .github/ai/consumer_repos.json \
+            --library-repo "${GITHUB_REPOSITORY}" | tee "${results_file}"
+
+      - name: Write outcome table
+        if: always()
+        run: |
+          set -uo pipefail
+          results_file="${RUNNER_TEMP}/operator-step-done-results.jsonl"
+          {
+            echo "### Operator step done"
+            echo
+            rows=""
+            if [ -s "${results_file}" ]; then
+              rows="$(jq -r 'select(type == "object" and has("outcome") and has("key")) | "| \(.repo // "-") | \(.issue // "-") | \(.key) | \(.outcome) |"' "${results_file}" 2>/dev/null || true)"
+            fi
+            if [ -n "${rows}" ]; then
+              echo "| repo | issue | key | outcome |"
+              echo "|---|---|---|---|"
+              printf '%s\n' "${rows}"
+            else
+              echo "No entry was processed (validation failed or the step did not run); see the step log."
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"

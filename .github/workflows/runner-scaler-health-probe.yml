@@ -1,0 +1,71 @@
+name: Runner Scaler Health Probe
+
+# Probes the runner scaler's /healthz every 10 minutes and sends a Telegram
+# alert when it goes down or recovers (scripts/runner_scaler_health_probe.sh).
+# DigitalOcean Uptime alerts reach only email/Slack, so this is the scaler's
+# outage alert; the Uptime check `runner-scaler-healthz` keeps the history.
+# The previous state is carried between runs in the Actions cache. The run
+# stays green during an outage so it never feeds failure triage or heal.
+
+"on":
+  schedule:
+    - cron: "4-59/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-scaler-health-probe
+  cancel-in-progress: false
+
+jobs:
+  # Own job (§26): 0 -> 144 jobs a day. No existing job runs every 10 minutes,
+  # and the nearest scheduled one (internal-orchestrate-poll.yml, every 15
+  # minutes) holds write permissions and id-token; folding the probe into it
+  # would widen the probe's privileges and make the scaler's outage alert
+  # depend on the poller's own health.
+  probe:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Default branch only: a dispatch on another branch must not run that
+          # branch's probe script with TG_BOT_SECRET (scheduled runs are already
+          # on the default branch; github.ref_name covers a payload without it).
+          ref: ${{ github.event.repository.default_branch || github.ref_name }}
+          sparse-checkout: |
+            scripts/runner_scaler_health_probe.sh
+            scripts/tg_helpers.sh
+            scripts/gh_helpers.sh
+            scripts/alert_inbox_capture.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Cache errors must not fail the run (a missing state counts as "up").
+      - name: Restore previous state
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .runner-scaler-probe-state
+          key: runner-scaler-probe-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: runner-scaler-probe-
+
+      - name: Probe /healthz
+        env:
+          RUNNER_SCALER_HEALTH_URL: https://runner-scaler-wlmas.ondigitalocean.app/healthz
+          PROBE_STATE_FILE: .runner-scaler-probe-state
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
+        run: bash scripts/runner_scaler_health_probe.sh
+
+      - name: Save state
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .runner-scaler-probe-state
+          key: runner-scaler-probe-${{ github.run_id }}-${{ github.run_attempt }}

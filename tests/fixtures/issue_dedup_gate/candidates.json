@@ -1,0 +1,29 @@
+[
+  {
+    "key": "engine-fallback:PLAN:no_credential",
+    "title": "AI engine fallback refused for PLAN (no_credential)",
+    "body": "The Claude engine refused the codex fallback for role PLAN: no pool credential was available.\n\nTracking issue: #1\n<!-- ai:fake-marker -->",
+    "repo": "shubhodeep1/coding-workflows",
+    "failing_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "failing_run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/123",
+    "default_branch": "main",
+    "failing_committed_at": "2026-11-21T10:00:00Z",
+    "existing_issues": [
+      {
+        "number": 9861,
+        "title": "AI engine fallback refused for SECURITY_AUDIT (no_credential)",
+        "state": "open"
+      }
+    ]
+  },
+  {
+    "key": "ci-main:tests/test_widget_render.py",
+    "title": "CI failed on main: widget renderer snapshot mismatch",
+    "body": "tests/test_widget_render.py::test_snapshot failed: expected 3 columns, got 4.",
+    "repo": "shubhodeep1/coding-workflows",
+    "failing_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "failing_run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/124",
+    "default_branch": "main",
+    "failing_committed_at": "2026-11-21T10:00:00Z"
+  }
+]
