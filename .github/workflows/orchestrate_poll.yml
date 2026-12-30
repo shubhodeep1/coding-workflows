@@ -183,6 +183,11 @@ jobs:
       MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
       MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
       MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
+      # Read-only GitHub App token switches, Refs #12405, issue #12554. Job
+      # level so every step that sources scripts/gh_helpers.sh (gh_read, routed
+      # gh_retry reads) sees them. Both ship off.
+      GH_APP_READ_ENABLED: ${{ vars.GH_APP_READ_ENABLED || 'false' }}
+      GH_RETRY_READ_ROUTING_ENABLED: ${{ vars.GH_RETRY_READ_ROUTING_ENABLED || 'false' }}
     steps:
       - name: Create runtime workspace
         run: |
@@ -385,6 +390,32 @@ jobs:
               install -m 0755 "${src}" "scripts/${helper}"
             fi
           done
+
+      # Read-only GitHub App token, Refs #12405 (Phase 3 step 9), issue #12554.
+      # Right after the first trusted staging so the poller's early read bursts
+      # (merge train backstop, dependency waits, tracking issues) can use it.
+      # Runs only the copy in the pinned support checkout, never a workspace
+      # script; a symlinked helper is refused. The helper writes its folder under
+      # RUNNER_TEMP (which "Checkout repository" does not clean), exports only
+      # GH_APP_READ_TOKEN_DIR and always exits 0. Its stdout is never captured,
+      # so its ::add-mask:: line reaches the runner. Off until GH_APP_READ_ENABLED.
+      # Scope: fleet only here (this poller reads consumers); the broker refuses
+      # fleet to any other repository, so consumer pollers ask for own.
+      - name: Fetch read-only GitHub App token
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          gh_app_read_helper="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/gh_app_read_token.sh"
+          if [ ! -f "${gh_app_read_helper}" ] || [ -L "${gh_app_read_helper}" ]; then
+            echo "::notice::gh_app_read_token.sh is not in the workflow support checkout (${SCRIPT_REF:-unknown}); the read-only GitHub App token is not fetched."
+            exit 0
+          fi
+          if [ "${GITHUB_REPOSITORY:-}" = "shubhodeep1/coding-workflows" ]; then
+            bash "${gh_app_read_helper}" fetch --scope fleet || true
+          else
+            bash "${gh_app_read_helper}" fetch --scope own || true
+          fi
+          exit 0
 
       - name: Install gh call counter
         # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
@@ -2479,6 +2510,8 @@ jobs:
           MAX_VALIDATION_RECOVERY_ATTEMPTS: ${{ vars.MAX_VALIDATION_RECOVERY_ATTEMPTS || '2' }}
           MAX_VALIDATION_DISPATCHES_PER_CYCLE: ${{ vars.MAX_VALIDATION_DISPATCHES_PER_CYCLE || '3' }}
           MAX_CONCURRENT_VALIDATION_PROJECTS: ${{ vars.MAX_CONCURRENT_VALIDATION_PROJECTS || '3' }}
+          # #12620: hold validation while the final PR is being reviewed (a conflict is held by the sync gate); false restores the old behaviour.
+          VALIDATION_HEAD_FREEZE_ENABLED: ${{ vars.VALIDATION_HEAD_FREEZE_ENABLED || 'true' }}
           MAX_VALIDATION_FIX_BATCH_CYCLES: ${{ vars.MAX_VALIDATION_FIX_BATCH_CYCLES || '30' }}
           BRANCH_REBUILD_ENABLED: ${{ vars.BRANCH_REBUILD_ENABLED || 'false' }}
           INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}
@@ -2865,6 +2898,8 @@ jobs:
           MAX_VALIDATION_RECOVERY_ATTEMPTS: ${{ vars.MAX_VALIDATION_RECOVERY_ATTEMPTS || '2' }}
           MAX_VALIDATION_DISPATCHES_PER_CYCLE: ${{ vars.MAX_VALIDATION_DISPATCHES_PER_CYCLE || '3' }}
           MAX_CONCURRENT_VALIDATION_PROJECTS: ${{ vars.MAX_CONCURRENT_VALIDATION_PROJECTS || '3' }}
+          # #12620: hold validation while the final PR is being reviewed (a conflict is held by the sync gate); false restores the old behaviour.
+          VALIDATION_HEAD_FREEZE_ENABLED: ${{ vars.VALIDATION_HEAD_FREEZE_ENABLED || 'true' }}
           MAX_VALIDATION_FIX_BATCH_CYCLES: ${{ vars.MAX_VALIDATION_FIX_BATCH_CYCLES || '30' }}
           BRANCH_REBUILD_ENABLED: ${{ vars.BRANCH_REBUILD_ENABLED || 'false' }}
           INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}
@@ -3706,6 +3741,39 @@ jobs:
         if: always()
         continue-on-error: true
         uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
+
+      # Read-only GitHub App token cleanup, Refs #12405 (Phase 3 step 10), issue
+      # #12554. Before the GH_PAT budget end line, which must stay last. Never fails.
+      - name: Clean up read-only GitHub App token
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          gh_app_read_helper="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/gh_app_read_token.sh"
+          if [ -f "${gh_app_read_helper}" ] && [ ! -L "${gh_app_read_helper}" ]; then
+            bash "${gh_app_read_helper}" cleanup || true
+          else
+            # Support copy gone (e.g. a failure between "Checkout repository" and
+            # "Checkout workflow support source"): remove the folder directly,
+            # with the helper's path checks; rm -rf never follows a symlink.
+            gh_app_read_root="${RUNNER_TEMP:-}"
+            gh_app_read_dir="${GH_APP_READ_TOKEN_DIR:-${gh_app_read_root%/}/gh-app-read}"
+            case "${gh_app_read_root}" in /*) ;; *) gh_app_read_dir="" ;; esac
+            case "${gh_app_read_dir}" in "${gh_app_read_root%/}"/?*) ;; *) gh_app_read_dir="" ;; esac
+            case "${gh_app_read_dir}" in */../*|*/./*|*/..|*/.|*//*) gh_app_read_dir="" ;; esac
+            case "${gh_app_read_dir}" in *[[:cntrl:]]*) gh_app_read_dir="" ;; esac
+            if [ -n "${gh_app_read_dir}" ] && { [ -L "${gh_app_read_dir}" ] || [ -d "${gh_app_read_dir}" ]; }; then
+              rm -rf -- "${gh_app_read_dir}" || true
+              if [ ! -e "${gh_app_read_dir}" ] && [ ! -L "${gh_app_read_dir}" ]; then
+                echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; removed the read-only token folder directly."
+              else
+                echo "::warning::gh_app_read_token.sh is not in the workflow support checkout; the read-only token folder could not be removed."
+              fi
+            else
+              echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; nothing to clean up."
+            fi
+          fi
+          exit 0
 
       - name: Record GH_PAT budget at poll end
         if: always()

@@ -13,9 +13,16 @@ PAT always answers ``pat-output``.
 
 from __future__ import annotations
 
+import http.server
+import importlib.util
+import json
 import os
 import re
+import shutil
+import stat
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -1145,3 +1152,731 @@ def test_gh_review_pr_state_survives_job_token_failures(tmp_path: Path, job_stde
 	assert _tokens(env) == [JOB_TOKEN, PAT]
 	assert f"GH_READ_FALLBACK reason={reason} caller=poller.sh" in result.stderr
 	assert JOB_TOKEN not in result.stdout + result.stderr
+
+
+# --- issue #12485: the App token goes first (App, job token, GH_PAT) -----------
+#
+# A fake gh that also knows the App token (FAKE_APP_*). The token folder sits
+# where scripts/gh_app_read_token.sh writes it: $RUNNER_TEMP/gh-app-read.
+
+APP_TOKEN = "app-secret-token-12485"
+APP_OLD_TOKEN = "app-old-token-12485"
+APP_RATE_LIMIT = "gh: API rate limit exceeded for installation ID 2. (HTTP 403)"
+APP_SECONDARY_LIMIT = "gh: You have exceeded a secondary rate limit. (HTTP 403)"
+
+APP_FAKE_GH = r"""#!/usr/bin/env bash
+printf 'token=%s args=%s\n' "${GH_TOKEN:-}" "$*" >> "${FAKE_GH_CALLS}"
+if [ -n "${FAKE_APP_TOKEN:-}" ] && { [ "${GH_TOKEN:-}" = "${FAKE_APP_TOKEN}" ] || [ "${GH_TOKEN:-}" = "${FAKE_APP_OLD_TOKEN:-unset-old}" ]; }; then
+	if [ "${1:-} ${2:-}" = "api -i" ]; then
+		printf 'HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Resource: core\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: %s\r\n\r\n{}' "${FAKE_APP_RESET:-0}"
+		exit 1
+	fi
+	printf '%s' "${FAKE_APP_STDOUT-app-output}"
+	if [ -n "${FAKE_APP_STDERR:-}" ]; then
+		printf '%s\n' "${FAKE_APP_STDERR}" >&2
+	fi
+	exit "${FAKE_APP_RC:-0}"
+fi
+if [ "${GH_TOKEN:-}" = "${FAKE_JOB_TOKEN}" ]; then
+	printf '%s' "${FAKE_JOB_STDOUT-job-output}"
+	if [ -n "${FAKE_JOB_STDERR:-}" ]; then
+		printf '%s\n' "${FAKE_JOB_STDERR}" >&2
+	fi
+	exit "${FAKE_JOB_RC:-0}"
+fi
+printf '%s' "${FAKE_PAT_STDOUT:-pat-output}"
+if [ -n "${FAKE_PAT_STDERR:-}" ]; then
+	printf '%s\n' "${FAKE_PAT_STDERR}" >&2
+fi
+exit "${FAKE_PAT_RC:-0}"
+"""
+
+
+def _app_folder(tmp_path: Path, expires_in: int = 3600, token: str = APP_TOKEN) -> Path:
+	folder = tmp_path / "runner_temp" / "gh-app-read"
+	folder.mkdir(mode=0o700, exist_ok=True)
+	(folder / "token").write_text(token, encoding="utf-8")
+	(folder / "expires_epoch").write_text(str(int(time.time()) + expires_in), encoding="utf-8")
+	(folder / "last_attempt").write_text(str(int(time.time())), encoding="utf-8")
+	return folder
+
+
+def _app_env(tmp_path: Path, folder: bool = True, **extra: str) -> dict[str, str]:
+	values = {"GH_APP_READ_ENABLED": "true", "FAKE_APP_TOKEN": APP_TOKEN}
+	values.update(extra)
+	env = _env(tmp_path, **values)
+	(tmp_path / "bin" / "gh").write_text(APP_FAKE_GH, encoding="utf-8")
+	if folder:
+		_app_folder(tmp_path)
+	return env
+
+
+def _app_latch(tmp_path: Path, kind: str) -> Path:
+	return tmp_path / "runner_temp" / f"gh_read_app_{kind}_9888_1_poll"
+
+
+def _fallback_lines(stderr: str) -> list[str]:
+	return [line for line in stderr.splitlines() if line.startswith("GH_READ_FALLBACK ")]
+
+
+def test_app_token_goes_first(tmp_path: Path) -> None:
+	env = _app_env(tmp_path)
+	result = _run(tmp_path, f'gh_read --same-repo-only api "repos/{REPO}/pulls/1" --jq .state', env, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "app-output"
+	assert _tokens(env) == [APP_TOKEN]
+	assert result.stderr == ""
+	assert not list((tmp_path / "runner_temp").glob("gh_read_*"))
+
+
+@pytest.mark.parametrize(
+	"overrides,expected",
+	(
+		pytest.param({}, [APP_TOKEN, JOB_TOKEN], id="job_token_next"),
+		pytest.param({"GH_READ_TOKEN_ENABLED": "false"}, [APP_TOKEN, PAT], id="job_token_off"),
+		pytest.param({"GH_READ_TOKEN": ""}, [APP_TOKEN, PAT], id="no_job_token"),
+		pytest.param({"FAKE_JOB_STDERR": "gh: Not Found (HTTP 404)", "FAKE_JOB_RC": "1"}, [APP_TOKEN, JOB_TOKEN, PAT], id="pat_last"),
+	),
+)
+def test_token_order_app_then_job_then_pat(tmp_path: Path, overrides: dict[str, str], expected: list[str]) -> None:
+	env = _app_env(tmp_path, FAKE_APP_STDERR="gh: Not Found (HTTP 404)", FAKE_APP_RC="1", FAKE_APP_STDOUT="app-partial", **overrides)
+	result = _run(tmp_path, f'gh_read --same-repo-only api "repos/{REPO}/pulls/1"', env, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert _tokens(env) == expected
+	assert result.stdout == ("job-output" if expected[-1] == JOB_TOKEN else "pat-output")
+	lines = _fallback_lines(result.stderr)
+	assert lines[0] == "GH_READ_FALLBACK reason=404 caller=poller.sh token=app"
+	# The job-token line keeps its exact format, with no token= key.
+	assert lines[1:] == (["GH_READ_FALLBACK reason=404 caller=poller.sh"] if len(expected) == 3 else [])
+	assert "HTTP 404" not in result.stderr
+	assert APP_TOKEN not in result.stdout + result.stderr
+
+
+APP_FAILURES = (
+	pytest.param("gh: Bad credentials (HTTP 401)", "401", True, id="http401"),
+	pytest.param("gh: Resource not accessible by integration (HTTP 403)", "403", True, id="permission403"),
+	pytest.param("gh: Not Found (HTTP 404)", "404", False, id="http404"),
+	pytest.param("gh: Server Error (HTTP 502)", "error", False, id="http502"),
+	pytest.param("error connecting to api.github.com", "error", False, id="non_http"),
+)
+
+
+@pytest.mark.parametrize("app_stderr,reason,latches", APP_FAILURES)
+def test_app_failure_kinds(tmp_path: Path, app_stderr: str, reason: str, latches: bool) -> None:
+	env = _app_env(tmp_path, FAKE_APP_STDERR=app_stderr, FAKE_APP_RC="1")
+	body = f'gh_read api "repos/{REPO}/pulls/1"\necho\ngh_read api "repos/{REPO}/pulls/2"'
+	result = _run(tmp_path, body, env, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "job-output\njob-output"
+	line = f"GH_READ_FALLBACK reason={reason} caller=poller.sh token=app"
+	if latches:
+		# The App is off for the rest of the job; the job token is untouched.
+		assert _tokens(env) == [APP_TOKEN, JOB_TOKEN, JOB_TOKEN]
+		assert _fallback_lines(result.stderr) == [line]
+		assert _app_latch(tmp_path, "refused").exists()
+		assert not (tmp_path / "runner_temp" / "gh_read_refused_9888_1_poll").exists()
+	else:
+		assert _tokens(env) == [APP_TOKEN, JOB_TOKEN, APP_TOKEN, JOB_TOKEN]
+		assert _fallback_lines(result.stderr) == [line, line]
+		assert not list((tmp_path / "runner_temp").glob("gh_read_*"))
+	assert app_stderr not in result.stderr
+
+
+@pytest.mark.parametrize(
+	"reset_offset,expected_offset",
+	(
+		pytest.param(1234, 1234, id="header_reset"),
+		pytest.param(99999, 300, id="too_far_bounded"),
+		pytest.param(None, 300, id="no_reset"),
+	),
+)
+def test_app_primary_rate_limit_latches_until_the_reset(tmp_path: Path, reset_offset: int | None, expected_offset: int) -> None:
+	now = int(time.time())
+	reset = str(now + reset_offset) if reset_offset is not None else "0"
+	env = _app_env(tmp_path, FAKE_APP_STDERR=APP_RATE_LIMIT, FAKE_APP_RC="1", FAKE_APP_RESET=reset)
+	body = f'gh_read api "repos/{REPO}/pulls/1"\necho\ngh_read api "repos/{REPO}/pulls/2"'
+	result = _run(tmp_path, body, env, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "job-output\njob-output"
+	# One header probe with the App token, then no App call while latched.
+	assert _tokens(env) == [APP_TOKEN, APP_TOKEN, JOB_TOKEN, JOB_TOKEN]
+	assert f"args=api -i repos/{REPO}" in _calls(env)[1]
+	assert _fallback_lines(result.stderr) == ["GH_READ_FALLBACK reason=rate_limit caller=poller.sh token=app"]
+	value = int(_app_latch(tmp_path, "limited").read_text(encoding="utf-8"))
+	if reset_offset == expected_offset:
+		assert value == now + reset_offset
+	else:
+		assert now + expected_offset - 5 <= value <= now + expected_offset + 30
+	assert not _app_latch(tmp_path, "refused").exists()
+
+
+def test_app_secondary_rate_limit_latches_for_a_minute(tmp_path: Path) -> None:
+	now = int(time.time())
+	env = _app_env(tmp_path, FAKE_APP_STDERR=APP_SECONDARY_LIMIT, FAKE_APP_RC="1")
+	result = _run(tmp_path, f'gh_read api "repos/{REPO}/pulls/1"', env, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert _tokens(env) == [APP_TOKEN, JOB_TOKEN]
+	value = int(_app_latch(tmp_path, "limited").read_text(encoding="utf-8"))
+	assert now + 55 <= value <= now + 90
+	assert "GH_READ_FALLBACK reason=rate_limit caller=poller.sh token=app" in result.stderr.splitlines()
+
+
+def test_app_is_used_again_after_the_reset(tmp_path: Path) -> None:
+	env = _app_env(tmp_path)
+	limited = _app_latch(tmp_path, "limited")
+	limited.write_text(str(int(time.time()) - 1), encoding="utf-8")
+	result = _run(tmp_path, f'gh_read api "repos/{REPO}/pulls/1"', env, strict=True)
+	assert result.stdout == "app-output"
+	assert not limited.exists()
+	limited.write_text(str(int(time.time()) + 600), encoding="utf-8")
+	result = _run(tmp_path, f'gh_read api "repos/{REPO}/pulls/1"', env, strict=True)
+	assert result.stdout == "job-output"
+	assert _tokens(env) == [APP_TOKEN, JOB_TOKEN]
+
+
+@pytest.mark.parametrize("command", WRITE_COMMANDS)
+def test_writes_are_refused_with_the_app_on(tmp_path: Path, command: str) -> None:
+	env = _app_env(tmp_path)
+	result = _run(tmp_path, f"gh_read {command}", env)
+	assert result.returncode == 2
+	assert _calls(env) == []
+	assert "gh_read: refused non-read command" in result.stderr
+
+
+@pytest.mark.parametrize(
+	"command",
+	(
+		"api user",
+		"api /user/repos",
+		"api rate_limit",
+		f"api repos/{REPO}/actions/variables",
+		f"api repos/{REPO}/actions/secrets/NAME",
+		f"api repos/{REPO}/actions/variables?per_page=5",
+	),
+)
+def test_endpoints_that_stay_off_the_app_token(tmp_path: Path, command: str) -> None:
+	env = _app_env(tmp_path)
+	result = _run(tmp_path, f"gh_read {command}", env, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert APP_TOKEN not in _tokens(env)
+	assert "token=app" not in result.stderr
+
+
+def test_same_repo_only_keeps_other_repos_off_the_app_token(tmp_path: Path) -> None:
+	env = _app_env(tmp_path)
+	result = _run(tmp_path, "gh_read --same-repo-only api repos/other/private-repo/pulls/1", env, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert _tokens(env) == [PAT]
+
+
+@pytest.mark.parametrize("damage", ("expired", "symlink", "empty", "no_folder", "outside_runner_temp", "folder_symlink"))
+def test_unusable_token_folder_skips_the_app_quietly(tmp_path: Path, damage: str) -> None:
+	env = _app_env(tmp_path, folder=False)
+	runner_temp = tmp_path / "runner_temp"
+	if damage == "outside_runner_temp":
+		env["GH_APP_READ_TOKEN_DIR"] = str(tmp_path / "elsewhere")
+		(tmp_path / "elsewhere").mkdir()
+		(tmp_path / "elsewhere" / "token").write_text(APP_TOKEN, encoding="utf-8")
+		(tmp_path / "elsewhere" / "expires_epoch").write_text(str(int(time.time()) + 3600), encoding="utf-8")
+	elif damage == "folder_symlink":
+		real = _app_folder(tmp_path)
+		real.rename(runner_temp / "real-folder")
+		(runner_temp / "gh-app-read").symlink_to(runner_temp / "real-folder")
+	elif damage != "no_folder":
+		folder = _app_folder(tmp_path, expires_in=-10 if damage == "expired" else 3600)
+		if damage == "symlink":
+			(tmp_path / "other_token").write_text(APP_TOKEN, encoding="utf-8")
+			(folder / "token").unlink()
+			(folder / "token").symlink_to(tmp_path / "other_token")
+		elif damage == "empty":
+			(folder / "token").write_text("", encoding="utf-8")
+	result = _run(tmp_path, f'gh_read --same-repo-only api "repos/{REPO}/pulls/1"', env, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "job-output"
+	assert _tokens(env) == [JOB_TOKEN]
+	assert result.stderr == ""
+
+
+@pytest.mark.parametrize("twin", (False, True))
+@pytest.mark.parametrize("app_fails", (False, True))
+def test_app_token_is_never_printed_under_xtrace(tmp_path: Path, twin: bool, app_fails: bool) -> None:
+	extra = {"FAKE_APP_STDERR": APP_RATE_LIMIT, "FAKE_APP_RC": "1", "FAKE_APP_RESET": str(int(time.time()) + 100)} if app_fails else {}
+	env = _app_env(tmp_path, **extra)
+	call = f'gh_api_safe_quiet_print_read "repos/{REPO}/pulls/1"' if twin else f'gh_read api "repos/{REPO}/pulls/1"'
+	result = _run(tmp_path, f'set -x\n{call}\necho "x-$-"', env, RELEASE_GH_API if twin else GH_HELPERS)
+	assert result.returncode == 0, result.stderr
+	assert APP_TOKEN not in result.stdout + result.stderr
+	assert JOB_TOKEN not in result.stdout + result.stderr
+	assert _tokens(env)[0] == APP_TOKEN
+	# xtrace is restored for the caller.
+	assert "x" in result.stdout.rsplit("x-", 1)[1]
+
+
+@pytest.mark.parametrize("twin", (False, True))
+@pytest.mark.parametrize("switch", (None, "false", "TRUE-ish", "yes", "1"))
+def test_switch_off_is_byte_identical(tmp_path: Path, twin: bool, switch: str | None) -> None:
+	if twin:
+		body = f'gh_api_safe_quiet_print_read "repos/{REPO}/pulls/1"; echo " rc=$?"\ngh_api_safe_job_token_read "repos/{REPO}/pulls/2"; echo " rc=$?"'
+	else:
+		body = f'gh_read --same-repo-only api "repos/{REPO}/pulls/1"; echo " rc=$?"\ngh_read api "repos/{REPO}/pulls/2" --jq .state; echo " rc=$?"'
+	helper = RELEASE_GH_API if twin else GH_HELPERS
+	results = []
+	for name, with_folder in (("with_folder", True), ("plain", False)):
+		run_dir = tmp_path / name
+		run_dir.mkdir()
+		env = _app_env(run_dir, folder=with_folder, FAKE_JOB_STDERR="gh: Not Found (HTTP 404)", FAKE_JOB_RC="1")
+		if with_folder and switch is not None:
+			env["GH_APP_READ_ENABLED"] = switch
+		else:
+			del env["GH_APP_READ_ENABLED"]
+		result = _run(run_dir, body, env, helper, strict=True)
+		results.append((result.returncode, result.stdout, result.stderr, _calls(env)))
+		assert not list((run_dir / "runner_temp").glob("gh_read_app_*"))
+	assert results[0] == results[1]
+	assert APP_TOKEN not in "".join(results[0][3])
+
+
+def test_app_rate_limit_never_opens_the_pat_breaker(tmp_path: Path) -> None:
+	env = _app_env(
+		tmp_path,
+		FAKE_APP_STDERR=APP_SECONDARY_LIMIT,
+		FAKE_APP_RC="1",
+		FAKE_JOB_STDERR="gh: API rate limit exceeded for installation ID 1. (HTTP 403)",
+		FAKE_JOB_RC="1",
+		GH_RETRY_READ_ROUTING_ENABLED="true",
+		GH_RATE_LIMIT_BREAKER_FILE=str(tmp_path / "breaker"),
+		GH_RETRY_MAX_ATTEMPTS="1",
+	)
+	result = _run(tmp_path, f'gh_retry gh_read --same-repo-only api "repos/{REPO}/pulls/1"', env, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "pat-output"
+	assert _tokens(env) == [APP_TOKEN, JOB_TOKEN, PAT]
+	assert not (tmp_path / "breaker").exists()
+
+
+def _gh_app_read_token_test_module():
+	path = REPO_ROOT / "tests" / "test_gh_app_read_token.py"
+	spec = importlib.util.spec_from_file_location("_gh_read_app_refresh_stub", path)
+	assert spec and spec.loader
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_refresh_near_expiry_fetches_once_for_parallel_callers(tmp_path: Path) -> None:
+	stub = _gh_app_read_token_test_module()
+	stub_cls = stub._Stub
+	stub_cls.seen = []
+	stub_cls.broker_status = 200
+	stub_cls.broker_raw = None
+	stub_cls.broker_delay = 1.0
+	stub_cls.expires_in = 3600
+	stub_cls.grants = 0
+	server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), stub_cls)
+	server.daemon_threads = True
+	threading.Thread(target=server.serve_forever, daemon=True).start()
+	try:
+		port = server.server_address[1]
+		config = tmp_path / "claude_engine.json"
+		config.write_text(json.dumps({"broker_url": f"http://127.0.0.1:{port}/v1/pool"}), encoding="utf-8")
+		curl_bin = tmp_path / "curl-bin"
+		curl_bin.mkdir()
+		if shutil.which("curl") is None:
+			fake_curl = curl_bin / "curl"
+			fake_curl.write_text(stub.FAKE_CURL, encoding="utf-8")
+			fake_curl.chmod(fake_curl.stat().st_mode | stat.S_IXUSR)
+		env = _app_env(
+			tmp_path,
+			folder=False,
+			FAKE_APP_TOKEN="ghs_appReadToken1x",
+			FAKE_APP_OLD_TOKEN=APP_OLD_TOKEN,
+			GITHUB_ACTIONS="false",
+			CLAUDE_ENGINE_CONFIG=str(config),
+			ACTIONS_ID_TOKEN_REQUEST_URL=f"http://127.0.0.1:{port}/oidc?api-version=2.0",
+			ACTIONS_ID_TOKEN_REQUEST_TOKEN=stub.REQUEST_TOKEN,
+			NO_PROXY="127.0.0.1,localhost",
+			no_proxy="127.0.0.1,localhost",
+		)
+		env["PATH"] = f"{env['PATH']}{os.pathsep}{curl_bin}"
+		folder = _app_folder(tmp_path, expires_in=60, token=APP_OLD_TOKEN)
+		(folder / "last_attempt").write_text(str(int(time.time()) - 600), encoding="utf-8")
+		(folder / "broker_requests").write_text("1", encoding="utf-8")
+		script = tmp_path / "poller.sh"
+		script.write_text(f"set -euo pipefail\nsource '{GH_HELPERS}'\ngh_read api \"repos/{REPO}/pulls/1\"\n", encoding="utf-8")
+		procs = [
+			subprocess.Popen(["bash", str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+			for _ in range(5)
+		]
+		outputs = [proc.communicate(timeout=60) for proc in procs]
+	finally:
+		server.shutdown()
+		server.server_close()
+	assert all(proc.returncode == 0 for proc in procs), outputs
+	assert [out for out, _err in outputs] == ["app-output"] * 5
+	assert len(stub.broker_posts()) == 1
+	every_stream = "".join(out + err for out, err in outputs)
+	assert "::add-mask::" not in every_stream
+	assert "ghs_appReadToken1x" not in every_stream
+	assert APP_OLD_TOKEN not in every_stream
+	assert every_stream.count("GH_APP_READ_TOKEN op=refresh outcome=granted reason=ok") == 1
+	assert (folder / "token").read_text(encoding="utf-8") == "ghs_appReadToken1x"
+	assert JOB_TOKEN not in _tokens(env)
+
+
+# --- the twin: App, job token, then the PAT loop --------------------------------
+
+
+@pytest.mark.parametrize(
+	"overrides,expected,stdout",
+	(
+		pytest.param({}, [APP_TOKEN], "app-output", id="app_answers"),
+		pytest.param({"FAKE_APP_STDERR": "gh: Not Found (HTTP 404)", "FAKE_APP_RC": "1"}, [APP_TOKEN, JOB_TOKEN], "job-output", id="job_next"),
+		pytest.param(
+			{"FAKE_APP_STDERR": "gh: Not Found (HTTP 404)", "FAKE_APP_RC": "1", "FAKE_JOB_STDERR": "gh: Not Found (HTTP 404)", "FAKE_JOB_RC": "1"},
+			[APP_TOKEN, JOB_TOKEN, PAT],
+			"pat-output",
+			id="pat_last",
+		),
+		pytest.param({"FAKE_APP_STDERR": "gh: Server Error (HTTP 502)", "FAKE_APP_RC": "1", "GH_READ_TOKEN": ""}, [APP_TOKEN, PAT], "pat-output", id="no_job_token"),
+	),
+)
+def test_twin_order_app_then_job_then_pat(tmp_path: Path, overrides: dict[str, str], expected: list[str], stdout: str) -> None:
+	env = _app_env(tmp_path, **overrides)
+	result = _run(tmp_path, f'gh_api_safe_quiet_print_read "repos/{REPO}/pulls/1"', env, RELEASE_GH_API, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == stdout
+	assert _tokens(env) == expected
+	lines = _fallback_lines(result.stderr)
+	if len(expected) > 1:
+		assert lines[0].startswith("GH_READ_FALLBACK reason=") and lines[0].endswith(" caller=poller.sh token=app")
+		assert all("token=" not in line for line in lines[1:])
+	else:
+		assert lines == []
+
+
+def test_twin_shares_the_refused_latch_with_gh_read(tmp_path: Path) -> None:
+	env = _app_env(tmp_path, FAKE_APP_STDERR="gh: Bad credentials (HTTP 401)", FAKE_APP_RC="1")
+	result = _run(tmp_path, f'gh_api_safe_quiet_print_read "repos/{REPO}/pulls/1"', env, RELEASE_GH_API, strict=True)
+	assert result.stdout == "job-output"
+	assert "GH_READ_FALLBACK reason=401 caller=poller.sh token=app" in result.stderr.splitlines()
+	assert _app_latch(tmp_path, "refused").exists()
+	result = _run(tmp_path, f'gh_read api "repos/{REPO}/pulls/1"', env, strict=True)
+	assert result.stdout == "job-output"
+	assert _tokens(env) == [APP_TOKEN, JOB_TOKEN, JOB_TOKEN]
+
+
+def test_twin_primary_rate_limit_reads_the_reset_header(tmp_path: Path) -> None:
+	reset = int(time.time()) + 777
+	env = _app_env(tmp_path, FAKE_APP_STDERR=APP_RATE_LIMIT, FAKE_APP_RC="1", FAKE_APP_RESET=str(reset))
+	body = f'gh_api_safe_quiet_print_read "repos/{REPO}/pulls/1"\necho\ngh_api_safe_quiet_print_read "repos/{REPO}/pulls/2"'
+	result = _run(tmp_path, body, env, RELEASE_GH_API, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "job-output\njob-output"
+	assert _tokens(env) == [APP_TOKEN, APP_TOKEN, JOB_TOKEN, JOB_TOKEN]
+	assert f"args=api -i repos/{REPO}" in _calls(env)[1]
+	assert int(_app_latch(tmp_path, "limited").read_text(encoding="utf-8")) == reset
+	assert _fallback_lines(result.stderr) == ["GH_READ_FALLBACK reason=rate_limit caller=poller.sh token=app"]
+
+
+@pytest.mark.parametrize("args", (f"repos/{REPO}/actions/variables", "repos/other/private-repo/pulls/1", "user"))
+def test_twin_keeps_excluded_and_other_targets_off_the_app_token(tmp_path: Path, args: str) -> None:
+	env = _app_env(tmp_path)
+	_run(tmp_path, f'gh_api_safe_quiet_print_read "{args}"', env, RELEASE_GH_API)
+	assert APP_TOKEN not in _tokens(env)
+
+
+@pytest.mark.parametrize("args", (f"-X POST repos/{REPO}/actions/runs/1/cancel", f"repos/{REPO}/issues/1/comments -f body=x", "graphql"))
+def test_twin_never_sends_a_write_through_the_app_token(tmp_path: Path, args: str) -> None:
+	env = _app_env(tmp_path)
+	result = _run(tmp_path, f'gh_api_safe_job_token_read {args}; echo "rc=$?"', env, RELEASE_GH_API)
+	assert "rc=2" in result.stdout
+	assert _calls(env) == []
+	_run(tmp_path, f"GH_API_SAFE_USE_READ_TOKEN=1 gh_api_safe_quiet_print {args}", env, RELEASE_GH_API)
+	assert _tokens(env) == [PAT]
+
+
+# --- a refreshed token is masked inside Actions (review of #12485) -------------
+
+APP_REFRESHED_TOKEN = "app-refreshed-token-12485"
+
+FAKE_REFRESH_HELPER = r"""#!/usr/bin/env bash
+[ "${1:-}" = "refresh" ] || exit 0
+printf '%s' "${FAKE_REFRESH_TOKEN}" > "${GH_APP_READ_TOKEN_DIR}/token"
+printf '%s' "$(( $(date +%s) + 3600 ))" > "${GH_APP_READ_TOKEN_DIR}/expires_epoch"
+printf '%s' "$(date +%s)" > "${GH_APP_READ_TOKEN_DIR}/last_attempt"
+echo "::add-mask::${FAKE_REFRESH_TOKEN}"
+echo "helper noise ${FAKE_REFRESH_TOKEN}"
+echo "GH_APP_READ_TOKEN op=refresh outcome=granted reason=ok" >&2
+exit 0
+"""
+
+
+@pytest.mark.parametrize("caller", ("gh_read", "gh_retry", "twin"))
+@pytest.mark.parametrize("in_actions", (True, False))
+def test_refreshed_token_mask_line_reaches_the_runner_only_in_actions(tmp_path: Path, caller: str, in_actions: bool) -> None:
+	helper_dir = tmp_path / "fake-helper"
+	helper_dir.mkdir()
+	(helper_dir / "gh_app_read_token.sh").write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+	env = _app_env(
+		tmp_path,
+		folder=False,
+		FAKE_APP_TOKEN=APP_REFRESHED_TOKEN,
+		FAKE_REFRESH_TOKEN=APP_REFRESHED_TOKEN,
+		GITHUB_ACTIONS="true" if in_actions else "false",
+		GH_RETRY_READ_ROUTING_ENABLED="true",
+	)
+	folder = _app_folder(tmp_path, expires_in=60, token=APP_OLD_TOKEN)
+	(folder / "last_attempt").write_text(str(int(time.time()) - 600), encoding="utf-8")
+	if caller == "twin":
+		body = f"_GH_API_SAFE_APP_HELPER_DIR='{helper_dir}'\ncd /\ngh_api_safe_quiet_print_read \"repos/{REPO}/pulls/1\""
+		helper = RELEASE_GH_API
+	else:
+		call = f'gh_read api "repos/{REPO}/pulls/1"' if caller == "gh_read" else f'gh_retry gh_read --same-repo-only api "repos/{REPO}/pulls/1"'
+		body = f"_GH_READ_APP_HELPER_DIR='{helper_dir}'\n{call}"
+		helper = GH_HELPERS
+	result = _run(tmp_path, body, env, helper, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "app-output"
+	assert _tokens(env) == [APP_REFRESHED_TOKEN]
+	lines = result.stderr.splitlines()
+	assert "GH_APP_READ_TOKEN op=refresh outcome=granted reason=ok" in lines
+	assert "helper noise" not in result.stderr
+	mask_line = f"::add-mask::{APP_REFRESHED_TOKEN}"
+	if in_actions:
+		# The mask line comes before the log line, as the helper printed them.
+		assert lines.index(mask_line) < lines.index("GH_APP_READ_TOKEN op=refresh outcome=granted reason=ok")
+		assert result.stderr.count(APP_REFRESHED_TOKEN) == 1
+	else:
+		assert APP_REFRESHED_TOKEN not in result.stdout + result.stderr
+
+
+def test_gh_retry_never_replays_a_foreign_mask_line(tmp_path: Path) -> None:
+	env = _app_env(
+		tmp_path,
+		FAKE_APP_STDERR=f"::add-mask::zzz\n::add-mask::{APP_TOKEN}x",
+		GITHUB_ACTIONS="true",
+		GH_RETRY_READ_ROUTING_ENABLED="true",
+	)
+	result = _run(tmp_path, f'gh_retry gh_read --same-repo-only api "repos/{REPO}/pulls/1"', env, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "app-output"
+	assert "::add-mask::" not in result.stderr
+
+
+@pytest.mark.parametrize("twin", (False, True))
+def test_refreshed_token_never_reaches_a_captured_stderr(tmp_path: Path, twin: bool) -> None:
+	# Review of #12485: a routed gh_retry (or the twin) whose stderr a caller
+	# captures and prints again mid-line must not hold the refreshed token; the
+	# mask line goes to the step's stderr copy taken when the helper is sourced.
+	helper_dir = tmp_path / "fake-helper"
+	helper_dir.mkdir()
+	(helper_dir / "gh_app_read_token.sh").write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+	failure = "gh: Server Error (HTTP 502)"
+	env = _app_env(
+		tmp_path,
+		folder=False,
+		FAKE_APP_TOKEN=APP_REFRESHED_TOKEN,
+		FAKE_REFRESH_TOKEN=APP_REFRESHED_TOKEN,
+		FAKE_APP_STDERR=failure,
+		FAKE_APP_RC="1",
+		FAKE_JOB_STDERR=failure,
+		FAKE_JOB_RC="1",
+		FAKE_PAT_STDERR=failure,
+		FAKE_PAT_RC="1",
+		GITHUB_ACTIONS="true",
+		GH_RETRY_READ_ROUTING_ENABLED="true",
+		GH_RETRY_MAX_ATTEMPTS="1",
+	)
+	folder = _app_folder(tmp_path, expires_in=60, token=APP_OLD_TOKEN)
+	(folder / "last_attempt").write_text(str(int(time.time()) - 600), encoding="utf-8")
+	captured = tmp_path / "captured_err"
+	if twin:
+		call = f'gh_api_safe_quiet_print_read "repos/{REPO}/pulls/1"'
+		body = f"_GH_API_SAFE_APP_HELPER_DIR='{helper_dir}'\nrc=0\n{call} 2>'{captured}' || rc=$?\necho \"rc=$rc\""
+		helper = RELEASE_GH_API
+	else:
+		call = f'gh_retry gh_read --same-repo-only api "repos/{REPO}/pulls/1"'
+		body = f"_GH_READ_APP_HELPER_DIR='{helper_dir}'\nrc=0\n{call} 2>'{captured}' || rc=$?\necho \"rc=$rc\""
+		helper = GH_HELPERS
+	result = _run(tmp_path, body, env, helper, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert "rc=0" not in result.stdout
+	assert _tokens(env)[0] == APP_REFRESHED_TOKEN
+	captured_text = captured.read_text(encoding="utf-8")
+	assert "GH_APP_READ_TOKEN op=refresh outcome=granted reason=ok" in captured_text
+	assert APP_REFRESHED_TOKEN not in captured_text
+	assert "::add-mask::" not in captured_text
+	assert result.stderr.splitlines().count(f"::add-mask::{APP_REFRESHED_TOKEN}") == 1
+
+
+@pytest.mark.parametrize("helper_name", ("gh_helpers", "twin"))
+@pytest.mark.parametrize("switch", (None, "false"))
+def test_switch_off_opens_no_mask_fd(tmp_path: Path, helper_name: str, switch: str | None) -> None:
+	env = _app_env(tmp_path, GITHUB_ACTIONS="true")
+	if switch is None:
+		del env["GH_APP_READ_ENABLED"]
+	else:
+		env["GH_APP_READ_ENABLED"] = switch
+	var = "_GH_READ_APP_MASK_FD" if helper_name == "gh_helpers" else "_GH_API_SAFE_APP_MASK_FD"
+	helper = GH_HELPERS if helper_name == "gh_helpers" else RELEASE_GH_API
+	result = _run(tmp_path, f'echo "fd=${{{var}:-none}}"', env, helper, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "fd=none\n"
+	assert result.stderr == ""
+
+
+@pytest.mark.parametrize("twin", (False, True))
+@pytest.mark.parametrize("sink", ("devnull", "file"))
+def test_no_mask_fd_from_a_discarded_stderr_and_no_unmasked_refresh(tmp_path: Path, twin: bool, sink: str) -> None:
+	# Review of #12485: a caller that sources the helper with `2>/dev/null` (or
+	# into a file) must not get a mask fd that points there; inside Actions the
+	# refresh is then skipped, so the runner never holds an unmasked token.
+	helper_dir = tmp_path / "fake-helper"
+	helper_dir.mkdir()
+	(helper_dir / "gh_app_read_token.sh").write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+	env = _app_env(
+		tmp_path,
+		folder=False,
+		FAKE_APP_TOKEN=APP_OLD_TOKEN,
+		FAKE_REFRESH_TOKEN=APP_REFRESHED_TOKEN,
+		GITHUB_ACTIONS="true",
+	)
+	folder = _app_folder(tmp_path, expires_in=60, token=APP_OLD_TOKEN)
+	(folder / "last_attempt").write_text(str(int(time.time()) - 600), encoding="utf-8")
+	target = "/dev/null" if sink == "devnull" else str(tmp_path / "source_err")
+	if twin:
+		helper, var, dir_var = RELEASE_GH_API, "_GH_API_SAFE_APP_MASK_FD", "_GH_API_SAFE_APP_HELPER_DIR"
+		call = f'gh_api_safe_quiet_print_read "repos/{REPO}/pulls/1"'
+	else:
+		helper, var, dir_var = GH_HELPERS, "_GH_READ_APP_MASK_FD", "_GH_READ_APP_HELPER_DIR"
+		call = f'gh_read api "repos/{REPO}/pulls/1"'
+	script = tmp_path / "poller.sh"
+	script.write_text(
+		f"set -euo pipefail\nsource '{helper}' 2>'{target}'\necho \"fd=${{{var}:-none}}\"\n{dir_var}='{helper_dir}'\n{call}\n",
+		encoding="utf-8",
+	)
+	result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=60, check=False)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "fd=none\napp-output"
+	assert _tokens(env) == [APP_OLD_TOKEN]
+	assert (folder / "token").read_text(encoding="utf-8") == APP_OLD_TOKEN
+	assert APP_REFRESHED_TOKEN not in result.stdout + result.stderr
+	if sink == "file":
+		assert APP_REFRESHED_TOKEN not in Path(target).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("twin", (False, True))
+def test_refresh_skip_without_mask_fd_is_logged_once_per_job(tmp_path: Path, twin: bool) -> None:
+	# Review of #12485: inside Actions, a caller that sourced the helper with
+	# `2>/dev/null` gets no mask fd, so the near-expiry refresh is skipped; the
+	# skip is logged once per job (token-free) instead of silently.
+	helper_dir = tmp_path / "fake-helper"
+	helper_dir.mkdir()
+	(helper_dir / "gh_app_read_token.sh").write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+	env = _app_env(
+		tmp_path,
+		folder=False,
+		FAKE_APP_TOKEN=APP_OLD_TOKEN,
+		FAKE_REFRESH_TOKEN=APP_REFRESHED_TOKEN,
+		GITHUB_ACTIONS="true",
+	)
+	folder = _app_folder(tmp_path, expires_in=60, token=APP_OLD_TOKEN)
+	(folder / "last_attempt").write_text(str(int(time.time()) - 600), encoding="utf-8")
+	if twin:
+		helper, dir_var = RELEASE_GH_API, "_GH_API_SAFE_APP_HELPER_DIR"
+		call = f'gh_api_safe_quiet_print_read "repos/{REPO}/pulls/1"'
+	else:
+		helper, dir_var = GH_HELPERS, "_GH_READ_APP_HELPER_DIR"
+		call = f'gh_read api "repos/{REPO}/pulls/1"'
+	script = tmp_path / "poller.sh"
+	script.write_text(
+		f"set -euo pipefail\nsource '{helper}' 2>/dev/null\n{dir_var}='{helper_dir}'\n{call}\necho\n{call}\n",
+		encoding="utf-8",
+	)
+	result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=60, check=False)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "app-output\napp-output"
+	assert _tokens(env) == [APP_OLD_TOKEN, APP_OLD_TOKEN]
+	assert (folder / "token").read_text(encoding="utf-8") == APP_OLD_TOKEN
+	assert result.stderr.splitlines().count("GH_APP_READ_TOKEN op=refresh outcome=skipped reason=no_mask_fd") == 1
+	assert (tmp_path / "runner_temp" / "gh_read_app_refresh_skipped_9888_1_poll").exists()
+	assert APP_REFRESHED_TOKEN not in result.stdout + result.stderr
+
+
+# --- refresh from the helper `fetch` recorded (review of #12405) ---------------
+#
+# The staged runtime copies of gh_helpers.sh (stage_workflow_support.sh, the
+# poller's scripts/) have no gh_app_read_token.sh next to them; the refresh
+# then runs the helper path `fetch` wrote to <folder>/helper_path, and logs
+# `reason=helper_missing` once per job when neither copy exists.
+
+
+@pytest.mark.parametrize("twin", (False, True))
+def test_refresh_falls_back_to_the_recorded_helper(tmp_path: Path, twin: bool) -> None:
+	helper_dir = tmp_path / "support" / "scripts"
+	helper_dir.mkdir(parents=True)
+	(helper_dir / "gh_app_read_token.sh").write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+	empty_dir = tmp_path / "staged-scripts"
+	empty_dir.mkdir()
+	env = _app_env(
+		tmp_path,
+		folder=False,
+		FAKE_APP_TOKEN=APP_REFRESHED_TOKEN,
+		FAKE_REFRESH_TOKEN=APP_REFRESHED_TOKEN,
+		GITHUB_ACTIONS="false",
+	)
+	folder = _app_folder(tmp_path, expires_in=60, token=APP_OLD_TOKEN)
+	(folder / "last_attempt").write_text(str(int(time.time()) - 600), encoding="utf-8")
+	(folder / "helper_path").write_text(str(helper_dir / "gh_app_read_token.sh"), encoding="utf-8")
+	if twin:
+		body = f"_GH_API_SAFE_APP_HELPER_DIR='{empty_dir}'\ngh_api_safe_quiet_print_read \"repos/{REPO}/pulls/1\""
+		helper = RELEASE_GH_API
+	else:
+		body = f"_GH_READ_APP_HELPER_DIR='{empty_dir}'\ngh_read api \"repos/{REPO}/pulls/1\""
+		helper = GH_HELPERS
+	result = _run(tmp_path, body, env, helper, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "app-output"
+	assert _tokens(env) == [APP_REFRESHED_TOKEN]
+	assert "GH_APP_READ_TOKEN op=refresh outcome=granted reason=ok" in result.stderr.splitlines()
+	assert "helper_missing" not in result.stderr
+	assert (folder / "token").read_text(encoding="utf-8") == APP_REFRESHED_TOKEN
+
+
+@pytest.mark.parametrize("twin", (False, True))
+@pytest.mark.parametrize("recorded", ("none", "symlink", "wrong_name", "relative"))
+def test_refresh_without_any_helper_logs_helper_missing_once(tmp_path: Path, twin: bool, recorded: str) -> None:
+	empty_dir = tmp_path / "staged-scripts"
+	empty_dir.mkdir()
+	env = _app_env(tmp_path, folder=False, FAKE_APP_TOKEN=APP_OLD_TOKEN, GITHUB_ACTIONS="false")
+	folder = _app_folder(tmp_path, expires_in=60, token=APP_OLD_TOKEN)
+	(folder / "last_attempt").write_text(str(int(time.time()) - 600), encoding="utf-8")
+	real = tmp_path / "real" / "gh_app_read_token.sh"
+	real.parent.mkdir()
+	real.write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+	if recorded == "symlink":
+		link = tmp_path / "link" / "gh_app_read_token.sh"
+		link.parent.mkdir()
+		link.symlink_to(real)
+		(folder / "helper_path").write_text(str(link), encoding="utf-8")
+	elif recorded == "wrong_name":
+		other = tmp_path / "real" / "other.sh"
+		other.write_text(FAKE_REFRESH_HELPER, encoding="utf-8")
+		(folder / "helper_path").write_text(str(other), encoding="utf-8")
+	elif recorded == "relative":
+		(folder / "helper_path").write_text("real/gh_app_read_token.sh", encoding="utf-8")
+	if twin:
+		call = f'gh_api_safe_quiet_print_read "repos/{REPO}/pulls/1"'
+		body = f"_GH_API_SAFE_APP_HELPER_DIR='{empty_dir}'\n{call}\necho\n{call}"
+		helper = RELEASE_GH_API
+	else:
+		call = f'gh_read api "repos/{REPO}/pulls/1"'
+		body = f"_GH_READ_APP_HELPER_DIR='{empty_dir}'\n{call}\necho\n{call}"
+		helper = GH_HELPERS
+	result = _run(tmp_path, body, env, helper, strict=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == "app-output\napp-output"
+	assert _tokens(env) == [APP_OLD_TOKEN, APP_OLD_TOKEN]
+	assert (folder / "token").read_text(encoding="utf-8") == APP_OLD_TOKEN
+	assert result.stderr.splitlines().count("GH_APP_READ_TOKEN op=refresh outcome=skipped reason=helper_missing") == 1
+	assert (tmp_path / "runner_temp" / "gh_read_app_refresh_helper_missing_9888_1_poll").exists()

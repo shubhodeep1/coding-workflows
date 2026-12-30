@@ -220,6 +220,11 @@ gh_api_safe_quiet_print()
 # runs its PAT loop on every non-zero result, so a job-token failure never
 # fails a read the PAT can answer. Makes at most one API call. xtrace is switched off before
 # anything reads GH_READ_TOKEN and restored on return.
+# With GH_APP_READ_ENABLED=true (default false) the App step
+# (_gh_api_safe_app_token_read_run, issue #12485) runs first, giving the
+# order App token, job token, then gh_api_safe's PAT loop; such a call makes
+# at most three API calls (App, one reset probe after an App primary rate
+# limit, job token) and still exactly one when the switch is off.
 gh_api_safe_job_token_read()
 {
 	local job_token_read_xtrace=0 job_token_read_rc=0
@@ -265,6 +270,13 @@ _gh_api_safe_job_token_read_run()
 			return 2
 			;;
 	esac
+	# App step (issue #12485): App token first; rc 10 means "next token",
+	# and the job-token code below then runs unchanged.
+	local app_step_rc=0
+	_gh_api_safe_app_token_read_run "${endpoint}" "$@" || app_step_rc=$?
+	if [ "${app_step_rc}" -eq 0 ]; then
+		return 0
+	fi
 	local read_token_enabled="${GH_READ_TOKEN_ENABLED:-true}"
 	case "${read_token_enabled,,}" in
 		false|0|no|off) return 3 ;;
@@ -330,6 +342,242 @@ _gh_api_safe_job_token_read_run()
 		return 1
 	fi
 	return 3
+}
+
+# _gh_api_safe_app_token_read_run ENDPOINT ARGS...
+#
+# The App step of the twin (issue #12485, Refs #12405), the self-contained
+# mirror of _gh_read_app_try in scripts/gh_helpers.sh for `gh api` reads.
+# ENDPOINT is the endpoint already parsed by the caller; ARGS are the
+# `gh api` arguments. The caller has already refused writes and graphql and
+# turned xtrace off.
+# - Runs only when GH_APP_READ_ENABLED (default false) is `true` (any case);
+#   otherwise returns 10 at once (no file read, no log line).
+# - Same repository only (repos/<owner>/<repo> equal to GITHUB_REPOSITORY);
+#   secrets and variables endpoints stay off the App token.
+# - The same per-job latch files as gh_read under RUNNER_TEMP:
+#   gh_read_app_refused_<key> (401 / permission 403, rest of the job) and
+#   gh_read_app_limited_<key> (one integer epoch, a rate limit until then).
+# - The token folder (GH_APP_READ_TOKEN_DIR, default
+#   ${RUNNER_TEMP:-/tmp}/gh-app-read) follows the rules of
+#   scripts/gh_app_read_token.sh; fewer than 300 s left runs its `refresh`
+#   (at most once per 300 s), forwarding only its `GH_APP_READ_TOKEN ` line
+#   to stderr; its `::add-mask::` lines go only to _GH_API_SAFE_APP_MASK_FD
+#   (see below), never to a stream a caller may capture. Inside Actions
+#   without that fd no refresh runs: the current token is used until it
+#   expires and the job token takes over.
+# - The App call carries GH_CALL_COUNTER_TOKEN_KIND=other. A primary rate
+#   limit reads the reset from one `gh api -i repos/<repo>` header probe made
+#   with the App token (bounded to an hour, else 300 s); a secondary limit
+#   latches 60 s. A 404 or any other error writes no latch.
+# - Every App failure logs `GH_READ_FALLBACK reason=<r> caller=<c> token=app`.
+# Returns 0 with the App output printed, or 10 for "use the next token".
+# The helper folder is resolved once, when this file is sourced, so a later
+# `cd` in the caller cannot hide gh_app_read_token.sh from the refresh.
+_GH_API_SAFE_APP_HELPER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "scripts")"
+# Review of #12485: a copy of the step's stderr, taken once when this file is
+# sourced and only inside Actions with GH_APP_READ_ENABLED=true (any case),
+# carries the refreshed token's `::add-mask::` line to the runner, so a
+# caller that captures this helper's stderr never holds the token. Without
+# it (switch off at source time, outside Actions) the line is dropped. A
+# stderr that is /dev/null or a regular file at source time is not the
+# step's stderr, so no fd is taken from it, and inside Actions the refresh
+# below is then skipped.
+if [ -z "${_GH_API_SAFE_APP_MASK_FD:-}" ] && [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
+	_gh_api_safe_app_mask_switch="${GH_APP_READ_ENABLED:-false}"
+	if [ "${_gh_api_safe_app_mask_switch,,}" = "true" ] && : >&2 \
+		&& ! [ /dev/fd/2 -ef /dev/null ] && ! [ -f /dev/fd/2 ]; then
+		exec {_GH_API_SAFE_APP_MASK_FD}>&2 || _GH_API_SAFE_APP_MASK_FD=""
+	fi
+	unset _gh_api_safe_app_mask_switch
+fi
+_gh_api_safe_app_token_read_run()
+{
+	local app_endpoint="${1:-}" app_switch="${GH_APP_READ_ENABLED:-false}"
+	shift || true
+	[ "${app_switch,,}" = "true" ] || return 10
+	local app_repo="" app_path="" app_run_key="" app_refused="" app_limited="" app_now="" app_until=""
+	if [[ "${app_endpoint}" =~ ^/?repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)([/?#]|$) ]]; then
+		app_repo="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+	fi
+	if [ -z "${app_repo}" ] || [ -z "${GITHUB_REPOSITORY:-}" ] || [ "${app_repo,,}" != "${GITHUB_REPOSITORY,,}" ]; then
+		return 10
+	fi
+	app_path="${app_endpoint#/}"
+	app_path="${app_path%%\?*}"
+	case "${app_path}" in
+		*/secrets|*/secrets/*|*/variables|*/variables/*) return 10 ;;
+	esac
+	app_run_key="${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_${GITHUB_JOB:-job}"
+	app_run_key="${app_run_key//[^A-Za-z0-9_.-]/_}"
+	app_refused="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_read_app_refused_${app_run_key}"
+	app_limited="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_read_app_limited_${app_run_key}"
+	[ ! -e "${app_refused}" ] || return 10
+	if [ -e "${app_limited}" ]; then
+		app_now="$(date +%s)"
+		app_until=""
+		if [ -f "${app_limited}" ] && [ ! -L "${app_limited}" ]; then
+			app_until="$(head -c 32 -- "${app_limited}" 2>/dev/null || true)"
+		fi
+		if [[ "${app_until}" =~ ^[0-9]{1,15}$ ]] && [ $(( 10#${app_until} )) -gt "${app_now}" ]; then
+			return 10
+		fi
+		rm -f -- "${app_limited}" 2>/dev/null || true
+	fi
+	local app_root="${RUNNER_TEMP:-/tmp}" app_dir=""
+	app_dir="${GH_APP_READ_TOKEN_DIR:-${app_root%/}/gh-app-read}"
+	case "${app_root}" in /*) ;; *) return 10 ;; esac
+	if [[ "${app_dir}" =~ [[:cntrl:]] ]] || [[ "${app_root}" =~ [[:cntrl:]] ]]; then
+		return 10
+	fi
+	case "${app_dir}" in
+		"${app_root%/}"/?*) ;;
+		*) return 10 ;;
+	esac
+	case "${app_dir}" in
+		*/../*|*/./*|*/..|*/.|*//*) return 10 ;;
+	esac
+	if [ ! -d "${app_dir}" ] || [ -L "${app_dir}" ]; then
+		return 10
+	fi
+	if [ ! -f "${app_dir}/token" ] || [ -L "${app_dir}/token" ] || [ ! -s "${app_dir}/token" ]; then
+		return 10
+	fi
+	local app_expires="" app_last="" app_helper="" app_log=""
+	app_now="$(date +%s)"
+	app_expires="$(head -c 32 -- "${app_dir}/expires_epoch" 2>/dev/null || true)"
+	[[ "${app_expires}" =~ ^[0-9]{1,15}$ ]] || app_expires=""
+	app_last="$(head -c 32 -- "${app_dir}/last_attempt" 2>/dev/null || true)"
+	[[ "${app_last}" =~ ^[0-9]{1,15}$ ]] || app_last=""
+	if { [ -z "${app_expires}" ] || [ $(( 10#${app_expires} - app_now )) -lt 300 ]; } \
+		&& { [ -z "${app_last}" ] || [ $(( app_now - 10#${app_last} )) -ge 300 ]; }; then
+		app_helper="${_GH_API_SAFE_APP_HELPER_DIR:-scripts}/gh_app_read_token.sh"
+		if [ ! -f "${app_helper}" ] || [ ! -r "${app_helper}" ]; then
+			# No copy next to this file: use the helper `fetch` recorded in its
+			# folder (same checks as _gh_read_app_recorded_helper in gh_helpers.sh).
+			app_helper=""
+			if [ -f "${app_dir}/helper_path" ] && [ ! -L "${app_dir}/helper_path" ]; then
+				app_helper="$(head -c 4096 -- "${app_dir}/helper_path" 2>/dev/null || true)"
+			fi
+			case "${app_helper}" in /*/gh_app_read_token.sh) ;; *) app_helper="" ;; esac
+			if [[ "${app_helper}" =~ [[:cntrl:]] ]] || [ -L "${app_helper}" ]; then
+				app_helper=""
+			fi
+		fi
+		# Review of #12485: inside Actions a new token is fetched only when its
+		# `::add-mask::` line can reach the runner (_GH_API_SAFE_APP_MASK_FD).
+		if [ -f "${app_helper}" ] && [ -r "${app_helper}" ] \
+			&& { [ "${GITHUB_ACTIONS:-false}" != "true" ] || [[ "${_GH_API_SAFE_APP_MASK_FD:-}" =~ ^[0-9]+$ ]]; } \
+			&& app_log="$(umask 077; mktemp "${TMPDIR:-/tmp}/gh_api_safe_app_refresh.XXXXXX" 2>/dev/null)"; then
+			GH_APP_READ_ENABLED=true GH_APP_READ_TOKEN_DIR="${app_dir}" bash "${app_helper}" refresh >"${app_log}" 2>&1 </dev/null || true
+			if [ "${GITHUB_ACTIONS:-false}" = "true" ] && [[ "${_GH_API_SAFE_APP_MASK_FD:-}" =~ ^[0-9]+$ ]]; then
+				# The mask line goes to the step's own stderr copy (before the
+				# log line), never to stderr, so the refreshed token is masked.
+				{ grep -a '^::add-mask::' "${app_log}" >&"${_GH_API_SAFE_APP_MASK_FD}"; } 2>/dev/null || true
+			fi
+			grep -a '^GH_APP_READ_TOKEN ' "${app_log}" >&2 2>/dev/null || true
+			rm -f -- "${app_log}" 2>/dev/null || true
+		elif [ -f "${app_helper}" ] && [ "${GITHUB_ACTIONS:-false}" = "true" ] \
+			&& ! [[ "${_GH_API_SAFE_APP_MASK_FD:-}" =~ ^[0-9]+$ ]] \
+			&& [ ! -e "${app_refused%/*}/gh_read_app_refresh_skipped_${app_run_key}" ] \
+			&& ( set -C; : > "${app_refused%/*}/gh_read_app_refresh_skipped_${app_run_key}" ) 2>/dev/null; then
+			# The skip (no mask fd inside Actions) is logged once per job with
+			# the marker gh_read uses; the line holds no token.
+			echo "GH_APP_READ_TOKEN op=refresh outcome=skipped reason=no_mask_fd" >&2
+		elif { [ -z "${app_helper}" ] || [ ! -f "${app_helper}" ] || [ ! -r "${app_helper}" ]; } \
+			&& [ ! -e "${app_refused%/*}/gh_read_app_refresh_helper_missing_${app_run_key}" ] \
+			&& ( set -C; : > "${app_refused%/*}/gh_read_app_refresh_helper_missing_${app_run_key}" ) 2>/dev/null; then
+			# No helper to refresh with: logged once per job with the marker
+			# gh_read uses; the line holds no token.
+			echo "GH_APP_READ_TOKEN op=refresh outcome=skipped reason=helper_missing" >&2
+		fi
+	fi
+	if [ ! -f "${app_dir}/token" ] || [ -L "${app_dir}/token" ] || [ ! -s "${app_dir}/token" ]; then
+		return 10
+	fi
+	app_now="$(date +%s)"
+	app_expires="$(head -c 32 -- "${app_dir}/expires_epoch" 2>/dev/null || true)"
+	if ! [[ "${app_expires}" =~ ^[0-9]{1,15}$ ]] || [ $(( 10#${app_expires} )) -le "${app_now}" ]; then
+		return 10
+	fi
+	local app_xtrace=0 app_tok="" app_out="" app_err="" app_rc=0 app_reason="" app_reset="" app_headers=""
+	case "$-" in
+		*x*) app_xtrace=1 ;;
+	esac
+	{ set +x; } 2>/dev/null
+	IFS= read -r -d '' app_tok < "${app_dir}/token" || true
+	if [ -z "${app_tok}" ] || ! app_out="$(mktemp)"; then
+		unset app_tok
+		[ "${app_xtrace}" = "0" ] || set -x
+		return 10
+	fi
+	if ! app_err="$(mktemp)"; then
+		unset app_tok
+		rm -f -- "${app_out}"
+		[ "${app_xtrace}" = "0" ] || set -x
+		return 10
+	fi
+	GH_CALL_COUNTER_TOKEN_KIND=other GH_TOKEN="${app_tok}" GITHUB_TOKEN="${app_tok}" gh api "$@" >"${app_out}" 2>"${app_err}" || app_rc=$?
+	if [ "${app_rc}" -eq 0 ]; then
+		unset app_tok
+		[ "${app_xtrace}" = "0" ] || set -x
+		cat "${app_out}"
+		rm -f -- "${app_out}" "${app_err}"
+		return 0
+	fi
+	if grep -qiE 'rate limit|abuse detection|secondary rate|HTTP 429' "${app_err}" 2>/dev/null; then
+		app_reason="rate_limit"
+		app_now="$(date +%s)"
+		if grep -qiE 'secondary rate|abuse detection|HTTP 429' "${app_err}" 2>/dev/null; then
+			app_reset=$(( app_now + 60 ))
+		else
+			# §14: one header probe with the App token is the only reset source
+			# for this token (the PAT budget reads describe another token); a
+			# refused call uses up nothing, and the latch stops further probes.
+			if command -v timeout >/dev/null 2>&1; then
+				app_headers="$(GH_CALL_COUNTER_TOKEN_KIND=other GH_TOKEN="${app_tok}" GITHUB_TOKEN="${app_tok}" timeout 30 gh api -i "repos/${GITHUB_REPOSITORY}" 2>/dev/null || true)"
+			else
+				app_headers="$(GH_CALL_COUNTER_TOKEN_KIND=other GH_TOKEN="${app_tok}" GITHUB_TOKEN="${app_tok}" gh api -i "repos/${GITHUB_REPOSITORY}" 2>/dev/null || true)"
+			fi
+			app_reset="$(printf '%s\n' "${app_headers}" | grep -i -m1 '^x-ratelimit-reset:' 2>/dev/null | tr -cd '0-9' || true)"
+			if [[ "${app_reset}" =~ ^[0-9]{1,12}$ ]] && [ $(( 10#${app_reset} )) -gt "${app_now}" ] && [ $(( 10#${app_reset} )) -le $(( app_now + 3600 )) ]; then
+				app_reset=$(( 10#${app_reset} ))
+			else
+				app_reset=$(( app_now + 300 ))
+			fi
+		fi
+		if printf '%s' "${app_reset}" > "${app_limited}.tmp.$$" 2>/dev/null; then
+			mv -f -- "${app_limited}.tmp.$$" "${app_limited}" 2>/dev/null || rm -f -- "${app_limited}.tmp.$$" 2>/dev/null || true
+		else
+			rm -f -- "${app_limited}.tmp.$$" 2>/dev/null || true
+		fi
+	elif grep -q 'HTTP 401' "${app_err}" 2>/dev/null; then
+		app_reason="401"
+	elif grep -q 'HTTP 403' "${app_err}" 2>/dev/null; then
+		app_reason="403"
+	elif grep -q 'HTTP 404' "${app_err}" 2>/dev/null; then
+		app_reason="404"
+	else
+		app_reason="error"
+	fi
+	unset app_tok app_headers
+	[ "${app_xtrace}" = "0" ] || set -x
+	rm -f -- "${app_out}" "${app_err}"
+	if [ "${app_reason}" = "401" ] || [ "${app_reason}" = "403" ]; then
+		: > "${app_refused}" 2>/dev/null || true
+	fi
+	local app_caller="" app_caller_idx=1
+	while [ "${app_caller_idx}" -lt "${#BASH_SOURCE[@]}" ]; do
+		app_caller="$(basename -- "${BASH_SOURCE[${app_caller_idx}]:-}" 2>/dev/null || true)"
+		if [ -n "${app_caller}" ] && [ "${app_caller}" != "comprehensive_test_and_release_gh_api.sh" ]; then
+			break
+		fi
+		app_caller=""
+		app_caller_idx=$((app_caller_idx + 1))
+	done
+	app_caller="${app_caller//[^A-Za-z0-9_.-]/}"
+	echo "GH_READ_FALLBACK reason=${app_reason} caller=${app_caller:-unknown} token=app" >&2
+	return 10
 }
 
 # gh_api_safe_quiet_print_read ARGS...

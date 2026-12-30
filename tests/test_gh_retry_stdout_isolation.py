@@ -500,7 +500,7 @@ gh_call_counter_summary
 	lines = result.stdout.splitlines()
 	assert lines[0] == ("GH_PAT_BUDGET phase=end workflow=review_autofix job=gate remaining=80 reset=1000 used_in_job=20 "
 		# Issue #11106: a paginated non-api call has no page line, so it counts one page.
-		"calls_in_job=1 paginated_in_job=1 calls_by_token=pat:1,github_token:0,other:0 paginated_pages=1")
+		"calls_in_job=1 paginated_in_job=1 calls_by_token=pat:1,github_token:0,other:0,app:0 paginated_pages=1")
 	# Issue #10567: the per-step line follows the unchanged GH_PAT_BUDGET line.
 	assert lines[1] == "GH_PAT_STEP_CALLS job=gate top=unknown:1"
 	assert lines[2].startswith("calls_in_job=2 ")

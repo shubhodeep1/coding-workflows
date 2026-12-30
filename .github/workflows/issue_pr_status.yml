@@ -36,6 +36,11 @@ jobs:
     timeout-minutes: 5
     outputs:
       linked_issue: ${{ steps.linked_issue.outputs.number }}
+    # Read-only GitHub App token switches (Refs #12405, issue #12556). Both
+    # ship off; see the fetch/cleanup steps below.
+    env:
+      GH_APP_READ_ENABLED: ${{ vars.GH_APP_READ_ENABLED || 'false' }}
+      GH_RETRY_READ_ROUTING_ENABLED: ${{ vars.GH_RETRY_READ_ROUTING_ENABLED || 'false' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -241,6 +246,31 @@ jobs:
           done
 
           echo "MEMORY_HELPERS_READY=${MEMORY_HELPERS_READY}" >> "$GITHUB_ENV"
+
+      # Read-only GitHub App token (Refs #12405, Phase 3 step 9; issue #12556).
+      # Runs the helper only from the trusted support clone "Fetch memory
+      # helper scripts" made: `primary` (stable, or main as its fallback) in
+      # consumers, and the fresh `main` clone in this repository, never the
+      # PR-merge workspace checkout. A symlinked helper is refused. Its stdout
+      # is not captured, so the helper's ::add-mask:: reaches the runner.
+      # Never fails the job; it is a no-op until GH_APP_READ_ENABLED=true.
+      - name: Fetch read-only GitHub App token
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          stage_root="${RUNNER_TEMP}/codex-issue-pr-status-support-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if [ "${GITHUB_REPOSITORY:-}" = "shubhodeep1/coding-workflows" ]; then
+            support_dir="${stage_root}/main"
+          else
+            support_dir="${stage_root}/primary"
+          fi
+          gh_app_read_helper="${support_dir}/scripts/gh_app_read_token.sh"
+          if [ ! -f "${gh_app_read_helper}" ] || [ -L "${gh_app_read_helper}" ]; then
+            echo "::notice::gh_app_read_token.sh is not in the issue-PR-status support checkout; the read-only GitHub App token is not fetched."
+            exit 0
+          fi
+          bash "${gh_app_read_helper}" fetch --scope own || true
+          exit 0
 
       - name: Update linked issue labels when PR closes
         env:
@@ -1426,6 +1456,27 @@ jobs:
               tg_cleanup_msgs "${issue_number}"
             done <<< "${LINKED_ISSUE_NUMBERS}"
           fi
+
+      # Last step: remove the read-only GitHub App token folder (Refs #12405,
+      # Phase 3 step 10; issue #12556). Same trusted helper path as the fetch.
+      - name: Clean up read-only GitHub App token
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          stage_root="${RUNNER_TEMP}/codex-issue-pr-status-support-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if [ "${GITHUB_REPOSITORY:-}" = "shubhodeep1/coding-workflows" ]; then
+            support_dir="${stage_root}/main"
+          else
+            support_dir="${stage_root}/primary"
+          fi
+          gh_app_read_helper="${support_dir}/scripts/gh_app_read_token.sh"
+          if [ -f "${gh_app_read_helper}" ] && [ ! -L "${gh_app_read_helper}" ]; then
+            bash "${gh_app_read_helper}" cleanup || true
+          else
+            echo "::notice::gh_app_read_token.sh is not in the issue-PR-status support checkout; nothing to clean up."
+          fi
+          exit 0
 
   activation-verify:
     # Port P4 (docs/plans/replace-claude-sessions-with-cli-engine-plan.md,

@@ -608,8 +608,14 @@ def test_agent_jobs_upload_web_egress_records() -> None:
 					or WEB_EGRESS_UPLOAD_ACTION in (step.get("run") or "")
 					for step in steps[:uploads[0]]
 				), (workflow_name, job_id)
+			# Only agent-free bookkeeping may follow the upload: the GH_PAT
+			# budget end line and (issue #12530) the read-only GitHub App
+			# token cleanup, so the upload still sees every agent's records.
 			for later in steps[uploads[0] + 1:]:
-				assert re.fullmatch(r"Record GH_PAT budget at .+ end", later.get("name") or ""), (workflow_name, job_id, later.get("name"))
+				assert re.fullmatch(
+					r"Record GH_PAT budget at .+ end|Clean up read-only GitHub App token",
+					later.get("name") or "",
+				), (workflow_name, job_id, later.get("name"))
 
 
 def test_agent_job_registry_covers_every_agent_job() -> None:

@@ -723,9 +723,59 @@ def tracked_paths(host):
 	return [entry.decode("utf-8") for entry in out.split(b"\0") if entry]
 
 
+# GitHub App read-token folder (#12484, Refs #12405). scripts/gh_app_read_token.sh
+# keeps the token in the file ${GH_APP_READ_TOKEN_DIR}/token (default folder
+# ${RUNNER_TEMP:-/tmp}/gh-app-read); the token is never an environment
+# variable. No copy into a container (workspace or read-only snapshot,
+# include) may reach that folder, and no transfer may write into it. The
+# rule applies only while the folder exists, so a run before any fetch
+# behaves exactly as before. Logs carry counts or fixed words, never the path.
+def gh_app_read_token_dir():
+	"""Resolved path of the App read-token folder, or None when it does not exist."""
+	configured = os.environ.get("GH_APP_READ_TOKEN_DIR", "")
+	if not configured:
+		runner_temp = os.environ.get("RUNNER_TEMP", "") or "/tmp"
+		configured = os.path.join(runner_temp.rstrip("/") or "/", "gh-app-read")
+	try:
+		if not os.path.exists(configured):
+			return None
+		return os.path.realpath(configured)
+	except (OSError, ValueError):
+		return None
+
+
+def gh_app_read_relation(path, token_dir=None):
+	"""Where PATH sits relative to the App read-token folder.
+
+	Returns "inside" when the resolved PATH is the folder or below it,
+	"ancestor" when the folder is below PATH, and None otherwise (or when
+	the folder does not exist). Path parts are compared, not string
+	prefixes, so `gh-app-reader` is not `gh-app-read`.
+	"""
+	if token_dir is None:
+		token_dir = gh_app_read_token_dir()
+	if token_dir is None:
+		return None
+	target = PurePosixPath(os.path.realpath(path)).parts
+	folder = PurePosixPath(token_dir).parts
+	if target[:len(folder)] == folder:
+		return "inside"
+	if folder[:len(target)] == target:
+		return "ancestor"
+	return None
+
+
 def walk_paths(host, skip_dirs=frozenset()):
+	app_read_dir = gh_app_read_token_dir()
+	app_read_skipped = 0
 	for directory, dirs, files in os.walk(host, followlinks=False):
 		rel = Path(directory).relative_to(host)
+		for child in sorted(dirs):
+			# #12484: never walk into the App read-token folder.
+			child_path = os.path.join(directory, child)
+			if app_read_dir is not None and not os.path.islink(child_path) and gh_app_read_relation(child_path, app_read_dir) == "inside":
+				dirs.remove(child)
+				app_read_skipped += 1
 		for child in sorted(dirs):
 			name = (rel / child).as_posix()
 			if child == ".git" or name in skip_dirs:
@@ -735,9 +785,16 @@ def walk_paths(host, skip_dirs=frozenset()):
 		for child in sorted(dirs):
 			if os.path.islink(os.path.join(directory, child)):
 				yield (rel / child).as_posix()
+	if app_read_skipped:
+		log(f"snapshot gh_app_read_dir=skipped count={app_read_skipped}")
 
 
 def snapshot_readonly(host, dest):
+	# #12484: a snapshot of (or inside) the App read-token folder is refused.
+	app_read_dir = gh_app_read_token_dir()
+	if app_read_dir is not None and gh_app_read_relation(host, app_read_dir) == "inside":
+		raise Rejected("workdir reaches the App read-token folder")
+	app_read_skipped = 0
 	names = tracked_paths(host)
 	source = "git"
 	if names is None:
@@ -748,6 +805,9 @@ def snapshot_readonly(host, dest):
 	skipped_large = 0
 	skipped_other = 0
 	for name in sorted(set(names)):
+		if app_read_dir is not None and gh_app_read_relation(os.path.join(host, name), app_read_dir) == "inside":
+			app_read_skipped += 1
+			continue
 		if not readonly_allowed(name):
 			skipped_other += 1
 			continue
@@ -769,6 +829,8 @@ def snapshot_readonly(host, dest):
 			raise Rejected(f"read-only snapshot limit exceeded (files={count} bytes={total})")
 		copy_regular(node, dest.joinpath(*PurePosixPath(name).parts), info, MAX_READONLY_FILE)
 	log(f"snapshot mode=read-only source={source} files={count} bytes={total} skipped_large={skipped_large} skipped_other={skipped_other}")
+	if app_read_skipped:
+		log(f"snapshot gh_app_read_dir=skipped count={app_read_skipped}")
 
 
 def _looks_binary(node):
@@ -960,6 +1022,12 @@ def snapshot_workspace(host, dest, manifest):
 	# Start from an empty copy apart from dependency directories created by
 	# the credential-free dependency phase. Leftovers from an earlier (or
 	# killed) attempt never survive into the next one.
+	# #12484: a workspace that is (or sits inside) the App read-token folder
+	# is refused before anything is copied; the folder below it is skipped.
+	app_read_dir = gh_app_read_token_dir()
+	if app_read_dir is not None and gh_app_read_relation(host, app_read_dir) == "inside":
+		raise Rejected("workdir reaches the App read-token folder")
+	app_read_skipped = 0
 	dest.mkdir(parents=True, exist_ok=True)
 	clear_except(dest, "", set(prep_roots))
 	entries = {}
@@ -967,6 +1035,11 @@ def snapshot_workspace(host, dest, manifest):
 	skipped = 0
 	for directory, dirs, files in os.walk(host, followlinks=False):
 		rel = Path(directory).relative_to(host)
+		for child in sorted(dirs):
+			child_path = os.path.join(directory, child)
+			if app_read_dir is not None and not os.path.islink(child_path) and gh_app_read_relation(child_path, app_read_dir) == "inside":
+				dirs.remove(child)
+				app_read_skipped += 1
 		for child in sorted(dirs):
 			name = (rel / child).as_posix()
 			path = Path(directory) / child
@@ -1063,6 +1136,8 @@ def snapshot_workspace(host, dest, manifest):
 				skipped += 1
 	manifest.write_text(json.dumps({"entries": entries, "prep_roots": prep_roots}), encoding="utf-8")
 	log(f"snapshot mode=workspace entries={len(entries)} bytes={total} skipped_special={skipped} prep_roots={len(prep_roots)}")
+	if app_read_skipped:
+		log(f"snapshot gh_app_read_dir=skipped count={app_read_skipped}")
 
 
 def current_state(path):
@@ -2425,8 +2500,16 @@ def transfer(host, dest, manifest):
 	deletes = {}
 	rmdirs = []
 	total = 0
+	# #12484: no result is written into (or deleted from) the App read-token folder.
+	app_read_dir = gh_app_read_token_dir()
+	if app_read_dir is not None and gh_app_read_relation(host, app_read_dir) == "inside":
+		raise Rejected("workdir reaches the App read-token folder")
+	app_read_ignored = 0
 	for name in sorted(set(entries) | set(results)):
 		if has_git_part(name) or under_prep_root(name, prep_roots):
+			continue
+		if app_read_dir is not None and gh_app_read_relation(os.path.join(host, name), app_read_dir) == "inside":
+			app_read_ignored += 1
 			continue
 		if not readonly_allowed(name) and not dotfile_only(name) and not env_template_only(name):
 			# Only a scoped project dotfile (or a tracked env template,
@@ -2609,6 +2692,8 @@ def transfer(host, dest, manifest):
 				raise Rejected(f"transfer rollback failed: {type(exc).__name__}") from exc
 			raise
 	log(f"transfer written={written} deleted={len(deletes)} removed_dirs={len(rmdirs)} bytes={total}")
+	if app_read_ignored:
+		log(f"transfer ignored=gh_app_read_dir count={app_read_ignored}")
 
 
 def remove_node(path):
@@ -2756,6 +2841,11 @@ def copy_include(source, target):
 	source = Path(os.path.abspath(source))
 	if not source.is_absolute() or source.is_symlink():
 		raise Rejected("include must be an absolute, non-symlink path")
+	# #12484: an include that is, sits inside, or contains the App
+	# read-token folder fails closed.
+	app_read_dir = gh_app_read_token_dir()
+	if app_read_dir is not None and gh_app_read_relation(source, app_read_dir) in ("inside", "ancestor"):
+		raise Rejected("include reaches the App read-token folder")
 	total = 0
 	info = source.lstat()
 	if stat.S_ISREG(info.st_mode):
@@ -2768,6 +2858,8 @@ def copy_include(source, target):
 		pairs = []
 		for directory, dirs, files in os.walk(source, followlinks=False):
 			dirs[:] = [d for d in dirs if readonly_allowed((Path(directory) / d).relative_to(source).as_posix()) and not (Path(directory) / d).is_symlink()]
+			if app_read_dir is not None:
+				dirs[:] = [d for d in dirs if gh_app_read_relation(Path(directory) / d, app_read_dir) != "inside"]
 			for child in files:
 				path = Path(directory) / child
 				child_info = path.lstat()
