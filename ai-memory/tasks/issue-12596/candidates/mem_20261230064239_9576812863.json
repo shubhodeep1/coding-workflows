@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: For merged `ai:acceptance-unmet` PRs in private repositories, whose PR body the audit may not use, how should the narrowed `merged_acceptance_unmet` rule decide?\nChoices:\nA) Use the rollup only: exempt a private PR when its rollup is SUCCESS and flag it otherwise. The body is never read. This keeps the full ~27/day saving, but a private PR whose tests failed because of its own change, with SUCCESS checks, is no longer flagged.\nB) Treat the gate line as missing for private PRs, so they stay flagged as today, which keeps the issue's \"missing line is flagged\" rule. Only public repos get the new exemption (rollup SUCCESS and zero caused failures). The saving drops to about 8/day. (RECOMMENDED)\nC) Read only the caused-failure number from a private PR's body and apply the same three conditions as for public repos. This makes an exception to the D7 rule that a private item's body never shapes its public signals.",
+  "fingerprint": "aecd3b061bf92604f05e5ea61e35b11fe875a943ed35e4bdaf03df227c9568f9",
+  "lineage": {
+    "issue_number": 12596,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52696076910",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52696076910",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261230064239_9576812863",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12596,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52696076910"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12596 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-30T06:42:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
