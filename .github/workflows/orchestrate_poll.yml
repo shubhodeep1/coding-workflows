@@ -3715,7 +3715,20 @@ jobs:
           if [ -f "${gh_app_read_helper}" ] && [ ! -L "${gh_app_read_helper}" ]; then
             bash "${gh_app_read_helper}" cleanup || true
           else
-            echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; nothing to clean up."
+            # Support copy gone (e.g. a failure between "Checkout repository" and
+            # "Checkout workflow support source"): remove the folder directly,
+            # with the helper's path checks; rm -rf never follows a symlink.
+            gh_app_read_root="${RUNNER_TEMP:-}"
+            gh_app_read_dir="${GH_APP_READ_TOKEN_DIR:-${gh_app_read_root%/}/gh-app-read}"
+            case "${gh_app_read_root}" in /*) ;; *) gh_app_read_dir="" ;; esac
+            case "${gh_app_read_dir}" in "${gh_app_read_root%/}"/?*) ;; *) gh_app_read_dir="" ;; esac
+            case "${gh_app_read_dir}" in */../*|*/./*|*/..|*/.|*//*) gh_app_read_dir="" ;; esac
+            if [ -n "${gh_app_read_dir}" ] && { [ -L "${gh_app_read_dir}" ] || [ -d "${gh_app_read_dir}" ]; }; then
+              rm -rf -- "${gh_app_read_dir}" || true
+              echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; removed the read-only token folder directly."
+            else
+              echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; nothing to clean up."
+            fi
           fi
           exit 0
 
