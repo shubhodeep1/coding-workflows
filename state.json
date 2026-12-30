@@ -2,43 +2,35 @@
   "deferred": [],
   "running": [
     {
-      "github_issue": 12553,
-      "head_branch": "ai/issue-12553",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52675843399",
-      "issue_status": "done",
-      "local_id": "p3-review",
-      "phase": "ai:done",
-      "run_id": 52675843399,
-      "run_status": "in_progress",
-      "started_at": "2026-12-30T04:03:26Z",
-      "tracking_issue": 12405,
-      "wave": 6,
-      "workflow": "CI [pr:12563]"
-    },
-    {
       "github_issue": 12555,
       "head_branch": "ai/issue-12555",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52680609060",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52680609079",
       "issue_status": "done",
       "local_id": "p3-source-jobs",
       "phase": "ai:done",
-      "run_id": 52680609060,
+      "run_id": 52680609079,
       "run_status": "in_progress",
       "started_at": "2026-12-30T04:39:29Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 2,
+        "output": 1490,
+        "total": 1492
+      },
       "tracking_issue": 12405,
       "wave": 6,
-      "workflow": "CI quick"
+      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T04:48:00Z",
+  "tick_at": "2026-12-30T05:03:40Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 1,
     "tokens": {
-      "input": 0,
-      "output": 0,
-      "total": 0
+      "input": 2,
+      "output": 1490,
+      "total": 1492
     },
     "tracking_issues": 1
   },
