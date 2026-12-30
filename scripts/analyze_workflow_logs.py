@@ -83,6 +83,13 @@ ENGINE_ATTEMPTS_MAX_KEYS = 16
 # (same reason as above; parity test in tests/test_analyze_workflow_logs.py,
 # Refs #11324).
 IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
+# Mirror AUTO_MERGE_WAIT_WAITED_S_MAX, MERGE_DETECT_RESULT_RC_MAX and
+# MERGE_DETECT_RESULT_LINE_MAX in scripts/collect_workflow_logs.py (same
+# reason as above; parity test in tests/test_analyze_workflow_logs.py,
+# Refs #12628).
+AUTO_MERGE_WAIT_WAITED_S_MAX = 86400
+MERGE_DETECT_RESULT_RC_MAX = 255
+MERGE_DETECT_RESULT_LINE_MAX = 100000
 # Mirror HEAL_PROMPT_BYTES_MAX and HEAL_PROMPT_RUNS_MAX in
 # scripts/collect_workflow_logs.py (same reason as above; parity test in
 # tests/test_analyze_workflow_logs.py, workflow-optimization-2026-12-23-3 C1,
@@ -428,6 +435,37 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 			implement_commit_view["exit_code"] = commit_exit_code
 		if implement_commit_view:
 			view["implement_commit"] = implement_commit_view
+	# workflow-optimization-2026-12-30 S1/R1 (Refs #12628): the collector
+	# rebuilds auto_merge_wait and merge_detect_result from allowlisted tokens
+	# (_sanitized_auto_merge_wait / _sanitized_merge_detect_result). Rebuild a
+	# fresh copy field by field with the same token pattern and int bounds;
+	# invalid fields are left out and an empty result drops the view key.
+	auto_merge_wait = run.get("auto_merge_wait")
+	if isinstance(auto_merge_wait, dict) and auto_merge_wait:
+		auto_merge_wait_view: dict[str, Any] = {}
+		for wait_token_field in ("outcome", "reason", "ci_state"):
+			wait_token_value = auto_merge_wait.get(wait_token_field)
+			if isinstance(wait_token_value, str) and re.fullmatch(r"[a-z_]{1,32}", wait_token_value):
+				auto_merge_wait_view[wait_token_field] = wait_token_value
+		waited_s_value = auto_merge_wait.get("waited_s")
+		if type(waited_s_value) is int and 0 <= waited_s_value <= AUTO_MERGE_WAIT_WAITED_S_MAX:
+			auto_merge_wait_view["waited_s"] = waited_s_value
+		if auto_merge_wait_view:
+			view["auto_merge_wait"] = auto_merge_wait_view
+	merge_detect_result = run.get("merge_detect_result")
+	if isinstance(merge_detect_result, dict) and merge_detect_result:
+		merge_detect_view: dict[str, Any] = {}
+		detect_outcome = merge_detect_result.get("outcome")
+		if isinstance(detect_outcome, str) and re.fullmatch(r"[a-z_]{1,32}", detect_outcome):
+			merge_detect_view["outcome"] = detect_outcome
+		detect_rc = merge_detect_result.get("rc")
+		if type(detect_rc) is int and 0 <= detect_rc <= MERGE_DETECT_RESULT_RC_MAX:
+			merge_detect_view["rc"] = detect_rc
+		detect_line = merge_detect_result.get("line")
+		if type(detect_line) is int and 1 <= detect_line <= MERGE_DETECT_RESULT_LINE_MAX:
+			merge_detect_view["line"] = detect_line
+		if merge_detect_view:
+			view["merge_detect_result"] = merge_detect_view
 	# wfopt-2026-12-24 S1: the collector builds slowest_step from the jobs
 	# payload (_slowest_step_from_jobs). Cached rows are untrusted, so pass a
 	# fresh copy through only when job/step are non-empty capped strings and

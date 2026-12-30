@@ -511,6 +511,32 @@ IMPLEMENT_COMMIT_RESULT_LINE = re.compile(
 IMPLEMENT_COMMIT_GUARD_TOKEN_RE = re.compile(r"[a-z0-9_]{1,64}")
 IMPLEMENT_COMMIT_OUTCOMES = frozenset({"ok", "refused"})
 IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
+# AUTOFIX_AUTO_MERGE_CHECKS line printed by _pr_wait_for_required_checks in
+# scripts/pr_checks_lib.sh (workflow-optimization-2026-12-30 S1, Refs #12628).
+# Some lines carry a "::warning::" prefix. check= and ci_check= hold check-run
+# names that may contain spaces, so they are matched but never captured; the
+# greedy ci_check=.* reaches the line's real trailing ci_state=. Only outcome,
+# waited_s, reason (optional) and ci_state are kept: no head SHA, PR number or
+# check name enters the report.
+AUTOFIX_AUTO_MERGE_CHECKS_PREFIX = "AUTOFIX_AUTO_MERGE_CHECKS "
+AUTOFIX_AUTO_MERGE_CHECKS_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::warning::)?AUTOFIX_AUTO_MERGE_CHECKS "
+    r"pr=\S+ head_sha=\S+ outcome=([a-z_]{1,32}) waited_s=([0-9]{1,6}) pending=\S+"
+    r"(?: reason=([a-z_]{1,32}))?(?: check=.*)? ci_check=.* ci_state=([a-z_]{1,32})"
+    r"(?: ci_attempt=[a-z_]{1,32})?$"
+)
+AUTO_MERGE_WAIT_TOKEN_RE = re.compile(r"[a-z_]{1,32}")
+AUTO_MERGE_WAIT_WAITED_S_MAX = 86400
+# MERGE_DETECT_RESULT line printed by the ERR trap (and the explicit base-fetch
+# failure path) of scripts/review_autofix_step_detect_merge_conflicts.sh
+# (workflow-optimization-2026-12-30 R1, Refs #12628). Anchored at both ends.
+MERGE_DETECT_RESULT_PREFIX = "MERGE_DETECT_RESULT "
+MERGE_DETECT_RESULT_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?MERGE_DETECT_RESULT "
+    r"outcome=([a-z_]{1,32}) rc=([0-9]{1,3}) line=([0-9]{1,6})$"
+)
+MERGE_DETECT_RESULT_RC_MAX = 255
+MERGE_DETECT_RESULT_LINE_MAX = 100000
 # WORKFLOW_HEAL prompt_bytes= line printed by
 # scripts/workflow_failure_heal_intake.sh before the heal agent runs
 # (emitter added in PR 11749; collector reader from
@@ -920,6 +946,67 @@ def _cached_implement_commit(row: dict[str, Any] | None) -> dict[str, Any] | Non
     if not isinstance(row, dict):
         return None
     return _sanitized_implement_commit(row.get("implement_commit"))
+
+
+def _sanitized_auto_merge_wait(value: Any) -> dict[str, Any] | None:
+    """Rebuild an auto_merge_wait dict holding only outcome, waited_s,
+    ci_state and the optional reason (Refs #12628). outcome, ci_state and
+    reason (when present) must fullmatch AUTO_MERGE_WAIT_TOKEN_RE; waited_s
+    must be an int (not a bool) in 0..AUTO_MERGE_WAIT_WAITED_S_MAX. Extra keys
+    are dropped. Returns None when any field fails. Shared by the log parser
+    and every cache path (cached data is untrusted)."""
+    if not isinstance(value, dict):
+        return None
+    outcome = value.get("outcome")
+    waited_s = value.get("waited_s")
+    ci_state = value.get("ci_state")
+    if not isinstance(outcome, str) or AUTO_MERGE_WAIT_TOKEN_RE.fullmatch(outcome) is None:
+        return None
+    if type(waited_s) is not int or not 0 <= waited_s <= AUTO_MERGE_WAIT_WAITED_S_MAX:
+        return None
+    if not isinstance(ci_state, str) or AUTO_MERGE_WAIT_TOKEN_RE.fullmatch(ci_state) is None:
+        return None
+    result: dict[str, Any] = {"outcome": outcome, "waited_s": waited_s, "ci_state": ci_state}
+    if "reason" in value:
+        reason = value.get("reason")
+        if not isinstance(reason, str) or AUTO_MERGE_WAIT_TOKEN_RE.fullmatch(reason) is None:
+            return None
+        result["reason"] = reason
+    return result
+
+
+def _cached_auto_merge_wait(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Re-validate a cached row's auto_merge_wait (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_auto_merge_wait(row.get("auto_merge_wait"))
+
+
+def _sanitized_merge_detect_result(value: Any) -> dict[str, Any] | None:
+    """Rebuild a merge_detect_result dict holding only outcome, rc and line
+    (Refs #12628). outcome must fullmatch AUTO_MERGE_WAIT_TOKEN_RE; rc must be
+    an int (not a bool) in 0..MERGE_DETECT_RESULT_RC_MAX and line an int in
+    1..MERGE_DETECT_RESULT_LINE_MAX. Extra keys are dropped. Returns None when
+    any field fails."""
+    if not isinstance(value, dict):
+        return None
+    outcome = value.get("outcome")
+    rc_value = value.get("rc")
+    line_value = value.get("line")
+    if not isinstance(outcome, str) or AUTO_MERGE_WAIT_TOKEN_RE.fullmatch(outcome) is None:
+        return None
+    if type(rc_value) is not int or not 0 <= rc_value <= MERGE_DETECT_RESULT_RC_MAX:
+        return None
+    if type(line_value) is not int or not 1 <= line_value <= MERGE_DETECT_RESULT_LINE_MAX:
+        return None
+    return {"outcome": outcome, "rc": rc_value, "line": line_value}
+
+
+def _cached_merge_detect_result(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Re-validate a cached row's merge_detect_result (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_merge_detect_result(row.get("merge_detect_result"))
 
 
 def _heal_prompt_count_field(value: Any, maximum: int) -> int | str | None:
@@ -1817,7 +1904,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "auto_merge_wait", "merge_detect_result"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -1950,6 +2037,12 @@ PRE_RUNNER_FAILURE_STEP_NAME = "pre_runner_failure"
 # GitHub's runner-provisioning step; a failure there gets this root failure class.
 RUNNER_SETUP_STEP_NAME = "Set up job"
 RUNNER_SETUP_FAILED_ROOT_FAILURE_CLASS = "runner_setup_failed"
+# A failed review "Detect merge conflicts" step (Refs #12628) gets this class
+# when no stronger class applies. The run summary's default finalize reason
+# clean_review_no_commit is weak and may be replaced.
+MERGE_DETECT_STEP_NAME = "Detect merge conflicts"
+MERGE_DETECT_ERROR_ROOT_FAILURE_CLASS = "merge_detect_error"
+MERGE_DETECT_WEAK_ROOT_FAILURE_CLASSES = frozenset({"clean_review_no_commit"})
 _PRE_RUNNER_STEP_CONCLUSIONS = frozenset(
     {"success", "failure", "cancelled", "neutral", "timed_out", "action_required", "startup_failure"}
 )
@@ -2161,6 +2254,12 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
     carried_implement_commit = _cached_implement_commit(cached_row)
     if carried_implement_commit is not None:
         row["implement_commit"] = carried_implement_commit
+    carried_auto_merge_wait = _cached_auto_merge_wait(cached_row)
+    if carried_auto_merge_wait is not None:
+        row["auto_merge_wait"] = carried_auto_merge_wait
+    carried_merge_detect_result = _cached_merge_detect_result(cached_row)
+    if carried_merge_detect_result is not None:
+        row["merge_detect_result"] = carried_merge_detect_result
     carried_heal_prompt = _cached_heal_prompt(cached_row)
     if carried_heal_prompt is not None:
         row["heal_prompt"] = carried_heal_prompt
@@ -3347,6 +3446,16 @@ def _apply_root_failure_class_from_full_logs(run: dict[str, Any], full_logs: lis
             and failure_point.get("step_name") == RUNNER_SETUP_STEP_NAME
         ):
             root_failure_class = _root_failure_class_from_value(RUNNER_SETUP_FAILED_ROOT_FAILURE_CLASS)
+        # Refs #12628: a failed "Detect merge conflicts" step was labelled with
+        # the summary's default clean_review_no_commit. Replace only that weak
+        # class (or None); any other class is stronger and wins.
+        if (
+            (root_failure_class is None or root_failure_class in MERGE_DETECT_WEAK_ROOT_FAILURE_CLASSES)
+            and (run.get("conclusion") or "").lower() == "failure"
+            and isinstance(failure_point, dict)
+            and failure_point.get("step_name") == MERGE_DETECT_STEP_NAME
+        ):
+            root_failure_class = _root_failure_class_from_value(MERGE_DETECT_ERROR_ROOT_FAILURE_CLASS)
     run["root_failure_class"] = root_failure_class
     run["symptom_step"] = (
         _symptom_step_from_row(run) if run.get("origin_trust", "trusted") == "trusted" else None
@@ -4145,6 +4254,90 @@ def _apply_implement_commit_from_full_logs(run: dict[str, Any], full_logs: list[
         run.pop("implement_commit", None)
 
 
+def _last_marker_match(full_logs: Any, prefix: str, line_re: "re.Pattern[str]") -> "re.Match[str] | None":
+    """Return the last line across all steps that fullmatches line_re
+    (Refs #12628). Steps without prefix are skipped quickly."""
+    if not isinstance(full_logs, list):
+        return None
+    last_match = None
+    for step in full_logs:
+        if not isinstance(step, dict):
+            continue
+        content = step.get("content")
+        if not isinstance(content, str) or prefix not in content:
+            continue
+        for line in content.splitlines():
+            match = line_re.fullmatch(line.rstrip())
+            if match is not None:
+                last_match = match
+    return last_match
+
+
+def _auto_merge_wait_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
+    """Parse the LAST AUTOFIX_AUTO_MERGE_CHECKS line (Refs #12628).
+
+    The last matching line decides: when its values fail validation the
+    result is None, and an older valid line is never used (it would report a
+    stale outcome). Fails open: any error yields None.
+    """
+    try:
+        match = _last_marker_match(full_logs, AUTOFIX_AUTO_MERGE_CHECKS_PREFIX, AUTOFIX_AUTO_MERGE_CHECKS_LINE)
+        if match is None:
+            return None
+        candidate: dict[str, Any] = {
+            "outcome": match.group(1),
+            "waited_s": int(match.group(2)),
+            "ci_state": match.group(4),
+        }
+        if match.group(3) is not None:
+            candidate["reason"] = match.group(3)
+        return _sanitized_auto_merge_wait(candidate)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _merge_detect_result_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
+    """Parse the LAST MERGE_DETECT_RESULT line (Refs #12628); same rules as
+    _auto_merge_wait_from_full_logs."""
+    try:
+        match = _last_marker_match(full_logs, MERGE_DETECT_RESULT_PREFIX, MERGE_DETECT_RESULT_LINE)
+        if match is None:
+            return None
+        return _sanitized_merge_detect_result(
+            {"outcome": match.group(1), "rc": int(match.group(2)), "line": int(match.group(3))}
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_auto_merge_wait_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["auto_merge_wait"] for a trusted-origin run with a valid last line; otherwise drop the key."""
+    wait_result: dict[str, Any] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        wait_result = _auto_merge_wait_from_full_logs(full_logs)
+    if wait_result is not None:
+        run["auto_merge_wait"] = wait_result
+    else:
+        run.pop("auto_merge_wait", None)
+
+
+def _apply_merge_detect_result_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["merge_detect_result"] for a trusted-origin run with a valid last line; otherwise drop the key."""
+    detect_result: dict[str, Any] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        detect_result = _merge_detect_result_from_full_logs(full_logs)
+    if detect_result is not None:
+        run["merge_detect_result"] = detect_result
+    else:
+        run.pop("merge_detect_result", None)
+
+
 def _heal_prompt_value(group: str) -> int | str:
     """Turn a matched digit group into an int; keep "unknown" as a string."""
     return "unknown" if group == "unknown" else int(group)
@@ -4454,6 +4647,8 @@ def export_categorized_logs(
                 _apply_validation_summary_from_full_logs(run, full_logs)
                 _apply_engine_attempts_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
+                _apply_auto_merge_wait_from_full_logs(run, full_logs)
+                _apply_merge_detect_result_from_full_logs(run, full_logs)
                 _apply_heal_prompt_from_full_logs(run, full_logs)
         except Exception as exc:  # noqa: BLE001
             _apply_log_download_exception(run, exc)
@@ -4839,6 +5034,16 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["implement_commit"] = reused_implement_commit
                 else:
                     row_copy.pop("implement_commit", None)
+                reused_auto_merge_wait = _cached_auto_merge_wait(row_copy)
+                if reused_auto_merge_wait is not None:
+                    row_copy["auto_merge_wait"] = reused_auto_merge_wait
+                else:
+                    row_copy.pop("auto_merge_wait", None)
+                reused_merge_detect_result = _cached_merge_detect_result(row_copy)
+                if reused_merge_detect_result is not None:
+                    row_copy["merge_detect_result"] = reused_merge_detect_result
+                else:
+                    row_copy.pop("merge_detect_result", None)
                 reused_slowest_step = _valid_cached_slowest_step(row_copy.get("slowest_step"))
                 if reused_slowest_step is not None:
                     row_copy["slowest_step"] = reused_slowest_step
@@ -5068,6 +5273,12 @@ def main(argv: list[str] | None = None) -> int:
                     cached_implement_commit = _cached_implement_commit(cached_row)
                     if cached_implement_commit is not None:
                         run["implement_commit"] = dict(cached_implement_commit)
+                    cached_auto_merge_wait = _cached_auto_merge_wait(cached_row)
+                    if cached_auto_merge_wait is not None:
+                        run["auto_merge_wait"] = dict(cached_auto_merge_wait)
+                    cached_merge_detect_result = _cached_merge_detect_result(cached_row)
+                    if cached_merge_detect_result is not None:
+                        run["merge_detect_result"] = dict(cached_merge_detect_result)
                     cached_heal_prompt = _cached_heal_prompt(cached_row)
                     if cached_heal_prompt is not None:
                         run["heal_prompt"] = dict(cached_heal_prompt)
@@ -5091,6 +5302,10 @@ def main(argv: list[str] | None = None) -> int:
                             canonical["engine_attempts"] = _sanitized_engine_attempts(cached_engine_attempts)
                         if cached_implement_commit is not None:
                             canonical["implement_commit"] = dict(cached_implement_commit)
+                        if cached_auto_merge_wait is not None:
+                            canonical["auto_merge_wait"] = dict(cached_auto_merge_wait)
+                        if cached_merge_detect_result is not None:
+                            canonical["merge_detect_result"] = dict(cached_merge_detect_result)
                         if cached_heal_prompt is not None:
                             canonical["heal_prompt"] = dict(cached_heal_prompt)
                         canonical["log_download_status"] = "cached"
@@ -5111,6 +5326,8 @@ def main(argv: list[str] | None = None) -> int:
                 _apply_validation_summary_from_full_logs(run, full_logs)
                 _apply_engine_attempts_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
+                _apply_auto_merge_wait_from_full_logs(run, full_logs)
+                _apply_merge_detect_result_from_full_logs(run, full_logs)
                 _apply_heal_prompt_from_full_logs(run, full_logs)
                 run["log_excerpts"] = log_excerpts
             else:
@@ -5122,6 +5339,8 @@ def main(argv: list[str] | None = None) -> int:
                 run.pop("validation_summary", None)
                 run.pop("engine_attempts", None)
                 run.pop("implement_commit", None)
+                run.pop("auto_merge_wait", None)
+                run.pop("merge_detect_result", None)
                 run.pop("heal_prompt", None)
             identity = (repository, run_id)
             canonical = run_rows_by_identity.get(identity)
@@ -5161,6 +5380,11 @@ def main(argv: list[str] | None = None) -> int:
                     canonical["implement_commit"] = dict(run["implement_commit"])
                 else:
                     canonical.pop("implement_commit", None)
+                for log_signal_key in ("auto_merge_wait", "merge_detect_result"):
+                    if log_signal_key in run:
+                        canonical[log_signal_key] = dict(run[log_signal_key])
+                    else:
+                        canonical.pop(log_signal_key, None)
                 if "heal_prompt" in run:
                     canonical["heal_prompt"] = dict(run["heal_prompt"])
                 else:
@@ -5204,6 +5428,11 @@ def main(argv: list[str] | None = None) -> int:
                             merged_row["implement_commit"] = dict(run["implement_commit"])
                         else:
                             merged_row.pop("implement_commit", None)
+                        for merged_signal_key in ("auto_merge_wait", "merge_detect_result"):
+                            if merged_signal_key in run:
+                                merged_row[merged_signal_key] = dict(run[merged_signal_key])
+                            else:
+                                merged_row.pop(merged_signal_key, None)
                         if "heal_prompt" in run:
                             merged_row["heal_prompt"] = dict(run["heal_prompt"])
                         else:
