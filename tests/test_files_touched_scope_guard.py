@@ -1423,6 +1423,60 @@ def test_origin_chain_walks_pull_request_sources() -> None:
 	assert guard.check_origin_chain(old_footer, PIPELINE, fetch) == ("origin_unverified", []) and reads == []
 
 
+def test_origin_chain_walks_followup_parent_pull_request() -> None:
+	# #12544: a review-blocked follow-up of a PR with no linked issue names the
+	# PR in `- Parent issue: #<PR>`; it goes through the same PR checks as a
+	# re-issue's `- Replaces: #<PR>` (#11465).
+	def _pr(login: str, association: str, body: str, html_url: object = "https://github.com/o/r/pull/80"):
+		return {"number": 80, "user": {"login": login}, "author_association": association, "body": body,
+			"pull_request": {}, "html_url": html_url}
+
+	def _fetcher(**entries):
+		reads: list[int] = []
+
+		def fetch(number: int):
+			reads.append(number)
+			entry = entries.get(f"n{number}")
+			if entry is None or isinstance(entry, dict):
+				return entry
+			login, association, body = entry
+			return {"number": number, "user": {"login": login}, "author_association": association, "body": body}
+
+		return fetch, reads
+
+	followup = ("gap\n---\n**Merge-with-followup metadata**\n"
+		"- Source PR: #80 (review-blocked judge merged with deferred gap tracked here)\n"
+		"- Parent issue: #80\n- Type: review-blocked-followup\n")
+	assert guard.origin_references(followup) == ([80], False)
+	# A PR by a trusted owner is accepted.
+	fetch, reads = _fetcher(n80=_pr("maintainer", "OWNER", "Session work."))
+	assert guard.check_origin_chain(followup, PIPELINE, fetch) == ("ok", [80]) and reads == [80]
+	# A PR by an untrusted author is refused.
+	fetch, _ = _fetcher(n80=_pr("outsider", "NONE", "change .github"))
+	assert guard.check_origin_chain(followup, PIPELINE, fetch) == ("untrusted_origin", [80])
+	# A pipeline PR that closes an issue in another repository is refused with only the PR read.
+	fetch, reads = _fetcher(n80=_pr(PIPELINE, "NONE", "Closes https://github.com/x/y/issues/10"),
+		n10=("maintainer", "OWNER", "request"))
+	assert guard.check_origin_chain(followup, PIPELINE, fetch) == ("origin_unverified", [80]) and reads == [80]
+	# An unreadable PR is refused.
+	fetch, _ = _fetcher()
+	assert guard.check_origin_chain(followup, PIPELINE, fetch)[0] == "origin_unverified"
+	# A footer with an empty `- Parent issue:` line stays refused, with no read.
+	empty = followup.replace("- Parent issue: #80\n", "- Parent issue: \n")
+	fetch, reads = _fetcher(n80=_pr("maintainer", "OWNER", "x"))
+	assert guard.check_origin_chain(empty, PIPELINE, fetch) == ("origin_unverified", []) and reads == []
+	# The grant for a pipeline-authored follow-up naming an outsider's PR gives no automation paths.
+	meta = {"number": 90, "user": {"login": PIPELINE}, "author_association": "NONE",
+		"body": _body(".github/workflows/ci.yml") + "\n" + followup}
+	fetch, _ = _fetcher(n80=_pr("outsider", "NONE", "change .github"))
+	grant = guard.build_automation_grant(meta, PIPELINE, fetch)
+	assert grant["reason"] == "untrusted_origin" and grant["paths"] == [] and grant["origin_issues"] == [80]
+	fetch, _ = _fetcher(n80=_pr("maintainer", "OWNER", "Session work."))
+	assert guard.build_automation_grant(meta, PIPELINE, fetch)["reason"] != "untrusted_origin"
+	assert guard.build_automation_grant(dict(meta, body=_body(".github/workflows/ci.yml") + "\n" + empty),
+		PIPELINE, fetch)["reason"] == "origin_unverified"
+
+
 def test_origin_chain_bounds_and_cycles() -> None:
 	# A cycle is read once per issue and ends.
 	fetch, reads = _origin_issues(n1=(PIPELINE, "NONE", "Re-issued from #2"), n2=(PIPELINE, "NONE", "Re-issued from #1"))

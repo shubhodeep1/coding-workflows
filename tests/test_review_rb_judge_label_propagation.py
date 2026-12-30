@@ -2402,6 +2402,8 @@ def _run_merge_with_followup(
 	# GitHub's mergeable_state; the #9939 blocked-merge guard defers the
 	# sync merge on blocked / unknown / missing. None omits the field.
 	pr_mergeable_state: str | None = "clean",
+	# The PR's first linked issue; "" runs a PR with no linked issue (#12544).
+	first_issue: str = "41",
 ) -> dict:
 	"""Run the merge_with_followup branch with a mocked PR mergeability
 	state and judge JSON.  Returns the captured gh-mock state plus the
@@ -2516,8 +2518,8 @@ def _run_merge_with_followup(
 			"ENSURE_LABELS_FILE": str(labels_file),
 			"REPOSITORY": "owner/repo",
 			"PR_NUMBER": "42",
-			"ISSUE_NUMBERS": "41",
-			"FIRST_ISSUE": "41",
+			"ISSUE_NUMBERS": first_issue,
+			"FIRST_ISSUE": first_issue,
 			"FIRST_ISSUE_BODY": first_issue_body,
 			"FIRST_ISSUE_LINEAGE_BODY": (
 				first_issue_body if first_issue_lineage_body is None else first_issue_lineage_body
@@ -2644,6 +2646,30 @@ def test_merge_with_followup_orchestrator_managed_parent_propagates_label() -> N
 		"confirmed; otherwise the workflow's review-blocked fallback re-fires"
 	)
 	assert "judge_action=merge_with_followup" in state["_github_output"]
+
+
+def test_merge_with_followup_without_linked_issue_names_the_pr() -> None:
+	# #12544: a review-blocked PR with no linked issue names the PR itself in
+	# the follow-up's `- Parent issue:` line, like the close_and_reissue
+	# `- Replaces:` line (#11465), so the origin-chain guard reads the PR's
+	# author instead of refusing an empty line as origin_unverified.
+	state = _run_merge_with_followup(parent_label_set=[], first_issue="")
+	creates = state.get("issue_create_args", [])
+	assert len(creates) == 1, f"expected one follow-up create call, got: {creates}"
+	body = creates[0][creates[0].index("--body") + 1]
+	assert "\n- Parent issue: #42\n- Type: review-blocked-followup" in body, body
+	assert "- Parent issue: \n" not in body
+	assert "Follow-up names PR #42 as its parent because the PR has no linked issue." in state["_stdout"]
+
+
+def test_merge_with_followup_with_linked_issue_keeps_parent_line() -> None:
+	state = _run_merge_with_followup(parent_label_set=["bug"])
+	creates = state.get("issue_create_args", [])
+	assert len(creates) == 1
+	body = creates[0][creates[0].index("--body") + 1]
+	assert "\n- Parent issue: #41\n- Type: review-blocked-followup" in body, body
+	assert "Parent issue: #42" not in body
+	assert "as its parent because the PR has no linked issue" not in state["_stdout"]
 
 
 def test_merge_with_followup_standalone_parent_does_not_propagate_label() -> None:

@@ -246,6 +246,19 @@ def test_fixup_of_pr_closed_unmerged_closes_and_open_or_merged_pr_keeps_it() -> 
 	assert _select_pr([_fixup(148, 144, author="someone-else")], {"144": _pr("CLOSED")})["skipped"] == {"untrusted_author": 1}
 
 
+def test_followup_footer_naming_a_pr_is_not_a_fixup() -> None:
+	"""#12544: a review-blocked follow-up names its PR on `- Parent issue:`; it is new work, never matched."""
+	body = (
+		"Follow-up: wire deriveX.\n\n---\n**Merge-with-followup metadata**\n"
+		"- Source PR: #9283 (review-blocked judge merged with deferred gap tracked here)\n"
+		"- Parent issue: #9283\n- Type: review-blocked-followup"
+	)
+	issue = {"number": 9940, "labels": ["ai:blocked"], "author_login": BOT, "body": body}
+	assert sweep.fixup_item(body) is None
+	result = _select_pr([issue], {"9283": _pr("CLOSED")})
+	assert result["close"] == [] and result["skipped"] == {} and result["need_parents"] == []
+
+
 # ---------------------------------------------------------------- issue #10629: sweep-select
 
 

@@ -125,6 +125,25 @@ def test_7216_followup_shape_is_not_a_candidate_and_makes_no_calls():
 	assert gh.calls == [] and fetch.reads == []
 
 
+def test_review_blocked_followup_naming_its_pr_is_not_a_candidate():
+	# #12544: a merge_with_followup footer of a PR with no linked issue names
+	# the PR in `- Parent issue: #<PR>`. Parent lines are never followed, so the
+	# pull request is skipped with no reads.
+	body = ("Follow-up: wire deriveX.\n\n---\n**Merge-with-followup metadata**\n"
+		"- Source PR: #6976 (review-blocked judge merged with deferred gap tracked here)\n"
+		"- Parent issue: #6976\n- Type: review-blocked-followup\n")
+	gh = FakeGh()
+	fetch = fetcher({6977: TRIAGE_6977})
+	result = psm.classify(issue(7300, body), REPO, PIPELINE, fetch, gh)
+	assert (result["outcome"], result["reason"]) == ("plan", "not_candidate")
+	assert gh.calls == [] and fetch.reads == []
+	# The old footer with an empty parent line still plans as usual, with no reads.
+	old = body.replace("- Parent issue: #6976\n", "- Parent issue: \n")
+	result = psm.classify(issue(7300, old), REPO, PIPELINE, fetch, gh)
+	assert (result["outcome"], result["reason"]) == ("plan", "origin_unverified")
+	assert gh.calls == [] and fetch.reads == []
+
+
 def test_direct_triage_issue_is_superseded():
 	result = psm.classify(TRIAGE_6977, REPO, PIPELINE, fetcher({}), FakeGh())
 	assert result["outcome"] == "superseded"
