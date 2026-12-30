@@ -949,3 +949,39 @@ def test_report_cutoff_reads_window_end_and_falls_back() -> None:
 def test_host_evidence_numbers_only_this_repository() -> None:
 	plan = {"fields": {"evidence": f"https://github.com/OWNER/HOST/pull/3 https://github.com/o/r/issues/4 https://github.com/{HOST}/issues/3 https://github.com/{HOST}/issues/9"}}
 	assert act._host_evidence_numbers(plan, HOST) == [3, 9]
+
+
+class _NotFoundTransport(FakeTransport):
+	"""Fails any query that names a number in ``bad`` (GitHub NOT_FOUND makes gh exit non-zero)."""
+
+	def __init__(self, bad: set[int], events: dict[int, list[dict]] | None = None) -> None:
+		super().__init__()
+		self.bad = bad
+		self.events = events or {}
+
+	def graphql(self, query: str):
+		self.graphql_queries.append(query)
+		numbers = {int(n) for n in re.findall(r"\be([0-9]+): issueOrPullRequest", query)}
+		if numbers & self.bad:
+			raise ApiError("gh_api_failed status=unknown")
+		return _delivered_payload({number: self.events.get(number, []) for number in numbers})
+
+
+def test_delivered_check_isolates_unresolvable_number() -> None:
+	merged = [_xref(_pr(90, "2026-11-30T10:00:00Z"), "2026-11-30T09:00:00Z")]
+	transport = _NotFoundTransport({7}, {77: merged})
+	logs: list[str] = []
+	found = act.fetch_delivered(transport, HOST, list(range(1, 51)) + [77], log=logs.append)
+	assert found is not None and 7 not in found and found[77][0]["pr"] == 90
+	assert set(found) == set(range(1, 51)) - {7} | {77}
+	assert len(transport.graphql_queries) <= act.DELIVERED_QUERY_MAX_READS
+	assert any(line.startswith("ISSUE_PR_AUDIT_ACT op=delivered_check refs=51 ") and line.endswith("outcome=ok") for line in logs)
+
+
+def test_delivered_check_split_stops_when_both_halves_fail() -> None:
+	transport = FakeTransport()
+	transport.graphql_payload = ApiError("gh_api_failed status=502")
+	logs: list[str] = []
+	assert act.fetch_delivered(transport, HOST, list(range(1, 11)), log=logs.append) is None
+	assert len(transport.graphql_queries) == 3
+	assert "ISSUE_PR_AUDIT_ACT op=delivered_check refs=10 queries=3 outcome=failed" in logs

@@ -66,9 +66,12 @@ GitHub API budget (CLAUDE.md §14), per run
   report dated before the run's report. Output maps each number to the
   merged pull requests on its timeline (cross-referenced, connected, or the
   closer). Cost: ``ceil(min(n, DELIVERED_QUERY_MAX_REFS) /
-  DELIVERED_QUERY_BATCH)`` aliased GraphQL reads, at most 2 (100 numbers,
-  50 aliases a call); 0 when no candidate plan is from an older report or
-  has evidence in this repository. A plan is ``delivered`` when a merged
+  DELIVERED_QUERY_BATCH)`` aliased GraphQL reads, 2 at most (100 numbers,
+  50 aliases a call), when every number resolves; 0 when no candidate plan
+  is from an older report or has evidence in this repository. A number that
+  does not resolve (NOT_FOUND) fails its whole call, so a failed batch is
+  halved until that number is isolated, within ``DELIVERED_QUERY_MAX_READS``
+  (16) reads a run in all; the split stops where both halves fail. A plan is ``delivered`` when a merged
   pull request of this repository, not a generated chore branch and not the
   evidence item itself, merged after the report's ``window_end`` (start of
   the next UTC day when the marker lacks it) and referenced the item no
@@ -148,6 +151,9 @@ COMPLETE_OUTCOMES = ("filed", "exists", "tracked", "delivered")
 # #12595: delivered check, at most ceil(100 / 50) = 2 GraphQL reads a run.
 DELIVERED_QUERY_BATCH = 50
 DELIVERED_QUERY_MAX_REFS = 100
+# Read budget including the splits that isolate an unresolvable number (one bad
+# number in a 50-number batch costs 1 + 2 * 6 = 13 reads).
+DELIVERED_QUERY_MAX_READS = 16
 REPORT_WINDOW_END_RE = re.compile(r"\bwindow_end=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z)(?=\s)")
 HOST_ITEM_URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/([0-9]{1,9})$")
 _DELIVERED_PR_FIELDS = "number merged mergedAt headRefName repository { nameWithOwner }"
@@ -378,7 +384,11 @@ def _merged_pr_entry(pr: Any, ref_at: Any, via: str, cross: Any) -> dict[str, An
 
 
 def _parse_delivered_node(node: Any) -> list[dict[str, Any]]:
-	"""Merged PRs on one item's timeline; a null (deleted or inaccessible) item has none."""
+	"""Merged PRs on one item's timeline; a null item has none.
+
+	Through ``gh`` a missing number fails its whole query instead (see
+	``fetch_delivered``); the null case covers a payload that reports it as null.
+	"""
 	if not isinstance(node, dict):
 		return []
 	timeline = node.get("timelineItems") or node.get("issueTimelineItems") or {}
@@ -408,7 +418,10 @@ def fetch_delivered(transport: Any, host: str, wanted: Any, log: Callable[[str],
 	"""``{evidence number: [merged PR entries]}`` for up to ``DELIVERED_QUERY_MAX_REFS`` numbers; None on failure.
 
 	``wanted`` is an iterable of evidence numbers (a dict iterates its keys).
-	Numbers past the cap are not queried and their plans file as before.
+	Numbers past the cap are not queried and their plans file as before. A
+	failed batch is halved until the unresolvable number is isolated, within
+	``DELIVERED_QUERY_MAX_READS`` reads; a number left unanswered has no
+	entries, so its plan files as before.
 	"""
 	numbers = [int(number) for number in dict.fromkeys(wanted)][:DELIVERED_QUERY_MAX_REFS]
 	if not numbers:
@@ -416,18 +429,49 @@ def fetch_delivered(transport: Any, host: str, wanted: Any, log: Callable[[str],
 		return {}
 	found: dict[int, list[dict[str, Any]]] = {}
 	queries = 0
+
+	def read(batch: list[int]) -> bool:
+		nonlocal queries
+		if queries >= DELIVERED_QUERY_MAX_READS:
+			return False
+		queries += 1
+		try:
+			payload = transport.graphql(build_delivered_query(host, batch))
+		except ipa.ApiError:
+			return False
+		if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+			raise ValueError("payload has no data")
+		repository = payload["data"].get("repository")
+		if not isinstance(repository, dict):
+			raise ValueError("payload has no repository")
+		for number in batch:
+			found[number] = _parse_delivered_node(repository.get(f"e{number}"))
+		return True
+
+	def isolate(batch: list[int]) -> None:
+		# GitHub answers an unknown number with a NOT_FOUND error and gh exits
+		# non-zero for the whole query: halve the failed batch to isolate it.
+		# Both halves failing looks like a transport error, so the split stops
+		# there (and, before any read answered, the whole check fails as before).
+		if len(batch) < 2:
+			return
+		halves = [batch[:len(batch) // 2], batch[len(batch) // 2:]]
+		results = [read(half) for half in halves]
+		if not any(results):
+			if not found:
+				raise ipa.ApiError("gh_api_failed status=split_failed")
+			return
+		for half, ok in zip(halves, results):
+			if not ok:
+				isolate(half)
+
 	try:
 		for start in range(0, len(numbers), DELIVERED_QUERY_BATCH):
 			batch = numbers[start:start + DELIVERED_QUERY_BATCH]
-			queries += 1
-			payload = transport.graphql(build_delivered_query(host, batch))
-			if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
-				raise ValueError("payload has no data")
-			repository = payload["data"].get("repository")
-			if not isinstance(repository, dict):
-				raise ValueError("payload has no repository")
-			for number in batch:
-				found[number] = _parse_delivered_node(repository.get(f"e{number}"))
+			if not read(batch):
+				isolate(batch)
+		if not found:
+			raise ipa.ApiError("gh_api_failed status=no_answer")
 	except (ipa.ApiError, KeyError, TypeError, ValueError):
 		log(f"ISSUE_PR_AUDIT_ACT op=delivered_check refs={len(numbers)} queries={queries} outcome=failed")
 		return None
