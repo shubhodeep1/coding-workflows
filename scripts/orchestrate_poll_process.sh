@@ -11606,8 +11606,9 @@ ${status_lines}" || true
 # cited line.  Python files: the nearest `def`/`class` indented less than
 # every non-blank line between it and the cited line, qualified with its
 # enclosing `def`/`class` names (`Class.method`); an enclosing scope beyond
-# the 400-line window, or one cut short by a flush-left line inside an open
-# triple-quoted string, gives no symbol (bucket key), never a bare name.  Other files: the
+# the 400-line window, or one cut short by a line that does not start a
+# logical line (Python tokenizer: inside a multi-line string or an open
+# bracket, or a file that does not tokenize), gives no symbol (bucket key), never a bare name.  Other files: the
 # nearest shell `name() {` / `function name`, JS/TS `function name` or Go
 # `func (recv) name` header with no column-0 `}` line between it and the cited
 # line.  The name keeps [A-Za-z0-9_:.$-], at most 120 characters.  No match or
@@ -11623,9 +11624,11 @@ security_pass_shared_fix_py() {
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import re
 import sys
+import tokenize
 from pathlib import Path
 
 STRIDE = (
@@ -11697,22 +11700,51 @@ def python_header_at_or_above(lines: list[str], index: int, limit: int, floor: i
 	return None
 
 
-TRIPLE_QUOTE_RE = re.compile(r"\"\"\"|'''")
+_LOGICAL_STARTS_CACHE: dict[int, tuple[list[str], set[int] | None]] = {}
+
+
+def logical_line_starts(lines: list[str]) -> set[int] | None:
+	"""0-based indices of the lines that start a logical Python line.
+
+	Uses the Python tokenizer, so a triple quote in a comment or a one-line
+	literal is never taken for a string delimiter, and a line inside a
+	multi-line string or an open bracket is never a start.  None when the
+	file does not tokenize.  Cached per `lines` list (one file per call)."""
+	cached = _LOGICAL_STARTS_CACHE.get(id(lines))
+	if cached is not None and cached[0] is lines:
+		return cached[1]
+	starts: set[int] | None = set()
+	at_start = True
+	depth = 0
+	try:
+		for token in tokenize.generate_tokens(io.StringIO("\n".join(lines) + "\n").readline):
+			if token.type == tokenize.NEWLINE or (token.type == tokenize.NL and depth == 0):
+				at_start = True
+				continue
+			if token.type in (tokenize.NL, tokenize.ENDMARKER, tokenize.INDENT, tokenize.DEDENT):
+				continue
+			if token.type == tokenize.OP and token.string in ("(", "[", "{"):
+				depth += 1
+			elif token.type == tokenize.OP and token.string in (")", "]", "}"):
+				depth = max(0, depth - 1)
+			if at_start:
+				starts.add(token.start[0] - 1)
+				at_start = False
+	except (tokenize.TokenError, SyntaxError, ValueError):
+		starts = None
+	_LOGICAL_STARTS_CACHE[id(lines)] = (lines, starts)
+	return starts
 
 
 def in_open_string(lines: list[str], stop: int) -> bool:
-	"""True when a triple-quoted string is still open at the start of lines[stop].
+	"""True when lines[stop] does not start a logical Python line.
 
-	Approximate (quotes in comments or one-line strings can miscount); every
-	caller treats True as "scope unknown" and falls back to the line bucket,
-	the safe direction (a duplicate issue, never two defects merged)."""
-	state = None
-	for quote in TRIPLE_QUOTE_RE.finditer("\n".join(lines[:stop])):
-		if state is None:
-			state = quote.group(0)
-		elif quote.group(0) == state:
-			state = None
-	return state is not None
+	That covers flush-left text inside a multi-line string and a line that
+	continues an open bracket.  True for every line when the file does not
+	tokenize.  Every caller treats True as "scope unknown" and falls back to
+	the line bucket (a duplicate issue at worst, never two defects merged)."""
+	starts = logical_line_starts(lines)
+	return starts is None or stop not in starts
 
 
 def python_symbol(lines: list[str], index: int) -> str:

@@ -413,6 +413,34 @@ def test_shared_fix_key_never_bare_when_flush_left_string_cuts_the_scope_walk(tm
 		assert method["key"] != top["key"], path
 
 
+
+def test_shared_fix_key_never_bare_when_stray_quote_token_or_bracket_precedes_the_stop(tmp_path: Path) -> None:
+	"""A triple quote in a comment or one-line literal, or a flush-left bracket
+	continuation, must never make a method keep its bare name."""
+	tail = ["", "    def run(self, x):", "        return eval(x)"]
+	head_lines = ["def run(x):", "    return eval(x)", "", "class A:"]
+	sql = ["    def helper(self):", '        return """', "SELECT *", '"""']
+	cases = {
+		"app/comment.py": head_lines + ['    # note: """'] + sql + tail,
+		"app/literal.py": head_lines + ["    DELIM = '\"\"\"'"] + sql + tail,
+		"app/bracket.py": head_lines + ["    VALUES = [", "1,", "    ]"] + tail,
+		"app/broken.py": head_lines + tail[1:] + ['x = """unterminated'],
+	}
+	repo = tmp_path / "repo"
+	head = _commit(repo, {path: "\n".join(lines) + "\n" for path, lines in cases.items()})
+	harness = _Harness(tmp_path, repo)
+	for path, lines in cases.items():
+		cited = lines.index("        return eval(x)", 2) + 1
+		top = harness.identity(_finding(2, file=path), head)
+		method = harness.identity(_finding(cited, file=path), head)
+		assert top["symbol"] == "run", path
+		assert method["symbol"] == "" and method["anchor"] == f"lines:{cited // 50}", path
+		assert method["key"] != top["key"], path
+	# A well-formed class keeps its qualified name with the tokenizer check.
+	good = "\n".join(head_lines + ['    DELIM = \'"""\''] + tail) + "\n"
+	head = _commit(repo, {"app/good.py": good})
+	assert harness.identity(_finding(good.count("\n"), file="app/good.py"), head)["symbol"] == "A.run"
+
 def test_shared_fix_reissue_paths_keep_security_label_and_absent_rows_stay_legacy() -> None:
 	text = POLLER_PATH.read_text(encoding="utf-8")
 	assert text.count('security: ([.labels[]?.name] | index("ai:security") != null)') >= 3
