@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The fix the audit asks for is already in the code. `scripts/issue_pr_audit.py` defines `TRACKER_PARKING_LABELS` at lines 143-150 (from #10454). That list includes `ai:operator-step`, `ai:retro` and `ai:security-audit`, plus the other pipeline tracker labels. `blocked_latch` checks `is_tracker_item` at lines 1484-1485 and returns `\"\"` for these issues. That check runs before the stall and `ai:*` checks, so trackers such as #3577 can no longer get a `stalled_pipeline:ai:retro` latch. Options B and C would reverse the #10454 decision that tracker labels win over hard-block labels. C would also make issues that carry a tracker label but no tracker marker show up as blocked again. Neither change is supported by current evidence, so the choice is to build nothing. Closing the issue is left to the pipeline's normal no-work handling; the planner adds no steps.",
+  "fingerprint": "4293d91327537801f41043926cd009ea800c58e05e5f7e13deb04b3a8b2d5207",
+  "lineage": {
+    "issue_number": 12599,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52697237645",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52697237645",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12599"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261230065248_3f6a375f8f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12599,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52697237645"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12599",
+  "timestamps": {
+    "created_at": "2026-12-30T06:52:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
