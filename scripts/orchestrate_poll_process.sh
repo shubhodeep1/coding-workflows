@@ -1638,6 +1638,21 @@ declare -gA _ENSURED_LABELS_CACHE=()
 # Marker-search results are cached per tracking issue so accepted findings pay
 # at most one reconciliation lookup per poller process, not one per finding.
 declare -gA _SECURITY_PASS_ADVISORY_SEARCH_CACHE=()
+# Shared default-branch fixes (security_pass_file_shared_fix, Refs #11872 D1):
+# one paginated `ai:security` listing per poller process (unset|ok|failed),
+# normalised to [{key, number, state, origin_tracking}] and appended to after
+# each create.  SECURITY_PASS_SHARED_FIX_RUN_KEYS holds the keys filed,
+# commented on or found during the current audit
+# ([{key, file, defect_class, issue, open}]); run_security_pass_inline resets
+# it per audit.  The last two are the filer's output variables.
+_SECURITY_PASS_SHARED_FIX_LISTING_STATE="unset"
+_SECURITY_PASS_SHARED_FIX_LISTING_JSON='[]'
+SECURITY_PASS_SHARED_FIX_RUN_KEYS='[]'
+SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER=""
+SECURITY_PASS_SHARED_FIX_OUTCOME=""
+# true while a pending row is retried (security_pass_retry_shared_fix_followups,
+# the deferred filer): the filer then checks the report-comment marker first.
+_SECURITY_PASS_SHARED_FIX_RETRYING="false"
 
 # _gh_url constructs a full GitHub URL for the current repository.
 _gh_url() {
@@ -2251,6 +2266,44 @@ _judge_verified_noop_prompt_section()
 	printf '%s' "${JUDGE_VERIFIED_NOOP_JSON}" | jq -r --arg cur "${JUDGE_INTEGRATION_HEAD_SHA:-}" '.[]
 		| "- #\(.issue) \"\(.title)\" kind=\(.kind) planned_on=\(.sha) current_judged_sha=\(if $cur != "" and .sha == $cur then "yes" else "no" end) state=\(if .resolved_sha != "" and .resolved_sha == .sha then "resolved_by_verification" else "verified" end) tests: \(if (.tests | length) > 0 then (.tests | join(", ")) else "(none listed)" end)"' 2>/dev/null || true
 	echo "A gap whose fix-up's tests passed on the current integration SHA (current_judged_sha=yes) is resolved. Do not report it again on this SHA unless you quote the failing line from that SHA, on its own line: \`FAILING_LINE: <path>:<line>: <exact line text>\`. A finding without that line is dropped automatically."
+}
+
+# _judge_superseded_prompt_section — Refs #11872 plan D2: the judge prompt
+# block for the tracking state's superseded_issue_fingerprints (written by
+# _integration_supersede_check_approval after an approved supersede_with_base
+# verdict). Each entry is re-checked like review_conflict_prepare.sh does: a
+# positive-integer key, an object value and a `by` that is a 40-hex SHA or
+# `#<digits>`. Only the issue number and `by` are printed (never approved_by
+# or at), itemised for the first 200 entries; any further valid entries are
+# named on one compact line (issue number and `by` each) so none is silently
+# dropped from the judge context and every listed entry carries the `by`
+# the judge rules cite. Prints nothing when the field is missing,
+# empty or malformed, or STATE_FILE is unreadable, so the prompt stays
+# byte-identical for projects without superseded sub-issues.
+_judge_superseded_prompt_section()
+{
+	local jsp_lines=""
+	[ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
+	jsp_lines="$(jq -r '(.superseded_issue_fingerprints // {})
+		| if type == "object" then
+			[to_entries[]
+			| select((.key | test("\\A[1-9][0-9]*\\z"))
+				and (.value | type) == "object"
+				and (.value.by | type) == "string"
+				and (.value.by | test("\\A(?:[0-9a-f]{40}|#[0-9]+)\\z")))]
+			| sort_by(.key | tonumber) as $jsp_valid
+			| ($jsp_valid[0:200][]
+				| "- #\(.key): delivered by the default branch (by \(.value.by))"),
+			(if ($jsp_valid | length) > 200 then
+				"- Also delivered by the default branch (\(($jsp_valid | length) - 200) more, not itemised): "
+				+ ([$jsp_valid[200:][] | "#\(.key) (by \(.value.by))"] | join(", "))
+			else empty end)
+		else empty end' "${STATE_FILE}" 2>/dev/null || true)"
+	[ -n "${jsp_lines}" ] || return 0
+	echo
+	echo "=== SUPERSEDED SUB-ISSUES (superseded_issue_fingerprints: delivered by the default branch; do not report as gaps) ==="
+	printf '%s\n' "${jsp_lines}"
+	return 0
 }
 
 # _judge_fixup_failing_line_verified <sha> <body> — 0 when the body carries a
@@ -4749,6 +4802,35 @@ if is_truthy "${SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED:-true}"; then
   SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED="true"
 else
   SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED="false"
+fi
+
+# Shared default-branch fixes for pre-existing-line findings (Refs #11872,
+# integration-conflict-duplicate-fix-prevention plan D1).  A finding whose
+# cited lines predate the project (line ownership) used to be filed per
+# project and only after the project merged, so two projects that hit the
+# same weakness got two independent remedies, and both edited the same shared
+# code.  With the switch on, such findings are filed at once as one standalone
+# `ai:security` issue per stable key (file, defect class, enclosing symbol)
+# against the default branch, even while SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED
+# defers every other advisory; a second project comments on the existing
+# issue instead of filing.  `false` restores the per-project deferred filing.
+if is_truthy "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}"; then
+  SECURITY_PASS_SHARED_FIX_IMMEDIATE="true"
+else
+  SECURITY_PASS_SHARED_FIX_IMMEDIATE="false"
+fi
+
+# Refs #11872 (integration-conflict-duplicate-fix-prevention plan D2): lets
+# the integration judge return `supersede_with_base` when the default branch
+# already carries a different design of the same fix.  Default off.  Even when
+# on, a valid verdict is only recorded as pending operator approval
+# (`ai:supersede-pending` label + tracking comment); no resolver is dispatched.
+# Off: the prompt does not advertise the action and a returned
+# `supersede_with_base` is rejected through INTEGRATION_JUDGE_INVALID.
+if is_truthy "${INTEGRATION_JUDGE_SUPERSEDE_ENABLED:-false}"; then
+  INTEGRATION_JUDGE_SUPERSEDE_ENABLED="true"
+else
+  INTEGRATION_JUDGE_SUPERSEDE_ENABLED="false"
 fi
 
 # Engine-aware auto reset of ai:security-pass-failed.  The terminal state used
@@ -10045,6 +10127,19 @@ ensure_security_pass_state_fields() {
         | .[-100:]
       else [] end
     )
+    # Shared default-branch fix keys (Refs #11872 D1): normalised when present;
+    # readers default a missing field to [].
+    | if has("security_pass_shared_fix_keys") then
+        .security_pass_shared_fix_keys = (
+          if (.security_pass_shared_fix_keys | type) == "array" then
+            [.security_pass_shared_fix_keys[] | select(
+              type == "object"
+              and (.key | type) == "string" and (.key | test("^[0-9a-f]{64}$"))
+              and (.issue | type) == "number" and (.issue | floor) == .issue and .issue > 0
+            )] | .[-50:]
+          else [] end
+        )
+      else . end
     | .security_pass_followups_merge_checked = (
       if (.security_pass_followups_merge_checked | type) == "array" then
         .security_pass_followups_merge_checked
@@ -10865,9 +10960,10 @@ security_pass_handle_failed_fix_issue() {
     # The body carries the durable "- Tracking issue" / "- Local ID" markers
     # that create_security_pass_fix_issue dedups on; copy it verbatim so the
     # successor stays discoverable, and refuse to re-issue without it.
-    issue_body="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${issue_number}" --jq '{title: (.title // ""), body: (.body // ""), heal: ([.labels[]?.name] | index("ai:workflow-heal") != null)}' || echo "")"
-    local issue_is_heal
+    issue_body="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${issue_number}" --jq '{title: (.title // ""), body: (.body // ""), heal: ([.labels[]?.name] | index("ai:workflow-heal") != null), security: ([.labels[]?.name] | index("ai:security") != null)}' || echo "")"
+    local issue_is_heal issue_is_security
     issue_is_heal="$(printf '%s' "${issue_body}" | jq -r '.heal // false' 2>/dev/null || echo false)"
+    issue_is_security="$(printf '%s' "${issue_body}" | jq -r '.security // false' 2>/dev/null || echo false)"
     issue_title="$(printf '%s' "${issue_body}" | jq -r '.title // ""' 2>/dev/null || echo "")"
     issue_body="$(printf '%s' "${issue_body}" | jq -r '.body // ""' 2>/dev/null || echo "")"
     if [ -z "${issue_body}" ] || [ "${issue_body}" = "null" ]; then
@@ -10922,6 +11018,13 @@ REISSUE_EOF
       new_body="$(printf '%s' "${new_body}" | PYTHONDONTWRITEBYTECODE=1 python3 "${HEAL_SUPPORT_HELPER}" heal-scope carry --body-file /dev/stdin --parent-repo "${GITHUB_REPOSITORY}" --parent-issue "${issue_number}" --pipeline-login "${NOOP_CAP_TRUSTED_LOGIN:-}")" || return 1
       ensure_label_exists 'ai:workflow-heal'
       _heal_reissue_label_args=(--label 'ai:workflow-heal')
+    fi
+    # A fix-up that waits for a shared default-branch fix carries
+    # `ai:security`; the hold verifies the copied `- Depends on:` line only
+    # with that label, so the successor keeps it.
+    if [ "${issue_is_security}" = true ]; then
+      ensure_label_exists 'ai:security'
+      _heal_reissue_label_args+=(--label 'ai:security')
     fi
     # Create the successor before closing the failed issue: a create failure
     # then leaves state untouched for a retry, whereas closing first would
@@ -10991,7 +11094,8 @@ create_security_pass_fix_issue() {
   local integration_branch="$3"
   local issue_body_file issue_url issue_number local_id security_pass_fix_action
   local security_pass_managed_issues_pages_file security_pass_managed_issues_jq_error_file
-  local findings_table_file
+  local findings_table_file shared_fix_depends_on=""
+  local -a shared_fix_label_args=()
 
   issue_body_file="${RUNTIME_DIR}/security_pass_fix_${TRACKING_NUM}_${completed_cycles}.md"
   local_id="security-pass-fix-cycle-$((completed_cycles + 1))"
@@ -10999,7 +11103,21 @@ create_security_pass_fix_issue() {
   if ! render_security_pass_findings_table "${findings_file}" > "${findings_table_file}"; then
     return 1
   fi
-  if ! python3 - "${findings_table_file}" "${issue_body_file}" "${TRACKING_NUM}" "${integration_branch}" "${local_id}" <<'PY'
+  # Shared default-branch fixes (Refs #11872, plan D1, decision D4): a blocking
+  # finding with the same normalised file and defect class as a shared-fix key
+  # this audit filed, commented on or found open makes the fix-up wait for
+  # that issue through the existing security dependency hold
+  # (scripts/security_dependency.py).  The hold accepts the `- Depends on:`
+  # line only with the `ai:security-finding` marker and the `ai:security`
+  # label, so both are added, and only in that case.  Exactly one line (the
+  # lowest issue number), because repeated declarations are held as invalid.
+  if [ "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}" = "true" ]; then
+    shared_fix_depends_on="$(security_pass_shared_fix_py dependency "${findings_file}" \
+      "$(printf '%s' "${SECURITY_PASS_SHARED_FIX_RUN_KEYS:-[]}" | jq -c --arg tracking "${TRACKING_NUM}" '[(if type == "array" then .[] else empty end) | select(((.tracking // "") | tostring) == $tracking)]' 2>/dev/null || echo '[]')" \
+      2>/dev/null || true)"
+    [[ "${shared_fix_depends_on}" =~ ^[1-9][0-9]{0,9}$ ]] || shared_fix_depends_on=""
+  fi
+  if ! python3 - "${findings_table_file}" "${issue_body_file}" "${TRACKING_NUM}" "${integration_branch}" "${local_id}" "${shared_fix_depends_on}" <<'PY'
 from __future__ import annotations
 
 import sys
@@ -11010,13 +11128,15 @@ body_path = Path(sys.argv[2])
 tracking_issue = sys.argv[3]
 integration_branch = sys.argv[4]
 local_id = sys.argv[5]
+# Optional: the shared default-branch fix issue this fix-up waits for.
+depends_on = sys.argv[6] if len(sys.argv) > 6 else ""
 
 lines = [
 	f"Refs #{tracking_issue}",
 	"",
 	"The mandatory project security pass found the following blocking issues. Address every row through the normal clarify, plan, implement, and review pipeline.",
 	"",
-	"Fix every instance of each finding's defect class across this project's changes, not only the cited line: the re-audit checks sibling code paths (other venues, adapters, handlers, workers) for the same defect and re-opens the loop if any remain.",
+	"Fix the defect on the lines this project wrote. Fix every row in the table below, also a row whose cited line predates the project: the re-audit keeps those rows blocking. If the same defect class exists in code the project did not write and no row in the table cites it, do not edit it; list it under `Pre-existing instances` in the PR body.",
 	"",
 	"### Mitigation policy",
 	"",
@@ -11024,6 +11144,18 @@ lines = [
 	"",
 ]
 lines.extend(table_path.read_text(encoding="utf-8").splitlines())
+if depends_on.isdigit():
+	lines.extend(
+		[
+			"",
+			"### Shared default-branch fix",
+			"",
+			"A finding above shares its file and defect class with a pre-existing defect that is fixed once on the default branch, so this fix-up waits until that shared issue merges.",
+			"",
+			f"- Depends on: #{depends_on}",
+			f"<!-- ai:security-finding:security-pass-fix-{tracking_issue}-{local_id} -->",
+		]
+	)
 lines.extend(
 	[
 		"",
@@ -11099,8 +11231,12 @@ PY
   else
     ensure_label_exists "ai:clarification"
     ensure_label_exists "ai:orchestrator-managed"
+    if [ -n "${shared_fix_depends_on}" ]; then
+      ensure_label_exists "ai:security"
+      shared_fix_label_args=(--label "ai:security")
+    fi
     mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
-    issue_url="$(gh_retry gh issue create "${_engine_label_args[@]}" \
+    issue_url="$(gh_retry gh issue create "${_engine_label_args[@]}" ${shared_fix_label_args[@]+"${shared_fix_label_args[@]}"} \
       --repo "${GITHUB_REPOSITORY}" \
       --title "[security-pass] Project #${TRACKING_NUM} fix cycle $((completed_cycles + 1))" \
       --body-file "${issue_body_file}" \
@@ -11126,6 +11262,9 @@ PY
   set_tracking_phase_label "ai:security-pass-fixing"
   if [[ "${security_pass_fix_action}" = "created consolidated fix issue" ]]; then
     echo "SECURITY_PASS_FIX_ISSUE_CREATED tracking_issue=${TRACKING_NUM} issue=${issue_number} cycle=$((completed_cycles + 1))"
+    if [ -n "${shared_fix_depends_on}" ]; then
+      echo "SECURITY_PASS_SHARED_FIX_DEPENDS tracking_issue=${TRACKING_NUM} depends_on=${shared_fix_depends_on}"
+    fi
   fi
   post_tracking_comment "## 🔒 Project security pass blocked
 
@@ -11339,10 +11478,18 @@ security_pass_record_waivers() {
 #     finding is not re-reported every cycle;
 #   - are filed once as `ai:security` follow-ups through the existing
 #     create_security_pass_advisory_followup dedupe (state + markers), deferred
-#     until the final merge when SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED=true.
+#     until the final merge when SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED=true;
+#   - with SECURITY_PASS_SHARED_FIX_IMMEDIATE=true (default) are instead filed
+#     at once, whatever the deferral says, as one shared default-branch
+#     `ai:security` issue per stable key through security_pass_file_shared_fix
+#     (a key another project already filed gets one comment, not a new issue).
+#     A row the filer cannot key (no file) keeps the deferral/immediate path
+#     above; a row whose filing fails keeps `followup_pending` and is retried
+#     by security_pass_retry_shared_fix_followups and the deferred filer.
 # Posts one tracking comment listing the advisories.  GitHub API cost: that
 # comment, plus (deferral off only) create_security_pass_advisory_followup's
-# own calls.  Returns 1 when the waiver rows could not be built or written to
+# own calls, plus (shared fixes) security_pass_file_shared_fix's own calls.
+# Returns 1 when the waiver rows could not be built or written to
 # state: the caller then restores the unsplit findings so the advisories stay
 # blocking for this audit (otherwise an advisory-only result would record
 # `passed` at the head with no waiver row, and the advisory would be lost).
@@ -11352,6 +11499,7 @@ security_pass_record_line_ownership_advisories() {
   local merge_base_sha="$3"
   local integration_branch="$4"
   local cycle defer waivers_json ids finding_json finding_id justification status_lines filed_issue
+  local shared_fix_outcome
   cycle="$(jq -r '(.security_pass_cycle // 0) + 1' "${STATE_FILE}" 2>/dev/null || echo 1)"
   [[ "${cycle}" =~ ^[0-9]+$ ]] || cycle=1
   defer=false
@@ -11390,7 +11538,26 @@ security_pass_record_line_ownership_advisories() {
   while IFS= read -r finding_json; do
     [ -n "${finding_json}" ] || continue
     finding_id="$(printf '%s' "${finding_json}" | jq -r '.finding_id')"
-    if [ "${defer}" = "true" ]; then
+    shared_fix_outcome=""
+    if [ "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}" = "true" ]; then
+      security_pass_file_shared_fix \
+        "$(printf '%s' "${finding_json}" | jq -c '.finding // {finding_id, file, line, owasp_or_stride_category, severity, exploit_scenario}')" \
+        "${integration_branch}" "${head_sha}" \
+        "$(printf '%s' "${finding_json}" | jq -r '.justification // ""')"
+      shared_fix_outcome="${SECURITY_PASS_SHARED_FIX_OUTCOME}"
+    fi
+    if [ -n "${shared_fix_outcome}" ] && [ "${shared_fix_outcome}" != "unkeyed" ]; then
+      if [[ "${SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER}" =~ ^[0-9]+$ ]]; then
+        if [ "${shared_fix_outcome}" = "filed" ]; then
+          filed_issue="shared default-branch fix #${SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER} filed"
+        else
+          filed_issue="reported again on shared default-branch fix #${SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER}"
+        fi
+      else
+        # The row keeps `followup_pending`; the next gate tick retries it.
+        filed_issue="shared default-branch fix not filed yet (retried on the next tick)"
+      fi
+    elif [ "${defer}" = "true" ]; then
       echo "SECURITY_PASS_ADVISORY_FOLLOWUP_DEFERRED tracking_issue=${TRACKING_NUM} finding=${finding_id} source=line_ownership reason=integration_branch_not_merged"
       filed_issue="follow-up filed after \`${integration_branch}\` merges into the default branch"
     else
@@ -11412,6 +11579,700 @@ security_pass_record_line_ownership_advisories() {
 
 The security pass at integration head \`${head_sha}\` reported finding(s) whose cited lines predate the project (\`git blame\` attributes them outside \`${merge_base_sha:0:12}..${head_sha:0:12}\`). They do not gate the project and do not count toward the fix-cycle budget; each is filed as a non-blocking \`ai:security\` follow-up.
 ${status_lines}" || true
+  return 0
+}
+
+# security_pass_shared_fix_py <mode> ...
+#
+# Deterministic rules for shared default-branch fixes (Refs #11872, plan D1),
+# kept in one place.  Modes:
+#   identity <finding_json_file> <content_file_or_empty>
+#     Print {key, file, defect_class, anchor, symbol} for one finding.  Exit 1
+#     when the finding has no file (the caller keeps the legacy path).
+#   dependency <findings_file> <run_keys_json>
+#     Print the lowest open shared-fix issue number in <run_keys_json> whose
+#     (file, defect_class) equals that of any blocking finding in
+#     <findings_file>; print nothing when none matches.
+#   body <finding_json_file> <body_out> <key> <tracking> <integration_branch>
+#        <head_sha> <justification> <symbol> <defect_class>
+#     Write the shared issue body and print its title.
+# Defect class (deterministic input 1): the finding's
+# `owasp_or_stride_category`, lowercased with whitespace collapsed.  An OWASP
+# Top-10 code (A01..A10) becomes `owasp:a0N`; else the first STRIDE category
+# it names, in the fixed order below, becomes `stride:<name>`; else the
+# normalised text itself; an empty value becomes `unclassified`.
+# Enclosing symbol (deterministic input 2): read from the cited file at the
+# audited head only (local git), scanning back at most 400 lines from the
+# cited line.  Python files: the nearest `def`/`class` indented less than
+# every non-blank line between it and the cited line, qualified with its
+# enclosing `def`/`class` names (`Class.method`); an enclosing scope beyond
+# the 400-line window, or one cut short by a line that does not start a
+# logical line (Python tokenizer: inside a multi-line string or an open
+# bracket, or a file that does not tokenize), gives no symbol (bucket key), never a bare name.  Other files: the
+# nearest shell `name() {` / `function name`, JS/TS `function name` or Go
+# `func (recv) name` header with no column-0 `}` line between it and the cited
+# line.  The name keeps [A-Za-z0-9_:.$-], at most 120 characters.  No match or
+# unreadable content means no symbol.
+# Anchor: `symbol:<name>`, else `lines:<line // 50>` (`lines:unknown` without
+# an integer line); the prefixes keep a symbol named `3` apart from bucket 3.
+# Key: sha256 hex of json.dumps([file, defect_class, anchor]) with compact
+# separators.  Different wording of a category only splits keys (a duplicate
+# issue, the safe direction); it never merges two different defects.
+# No GitHub API calls.
+security_pass_shared_fix_py() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$@" <<'PY'
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import sys
+import tokenize
+from pathlib import Path
+
+STRIDE = (
+	"spoofing",
+	"tampering",
+	"repudiation",
+	"information disclosure",
+	"denial of service",
+	"elevation of privilege",
+)
+OWASP_RE = re.compile(r"\ba(0[1-9]|10)\b")
+PY_HEADER_RE = re.compile(r"^(\s*)(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)")
+OTHER_HEADER_RES = (
+	re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_:.-]*)\s*\(\)\s*\{"),
+	re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\*?\s+([A-Za-z_$][A-Za-z0-9_$:.-]*)"),
+	re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)"),
+)
+SCAN_LIMIT = 400
+
+
+def norm_file(value: object) -> str:
+	text = str(value or "").strip()
+	while text.startswith("./"):
+		text = text[2:]
+	return text
+
+
+def defect_class(value: object) -> str:
+	text = " ".join(str(value or "").lower().split())
+	if not text:
+		return "unclassified"
+	owasp = OWASP_RE.search(text)
+	if owasp:
+		return f"owasp:a{int(owasp.group(1)):02d}"
+	for name in STRIDE:
+		if name in text:
+			return "stride:" + name.replace(" ", "-")
+	return text
+
+
+def cited_line(value: object) -> int | None:
+	match = re.match(r"\s*(\d+)", "" if value is None else str(value))
+	if not match:
+		return None
+	number = int(match.group(1))
+	return number if number > 0 else None
+
+
+def indent_of(line: str) -> int:
+	return len(line) - len(line.lstrip(" \t"))
+
+
+def python_header_at_or_above(lines: list[str], index: int, limit: int, floor: int) -> tuple[int, str] | None:
+	"""Nearest def/class header above <index> indented less than <limit>."""
+	for position in range(index - 1, max(floor - 1, -1), -1):
+		line = lines[position]
+		stripped = line.strip()
+		if not stripped or stripped.startswith("#") or stripped.startswith("@"):
+			continue
+		depth = indent_of(line)
+		if depth >= limit:
+			continue
+		match = PY_HEADER_RE.match(line)
+		if match:
+			return position, match.group(2)
+		limit = depth
+		if limit == 0:
+			return None
+	return None
+
+
+_LOGICAL_STARTS_CACHE: dict[int, tuple[list[str], set[int] | None]] = {}
+
+
+def logical_line_starts(lines: list[str]) -> set[int] | None:
+	"""0-based indices of the lines that start a logical Python line.
+
+	Uses the Python tokenizer, so a triple quote in a comment or a one-line
+	literal is never taken for a string delimiter, and a line inside a
+	multi-line string or an open bracket is never a start.  None when the
+	file does not tokenize.  Cached per `lines` list (one file per call)."""
+	cached = _LOGICAL_STARTS_CACHE.get(id(lines))
+	if cached is not None and cached[0] is lines:
+		return cached[1]
+	starts: set[int] | None = set()
+	at_start = True
+	depth = 0
+	try:
+		for token in tokenize.generate_tokens(io.StringIO("\n".join(lines) + "\n").readline):
+			if token.type == tokenize.NEWLINE or (token.type == tokenize.NL and depth == 0):
+				at_start = True
+				continue
+			if token.type in (tokenize.NL, tokenize.ENDMARKER, tokenize.INDENT, tokenize.DEDENT):
+				continue
+			if token.type == tokenize.OP and token.string in ("(", "[", "{"):
+				depth += 1
+			elif token.type == tokenize.OP and token.string in (")", "]", "}"):
+				depth = max(0, depth - 1)
+			if at_start:
+				starts.add(token.start[0] - 1)
+				at_start = False
+	except (tokenize.TokenError, SyntaxError, ValueError):
+		starts = None
+	_LOGICAL_STARTS_CACHE[id(lines)] = (lines, starts)
+	return starts
+
+
+def in_open_string(lines: list[str], stop: int) -> bool:
+	"""True when lines[stop] does not start a logical Python line.
+
+	That covers flush-left text inside a multi-line string and a line that
+	continues an open bracket.  True for every line when the file does not
+	tokenize.  Every caller treats True as "scope unknown" and falls back to
+	the line bucket (a duplicate issue at worst, never two defects merged)."""
+	starts = logical_line_starts(lines)
+	return starts is None or stop not in starts
+
+
+def python_symbol(lines: list[str], index: int) -> str:
+	floor = max(0, index - SCAN_LIMIT)
+	match = PY_HEADER_RE.match(lines[index])
+	if match:
+		found: tuple[int, str] | None = (index, match.group(2))
+	else:
+		found = python_header_at_or_above(
+			lines, index, indent_of(lines[index]) if lines[index].strip() else 10**6, floor
+		)
+	if found is None:
+		return ""
+	if in_open_string(lines, found[0]):
+		# A `def`/`class` line inside a string literal (or in a file that does
+		# not tokenize) is not a scope: line-bucket key, never a made-up name.
+		return ""
+	# Qualify with every enclosing def/class (`Class.method`), so same-named
+	# methods of different classes in one file never share a key.
+	names = [found[1]]
+	position = found[0]
+	while indent_of(lines[position]) > 0:
+		outer = python_header_at_or_above(lines, position, indent_of(lines[position]), floor)
+		if outer is not None and in_open_string(lines, outer[0]):
+			# A `def`/`class` line inside a string literal is not a scope.
+			return ""
+		if outer is None:
+			# Scan cut at the floor with no top-level line seen: the enclosing
+			# scope is unknown, so a bare name could merge two defects' keys.
+			# No symbol (line-bucket key) instead; a real top-level boundary
+			# (a column-0 line in range) keeps the name found so far.  The
+			# stopping column-0 line counts only when it is code, not the
+			# flush-left content of an open triple-quoted string.
+			stop = next(
+				(
+					candidate_index
+					for candidate_index in range(position - 1, floor - 1, -1)
+					if lines[candidate_index].strip() and indent_of(lines[candidate_index]) == 0
+					and not lines[candidate_index].lstrip().startswith(("#", "@"))
+				),
+				None,
+			)
+			if (stop is None and floor > 0) or (stop is not None and in_open_string(lines, stop)):
+				return ""
+			break
+		position = outer[0]
+		names.insert(0, outer[1])
+	return ".".join(names)
+
+
+def other_symbol(lines: list[str], index: int) -> str:
+	for position in range(index, max(-1, index - SCAN_LIMIT - 1), -1):
+		line = lines[position]
+		if position < index and line.startswith("}"):
+			return ""
+		for pattern in OTHER_HEADER_RES:
+			match = pattern.match(line)
+			if match:
+				return match.group(1)
+	return ""
+
+
+def symbol_for(path: str, content: str | None, line: int | None) -> str:
+	if content is None or line is None:
+		return ""
+	lines = content.splitlines()
+	if line > len(lines):
+		return ""
+	name = python_symbol(lines, line - 1) if path.endswith(".py") else other_symbol(lines, line - 1)
+	return re.sub(r"[^A-Za-z0-9_:.$-]", "", name)[:120]
+
+
+def identity(finding: dict, content: str | None) -> dict:
+	path = norm_file(finding.get("file"))
+	klass = defect_class(finding.get("owasp_or_stride_category"))
+	line = cited_line(finding.get("line"))
+	symbol = symbol_for(path, content, line)
+	if symbol:
+		anchor = f"symbol:{symbol}"
+	elif line is not None:
+		anchor = f"lines:{line // 50}"
+	else:
+		anchor = "lines:unknown"
+	key = hashlib.sha256(json.dumps([path, klass, anchor], separators=(",", ":")).encode("utf-8")).hexdigest()
+	return {"key": key, "file": path, "defect_class": klass, "anchor": anchor, "symbol": symbol}
+
+
+def prose(value: object) -> str:
+	text = " ".join(str(value or "").split())
+	# Audit-generated prose must not notify users or auto-link issues.
+	return re.sub(r"#(?=\d)", "#\u200b", text.replace("@", "@\u200b"))
+
+
+mode = sys.argv[1] if len(sys.argv) > 1 else ""
+if mode == "identity":
+	finding = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+	if not isinstance(finding, dict) or not norm_file(finding.get("file")):
+		sys.exit(1)
+	content = None
+	if len(sys.argv) > 3 and sys.argv[3]:
+		try:
+			content = Path(sys.argv[3]).read_text(encoding="utf-8", errors="replace")
+		except OSError:
+			content = None
+	print(json.dumps(identity(finding, content), sort_keys=True))
+elif mode == "dependency":
+	payload = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+	findings = payload.get("findings", []) if isinstance(payload, dict) else payload
+	run_keys = json.loads(sys.argv[3] or "[]") if len(sys.argv) > 3 else []
+	wanted = {
+		(norm_file(row.get("file")), defect_class(row.get("owasp_or_stride_category")))
+		for row in (findings if isinstance(findings, list) else [])
+		if isinstance(row, dict) and norm_file(row.get("file"))
+	}
+	issues = sorted(
+		row["issue"]
+		for row in (run_keys if isinstance(run_keys, list) else [])
+		if isinstance(row, dict)
+		and row.get("open") is True
+		and type(row.get("issue")) is int
+		and row["issue"] > 0
+		and (row.get("file"), row.get("defect_class")) in wanted
+	)
+	if issues:
+		print(issues[0])
+elif mode == "body":
+	finding = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+	body_path = Path(sys.argv[3])
+	key, tracking_issue, integration_branch, head_sha, justification, symbol, klass = sys.argv[4:11]
+	finding_id = prose(finding.get("finding_id"))
+	location = f"{finding.get('file')}:{finding.get('line')}"
+	lines = [
+		f"<!-- ai:security-shared-fix:v1 key={key} -->",
+		f"<!-- ai:security-finding:{finding_id} -->",
+		f"<!-- security-pass-advisory:{tracking_issue}:{finding_id} -->",
+		f"Refs #{tracking_issue}",
+		"",
+		f"Shared default-branch security fix. The mandatory project security pass for integration branch `{prose(integration_branch) or '(default branch)'}` at `{head_sha}` reported this finding on a line that predates the project, so the defect is already on the default branch. Plan and implement this issue against the default branch. Other projects that report the same defect (same file, defect class and enclosing symbol) comment here instead of fixing it themselves, and their blocking fix-ups wait for this issue to merge.",
+		"",
+		f"**Why it does not gate the project:** {prose(justification) or '(no justification recorded)'}",
+		"",
+		f"- Finding ID: `{finding_id}`",
+		f"- Category: {prose(finding.get('owasp_or_stride_category'))}",
+		f"- Defect class: `{prose(klass)}`",
+		(f"- Enclosing symbol: `{prose(symbol)}`" if symbol else "- Enclosing symbol: (none; keyed by a 50-line bucket)"),
+		f"- Severity: {prose(finding.get('severity'))}",
+		f"- Confidence: {prose(finding.get('confidence'))}",
+		f"- Location: `{prose(location)}`",
+		f"- Shared-fix key: `{key}`",
+		"",
+		"### Exploit scenario",
+		"",
+		prose(finding.get("exploit_scenario")),
+		"",
+		"### Recommendation",
+		"",
+		prose(finding.get("recommendation")),
+		"",
+		"### Mitigation policy",
+		"",
+		"Implement the mitigation as an automated, deterministic control (unattended_system_instructions.md §20, Automation Bias). A human approval step, an operator-run command, or a manual sign-off is in scope only where the recommendation starts with `HUMAN GATE REQUIRED:`, and then only for the trigger condition it names; otherwise implement an automated equivalent.",
+		"",
+	]
+	body_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+	title = f"[security-pass] Shared fix: {finding_id} ({prose(finding.get('severity'))}, {prose(location)})"
+	print(title[:200])
+else:
+	sys.exit(2)
+PY
+}
+
+# security_pass_shared_fix_identity <finding_json> <head_sha>
+#
+# Print the shared-fix identity JSON (security_pass_shared_fix_py identity)
+# of one finding, reading the cited file at <head_sha> with local git only (no
+# GitHub API calls).  An unreadable head or file drops to the line-bucket
+# anchor, so the key stays deterministic.  Returns 1 when the finding cannot
+# be keyed (no file).
+security_pass_shared_fix_identity() {
+  local sfi_finding_json="$1"
+  local sfi_head_sha="$2"
+  local sfi_base sfi_file sfi_content_file="" sfi_rc=0
+  sfi_base="${RUNTIME_DIR:-/tmp}/security_pass_shared_fix_identity_$$_${RANDOM}"
+  if ! printf '%s\n' "${sfi_finding_json}" > "${sfi_base}.finding.json" 2>/dev/null; then
+    return 1
+  fi
+  sfi_file="$(printf '%s' "${sfi_finding_json}" | jq -r '(.file // "") | tostring | sub("^(\\./)+"; "")' 2>/dev/null || true)"
+  if [ -n "${sfi_file}" ] && [[ "${sfi_head_sha}" =~ ^[0-9a-fA-F]{7,64}$ ]] \
+    && git show "${sfi_head_sha}:${sfi_file}" > "${sfi_base}.content" 2>/dev/null; then
+    sfi_content_file="${sfi_base}.content"
+  elif [ -n "${sfi_file}" ] && [[ "${sfi_head_sha}" =~ ^[0-9a-fA-F]{7,64}$ ]]; then
+    # Visible key change: the anchor drops from symbol:<name> to the 50-line
+    # bucket, so a key another project derived from the symbol is not matched.
+    echo "::notice::Shared security fix key for ${sfi_file} uses the line-bucket anchor (anchor_fallback=head_unreadable head=${sfi_head_sha})." >&2
+  fi
+  security_pass_shared_fix_py identity "${sfi_base}.finding.json" "${sfi_content_file}" || sfi_rc=$?
+  rm -f "${sfi_base}.finding.json" "${sfi_base}.content"
+  return "${sfi_rc}"
+}
+
+# _security_pass_shared_fix_listing
+#
+# Load, once per poller process, every `ai:security` issue (open and closed)
+# whose body's first line is exactly a shared-fix marker and whose author is
+# trusted (the poller's own login, github-actions[bot], or an OWNER / MEMBER /
+# COLLABORATOR), into _SECURITY_PASS_SHARED_FIX_LISTING_JSON as
+# [{key, number, state, origin_tracking}] (origin_tracking from the body's
+# `<!-- security-pass-advisory:<N>:` marker, else null).  Returns 1 when the
+# listing failed; the failure is cached for the rest of the process (no tight
+# retry loop) and the next tick retries.  API cost: one paginated GET, plus
+# the cached unblock_trusted_login read.
+_security_pass_shared_fix_listing() {
+  local sfl_pages_file sfl_trusted_login sfl_json
+  case "${_SECURITY_PASS_SHARED_FIX_LISTING_STATE:-unset}" in
+    ok) return 0 ;;
+    failed) return 1 ;;
+  esac
+  sfl_pages_file="${RUNTIME_DIR:-/tmp}/security_pass_shared_fix_listing_$$.json"
+  rm -f "${sfl_pages_file}"
+  # §14 audit: create_security_pass_advisory_followup's search/issues cache
+  # matches only one project's `security-pass-advisory:<tracking>` marker, the
+  # managed-issue listing in create_security_pass_fix_issue lists open
+  # ai:orchestrator-managed issues only, and ACTIVE_WORKFLOW_ISSUES /
+  # _candidate_details_json hold workflow-active and stall-recovery candidates,
+  # so none of them can see a shared-fix issue another project filed; the
+  # security audit's own ai:security listing runs in a different process.
+  # Hence one paginated REST listing per poller process, made only when a
+  # keyable row needs filing (REST rather than search, so a just-created issue
+  # is never missed through search-index lag).
+  if ! gh_retry_to_file "${sfl_pages_file}" gh api --paginate --method GET \
+    "repos/${GITHUB_REPOSITORY}/issues" \
+    -f state=all \
+    -f labels="ai:security" \
+    -f per_page=100 \
+    || [ ! -s "${sfl_pages_file}" ]; then
+    rm -f "${sfl_pages_file}"
+    _SECURITY_PASS_SHARED_FIX_LISTING_STATE="failed"
+    return 1
+  fi
+  sfl_trusted_login="$(unblock_trusted_login 2>/dev/null || true)"
+  if ! sfl_json="$(jq -sc --arg trusted "${sfl_trusted_login}" '
+    if length == 0 or (all(.[]; type == "array") | not) then
+      error("issue listing pages must be JSON arrays")
+    else
+      [
+        .[][]
+        | select(type == "object" and (.pull_request | not))
+        | . as $issue
+        | (($issue.body // "") | split("\n") | .[0] // "" | sub("\r$"; "")) as $first
+        | ($first | capture("^<!-- ai:security-shared-fix:v1 key=(?<key>[0-9a-f]{64}) -->$")) as $marker
+        | select(
+            (($issue.user.login // "") as $login | ($trusted != "" and $login == $trusted) or $login == "github-actions[bot]")
+            or (($issue.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+          )
+        | select(($issue.number | type) == "number")
+        | {
+            key: $marker.key,
+            number: $issue.number,
+            state: ($issue.state // ""),
+            origin_tracking: ((($issue.body // "") | capture("<!-- security-pass-advisory:(?<t>[0-9]+):") | .t | tonumber) // null)
+          }
+      ]
+    end
+  ' "${sfl_pages_file}" 2>/dev/null)" || [ -z "${sfl_json}" ]; then
+    rm -f "${sfl_pages_file}"
+    _SECURITY_PASS_SHARED_FIX_LISTING_STATE="failed"
+    return 1
+  fi
+  rm -f "${sfl_pages_file}"
+  _SECURITY_PASS_SHARED_FIX_LISTING_JSON="${sfl_json}"
+  _SECURITY_PASS_SHARED_FIX_LISTING_STATE="ok"
+  return 0
+}
+
+# _security_pass_shared_fix_settle <key> <finding_id> <issue>
+#
+# One state write for a settled shared-fix row: record {key, issue} in
+# `security_pass_shared_fix_keys` (deduped by key, last 50 kept), upsert
+# {finding_id, issue} into `security_pass_followup_issues` (last 100), and
+# settle the waiver row (`issue` set, `followup_pending` / `finding` dropped).
+# Returns 1 (with a warning) when the write fails.
+_security_pass_shared_fix_settle() {
+  local sfs_key="$1"
+  local sfs_finding_id="$2"
+  local sfs_issue="$3"
+  if jq --arg key "${sfs_key}" --arg id "${sfs_finding_id}" --argjson issue "${sfs_issue}" '
+    .security_pass_shared_fix_keys = (
+      ([(.security_pass_shared_fix_keys // [])[]? | select(type == "object" and .key != $key)] + [{key: $key, issue: $issue}]) | .[-50:]
+    )
+    | .security_pass_followup_issues = (
+      ([(.security_pass_followup_issues // [])[]? | select(.finding_id != $id)] + [{finding_id: $id, issue: $issue}]) | .[-100:]
+    )
+    | .security_pass_waived_findings = [
+        (.security_pass_waived_findings // [])[]
+        | if .finding_id == $id then (.issue = $issue | del(.followup_pending) | del(.finding)) else . end
+      ]
+  ' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    return 0
+  fi
+  rm -f "${STATE_FILE}.tmp"
+  echo "::warning::Could not record shared security fix #${sfs_issue} for finding ${sfs_finding_id} in the state of tracking issue #${TRACKING_NUM}; the next tick reconciles it."
+  return 1
+}
+
+# security_pass_file_shared_fix <finding_json> <integration_branch> <head_sha> <justification>
+#
+# File, find, or report again on the shared default-branch `ai:security`
+# issue for one finding on a pre-existing line (Refs #11872, plan D1).  Sets
+# SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER (empty unless an issue now covers the
+# finding) and SECURITY_PASS_SHARED_FIX_OUTCOME:
+#   unkeyed    no finding id or file to key on; the caller keeps the legacy
+#              per-project path for the row;
+#   filed      a new standalone issue was created against the default branch;
+#   commented  an issue another project filed (open or closed) got one report
+#              comment;
+#   exists     the key is in this project's state, or an issue this project
+#              filed (a lost create response) carries it, or (retry only) a
+#              trusted report comment for this project is already on the
+#              issue; nothing is written to GitHub.  A closed issue still
+#              counts as a dependency (open=true in the run keys), so a fix-up
+#              for the same file and defect class carries `- Depends on:` and
+#              the security dependency hold decides: ready on `ai:merged`;
+#              closed without merge is also ready while
+#              DEPENDENCY_WAIT_RESUME_ENABLED is on (its default, stuck-states
+#              P8c in scripts/security_dependency.py), held only when it is off;
+#   reused     the key was settled earlier in this audit (no log, no write);
+#   failed     the listing, comment or create failed; the waiver row keeps
+#              `followup_pending` and the next tick retries.  A failed listing
+#              never files on a guess.
+# Lookup order: this audit's keys, project state, then the process-cached
+# listing (lowest-numbered open issue first).  API cost per new key: at most
+# one `gh issue create` or one comment, plus the once-per-process listing and
+# the cached `ai:security` label check.  On success: one state write
+# (_security_pass_shared_fix_settle), the issue is recorded as merge-checked,
+# and the key joins SECURITY_PASS_SHARED_FIX_RUN_KEYS.  Log, one line per key
+# per audit:
+# SECURITY_PASS_SHARED_FIX key=<hex> outcome=filed|commented|exists|failed issue=<n|none> tracking_issue=<N>
+# Returns 0 always.
+security_pass_file_shared_fix() {
+  local sf_finding_json="$1"
+  local sf_integration_branch="$2"
+  local sf_head_sha="$3"
+  local sf_justification="$4"
+  local sf_identity sf_key sf_file sf_class sf_symbol sf_finding_id sf_issue="" sf_outcome="" sf_open=true
+  local sf_match sf_match_state sf_match_origin sf_comment_body sf_body_file sf_title sf_issue_url
+  local sf_comments_json sf_closed_note=""
+  local -a _engine_label_args=()
+  SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER=""
+  SECURITY_PASS_SHARED_FIX_OUTCOME="unkeyed"
+  sf_finding_id="$(printf '%s' "${sf_finding_json}" | jq -r '.finding_id // ""' 2>/dev/null || true)"
+  [ -n "${sf_finding_id}" ] || return 0
+  sf_identity="$(security_pass_shared_fix_identity "${sf_finding_json}" "${sf_head_sha}")" || return 0
+  sf_key="$(printf '%s' "${sf_identity}" | jq -r '.key // ""' 2>/dev/null || true)"
+  [[ "${sf_key}" =~ ^[0-9a-f]{64}$ ]] || return 0
+  sf_file="$(printf '%s' "${sf_identity}" | jq -r '.file // ""' 2>/dev/null || true)"
+  sf_class="$(printf '%s' "${sf_identity}" | jq -r '.defect_class // ""' 2>/dev/null || true)"
+  sf_symbol="$(printf '%s' "${sf_identity}" | jq -r '.symbol // ""' 2>/dev/null || true)"
+
+  sf_issue="$(printf '%s' "${SECURITY_PASS_SHARED_FIX_RUN_KEYS:-[]}" | jq -r --arg key "${sf_key}" --arg tracking "${TRACKING_NUM}" '
+    [(if type == "array" then .[] else empty end)
+      | select(type == "object" and .key == $key and ((.tracking // "") | tostring) == $tracking)
+      | .issue | select(type == "number")] | first // empty
+  ' 2>/dev/null || true)"
+  if [[ "${sf_issue}" =~ ^[0-9]+$ ]]; then
+    _security_pass_shared_fix_settle "${sf_key}" "${sf_finding_id}" "${sf_issue}" || true
+    SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER="${sf_issue}"
+    SECURITY_PASS_SHARED_FIX_OUTCOME="reused"
+    return 0
+  fi
+
+  sf_issue="$(jq -r --arg key "${sf_key}" '
+    [(.security_pass_shared_fix_keys // [])[]? | select(type == "object" and .key == $key) | .issue | select(type == "number" and . > 0)] | last // empty
+  ' "${STATE_FILE}" 2>/dev/null || true)"
+  if [[ "${sf_issue}" =~ ^[0-9]+$ ]]; then
+    sf_outcome="exists"
+  elif ! _security_pass_shared_fix_listing; then
+    sf_outcome="failed"
+    sf_issue=""
+  else
+    sf_issue=""
+    sf_match="$(printf '%s' "${_SECURITY_PASS_SHARED_FIX_LISTING_JSON}" | jq -c --arg key "${sf_key}" '
+      [.[]? | select(.key == $key and (.number | type) == "number")] as $rows
+      | (([$rows[] | select(.state == "open")] | sort_by(.number) | first) // ($rows | sort_by(.number) | first)) // empty
+    ' 2>/dev/null || true)"
+    if [ -n "${sf_match}" ] && [ "${sf_match}" != "null" ]; then
+      sf_issue="$(printf '%s' "${sf_match}" | jq -r '.number')"
+      sf_match_state="$(printf '%s' "${sf_match}" | jq -r '.state // ""')"
+      sf_match_origin="$(printf '%s' "${sf_match}" | jq -r '.origin_tracking // "" | tostring')"
+      # A closed match (merged, or closed without merge) is never re-filed.
+      # It stays a dependency (sf_open=true), so the hold in
+      # scripts/security_dependency.py decides: ready on `ai:merged`; closed
+      # without merge is ready too while DEPENDENCY_WAIT_RESUME_ENABLED is on
+      # (its default, stuck-states P8c) and held only when that switch is off.
+      if [ "${sf_match_state}" != "open" ]; then
+        sf_closed_note="
+
+This issue is closed. Those fix-ups are released when it closed with \`ai:merged\`, and also when it closed without merge while \`DEPENDENCY_WAIT_RESUME_ENABLED\` is on (the default)."
+      fi
+      if [ "${sf_match_origin}" = "${TRACKING_NUM}" ]; then
+        sf_outcome="exists"
+      else
+        sf_comment_body="<!-- ai:security-shared-fix-report:v1 key=${sf_key} tracking=${TRACKING_NUM} -->
+Refs #${TRACKING_NUM}: also reported by project #${TRACKING_NUM}. Its security pass found the same pre-existing defect (same file, defect class and enclosing symbol), so it files no separate fix and its blocking fix-ups wait for this issue.
+
+- Finding ID: \`$(security_pass_prose "${sf_finding_id}")\`
+- Location: \`$(security_pass_prose "$(printf '%s' "${sf_finding_json}" | jq -r '"\(.file // ""):\(.line // "")"' 2>/dev/null || true)")\`
+- Severity: $(security_pass_prose "$(printf '%s' "${sf_finding_json}" | jq -r '.severity // ""' 2>/dev/null || true)")${sf_closed_note}"
+        # Retry only (a lost comment response or a failed settle write left
+        # the row pending): one paginated comments read finds this project's
+        # trusted report marker, so the comment is not posted twice.  The
+        # first pass keeps its budget of one comment and no read (§14: the
+        # issue listing above carries no comment bodies).
+        if [ "${_SECURITY_PASS_SHARED_FIX_RETRYING:-false}" = "true" ]; then
+          if ! sf_comments_json="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${sf_issue}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')"; then
+            echo "::warning::Could not read the comments of shared security fix #${sf_issue} to check for an earlier report (tracking issue #${TRACKING_NUM}, reason=comments_read_failed); the row stays pending."
+            sf_outcome="failed"
+          elif printf '%s' "${sf_comments_json}" | jq -e \
+            --arg marker "<!-- ai:security-shared-fix-report:v1 key=${sf_key} tracking=${TRACKING_NUM} -->" \
+            --arg trusted "$(unblock_trusted_login 2>/dev/null || true)" '
+            any(.[]?;
+              ((.user.login // "") as $login | ($trusted != "" and $login == $trusted) or $login == "github-actions[bot]"
+                or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
+              and (((.body // "") | split("\n") | .[0] // "" | sub("\r$"; "")) == $marker))
+          ' >/dev/null 2>&1; then
+            sf_outcome="exists"
+          fi
+        fi
+        # Not retried: a repeat is bounded by the row settling on success and
+        # by the marker check above.
+        if [ -z "${sf_outcome}" ]; then
+          if post_issue_comment_json "${sf_issue}" "${sf_comment_body}" >/dev/null 2>&1; then
+            sf_outcome="commented"
+          else
+            sf_outcome="failed"
+          fi
+        fi
+      fi
+    else
+      sf_body_file="${RUNTIME_DIR:-/tmp}/security_pass_shared_fix_${TRACKING_NUM}_${sf_key:0:16}.md"
+      if ! printf '%s\n' "${sf_finding_json}" > "${sf_body_file}.finding.json" 2>/dev/null \
+        || ! sf_title="$(security_pass_shared_fix_py body "${sf_body_file}.finding.json" "${sf_body_file}" "${sf_key}" "${TRACKING_NUM}" \
+          "${sf_integration_branch}" "${sf_head_sha}" "${sf_justification}" "${sf_symbol}" "${sf_class}")" \
+        || [ -z "${sf_title}" ]; then
+        sf_outcome="failed"
+      else
+        ensure_label_exists "ai:security"
+        # Do not retry this non-idempotent mutation: a lost response is found
+        # by the next process's listing (same key, this project's marker).
+        mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
+        sf_issue_url="$(gh issue create ${_engine_label_args[@]+"${_engine_label_args[@]}"} \
+          --repo "${GITHUB_REPOSITORY}" \
+          --title "${sf_title}" \
+          --body-file "${sf_body_file}" \
+          --label "ai:security" 2>/dev/null || true)"
+        sf_issue="$(printf '%s\n' "${sf_issue_url}" | grep -oE '/issues/[0-9]+' | tail -n1 | cut -d/ -f3 || true)"
+        if [[ "${sf_issue}" =~ ^[0-9]+$ ]]; then
+          sf_outcome="filed"
+          _SECURITY_PASS_SHARED_FIX_LISTING_JSON="$(printf '%s' "${_SECURITY_PASS_SHARED_FIX_LISTING_JSON}" | jq -c \
+            --arg key "${sf_key}" --argjson number "${sf_issue}" --arg tracking "${TRACKING_NUM}" '
+            . + [{key: $key, number: $number, state: "open", origin_tracking: ($tracking | tonumber? // null)}]
+          ' 2>/dev/null || printf '%s' "${_SECURITY_PASS_SHARED_FIX_LISTING_JSON}")"
+        else
+          sf_issue=""
+          sf_outcome="failed"
+        fi
+      fi
+      rm -f "${sf_body_file}.finding.json"
+    fi
+  fi
+
+  echo "SECURITY_PASS_SHARED_FIX key=${sf_key} outcome=${sf_outcome} issue=${sf_issue:-none} tracking_issue=${TRACKING_NUM}"
+  if [ "${sf_outcome}" = "failed" ]; then
+    echo "::warning::Could not file or report shared security fix for finding ${sf_finding_id} on tracking issue #${TRACKING_NUM}; the row stays pending and the next tick retries it."
+    SECURITY_PASS_SHARED_FIX_OUTCOME="failed"
+    return 0
+  fi
+  _security_pass_shared_fix_settle "${sf_key}" "${sf_finding_id}" "${sf_issue}" || true
+  security_pass_mark_followup_merge_checked "${sf_issue}" || \
+    echo "::warning::Could not record shared security fix #${sf_issue} as merge-checked on tracking issue #${TRACKING_NUM}; it costs one extra read on the next merged-state tick."
+  SECURITY_PASS_SHARED_FIX_RUN_KEYS="$(printf '%s' "${SECURITY_PASS_SHARED_FIX_RUN_KEYS:-[]}" | jq -c \
+    --arg key "${sf_key}" --arg file "${sf_file}" --arg class "${sf_class}" --argjson issue "${sf_issue}" \
+    --argjson open "${sf_open}" --arg tracking "${TRACKING_NUM}" '
+    (if type == "array" then . else [] end)
+    + [{key: $key, file: $file, defect_class: $class, issue: $issue, open: $open, tracking: $tracking}]
+  ' 2>/dev/null || printf '%s' "${SECURITY_PASS_SHARED_FIX_RUN_KEYS:-[]}")"
+  SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER="${sf_issue}"
+  SECURITY_PASS_SHARED_FIX_OUTCOME="${sf_outcome}"
+  return 0
+}
+
+# security_pass_retry_shared_fix_followups <integration_branch>
+#
+# Retry the line-ownership waiver rows whose shared fix could not be filed yet
+# (`followup_pending`, no issue, finding payload kept), each at its own
+# audited head.  Runs only with SECURITY_PASS_SHARED_FIX_IMMEDIATE=true;
+# called from ensure_security_pass_before_completion.  A jq read of state
+# decides whether anything is pending, so a tick with nothing pending costs no
+# API call; otherwise the cost is security_pass_file_shared_fix's, plus one
+# state comment when a row settled.  Fail-open; returns 0 always.
+security_pass_retry_shared_fix_followups() {
+  local sfr_integration_branch="$1"
+  local sfr_pending sfr_count sfr_row sfr_settled=0
+  [ "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}" = "true" ] || return 0
+  [ -f "${STATE_FILE}" ] || return 0
+  sfr_pending="$(jq -c '
+    [(.security_pass_waived_findings // [])[]?
+      | select(type == "object" and .source == "line_ownership"
+          and (.followup_pending // false) == true and .issue == null and (.finding | type) == "object")]
+  ' "${STATE_FILE}" 2>/dev/null || echo '[]')"
+  sfr_count="$(printf '%s' "${sfr_pending}" | jq -r 'length' 2>/dev/null || echo 0)"
+  [[ "${sfr_count}" =~ ^[0-9]+$ ]] || sfr_count=0
+  [ "${sfr_count}" -gt 0 ] || return 0
+  _SECURITY_PASS_SHARED_FIX_RETRYING=true
+  while IFS= read -r sfr_row; do
+    [ -n "${sfr_row}" ] || continue
+    security_pass_file_shared_fix \
+      "$(printf '%s' "${sfr_row}" | jq -c '.finding')" \
+      "${sfr_integration_branch}" \
+      "$(printf '%s' "${sfr_row}" | jq -r '.audited_head_sha // ""')" \
+      "$(printf '%s' "${sfr_row}" | jq -r '.justification // ""')"
+    if [[ "${SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER}" =~ ^[0-9]+$ ]]; then
+      sfr_settled=$((sfr_settled + 1))
+    fi
+  done < <(printf '%s' "${sfr_pending}" | jq -c '.[]')
+  _SECURITY_PASS_SHARED_FIX_RETRYING=false
+  if [ "${sfr_settled}" -gt 0 ]; then
+    post_state_comment || true
+  fi
   return 0
 }
 
@@ -11752,7 +12613,23 @@ security_pass_file_deferred_advisory_followups() {
 	# A failed default-branch fetch cannot prove the code is gone.
 	[ "${cited_default_fetch_ok}" = "true" ] || row_cited_status="unknown"
 	echo "SECURITY_PASS_ADVISORY_CITED_CODE tracking_issue=${TRACKING_NUM} finding=$(printf '%s' "${row_json}" | jq -r '.finding_id' | tr -d '\r\n') default_branch=${default_branch} status=${row_cited_status}"
-    create_security_pass_advisory_followup "${row_finding}" "${integration_branch}" "${row_head_sha}" "${row_justification}" "${row_source}" "${final_pr}" "${row_cited_status}"
+    SECURITY_PASS_SHARED_FIX_OUTCOME="unkeyed"
+    if [ "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}" = "true" ] && [ "${row_source}" = "line_ownership" ] \
+      && [ "${row_cited_status}" != "absent" ]; then
+      # Pre-existing-line rows go to the shared default-branch fix, never a
+      # per-project duplicate; an unkeyed row keeps the legacy filer below.
+      # Cited code gone from the default branch (`absent`) also keeps the
+      # legacy filer: the shared-fix body says the defect is on the default
+      # branch, which would send the planner to missing code.
+      # A pending row may already carry a report comment (lost response).
+      _SECURITY_PASS_SHARED_FIX_RETRYING=true
+      security_pass_file_shared_fix "${row_finding}" "${integration_branch}" "${row_head_sha}" "${row_justification}"
+      _SECURITY_PASS_SHARED_FIX_RETRYING=false
+      SECURITY_PASS_ADVISORY_ISSUE_NUMBER="${SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER}"
+    fi
+    if [ "${SECURITY_PASS_SHARED_FIX_OUTCOME}" = "unkeyed" ]; then
+      create_security_pass_advisory_followup "${row_finding}" "${integration_branch}" "${row_head_sha}" "${row_justification}" "${row_source}" "${final_pr}" "${row_cited_status}"
+    fi
     if [[ "${SECURITY_PASS_ADVISORY_ISSUE_NUMBER}" =~ ^[0-9]+$ ]]; then
       filed_count=$((filed_count + 1))
       filed_lines="${filed_lines}"$'\n'"- \`$(printf '%s' "${row_json}" | jq -r '.finding_id')\` → #${SECURITY_PASS_ADVISORY_ISSUE_NUMBER}"
@@ -13065,6 +13942,9 @@ run_security_pass_inline() {
       and (.exploit_scenario | type) == "string" and (.exploit_scenario | length) > 0
       and (.recommendation | type) == "string" and (.recommendation | length) > 0
       and (.advisory == null or (.advisory | type) == "boolean"))
+    and ((has("verified_fixed_finding_ids") | not)
+      or ((.verified_fixed_finding_ids | type) == "array"
+        and all(.verified_fixed_finding_ids[]; (type == "string") and (length > 0))))
   ' "${findings_file}" >/dev/null 2>&1; then
     security_pass_fail_closed "engine_unavailable" "The findings-JSON security audit output was missing or invalid." "${prior_security_status}"
     return 1
@@ -13096,6 +13976,19 @@ run_security_pass_inline() {
     return 1
   fi
 
+  # Verified-fixed reporting (Refs #11872, plan D2' Phase B). The engine's
+  # optional `verified_fixed_finding_ids` lists prior finding ids it did not
+  # re-emit this cycle. Informational only: no state write, comment or API
+  # call, and gating still depends only on `.findings`. The ids are
+  # model-influenced, so every character outside [A-Za-z0-9._:-] becomes `_`;
+  # an id cannot start a new line (no `::` workflow command) or split the list.
+  # Logged after the head recheck so a discarded audit reports nothing.
+  local security_pass_verified_fixed_ids=""
+  security_pass_verified_fixed_ids="$(jq -r '(.verified_fixed_finding_ids // []) | map(gsub("[^A-Za-z0-9._:-]"; "_")) | join(",")' "${findings_file}" 2>/dev/null || true)"
+  if [ -n "${security_pass_verified_fixed_ids}" ]; then
+    echo "SECURITY_PASS_VERIFIED_FIXED tracking_issue=${TRACKING_NUM} ids=${security_pass_verified_fixed_ids}"
+  fi
+
   security_pass_apply_waivers_to_findings "${findings_file}"
   # Line ownership (plan item 4b, decision D4): findings the engine tagged
   # `advisory: true` cite only lines written before the project's merge-base.
@@ -13105,6 +13998,9 @@ run_security_pass_inline() {
   # them as non-blocking advisory follow-ups.  A findings file without the
   # field (SECURITY_AUDIT_LINE_OWNERSHIP=off, older engine) is all blocking.
   # A failed split keeps the original file, so every finding stays blocking.
+  # Shared-fix keys are scoped to one audit, so an earlier project's keys in
+  # this poller process never reach this project's fix-up dependency.
+  SECURITY_PASS_SHARED_FIX_RUN_KEYS='[]'
   advisory_findings_file="${RUNTIME_DIR}/security_pass_findings_${TRACKING_NUM}.advisory.json"
   advisory_count=0
   if jq -c '[.findings[] | select(.advisory == true)]' "${findings_file}" > "${advisory_findings_file}" 2>/dev/null; then
@@ -13258,6 +14154,11 @@ ensure_security_pass_before_completion() {
   SECURITY_PASS_VERIFIED_PR_SHA=""
   SECURITY_PASS_VERIFIED_PR_RECHECK_REFSPEC=""
   ensure_security_pass_state_fields || return 1
+  # Retry shared default-branch fixes a failed listing/create left pending
+  # (jq-only when nothing is pending; fail-open).
+  if [ "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}" = "true" ]; then
+    security_pass_retry_shared_fix_followups "${integration_branch}" || true
+  fi
   if [ -z "${integration_branch}" ]; then
     security_pass_fail_closed "engine_unavailable" "The project has no integration branch to audit." "$(jq -r '.security_pass_status // "pending"' "${STATE_FILE}" 2>/dev/null || echo pending)"
     return 1
@@ -13522,6 +14423,7 @@ ensure_integration_conflict_state_fields() {
         integration_conflict_total_dispatches: (.integration_conflict_total_dispatches // 0),
         integration_conflict_episode_base_sha: (.integration_conflict_episode_base_sha // ""),
         merged_issue_fingerprints: (.merged_issue_fingerprints // {}),
+        superseded_issue_fingerprints: ((.superseded_issue_fingerprints // {}) | if type == "object" then . else {} end),
         final_merge_attempt_count: (.final_merge_attempt_count // 0),
         last_main_squash_at_utc: (.last_main_squash_at_utc // null),
         integration_stale_last_alerted_at_utc: (.integration_stale_last_alerted_at_utc // null),
@@ -15095,6 +15997,9 @@ EOF
 #          4 when guidance could not be published for the resolver,
 #          5 when the judge ran but its answer was not a valid diagnosis
 #            (the caller retries it within INTEGRATION_CONFLICT_LIFETIME_MAX).
+#          7 = supersede verdict recorded as pending; no resolver dispatched
+#            (Refs #11872 plan D2; only with INTEGRATION_JUDGE_SUPERSEDE_ENABLED=true).
+#            A valid supersede verdict that cannot be published returns 5.
 invoke_judge_for_integration_conflict() {
   local final_pr="$1"
   local integration_branch="$2"
@@ -15253,6 +16158,20 @@ invoke_judge_for_integration_conflict() {
     echo 'Return only JSON: {"action":"redispatch_resolver","diagnosis":"...","resolution_guidance":"..."}.'
     echo 'Use action "fail" or "unknown" if a safe resolution cannot be identified.'
     echo 'Keep "diagnosis" and "resolution_guidance" at 2000 characters or fewer each; longer answers are rejected.'
+    # Refs #11872 plan D2: advertised only with the switch on, so the prompt
+    # (and its integration_judge_prompt_too_long SHA) is unchanged when off.
+    if [ "${INTEGRATION_JUDGE_SUPERSEDE_ENABLED:-false}" = "true" ]; then
+      local judge_supersede_merged_issues
+      judge_supersede_merged_issues="$(jq -c '[.waves[]?.issues[]? | select(.status=="merged") | .github_issue] | unique' "${STATE_FILE}" 2>/dev/null || echo '[]')"
+      [ -n "${judge_supersede_merged_issues}" ] || judge_supersede_merged_issues='[]'
+      echo "If \`${default_branch}\` already carries a different design of the same fix as one or more"
+      echo 'merged sub-issues, so the two rewrites of the same control cannot be reconciled, you may return:'
+      echo '{"action":"supersede_with_base","diagnosis":"...","superseded_sub_issues":[<issue number>,...],"superseded_by":{"<issue number>":"<full 40-hex commit sha>" or "#<merged pr number>"},"resolution_guidance":"..."}.'
+      echo "Every listed issue must be a merged sub-issue of this project, and \"superseded_by\" must cite, for"
+      echo "each listed issue, the commit or merged PR on \`${default_branch}\` that carries the replacing design."
+      echo 'The poller does not act on this verdict: it only records it for operator approval.'
+      echo "Merged sub-issues of this project: ${judge_supersede_merged_issues}"
+    fi
     echo
     echo "Conflicted files:"
     printf '%s\n' "${judge_conflicts}"
@@ -15367,8 +16286,26 @@ invoke_judge_for_integration_conflict() {
       rm -rf -- "${baseline_dir}"
       return 2
     fi
-    if [ "${integration_judge_rc}" -ne 0 ] || ! integration_judge_verdict="$(_robust_parse_json_file "${output_file}")" ||
-       ! printf '%s' "${integration_judge_verdict}" | jq -e 'type == "object" and (.action | IN("redispatch_resolver", "fail", "unknown")) and (.diagnosis | type == "string" and length <= 2000) and (.resolution_guidance | type == "string" and length <= 2000)' >/dev/null 2>&1; then
+    # Refs #11872 plan D2: a `supersede_with_base` verdict is rejected while
+    # the switch is off, and otherwise must pass the fail-closed validator.
+    # A non-empty reject reason routes it through INTEGRATION_JUDGE_INVALID.
+    local integration_judge_supersede_reject="" integration_judge_supersede_normalized="" integration_judge_supersede_log_head=""
+    if [ "${integration_judge_rc}" -eq 0 ] && integration_judge_verdict="$(_robust_parse_json_file "${output_file}")" &&
+       printf '%s' "${integration_judge_verdict}" | jq -e 'type == "object" and .action == "supersede_with_base"' >/dev/null 2>&1; then
+      integration_judge_supersede_log_head="$(git rev-parse --verify "refs/remotes/origin/${integration_branch}" 2>/dev/null || true)"
+      [[ "${integration_judge_supersede_log_head}" =~ ^[0-9a-f]{40}$ ]] || integration_judge_supersede_log_head="unknown"
+      if [ "${INTEGRATION_JUDGE_SUPERSEDE_ENABLED:-false}" != "true" ]; then
+        integration_judge_supersede_reject="supersede_disabled"
+        echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${integration_judge_supersede_log_head} outcome=disabled reason=supersede_disabled" >&2
+      elif ! integration_judge_supersede_normalized="$(_integration_judge_validate_supersede "${integration_judge_verdict}" "${default_branch}")"; then
+        integration_judge_supersede_reject="$(head -n 1 <<<"${integration_judge_supersede_normalized}" | tr -cd 'A-Za-z0-9_')"
+        [ -n "${integration_judge_supersede_reject}" ] || integration_judge_supersede_reject="supersede_invalid"
+        integration_judge_supersede_normalized=""
+        echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${integration_judge_supersede_log_head} outcome=invalid reason=${integration_judge_supersede_reject}" >&2
+      fi
+    fi
+    if [ -n "${integration_judge_supersede_reject}" ] || [ "${integration_judge_rc}" -ne 0 ] || ! integration_judge_verdict="$(_robust_parse_json_file "${output_file}")" ||
+       ! printf '%s' "${integration_judge_verdict}" | jq -e 'type == "object" and (.action | IN("redispatch_resolver", "fail", "unknown", "supersede_with_base")) and (.diagnosis | type == "string" and length <= 2000) and (.resolution_guidance | type == "string" and length <= 2000)' >/dev/null 2>&1; then
       echo "::warning::Integration judge did not return a valid diagnosis for PR #${final_pr}." >&2
       # #6902 (run 38107119024): one rejected answer failed the project and
       # the judge's output and log were deleted unread. Name the rejection
@@ -15376,7 +16313,9 @@ invoke_judge_for_integration_conflict() {
       local integration_judge_invalid_reason="schema"
       local integration_judge_output_bytes=0
       [ ! -f "${output_file}" ] || integration_judge_output_bytes="$(wc -c < "${output_file}" | tr -d '[:space:]')"
-      if [ "${integration_judge_rc}" -ne 0 ] && _poller_judge_prompt_too_long INTEGRATION_JUDGE "${RUNTIME_DIR}/integration_judge.log" "${integration_judge_log_offset}"; then
+      if [ -n "${integration_judge_supersede_reject}" ]; then
+        integration_judge_invalid_reason="${integration_judge_supersede_reject}"
+      elif [ "${integration_judge_rc}" -ne 0 ] && _poller_judge_prompt_too_long INTEGRATION_JUDGE "${RUNTIME_DIR}/integration_judge.log" "${integration_judge_log_offset}"; then
         integration_judge_invalid_reason="prompt_too_long"
         [ -z "${integration_judge_prompt_sha}" ] || printf '%s\n' "${integration_judge_prompt_sha}" > "${RUNTIME_DIR}/integration_judge_prompt_sha" 2>/dev/null || true
       elif [ "${integration_judge_rc}" -ne 0 ]; then
@@ -15402,6 +16341,46 @@ invoke_judge_for_integration_conflict() {
       return 5
     fi
     _clear_judge_isolation_state INTEGRATION_JUDGE "${STATE_FILE}" verdict "${TRACKING_NUM}" || true
+    # Refs #11872 plan D2: a validated supersede verdict is never acted on
+    # here.  It is recorded as pending (one comment, one label write) and
+    # no resolver is dispatched; return 7 tells the caller.
+    if [ -n "${integration_judge_supersede_normalized}" ] &&
+       [ "$(printf '%s' "${integration_judge_verdict}" | jq -r '.action')" = supersede_with_base ]; then
+      local supersede_head_sha="" supersede_base_sha="" supersede_record_rc=0 supersede_output_bytes=0 supersede_record_reason="comment_unpublished"
+      if ! supersede_head_sha="$(git -C "${judge_wt}" rev-parse --verify HEAD 2>/dev/null)" ||
+         ! supersede_base_sha="$(git -C "${judge_wt}" rev-parse --verify "refs/remotes/origin/${default_branch}" 2>/dev/null)" ||
+         ! [[ "${supersede_head_sha}" =~ ^[0-9a-f]{40}$ && "${supersede_base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+        # The judge already ran: spend a lifetime slot through rc 5 so a
+        # failure that repeats cannot re-run the judge on every tick.
+        echo "::warning::Integration judge supersede refs unavailable for PR #${final_pr}; retrying within the lifetime budget." >&2
+        [ ! -f "${output_file}" ] || supersede_output_bytes="$(wc -c < "${output_file}" | tr -d '[:space:]')"
+        echo "INTEGRATION_JUDGE_INVALID pr=${final_pr} reason=supersede_refs_unavailable rc=${integration_judge_rc} output_bytes=${supersede_output_bytes}" >&2
+        printf '%s\n' supersede_refs_unavailable > "${RUNTIME_DIR}/integration_judge_invalid_reason" 2>/dev/null || true
+        rm -f "${prompt_file}" "${output_file}" "${judge_static_file}" "${judge_semble_query_file}"
+        _integration_judge_remove_worktree "${judge_wt}"
+        rm -rf -- "${baseline_dir}"
+        return 5
+      fi
+      _integration_judge_record_supersede_pending "${final_pr}" "${supersede_head_sha}" "${supersede_base_sha}" \
+        "${integration_judge_supersede_normalized}" "${integration_judge_verdict}" "${judge_conflicts}" || supersede_record_rc=$?
+      [ ! -f "${output_file}" ] || supersede_output_bytes="$(wc -c < "${output_file}" | tr -d '[:space:]')"
+      rm -f "${prompt_file}" "${output_file}" "${judge_static_file}" "${judge_semble_query_file}"
+      _integration_judge_remove_worktree "${judge_wt}"
+      rm -rf -- "${baseline_dir}"
+      if [ "${supersede_record_rc}" -ne 0 ]; then
+        # Nothing was recorded (comment_unpublished, or record_input_invalid
+        # when the record helper's input guards reject with rc 2).  Spend a
+        # lifetime slot through rc 5, like any other invalid answer, so a
+        # comment that keeps failing to post (API error, size refusal) cannot
+        # re-run the judge on every tick.
+        [ "${supersede_record_rc}" -ne 2 ] || supersede_record_reason="record_input_invalid"
+        echo "::warning::Integration judge supersede verdict could not be published for PR #${final_pr}; retrying within the lifetime budget." >&2
+        echo "INTEGRATION_JUDGE_INVALID pr=${final_pr} reason=${supersede_record_reason} rc=${integration_judge_rc} output_bytes=${supersede_output_bytes}" >&2
+        printf '%s\n' "${supersede_record_reason}" > "${RUNTIME_DIR}/integration_judge_invalid_reason" 2>/dev/null || true
+        return 5
+      fi
+      return 7
+    fi
     integration_diagnosis="$(printf '%s' "${integration_judge_verdict}" | jq -r '.diagnosis | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")')"
     integration_guidance="$(printf '%s' "${integration_judge_verdict}" | jq -r '.resolution_guidance | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")')"
     if [ "$(printf '%s' "${integration_judge_verdict}" | jq -r '.action')" = redispatch_resolver ]; then
@@ -15471,6 +16450,497 @@ _integration_judge_remove_worktree() {
   git worktree remove --force "${wt}" >/dev/null 2>&1 || true
   rm -rf -- "${wt}"
   git worktree prune >/dev/null 2>&1 || true
+}
+
+# _integration_judge_validate_supersede <verdict_json> <default_branch>
+# Refs #11872 plan D2.  Fail-closed validation of an untrusted
+# `supersede_with_base` verdict.  On success prints normalised JSON
+# {"issues":[<n>,...],"superseded_by":{"<n>":"<sha>|#<pr>"}} and returns 0;
+# otherwise prints one reason token and returns 1.
+# Assumption: plan D2 requires a per-issue citation of the default-branch
+# commit or merged PR carrying the replacing design but does not name the
+# field; `superseded_by` (issue number -> full 40-hex SHA or "#<pr>") is our
+# additive choice, and the approval-gate follow-up must read the same name.
+# Expects refs/remotes/origin/<default_branch> to be fetched already (the
+# judge fetched it this tick).
+_integration_judge_validate_supersede() {
+  local verdict="$1" default_branch="$2"
+  local issues_json="" citations_json="" cite_issue="" cite_value="" cite_pr="" cite_payload="" cite_merged="" cite_base="" cite_sha=""
+  local -A supersede_seen_prs=()
+  issues_json="$(printf '%s' "${verdict}" | jq -ce '
+    .superseded_sub_issues
+    | select(type == "array" and length > 0 and length <= 20)
+    | select(all(.[]; type == "number" and . == floor and . > 0 and . < 1000000000))
+    | select((unique | length) == length)
+    | sort' 2>/dev/null)" || { echo supersede_bad_issues; return 1; }
+  # Every listed issue must be a merged sub-issue in the tracking state; an
+  # issue the state does not know fails the same check.
+  if ! jq -e --argjson want "${issues_json}" '
+      [.waves[]?.issues[]? | select(.status == "merged") | .github_issue | tostring | tonumber? // empty] as $merged
+      | ($want - $merged | length) == 0' "${STATE_FILE}" >/dev/null 2>&1; then
+    echo supersede_unmerged_issue
+    return 1
+  fi
+  citations_json="$(printf '%s' "${verdict}" | jq -ce --argjson want "${issues_json}" '
+    .superseded_by
+    | select(type == "object")
+    | select((keys | sort) == ($want | map(tostring) | sort))
+    | select(all(.[]; type == "string" and test("\\A(?:[0-9a-f]{40}|#[0-9]{1,9})\\z")))' 2>/dev/null)" || { echo supersede_missing_citation; return 1; }
+  while IFS=' ' read -r cite_issue cite_value; do
+    [ -n "${cite_issue}" ] || continue
+    if [[ "${cite_value}" =~ ^[0-9a-f]{40}$ ]]; then
+      if ! git cat-file -e "${cite_value}^{commit}" 2>/dev/null ||
+         ! git merge-base --is-ancestor -- "${cite_value}" "refs/remotes/origin/${default_branch}" 2>/dev/null; then
+        echo supersede_sha_not_on_default
+        return 1
+      fi
+    elif [[ "${cite_value}" =~ ^#[0-9]{1,9}$ ]]; then
+      cite_pr="${cite_value#\#}"
+      [ -z "${supersede_seen_prs[${cite_pr}]+set}" ] || continue
+      supersede_seen_prs[${cite_pr}]=1
+      # §14 audit: reuse was checked against heal_integration_branch_conflict's
+      # repos/.../pulls/${final_pr} payload, this judge's `gh pr diff` and
+      # pulls/${final_pr}/files reads, this tick's COMMENTS, and the
+      # ACTIVE_WORKFLOW_ISSUES and STALL_MANAGED_LINKED_PR_CACHE caches.  They
+      # cover only the final PR or sub-issue PRs on the integration branch,
+      # never an arbitrary PR merged into the default branch, so one read per
+      # unique cited PR is needed (at most 20 per verdict, the issue cap).
+      if ! cite_payload="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls/${cite_pr}" --jq '{merged, base: .base.ref, sha: .merge_commit_sha}' 2>/dev/null)" ||
+         ! printf '%s' "${cite_payload}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+        echo supersede_pr_read_failed
+        return 1
+      fi
+      cite_merged="$(printf '%s' "${cite_payload}" | jq -r '.merged == true' 2>/dev/null || echo false)"
+      cite_base="$(printf '%s' "${cite_payload}" | jq -r '.base // "" | strings' 2>/dev/null || true)"
+      cite_sha="$(printf '%s' "${cite_payload}" | jq -r '.sha // "" | strings' 2>/dev/null || true)"
+      if [ "${cite_merged}" != "true" ] || [ "${cite_base}" != "${default_branch}" ] || ! [[ "${cite_sha}" =~ ^[0-9a-f]{40}$ ]] ||
+         ! git cat-file -e "${cite_sha}^{commit}" 2>/dev/null ||
+         ! git merge-base --is-ancestor -- "${cite_sha}" "refs/remotes/origin/${default_branch}" 2>/dev/null; then
+        echo supersede_pr_not_merged
+        return 1
+      fi
+    else
+      echo supersede_missing_citation
+      return 1
+    fi
+  done < <(printf '%s' "${citations_json}" | jq -r 'to_entries[] | "\(.key) \(.value)"' 2>/dev/null)
+  jq -cn --argjson issues "${issues_json}" --argjson by "${citations_json}" '{issues: $issues, superseded_by: $by}'
+}
+
+# _integration_judge_record_supersede_pending <final_pr> <head_sha> <base_sha> <normalized_json> <verdict_json> <conflicted_files>
+# Refs #11872 plan D2.  Records a validated supersede verdict as pending
+# operator approval: one tracking comment (diagnosis, fingerprints that would
+# be dropped, files that would take the default branch's version, and an
+# `ai:supersede-pending:v1` marker bound to the final-PR head), one
+# `ai:supersede-pending` label write (best-effort) and the state field
+# `integration_judge_supersede_pending`.  Never dispatches a resolver.
+# Returns 2 (nothing recorded, caller logs reason=record_input_invalid) when
+# its own input guards reject the arguments, and 1 (nothing recorded) when
+# the comment is not published.  A failed
+# state write after the comment is out logs `reason=state_write_failed` and
+# still returns 0, so the caller charges the lifetime slot (a re-run of the
+# judge on a later tick stays bounded by INTEGRATION_CONFLICT_LIFETIME_MAX).
+_integration_judge_record_supersede_pending() {
+  local final_pr="$1" head_sha="$2" base_sha="$3" normalized="$4" verdict="$5" conflicted="$6"
+  local issues_json="" by_json="" issues_csv="" supersede_diagnosis="" supersede_guidance="" citations_md="" fingerprints_md=""
+  local conflicted_json="" files_json="" files_md="" comment_body="" comment_result="" comment_id="" record_reason="verdict_recorded" recorded_at=""
+  [[ "${final_pr}" =~ ^[0-9]+$ && "${head_sha}" =~ ^[0-9a-f]{40}$ && "${base_sha}" =~ ^[0-9a-f]{40}$ ]] || return 2
+  issues_json="$(printf '%s' "${normalized}" | jq -ce '.issues | select(type == "array" and length > 0 and all(.[]; type == "number" and . == floor and . > 0)) | sort' 2>/dev/null)" || return 2
+  by_json="$(printf '%s' "${normalized}" | jq -ce '.superseded_by | select(type == "object")' 2>/dev/null)" || return 2
+  issues_csv="$(printf '%s' "${issues_json}" | jq -r 'map(tostring) | join(",")')"
+  [[ "${issues_csv}" =~ ^[0-9]+(,[0-9]+)*$ ]] || return 2
+  supersede_diagnosis="$(printf '%s' "${verdict}" | jq -r '.diagnosis // "" | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")' 2>/dev/null || true)"
+  supersede_guidance="$(printf '%s' "${verdict}" | jq -r '.resolution_guidance // "" | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")' 2>/dev/null || true)"
+  citations_md="$(jq -rn --argjson issues "${issues_json}" --argjson by "${by_json}" '
+    $issues[] as $n | ($by[$n | tostring] // "") as $c
+    | "- #\($n): superseded by " + (if ($c | startswith("#")) then "merged PR " + $c else "commit `" + $c + "`" end)')"
+  fingerprints_md="$(jq -r --argjson issues "${issues_json}" '
+    (.merged_issue_fingerprints // {}) as $fp
+    | $issues[] as $n
+    | (($fp[$n | tostring] // null) | tojson) as $j
+    | "#\($n):\n```json\n" + ($j | .[0:1500] | gsub("`+"; "'"'"'"))
+      + (if ($j | length) > 1500 then " ...(truncated, \(($j | length) - 1500) chars omitted)" else "" end) + "\n```"' "${STATE_FILE}" 2>/dev/null || true)"
+  conflicted_json="$(printf '%s\n' "${conflicted}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
+  files_json="$(jq -c --argjson issues "${issues_json}" --argjson conflicted "${conflicted_json}" '
+    (.merged_issue_fingerprints // {}) as $fp
+    | [$issues[] as $n | ($fp[$n | tostring] // {}) | objects
+       | ((.must_contain // []), (.must_not_contain // []), (.must_not_exist // [])) | arrays | .[]? | objects | .file | strings] as $named
+    | [$conflicted[] | select(. as $f | $named | index($f) != null)] | unique' "${STATE_FILE}" 2>/dev/null || echo '[]')"
+  [ -n "${files_json}" ] || files_json='[]'
+  files_md="$(printf '%s' "${files_json}" | jq -r 'if length == 0 then "No conflicted file is named by the superseded sub-issues'"'"' fingerprints." else (.[0:50] | map("- `" + gsub("`"; "'"'"'") + "`") | join("\n")) + (if length > 50 then "\n- +\(length - 50) more (full list in the tracking state)" else "" end) end')"
+  comment_body="## Integration conflict supersede pending
+
+Final PR #${final_pr}: ${supersede_diagnosis}
+
+Resolver guidance: ${supersede_guidance}
+
+The integration judge says the default branch already carries a different design of the same fix. The poller has not acted on this verdict; it waits for operator approval and no resolver was dispatched.
+
+Superseded sub-issues:
+${citations_md}
+
+Fingerprints that would be dropped:
+${fingerprints_md}
+
+Files that would take the default branch's version:
+${files_md}
+
+<!-- ai:supersede-pending:v1 head=${head_sha} issues=${issues_csv} -->"
+  comment_result="$(post_issue_comment_json "${TRACKING_NUM}" "${comment_body}")" || true
+  comment_id="$(printf '%s' "${comment_result}" | jq -er '.id | numbers' 2>/dev/null || true)"
+  if ! [[ "${comment_id}" =~ ^[0-9]+$ ]]; then
+    echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${head_sha} outcome=invalid reason=comment_unpublished" >&2
+    return 1
+  fi
+  ensure_label_exists "ai:supersede-pending" >/dev/null 2>&1 || true
+  if ! gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:supersede-pending" >/dev/null 2>&1; then
+    echo "::warning::Could not apply ai:supersede-pending to tracking issue #${TRACKING_NUM}; the pending verdict is recorded and the label is retried on a later tick." >&2
+    record_reason="label_failed"
+  fi
+  recorded_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # An ai:supersede-approved label already on the issue predates this
+  # verdict, so it is marked stale and approves nothing (Refs #11872 D2).
+  # Without that label, a stale flag left by an earlier verdict is cleared
+  # so a label the operator adds later approves this verdict, but only when
+  # this tick's labels read is known good: get_issue_labels_json falls back
+  # to [] on a failed read, so unless the list carries ai:orchestrator-tracking
+  # (every tracking issue has it) the flag is set, because an approval label
+  # this tick could not see must not approve the verdict (fail closed).  A
+  # later tick with a confirmed read and no label clears it again.
+  if ! jq --argjson pr "${final_pr}" --arg head "${head_sha}" --arg base "${base_sha}" \
+    --argjson issues "${issues_json}" --argjson by "${by_json}" --argjson files "${files_json}" \
+    --argjson comment_id "${comment_id}" --arg recorded_at "${recorded_at}" \
+    --arg approved_label_preexisting "$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -r 'type == "array" and any(.[]?; (if type == "object" then .name else . end) == "ai:supersede-approved")' 2>/dev/null || echo false)" \
+    --arg tracking_labels_known "$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -r 'type == "array" and any(.[]?; (if type == "object" then .name else . end) == "ai:orchestrator-tracking")' 2>/dev/null || echo false)" \
+    --arg guidance "$(printf '%s' "${verdict}" | jq -r '.resolution_guidance // ""' 2>/dev/null || true)" '
+    .integration_judge_supersede_pending = {
+      pr: $pr, head: $head, base: $base, issues: $issues, superseded_by: $by,
+      files: $files, resolution_guidance: $guidance, comment_id: $comment_id, recorded_at: $recorded_at
+    }
+    | (if $approved_label_preexisting == "true" or $tracking_labels_known != "true" then .integration_supersede_approved_label_stale = true else del(.integration_supersede_approved_label_stale) end)' "${STATE_FILE}" > "${STATE_FILE}.tmp" || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
+    echo "::warning::Could not record the pending supersede verdict in the tracking state for #${TRACKING_NUM}; the comment is posted and the lifetime slot is still charged." >&2
+    record_reason="state_write_failed"
+  fi
+  echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${head_sha} outcome=pending reason=${record_reason}" >&2
+  return 0
+}
+
+# _integration_supersede_check_approval <final_pr> <current_head_sha> <integration_branch> <default_branch>
+# Refs #11872 plan D2 (approval).  Acts on an operator approval of the
+# pending supersede verdict that _integration_judge_record_supersede_pending
+# stored in `integration_judge_supersede_pending`.  Signals, read only from
+# what this tick already fetched (no new GitHub reads, §14):
+#   - the `ai:supersede-approved` label in TRACKING_LABELS (ignored while the
+#     state flag `integration_supersede_approved_label_stale` is true, i.e. a
+#     leftover label the poller could not remove);
+#   - a comment in COMMENTS posted after the verdict comment whose whole
+#     trimmed body is `/approve-supersede <40-hex sha>`, by an OWNER, MEMBER
+#     or COLLABORATOR non-bot author.  Other authors are logged `untrusted`.
+# Every signal is bound to the current final-PR head: when the head moved
+# since the verdict, the record is cleared, labels are removed and one
+# tracking comment (deduplicated by `ai:supersede-reapproval:v1 head= new_head=`) asks
+# for re-approval of a new verdict.  On approval it records
+# `superseded_issue_fingerprints` (merged_issue_fingerprints is untouched),
+# posts the resolver guidance through the `ai:integration-judge-guidance:v1`
+# channel, removes the labels and dispatches the resolver.
+# Logs `INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=<n> head=<sha|unknown>
+# outcome=approved|stale_head|untrusted|waiting via=label|comment|none`.
+# Returns 0 when the approval was handled, or when a stale-head void could
+# not finish this tick (the caller returns 0, so no judge runs while an old
+# record or approval label is still armed), and 1 for anything else (the
+# caller goes on to the existing pending gate).
+_integration_supersede_check_approval() {
+  local final_pr="$1" current_head="${2:-}" integration_branch="$3" default_branch="$4"
+  local isa_pending="" isa_pending_head="" isa_comment_id="" isa_label_present="false" isa_pending_label_present="false"
+  local isa_label_stale="false" isa_stale_mode="" isa_label_signal="false" isa_matches="[]" isa_trusted="" isa_trusted_sha=""
+  local isa_trusted_login="" isa_untrusted_seen="false" isa_via="none" isa_log_head="" isa_remove_args=() isa_reapproval_seen=""
+  local isa_issues="" isa_by="" isa_base="" isa_approved_by="" isa_approved_desc="" isa_citations="" isa_guidance=""
+  local isa_body="" isa_result="" isa_now_iso="" isa_now_ts="" isa_dispatch_rc=0 isa_labels_known="false"
+  [ "${INTEGRATION_JUDGE_SUPERSEDE_ENABLED:-false}" = "true" ] || return 1
+  [[ "${final_pr}" =~ ^[0-9]+$ ]] || return 1
+  isa_pending="$(jq -c --arg pr "${final_pr}" '.integration_judge_supersede_pending // null | objects | select(((.pr // null) | tostring) == $pr)' "${STATE_FILE:-}" 2>/dev/null || true)"
+  [ -n "${isa_pending}" ] || return 1
+  isa_pending_head="$(printf '%s' "${isa_pending}" | jq -r '.head // "" | strings' 2>/dev/null || true)"
+  [[ "${isa_pending_head}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  # A record without a positive comment id cannot bound which comments came
+  # after the verdict, so comment signals are not read for it (fail closed).
+  isa_comment_id="$(printf '%s' "${isa_pending}" | jq -r '.comment_id // "" | numbers | tostring' 2>/dev/null || true)"
+  [[ "${isa_comment_id}" =~ ^[1-9][0-9]*$ ]] || isa_comment_id=""
+
+  # Label signal (TRACKING_LABELS is an array of names or {name} objects).
+  isa_label_present="$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -r 'if type == "array" and any(.[]?; (if type == "object" then .name else . end) == "ai:supersede-approved") then "true" else "false" end' 2>/dev/null || echo false)"
+  isa_pending_label_present="$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -r 'if type == "array" and any(.[]?; (if type == "object" then .name else . end) == "ai:supersede-pending") then "true" else "false" end' 2>/dev/null || echo false)"
+  # A failed labels read yields [] (get_issue_labels_json), which must not
+  # count as "approval label absent"; ai:orchestrator-tracking proves the read.
+  isa_labels_known="$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -r 'if type == "array" and any(.[]?; (if type == "object" then .name else . end) == "ai:orchestrator-tracking") then "true" else "false" end' 2>/dev/null || echo false)"
+  isa_label_stale="$(jq -r '.integration_supersede_approved_label_stale == true' "${STATE_FILE}" 2>/dev/null || echo false)"
+  if [ "${isa_label_stale}" = "true" ]; then
+    if [ "${isa_label_present}" = "true" ]; then
+      # A leftover label never approves; retry its removal.
+      if gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" --remove-label "ai:supersede-approved" >/dev/null 2>&1; then
+        TRACKING_LABELS="$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -c 'map(select((if type == "object" then .name else . end) != "ai:supersede-approved"))' 2>/dev/null || echo '[]')"
+        isa_label_present="false"
+        isa_stale_mode="clear"
+      else
+        echo "::warning::Could not remove the stale ai:supersede-approved label from tracking issue #${TRACKING_NUM}; it approves nothing and removal is retried on a later tick." >&2
+      fi
+    elif [ "${isa_labels_known}" = "true" ]; then
+      isa_stale_mode="clear"
+    fi
+  elif [ "${isa_label_present}" = "true" ]; then
+    isa_label_signal="true"
+  fi
+
+  # Comment signals, only from this tick's comments of this tracking issue.
+  if [ -n "${isa_comment_id}" ] && [ "${COMMENTS_FETCH_OK:-false}" = "true" ] && [ "${COMMENTS_FOR_TRACKING_NUM:-}" = "${TRACKING_NUM}" ]; then
+    isa_matches="$(printf '%s' "${COMMENTS:-[]}" | jq -c --argjson after "${isa_comment_id}" '
+      [ .[]? | objects
+        | select(((.id // null) | numbers) > $after)
+        | ((.body // "") | strings | sub("\\A\\s+"; "") | sub("\\s+\\z"; "")) as $b
+        | select($b | test("\\A/approve-supersede[ \\t]+[0-9a-fA-F]{40}\\z"))
+        | ((.user.login // "") | strings) as $login
+        | {id: .id,
+           sha: ($b | capture("(?<s>[0-9a-fA-F]{40})\\z").s | ascii_downcase),
+           login: $login,
+           trusted: (((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+             and ((.user.type // "") != "Bot")
+             and (($login | endswith("[bot]")) | not)
+             and ($login | test("\\A[A-Za-z0-9][A-Za-z0-9-]{0,38}\\z")))} ]
+      | sort_by(.id)' 2>/dev/null || echo '[]')"
+    [ -n "${isa_matches}" ] || isa_matches='[]'
+    # Any trusted comment naming the pending head approves it; the newest
+    # trusted comment of another SHA is used only for the waiting log line.
+    isa_trusted="$(printf '%s' "${isa_matches}" | jq -c --arg head "${isa_pending_head}" '([.[] | select(.trusted == true and .sha == $head)] | last) // ([.[] | select(.trusted == true)] | last) // empty' 2>/dev/null || true)"
+    if [ -n "${isa_trusted}" ]; then
+      isa_trusted_sha="$(printf '%s' "${isa_trusted}" | jq -r '.sha // ""' 2>/dev/null || true)"
+      isa_trusted_login="$(printf '%s' "${isa_trusted}" | jq -r '.login // ""' 2>/dev/null || true)"
+      [[ "${isa_trusted_sha}" =~ ^[0-9a-f]{40}$ && "${isa_trusted_login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || { isa_trusted=""; isa_trusted_sha=""; isa_trusted_login=""; }
+    fi
+    isa_untrusted_seen="$(printf '%s' "${isa_matches}" | jq -r 'any(.[]; .trusted != true)' 2>/dev/null || echo false)"
+  fi
+  if [ "${isa_label_signal}" = "true" ]; then
+    isa_via="label"
+  elif [ -n "${isa_trusted}" ] || [ "${isa_untrusted_seen}" = "true" ]; then
+    isa_via="comment"
+  fi
+
+  # Head unknown: defer to the existing gate, which holds as it does today.
+  if ! [[ "${current_head}" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=${TRACKING_NUM} head=unknown outcome=waiting via=${isa_via}" >&2
+    return 1
+  fi
+  isa_log_head="${current_head}"
+
+  # Stale head: the verdict was for an older final-PR head, so it and any
+  # approval of it are void.
+  if [ "${current_head}" != "${isa_pending_head}" ]; then
+    echo "INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=${TRACKING_NUM} head=${isa_log_head} outcome=stale_head via=${isa_via}" >&2
+    if [ "${COMMENTS_FETCH_OK:-false}" != "true" ] || [ "${COMMENTS_FOR_TRACKING_NUM:-}" != "${TRACKING_NUM}" ]; then
+      # The dedupe check needs this tick's comments; keep the record and
+      # post the re-approval notice on a later tick.  Hold the caller (0):
+      # falling through would let the judge record a new verdict that the
+      # still-armed approval label would then approve.
+      return 0
+    fi
+    # Only the pipeline login's marker counts; without a known login no
+    # marker suppresses the notice (at worst a duplicate notice).
+    isa_reapproval_seen="$(printf '%s' "${COMMENTS:-[]}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN:-}" --arg marker "<!-- ai:supersede-reapproval:v1 head=${isa_pending_head} new_head=${current_head} -->" '
+      any(.[]? | objects; ($login != "" and ((.user.login // "") == $login)) and ((.body // "") | strings | contains($marker)))' 2>/dev/null || echo false)"
+    if [ "${isa_reapproval_seen}" != "true" ]; then
+      isa_body="## Integration conflict supersede verdict void
+
+Final PR #${final_pr} moved from head \`${isa_pending_head}\` to \`${current_head}\` after the integration judge's supersede verdict. That verdict is void and any approval of it is ignored. If the judge returns a new supersede verdict for the new head, it must be approved again (label \`ai:supersede-approved\` or \`/approve-supersede <new head sha>\`).
+
+<!-- ai:supersede-reapproval:v1 head=${isa_pending_head} new_head=${current_head} -->"
+      isa_result="$(post_issue_comment_json "${TRACKING_NUM}" "${isa_body}")" || true
+      if [ -z "${isa_result}" ] || ! printf '%s' "${isa_result}" | jq -e '.id | type == "number"' >/dev/null 2>&1; then
+        echo "::warning::Could not post the supersede re-approval notice on tracking issue #${TRACKING_NUM}; retrying on a later tick." >&2
+        return 0
+      fi
+    fi
+    isa_remove_args=()
+    [ "${isa_pending_label_present}" != "true" ] || isa_remove_args+=(--remove-label "ai:supersede-pending")
+    [ "${isa_label_present}" != "true" ] || isa_remove_args+=(--remove-label "ai:supersede-approved")
+    if [ "${#isa_remove_args[@]}" -gt 0 ]; then
+      if gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" "${isa_remove_args[@]}" >/dev/null 2>&1; then
+        TRACKING_LABELS="$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -c 'map(select((if type == "object" then .name else . end) | IN("ai:supersede-pending", "ai:supersede-approved") | not))' 2>/dev/null || echo '[]')"
+        [ "${isa_label_present}" != "true" ] || isa_stale_mode="clear"
+      elif [ "${isa_label_present}" = "true" ]; then
+        echo "::warning::Could not remove supersede labels from tracking issue #${TRACKING_NUM}; ai:supersede-approved is marked stale and approves nothing until it is removed." >&2
+        isa_stale_mode="set"
+      else
+        echo "::warning::Could not remove ai:supersede-pending from tracking issue #${TRACKING_NUM}; the voided verdict is cleared and the label grants nothing." >&2
+      fi
+    fi
+    # An unconfirmed labels read may hide an approval label: mark it stale.
+    [ "${isa_labels_known}" = "true" ] || [ -n "${isa_stale_mode}" ] || isa_stale_mode="set"
+    if ! jq --arg stale_mode "${isa_stale_mode}" '
+        del(.integration_judge_supersede_pending)
+        | (if $stale_mode == "clear" then del(.integration_supersede_approved_label_stale)
+           elif $stale_mode == "set" then .integration_supersede_approved_label_stale = true else . end)' \
+        "${STATE_FILE}" > "${STATE_FILE}.tmp" || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+      rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
+      echo "::warning::Could not clear the stale supersede verdict from the tracking state for #${TRACKING_NUM}." >&2
+      # Hold the caller: the record (and possibly a stale flag) is unsaved.
+      return 0
+    fi
+    post_state_comment || true
+    return 1
+  fi
+
+  # Same head, no valid signal: the existing gate holds.
+  if [ "${isa_label_signal}" != "true" ] && { [ -z "${isa_trusted}" ] || [ "${isa_trusted_sha}" != "${isa_pending_head}" ]; }; then
+    if [ -z "${isa_trusted}" ] && [ "${isa_untrusted_seen}" = "true" ]; then
+      echo "INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=${TRACKING_NUM} head=${isa_log_head} outcome=untrusted via=comment" >&2
+    else
+      echo "INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=${TRACKING_NUM} head=${isa_log_head} outcome=waiting via=${isa_via}" >&2
+    fi
+    if [ "${isa_stale_mode}" = "clear" ]; then
+      if jq 'del(.integration_supersede_approved_label_stale)' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+        post_state_comment || true
+      else
+        rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
+      fi
+    fi
+    return 1
+  fi
+
+  # Same head, approved.  The label wins when both signals are present.
+  if [ "${isa_label_signal}" = "true" ]; then
+    isa_via="label"
+    isa_approved_by="label"
+    isa_approved_desc="via the \`ai:supersede-approved\` label"
+  else
+    isa_via="comment"
+    isa_approved_by="${isa_trusted_login}"
+    isa_approved_desc="by @${isa_trusted_login}"
+  fi
+  # Re-check the stored record before acting on it (fail closed).
+  isa_issues="$(printf '%s' "${isa_pending}" | jq -ce '.issues | select(type == "array" and length > 0 and all(.[]; type == "number" and . == floor and . > 0)) | sort' 2>/dev/null || true)"
+  isa_by="$(printf '%s' "${isa_pending}" | jq -ce '.superseded_by | select(type == "object")' 2>/dev/null || true)"
+  if [ -z "${isa_issues}" ] || [ -z "${isa_by}" ] ||
+     ! jq -e --argjson want "${isa_issues}" '
+        [.waves[]?.issues[]? | select(.status == "merged") | .github_issue | tostring | tonumber? // empty] as $merged
+        | ($want - $merged | length) == 0' "${STATE_FILE}" >/dev/null 2>&1 ||
+     ! jq -en --argjson want "${isa_issues}" --argjson by "${isa_by}" '
+        all($want[]; ($by[tostring] // null) | type == "string" and test("\\A(?:[0-9a-f]{40}|#[0-9]+)\\z"))' >/dev/null 2>&1 ||
+     ! printf '%s' "${isa_pending}" | jq -e '.resolution_guidance | type == "string" and length <= 2000' >/dev/null 2>&1; then
+    echo "::warning::The pending supersede verdict for PR #${final_pr} failed validation; the approval is not acted on." >&2
+    echo "INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=${TRACKING_NUM} head=${isa_log_head} outcome=waiting via=${isa_via}" >&2
+    return 1
+  fi
+  isa_base="$(git rev-parse --verify "refs/remotes/origin/${default_branch}" 2>/dev/null || true)"
+  if ! [[ "${isa_base}" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "::warning::Default branch ref unavailable for the approved supersede of PR #${final_pr}; retrying on a later tick." >&2
+    echo "INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=${TRACKING_NUM} head=${isa_log_head} outcome=waiting via=${isa_via}" >&2
+    return 1
+  fi
+  isa_citations="$(jq -rn --argjson issues "${isa_issues}" --argjson by "${isa_by}" '
+    $issues[] as $n | ($by[$n | tostring] // "") as $c
+    | "- #\($n): superseded by " + (if ($c | startswith("#")) then "merged PR " + $c else "commit `" + $c + "`" end)' 2>/dev/null || true)"
+  # review_conflict_prepare.sh reads guidance only from bodies of at most
+  # 6000 characters; escaping can grow the guidance, so trim it to fit
+  # (1000 characters are kept for the fixed text and the marker).
+  isa_guidance="$(printf '%s' "${isa_pending}" | jq -r --argjson max "$(( ${#isa_citations} < 5000 ? 5000 - ${#isa_citations} : 0 ))" '.resolution_guidance // "" | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
+    | if length > $max then (.[0:$max] | sub("&[a-z]*\\z"; "")) + " [truncated]" else . end' 2>/dev/null || true)"
+  isa_body="## Integration conflict diagnosis
+
+Final PR #${final_pr}: the integration judge's supersede verdict was approved ${isa_approved_desc}. The default branch already carries a different design of the fix from these sub-issues:
+${isa_citations}
+For conflict hunks that belong only to these sub-issues, take the default branch's side.
+
+Resolver guidance: ${isa_guidance}
+
+<!-- ai:integration-judge-guidance:v1 pr=${final_pr} head=${current_head} base=${isa_base} -->"
+  if [ "${#isa_body}" -gt 6000 ]; then
+    echo "::warning::The supersede guidance for PR #${final_pr} exceeds the resolver's 6000-character limit; the approval is not acted on." >&2
+    echo "INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=${TRACKING_NUM} head=${isa_log_head} outcome=waiting via=${isa_via}" >&2
+    return 1
+  fi
+  # A tick whose state write failed after posting already left this exact
+  # guidance; reuse it instead of posting a duplicate (pipeline login only).
+  isa_result=""
+  if [ -n "${UNBLOCK_TRUSTED_LOGIN:-}" ] && [ "${COMMENTS_FETCH_OK:-false}" = "true" ] && [ "${COMMENTS_FOR_TRACKING_NUM:-}" = "${TRACKING_NUM}" ]; then
+    isa_result="$(printf '%s' "${COMMENTS:-[]}" | jq -c --arg login "${UNBLOCK_TRUSTED_LOGIN}" --arg body "${isa_body}" '
+      [.[]? | objects | select((.user.login // "") == $login and (.body // "") == $body and ((.id // null) | type) == "number")] | last // empty' 2>/dev/null || true)"
+  fi
+  [ -n "${isa_result}" ] || isa_result="$(post_issue_comment_json "${TRACKING_NUM}" "${isa_body}")" || true
+  if [ -z "${isa_result}" ] || ! printf '%s' "${isa_result}" | jq -e '.id | type == "number"' >/dev/null 2>&1; then
+    echo "::warning::Supersede guidance could not be published for PR #${final_pr}; retrying on a later tick." >&2
+    echo "INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=${TRACKING_NUM} head=${isa_log_head} outcome=waiting via=${isa_via}" >&2
+    return 1
+  fi
+  # Existing superseded_issue_fingerprints entries are kept (idempotent on a
+  # retried tick); merged_issue_fingerprints stays as the audit trail.
+  isa_now_iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if ! jq --argjson issues "${isa_issues}" --argjson by "${isa_by}" --arg approved_by "${isa_approved_by}" \
+      --arg at "${isa_now_iso}" --arg stale_mode "${isa_stale_mode}" '
+      .superseded_issue_fingerprints = ((.superseded_issue_fingerprints // {}) | if type == "object" then . else {} end)
+      | reduce $issues[] as $n (.;
+          .superseded_issue_fingerprints[$n | tostring] //= {by: $by[$n | tostring], approved_by: $approved_by, at: $at})
+      | del(.integration_judge_supersede_pending)
+      | .integration_conflict_unresolved_ticks = 0
+      | .integration_sync_status = "healing"
+      | .integration_sync_last_error = ""
+      | (if $stale_mode == "clear" then del(.integration_supersede_approved_label_stale)
+         elif $stale_mode == "set" then .integration_supersede_approved_label_stale = true else . end)' \
+      "${STATE_FILE}" > "${STATE_FILE}.tmp" || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
+    echo "::warning::Could not record the approved supersede in the tracking state for #${TRACKING_NUM}; retrying on a later tick." >&2
+    echo "INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=${TRACKING_NUM} head=${isa_log_head} outcome=waiting via=${isa_via}" >&2
+    return 1
+  fi
+  isa_remove_args=()
+  # The pending record is gone after this tick, so no later tick removes
+  # ai:supersede-pending; on an unconfirmed labels read ([] fallback) the
+  # label may still be there, so ask for its removal anyway.
+  [ "${isa_pending_label_present}" != "true" ] && [ "${isa_labels_known}" = "true" ] || isa_remove_args+=(--remove-label "ai:supersede-pending")
+  [ "${isa_label_present}" != "true" ] || isa_remove_args+=(--remove-label "ai:supersede-approved")
+  if [ "${#isa_remove_args[@]}" -gt 0 ]; then
+    if gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" "${isa_remove_args[@]}" >/dev/null 2>&1; then
+      TRACKING_LABELS="$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -c 'map(select((if type == "object" then .name else . end) | IN("ai:supersede-pending", "ai:supersede-approved") | not))' 2>/dev/null || echo '[]')"
+    elif [ "${isa_label_present}" = "true" ]; then
+      echo "::warning::Could not remove supersede labels from tracking issue #${TRACKING_NUM}; ai:supersede-approved is marked stale and approves nothing until it is removed." >&2
+      if jq '.integration_supersede_approved_label_stale = true' "${STATE_FILE}" > "${STATE_FILE}.tmp"; then
+        mv "${STATE_FILE}.tmp" "${STATE_FILE}" || rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
+      else
+        rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
+      fi
+    else
+      echo "::warning::Could not remove ai:supersede-pending from tracking issue #${TRACKING_NUM} after the approved supersede; the label grants nothing." >&2
+    fi
+  fi
+  # The approval runs before the caller's lifetime-cap check, so keep the
+  # cap a hard bound here: at the cap, dispatch nothing and let the next
+  # tick's cap check park the project (the approval is already recorded).
+  if [ "$(jq -r '.integration_conflict_total_dispatches // 0' "${STATE_FILE}" 2>/dev/null || echo 0)" -ge "${INTEGRATION_CONFLICT_LIFETIME_MAX:-10}" ] 2>/dev/null; then
+    echo "::warning::Lifetime dispatch cap (${INTEGRATION_CONFLICT_LIFETIME_MAX:-10}) reached; the resolver is not dispatched after the approved supersede for PR #${final_pr}." >&2
+    isa_dispatch_rc=3
+  else
+    _dispatch_review_for_conflicts "${final_pr}" "${integration_branch}" || isa_dispatch_rc=$?
+  fi
+  isa_now_ts="$(date -u +%s)"
+  if [ "${isa_dispatch_rc}" -eq 0 ]; then
+    jq --argjson now "${isa_now_ts}" '.integration_conflict_dispatch_ts = $now
+      | .integration_conflict_total_dispatches = ((.integration_conflict_total_dispatches // 0) + 1)' \
+      "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" || rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
+  elif [ "${isa_dispatch_rc}" -eq 2 ]; then
+    jq --argjson now "${isa_now_ts}" '.integration_conflict_dispatch_ts = $now' \
+      "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" || rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
+  elif [ "${isa_dispatch_rc}" -ne 3 ]; then
+    echo "::warning::Resolver dispatch after the approved supersede failed for PR #${final_pr}; the normal conflict dispatch retries on a later tick." >&2
+  fi
+  post_state_comment || true
+  echo "INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=${TRACKING_NUM} head=${isa_log_head} outcome=approved via=${isa_via}" >&2
+  # Assumption (plan step f.7 said return 1 on a failed dispatch): the
+  # caller read unresolved_ticks before this reset, so falling through would
+  # call the judge again this tick.  Returning 0 instead leaves the retry to
+  # the normal cooldown dispatch on the next tick, which reads ticks = 0.
+  # Residual risk: on a hot-file conflict (effective_max_retries=0) that
+  # next tick calls the judge instead, bounded by the lifetime cap.
+  # dispatch_count is left alone, as on the judge's own dispatch path.
+  return 0
 }
 
 # Record the trusted merge index before the isolated judge edits the worktree.
@@ -18241,6 +19711,41 @@ heal_integration_branch_conflict() {
   local total_dispatches
   total_dispatches="$(jq -r '.integration_conflict_total_dispatches // 0' "${STATE_FILE}")"
 
+  # Refs #11872 plan D2 (approval): act on an operator approval of the
+  # pending supersede verdict, or void it when the final-PR head moved,
+  # before the pending gate below holds.
+  if _integration_supersede_check_approval "${final_pr}" "${final_pr_head_sha:-}" "${integration_branch}" "${default_branch}"; then
+    return 0
+  fi
+
+  # Refs #11872 plan D2: while a supersede verdict for this final PR waits
+  # for operator approval at the current head, do not call the judge again
+  # (one comment and one label write per verdict) and dispatch no resolver.
+  # This runs before the lifetime cap and the unresolved_ticks threshold, so
+  # neither the slot the verdict spent nor a hot-file threshold change can
+  # turn a pending verdict into a failed project or a resolver dispatch.  An
+  # unknown head fails closed and defers rather than posting a duplicate
+  # verdict.  The label is retried here only when this tick's TRACKING_LABELS
+  # shows it missing.  The gate only holds while
+  # INTEGRATION_JUDGE_SUPERSEDE_ENABLED is on: turning the switch off is the
+  # rollback and returns a pending project to the normal judge, resolver and
+  # lifetime-cap flow (the stale record is then ignored).
+  local integration_supersede_pending_head=""
+  integration_supersede_pending_head="$(jq -r --arg pr "${final_pr}" '
+    if ((.integration_judge_supersede_pending.pr // null) | tostring) == $pr
+    then (.integration_judge_supersede_pending.head // "" | strings) else "" end' "${STATE_FILE:-}" 2>/dev/null || true)"
+  if [ "${INTEGRATION_JUDGE_SUPERSEDE_ENABLED:-false}" = "true" ] &&
+     [[ "${integration_supersede_pending_head}" =~ ^[0-9a-f]{40}$ ]] &&
+     { [ -z "${final_pr_head_sha:-}" ] || [ "${final_pr_head_sha}" = "${integration_supersede_pending_head}" ]; }; then
+    echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${integration_supersede_pending_head} outcome=pending reason=awaiting_approval" >&2
+    if printf '%s' "${TRACKING_LABELS:-}" | jq -e 'type == "array" and (any(.[]?; (if type == "object" then .name else . end) == "ai:supersede-pending") | not)' >/dev/null 2>&1; then
+      ensure_label_exists "ai:supersede-pending" >/dev/null 2>&1 || true
+      gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:supersede-pending" >/dev/null 2>&1 ||
+        echo "::warning::Could not apply ai:supersede-pending to tracking issue #${TRACKING_NUM}; retrying on a later tick." >&2
+    fi
+    return 0
+  fi
+
   # Lifetime cap: once we've issued INTEGRATION_CONFLICT_LIFETIME_MAX
   # total resolver+judge dispatches across all retry episodes for this
   # integration branch, force a terminal "failed" state regardless of
@@ -18460,6 +19965,21 @@ Conflicting files: ${_ihbc_cap_conflict_text}"
         _record_judge_isolation_failure INTEGRATION_JUDGE "${STATE_FILE}" "${TRACKING_NUM}" "${TRACKING_LABELS:-}" || true
       fi
       echo '::warning::Integration judge isolation unavailable; deferring without consuming conflict dispatch budget.' >&2
+      return 0
+    fi
+    if [ "${integration_judge_result}" -eq 7 ]; then
+      # Refs #11872 plan D2: the judge's supersede verdict was recorded as
+      # pending operator approval.  The judge call spends one lifetime slot
+      # (like rc 0 and rc 5); no resolver is dispatched here.
+      total_dispatches=$((total_dispatches + 1))
+      jq --argjson total "${total_dispatches}" --arg episode_base "${integration_episode_base_sha}" \
+        '.integration_sync_status = "healing" |
+         .integration_conflict_total_dispatches = $total |
+         .integration_sync_last_error = "integration judge supersede verdict pending approval" |
+         .integration_conflict_episode_base_sha = (if $episode_base == "" then (.integration_conflict_episode_base_sha // "") else $episode_base end) |
+         del(.integration_judge_prompt_too_long)' \
+        "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+      post_state_comment || true
       return 0
     fi
     if [ "${integration_judge_result}" -eq 0 ]; then
@@ -32024,13 +33544,14 @@ STALL_EOF
         fi
       fi
 
-      local orig_title orig_body orig_issue_json orig_issue_is_heal orig_issue_is_managed orig_issue_is_check_triage
-      orig_issue_json="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${issue_num}" --jq '{title: (.title // ""), body: (.body // ""), heal: ([.labels[]?.name] | index("ai:workflow-heal") != null), managed: ([.labels[]?.name] | index("ai:orchestrator-managed") != null), check_triage: ([.labels[]?.name] | index("ai:check-triage") != null)}' || echo "")"
+      local orig_title orig_body orig_issue_json orig_issue_is_heal orig_issue_is_managed orig_issue_is_check_triage orig_issue_is_security
+      orig_issue_json="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${issue_num}" --jq '{title: (.title // ""), body: (.body // ""), heal: ([.labels[]?.name] | index("ai:workflow-heal") != null), managed: ([.labels[]?.name] | index("ai:orchestrator-managed") != null), check_triage: ([.labels[]?.name] | index("ai:check-triage") != null), security: ([.labels[]?.name] | index("ai:security") != null)}' || echo "")"
       orig_title="$(printf '%s' "${orig_issue_json}" | jq -r '.title // ""' 2>/dev/null || echo "")"
       orig_body="$(printf '%s' "${orig_issue_json}" | jq -r '.body // ""' 2>/dev/null || echo "")"
       orig_issue_is_heal="$(printf '%s' "${orig_issue_json}" | jq -r '.heal // false' 2>/dev/null || echo false)"
       orig_issue_is_managed="$(printf '%s' "${orig_issue_json}" | jq -r '.managed // false' 2>/dev/null || echo false)"
       orig_issue_is_check_triage="$(printf '%s' "${orig_issue_json}" | jq -r '.check_triage // false' 2>/dev/null || echo false)"
+      orig_issue_is_security="$(printf '%s' "${orig_issue_json}" | jq -r '.security // false' 2>/dev/null || echo false)"
       if [ -z "${orig_title}" ]; then
         echo "::warning::Could not read source issue #${issue_num} for re-issue; keeping it and its PR open."
         # Spend a recovery attempt so a persistent failure reaches skip/escalate.
@@ -32092,6 +33613,14 @@ REISSUE_EOF
       if [ "${orig_issue_is_check_triage}" = true ]; then
         ensure_label_exists 'ai:check-triage'
         _check_triage_reissue_label_args=(--label 'ai:check-triage')
+      fi
+      # Refs #11872 D1: a security-pass fix-up that waits for a shared
+      # default-branch fix keeps `ai:security`; the copied body carries the
+      # `- Depends on:` line and finding marker, and the security dependency
+      # hold verifies them only with that label.
+      if [ "${orig_issue_is_security}" = true ]; then
+        ensure_label_exists 'ai:security'
+        _check_triage_reissue_label_args+=(--label 'ai:security')
       fi
       # Issue #11690: only a wave item (local_id set, so TRACKING_LABELS is this
       # project's) inherits ai:priority; standalone recovery runs after the
@@ -45082,16 +46611,18 @@ STALL_EOF
         local orig_issue_json
         local orig_issue_is_heal
         local orig_issue_is_check_triage
+        local orig_issue_is_security
         local new_body
         local new_url
         local new_url_clean
         local bt='`'
         local new_num
-        orig_issue_json="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${issue_num}" --jq '{title: (.title // ""), body: (.body // ""), heal: ([.labels[]?.name] | index("ai:workflow-heal") != null), check_triage: ([.labels[]?.name] | index("ai:check-triage") != null)}' || echo "")"
+        orig_issue_json="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${issue_num}" --jq '{title: (.title // ""), body: (.body // ""), heal: ([.labels[]?.name] | index("ai:workflow-heal") != null), check_triage: ([.labels[]?.name] | index("ai:check-triage") != null), security: ([.labels[]?.name] | index("ai:security") != null)}' || echo "")"
         orig_title="$(printf '%s' "${orig_issue_json}" | jq -r '.title // ""' 2>/dev/null || echo "")"
         orig_body="$(printf '%s' "${orig_issue_json}" | jq -r '.body // ""' 2>/dev/null || echo "")"
         orig_issue_is_heal="$(printf '%s' "${orig_issue_json}" | jq -r '.heal // false' 2>/dev/null || echo false)"
         orig_issue_is_check_triage="$(printf '%s' "${orig_issue_json}" | jq -r '.check_triage // false' 2>/dev/null || echo false)"
+        orig_issue_is_security="$(printf '%s' "${orig_issue_json}" | jq -r '.security // false' 2>/dev/null || echo false)"
 
         local _std_reissue_extra="" _std_reissue_close_msg=""
         if [ -n "${STALL_REISSUE_EXTRA_GUIDANCE_ISSUE:-}" ] && [ "${STALL_REISSUE_EXTRA_GUIDANCE_ISSUE}" = "${issue_num}" ]; then
@@ -45148,6 +46679,11 @@ REISSUE_EOF
         if [ "${orig_issue_is_check_triage}" = true ] || printf '%s' "${labels_json:-[]}" | jq -e 'index("ai:check-triage") != null' >/dev/null 2>&1; then
           ensure_label_exists 'ai:check-triage'
           _check_triage_reissue_label_args=(--label 'ai:check-triage')
+        fi
+        # Keep ai:security (Refs #11872 D1, see the managed close_and_reissue).
+        if [ "${orig_issue_is_security}" = true ]; then
+          ensure_label_exists 'ai:security'
+          _check_triage_reissue_label_args+=(--label 'ai:security')
         fi
         new_url=""
         if [ -n "${orig_title}" ]; then
@@ -54270,6 +55806,8 @@ ${PR_DIFF}
     fi
     # Issue #12032: omitted when empty so the prompt stays byte-identical.
     _judge_verified_noop_prompt_section
+    # Refs #11872 plan D2: omitted when empty so the prompt stays byte-identical.
+    _judge_superseded_prompt_section
     if [ "${ANY_FAILED}" = "true" ]; then
       echo "WARNING: Some issues in this wave were closed without merge."
       # Issue #11134: name the items the plan stage closed from an answered

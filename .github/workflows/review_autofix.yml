@@ -2720,6 +2720,7 @@ jobs:
         if: env.PR_CLOSED != 'true'
         env:
           REVIEW_HEAD_CHECKOUT_REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GH_PAT }}
         run: |
           REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_checkout_pr_head_branch.sh"
           [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_checkout_pr_head_branch.sh"

@@ -1179,6 +1179,21 @@ def test_history_step_fallback_never_outlives_the_step_limit(tmp_path: Path) -> 
 	assert count.read_text(encoding="utf-8").count("x") == 3
 
 
+def test_orchestrate_poll_passes_security_pass_shared_fix_immediate_switch() -> None:
+	"""Refs #11872 (plan D1): the shared-fix switch rides with the advisory deferral switch."""
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	row = "SECURITY_PASS_SHARED_FIX_IMMEDIATE: ${{ vars.SECURITY_PASS_SHARED_FIX_IMMEDIATE || 'true' }}"
+	assert wf.count(row) == 2
+	steps = yaml.safe_load(wf)["jobs"]["poll"]["steps"]
+	with_defer = [step for step in steps if "SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED" in (step.get("env") or {})]
+	assert len(with_defer) == 2
+	for step in with_defer:
+		assert step["env"]["SECURITY_PASS_SHARED_FIX_IMMEDIATE"] == "${{ vars.SECURITY_PASS_SHARED_FIX_IMMEDIATE || 'true' }}", step.get("name")
+	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
+	assert 'if is_truthy "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}"; then' in poller
+	assert len(wf.encode("utf-8")) < 480_000
+
+
 # Issue #12165: a repository module imported by the poller's inline Python
 # must be staged by "Stage workflow support files"; a consumer checkout does
 # not carry it (orchestrate_plan_reference.py was missing, so the plan drift
@@ -1311,6 +1326,7 @@ def main() -> int:
 	_with_tmp(test_history_step_kills_a_hung_fetch_and_retries)
 	_with_tmp(test_history_step_first_attempt_success_fetches_once)
 	_with_tmp(test_history_step_fallback_never_outlives_the_step_limit)
+	test_orchestrate_poll_passes_security_pass_shared_fix_immediate_switch()
 	test_project_judge_receives_workflow_pin_facts()
 	return 0
 

@@ -2384,6 +2384,10 @@ INTEGRATION_TRACKING_BODY=""
 INTEGRATION_MERGED_SUB_ISSUES_LIST=""
 INTEGRATION_MERGED_SUB_ISSUE_COUNT="0"
 INTEGRATION_FINGERPRINTS_JSON="{}"
+# Refs #11872 plan D2: sub-issues an approved supersede_with_base verdict
+# replaced with the default branch's design ({"<n>": {"by": "<sha|#pr>"}}).
+INTEGRATION_SUPERSEDED_JSON="{}"
+INTEGRATION_SUPERSEDED_SUB_ISSUES_LIST=""
 INTEGRATION_JUDGE_GUIDANCE=""
 case "${TARGET_BRANCH:-${HEAD_REF:-}}" in
   orchestrator/project-*)
@@ -2497,6 +2501,44 @@ if [ "${IS_INTEGRATION_SYNC}" = "true" ] && [[ "${INTEGRATION_TRACKING_NUM}" =~ 
         INTEGRATION_FINGERPRINTS_JSON="$(printf '%s' "${_state_json}" | jq -c '
           .merged_issue_fingerprints // {}
         ' 2>/dev/null || echo "{}")"
+        # Refs #11872 plan D2: superseded_issue_fingerprints (written by
+        # _integration_supersede_check_approval in orchestrate_poll_process.sh)
+        # names sub-issues whose intent the default branch replaced. Each entry
+        # is revalidated with the poller's rules (positive integer key, `by` a
+        # 40-hex sha or #<pr>); an invalid entry, a non-object field or a jq
+        # error supersedes nothing, so fingerprints are never dropped on a
+        # parse error.
+        INTEGRATION_SUPERSEDED_JSON="$(printf '%s' "${_state_json}" | jq -c '
+          (.superseded_issue_fingerprints // {}) as $s
+          | if ($s | type) != "object" then {} else
+              ($s | with_entries(
+                select((.key | test("\\A[1-9][0-9]*\\z"))
+                  and ((.value | type) == "object")
+                  and ((.value.by | type) == "string")
+                  and (.value.by | test("\\A(?:[0-9a-f]{40}|#[0-9]+)\\z")))
+                | .value = {by: .value.by}))
+            end
+        ' 2>/dev/null || echo "{}")"
+        [ -n "${INTEGRATION_SUPERSEDED_JSON:-}" ] || INTEGRATION_SUPERSEDED_JSON="{}"
+        if [ "${INTEGRATION_SUPERSEDED_JSON}" != "{}" ]; then
+          # Assign only on success: a failed filter keeps every fingerprint.
+          if _fp_without_superseded="$(printf '%s' "${INTEGRATION_FINGERPRINTS_JSON}" | jq -c --argjson s "${INTEGRATION_SUPERSEDED_JSON}" '
+            if type == "object" then with_entries(select(.key as $k | ($s | has($k)) | not)) else error("fingerprints not an object") end
+          ' 2>/dev/null)" && [ -n "${_fp_without_superseded}" ]; then
+            INTEGRATION_FINGERPRINTS_JSON="${_fp_without_superseded}"
+            # Build the prompt list only when the fingerprints were actually
+            # removed, so the SUPERSEDED section never misstates them.
+            INTEGRATION_SUPERSEDED_SUB_ISSUES_LIST="$(printf '%s' "${INTEGRATION_SUPERSEDED_JSON}" | jq -r '
+              to_entries | sort_by(.key | tonumber)
+              | map("- sub-issue #" + .key + ": superseded by " + .value.by) | join("\n")
+            ' 2>/dev/null || echo "")"
+          else
+            # Filter failed: supersede nothing, so the superseded-issues file,
+            # the log line and the prompt agree with the unfiltered fingerprints.
+            INTEGRATION_SUPERSEDED_JSON="{}"
+          fi
+          unset _fp_without_superseded
+        fi
       fi
       unset _state_payload _state_json _state_v2_helper _state_v2_cand _state_v2_switch _state_v2_enabled
     fi
@@ -2516,6 +2558,18 @@ if [ "${IS_INTEGRATION_SYNC}" = "true" ] && [[ "${INTEGRATION_TRACKING_NUM}" =~ 
   # payloads via process environment variables.
   INTEGRATION_FINGERPRINTS_FILE="${RUNTIME_DIR}/integration_fingerprints.json"
   printf '%s' "${INTEGRATION_FINGERPRINTS_JSON}" > "${INTEGRATION_FINGERPRINTS_FILE}"
+  # Refs #11872 plan D2: verify_integration_fingerprints.py reads this file
+  # (INTEGRATION_SUPERSEDED_ISSUES_FILE) to skip superseded sub-issues and
+  # log INTEGRATION_FINGERPRINT_SUPERSEDED; {} means nothing is superseded.
+  _superseded_issues_out="${INTEGRATION_SUPERSEDED_JSON:-}"
+  [ -n "${_superseded_issues_out}" ] || _superseded_issues_out="{}"
+  INTEGRATION_SUPERSEDED_ISSUES_FILE="${RUNTIME_DIR}/integration_superseded_issues.json"
+  printf '%s' "${_superseded_issues_out}" > "${INTEGRATION_SUPERSEDED_ISSUES_FILE}"
+  echo "INTEGRATION_SUPERSEDED_ISSUES_FILE=${INTEGRATION_SUPERSEDED_ISSUES_FILE}" >> "$GITHUB_ENV"
+  if [ "${_superseded_issues_out}" != "{}" ]; then
+    echo "Integration resolver: $(printf '%s' "${_superseded_issues_out}" | jq -r 'length' 2>/dev/null || echo '?') superseded sub-issue(s) excluded from intent fingerprints."
+  fi
+  unset _superseded_issues_out
   # Persist the conflicted-paths-to-fingerprint mapping for the
   # post-resolve verification step below. The verification step is
   # gated on IS_INTEGRATION_SYNC == 'true' so this file only matters
@@ -2801,7 +2855,8 @@ PROMPT_TPL="${PROMPT_TPL}" \
   MERGED_SUB_ISSUE_COUNT="${INTEGRATION_MERGED_SUB_ISSUE_COUNT}" \
   SERENA_TOOL_HINTS_RESOLVER="${RESOLVER_SERENA_TOOL_HINTS:-}" \
   INTEGRATION_FINGERPRINTS_FILE="${INTEGRATION_FINGERPRINTS_FILE:-}" \
-  PYTHONSAFEPATH=1 python3 -c "import os,sys; tpl=open(os.environ['PROMPT_TPL'],encoding='utf-8').read(); keys=['CONFLICTED_FILES_COUNT','CONFLICTED_FILES_LIST','INTEGRATION_BRANCH','TRACKING_ISSUE_NUMBER','TRACKING_ISSUE_TITLE','TRACKING_ISSUE_BODY','MERGED_SUB_ISSUES_LIST','MERGED_SUB_ISSUE_COUNT','SERENA_TOOL_HINTS_RESOLVER']; [tpl := tpl.replace('{{'+k+'}}', os.environ.get(k,'')) for k in keys]; p=os.environ.get('INTEGRATION_FINGERPRINTS_FILE',''); fp=(open(p,encoding='utf-8',errors='replace').read() if (p and os.path.isfile(p) and os.access(p, os.R_OK)) else '{}'); tpl=tpl.replace('{{INTENT_FINGERPRINTS_JSON}}', fp); tpl=tpl.replace('{{JUDGE_GUIDANCE}}', os.environ.get('JUDGE_GUIDANCE','')); sys.stdout.write(tpl)" \
+  SUPERSEDED_SUB_ISSUES_LIST="${INTEGRATION_SUPERSEDED_SUB_ISSUES_LIST:-}" \
+  PYTHONSAFEPATH=1 python3 -c "import os,sys; tpl=open(os.environ['PROMPT_TPL'],encoding='utf-8').read(); import re; sl=os.environ.get('SUPERSEDED_SUB_ISSUES_LIST',''); tpl=re.sub(r'\[\[SUPERSEDED_SECTION_BEGIN\]\](.*?)\[\[SUPERSEDED_SECTION_END\]\]\n?', lambda m: ('\n'+m.group(1).replace('[[SUPERSEDED_SUB_ISSUES_LIST]]','\n'+sl)+'\n') if sl else '', tpl, flags=re.S); [tpl := tpl.replace(t,'') for t in ('[[SUPERSEDED_SECTION_BEGIN]]','[[SUPERSEDED_SUB_ISSUES_LIST]]','[[SUPERSEDED_SECTION_END]]')]; keys=['CONFLICTED_FILES_COUNT','CONFLICTED_FILES_LIST','INTEGRATION_BRANCH','TRACKING_ISSUE_NUMBER','TRACKING_ISSUE_TITLE','TRACKING_ISSUE_BODY','MERGED_SUB_ISSUES_LIST','MERGED_SUB_ISSUE_COUNT','SERENA_TOOL_HINTS_RESOLVER']; [tpl := tpl.replace('{{'+k+'}}', os.environ.get(k,'')) for k in keys]; p=os.environ.get('INTEGRATION_FINGERPRINTS_FILE',''); fp=(open(p,encoding='utf-8',errors='replace').read() if (p and os.path.isfile(p) and os.access(p, os.R_OK)) else '{}'); tpl=tpl.replace('{{INTENT_FINGERPRINTS_JSON}}', fp); tpl=tpl.replace('{{JUDGE_GUIDANCE}}', os.environ.get('JUDGE_GUIDANCE','')); sys.stdout.write(tpl)" \
   > "${CONFLICT_RESOLVER_PROMPT_FILE}"
 
 # ── Smoke-test override gate ──────────────────────────────────────

@@ -3589,6 +3589,137 @@ def test_main_root_failure_class_from_implement_run_result():
 	assert row["root_failure_class"] == "empty_output_streak"
 
 
+_PREFLIGHT_GUARD_TOKENS = (
+	"canonical_delete",
+	"bulk_delete",
+	"ledger_missing",
+	"base_missing",
+	"ledger_invalid",
+	"automation_path",
+	"heal_scope_empty",
+	"heal_scope_error",
+	"out_of_scope",
+)
+
+
+def _preflight_guard_line(reason: str, outcome: str = "rejected", timestamp: bool = True) -> str:
+	prefix = "2026-12-27T10:00:00.0000000Z " if timestamp else ""
+	return f"{prefix}IMPLEMENT_PREFLIGHT_GUARD outcome={outcome} reason={reason}\n"
+
+
+def test_root_failure_class_from_implement_preflight_guard_each_token():
+	parse = collector._root_failure_class_from_implement_preflight_guard
+	for token in _PREFLIGHT_GUARD_TOKENS:
+		stamped = [{"step_name": "s", "content": "noise\n" + _preflight_guard_line(token)}]
+		assert parse(stamped) == f"implement_preflight_{token}", token
+		plain = [{"step_name": "s", "content": _preflight_guard_line(token, timestamp=False)}]
+		assert parse(plain) == f"implement_preflight_{token}", token
+	assert set(_PREFLIGHT_GUARD_TOKENS) == collector.IMPLEMENT_PREFLIGHT_GUARD_REASONS
+	full_logs = [{"step_name": "Preflight destructive guard", "content": _preflight_guard_line("canonical_delete")}]
+	row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "Preflight destructive guard"}}
+	collector._apply_root_failure_class_from_full_logs(row, full_logs)
+	assert row["root_failure_class"] == "implement_preflight_canonical_delete"
+	assert row["symptom_step"] == "Preflight destructive guard"
+
+
+def test_root_failure_class_from_implement_preflight_guard_rejects_invalid():
+	parse = collector._root_failure_class_from_implement_preflight_guard
+	for content in (
+		_preflight_guard_line("not_a_token"),
+		"IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=BULK_DELETE\n",
+		_preflight_guard_line(""),
+		"IMPLEMENT_PREFLIGHT_GUARD outcome=rejected\n",
+		"IMPLEMENT_PREFLIGHT_GUARD reason=bulk_delete\n",
+		_preflight_guard_line("bulk_delete", outcome="passed"),
+		"IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=bulk_delete reason=out_of_scope\n",
+		"IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=bulk_delete stage=preflight\n",
+		"IMPLEMENT_PREFLIGHT_GUARD outcome=rejected  reason=bulk_delete\n",
+		"IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=bulk_delete junk\n",
+		"+ echo 'IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=bulk_delete'\n",
+		"echo IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=bulk_delete\n",
+	):
+		assert parse([{"step_name": "s", "content": content}]) is None, content
+	assert parse(None) is None
+	assert parse("IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=bulk_delete") is None
+	assert parse([None, {"step_name": "s", "content": None}]) is None
+	rejected = [{"step_name": "s", "content": _preflight_guard_line("bulk_delete")}]
+	fork_row = {"origin_trust": "fork", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}}
+	collector._apply_root_failure_class_from_full_logs(fork_row, rejected)
+	assert fork_row["root_failure_class"] is None
+	success_row = {"origin_trust": "trusted", "conclusion": "success", "failure_point": {"job_name": None, "step_name": None}}
+	collector._apply_root_failure_class_from_full_logs(success_row, rejected)
+	assert success_row["root_failure_class"] is None
+
+
+def test_root_failure_class_implement_run_result_failure_wins_over_preflight_guard():
+	full_logs = [
+		{"step_name": "a", "content": _implement_result_line("failure", "blocked")},
+		{"step_name": "b", "content": _preflight_guard_line("out_of_scope")},
+	]
+	row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "b"}}
+	collector._apply_root_failure_class_from_full_logs(row, full_logs)
+	assert row["root_failure_class"] == "blocked"
+	with_summary = [
+		{"step_name": "a", "content": _summary_line('{"finalize_reason":"editor_changes_lost"}')},
+		{"step_name": "b", "content": _preflight_guard_line("out_of_scope")},
+	]
+	summary_row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "b"}}
+	collector._apply_root_failure_class_from_full_logs(summary_row, with_summary)
+	assert summary_row["root_failure_class"] == "editor_changes_lost"
+
+
+def test_root_failure_class_preflight_guard_after_successful_implement_run_result():
+	full_logs = [
+		{"step_name": "Run Codex implementation", "content": _implement_result_line("success", "none")},
+		{"step_name": "Preflight destructive guard", "content": _preflight_guard_line("bulk_delete")},
+	]
+	row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "Preflight destructive guard"}}
+	collector._apply_root_failure_class_from_full_logs(row, full_logs)
+	assert row["root_failure_class"] == "implement_preflight_bulk_delete"
+	empty_row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}}
+	collector._apply_root_failure_class_from_full_logs(empty_row, [{"step_name": "s", "content": "plain failure output\n"}])
+	assert empty_row["root_failure_class"] is None
+
+
+def test_root_failure_class_implement_preflight_guard_last_line_wins():
+	parse = collector._root_failure_class_from_implement_preflight_guard
+	two_steps = [
+		{"step_name": "a", "content": _preflight_guard_line("ledger_missing")},
+		{"step_name": "b", "content": "other\n" + _preflight_guard_line("heal_scope_error")},
+	]
+	assert parse(two_steps) == "implement_preflight_heal_scope_error"
+	then_malformed = [{
+		"step_name": "a",
+		"content": _preflight_guard_line("automation_path") + "IMPLEMENT_PREFLIGHT_GUARD outcome=rejected  reason=bulk_delete\n",
+	}]
+	assert parse(then_malformed) == "implement_preflight_automation_path"
+
+
+def test_implement_preflight_guard_reasons_match_guard_script():
+	import re
+
+	script = (REPO_ROOT / "scripts" / "implement_step_preflight_destructive_guard.sh").read_text(encoding="utf-8")
+	pattern = re.compile(r'IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=([a-z_]+)"')
+	tokens: set[str] = set()
+	for line in script.splitlines():
+		if line.lstrip().startswith("#"):
+			continue
+		tokens.update(pattern.findall(line))
+	assert tokens
+	assert tokens == collector.IMPLEMENT_PREFLIGHT_GUARD_REASONS
+
+
+def test_main_root_failure_class_from_implement_preflight_guard():
+	log_text = "step output\n" + _preflight_guard_line("out_of_scope") + "trailer\n"
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert fetched == [3]
+	row = report["runs"][0]
+	assert row["root_failure_class"] == "implement_preflight_out_of_scope"
+
+
 def _promote_failed_line(reason: str, detail: str = "", timestamp: bool = True) -> str:
 	prefix = "2026-12-28T05:00:00.0000000Z " if timestamp else ""
 	suffix = f" {detail}" if detail else ""
@@ -3743,6 +3874,50 @@ def test_root_failure_class_promote_envgap_precedence():
 		assert untrusted_row["root_failure_class"] is None
 		collector._apply_root_failure_class_from_full_logs(untrusted_row, [env_gap_step])
 		assert untrusted_row["root_failure_class"] is None
+
+
+def test_root_failure_class_runner_setup_failed_fallback():
+	assert collector.RUNNER_SETUP_STEP_NAME == "Set up job"
+	assert collector.RUNNER_SETUP_FAILED_ROOT_FAILURE_CLASS == "runner_setup_failed"
+	setup_point = {"job_name": "tests-system-python (4)", "step_name": "Set up job"}
+	plain_logs = [{"step_name": "s", "content": "plain\n"}]
+	trusted = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": setup_point}
+	row = dict(trusted)
+	collector._apply_root_failure_class_from_full_logs(row, plain_logs)
+	assert row["root_failure_class"] == "runner_setup_failed"
+	# Marker-derived classes keep precedence over the runner-setup fallback.
+	promote_step = {"step_name": "p", "content": _promote_failed_line("smoke_gate_failed", _PROMOTE_SPACED_DETAIL)}
+	env_gap_step = {"step_name": "e", "content": _env_gap_line("gaps")}
+	for logs, expected in (
+		([{"step_name": "a", "content": _summary_line('{"finalize_reason":"editor_changes_lost"}')}], "editor_changes_lost"),
+		([{"step_name": "a", "content": _implement_result_line("failure", "blocked")}], "blocked"),
+		([promote_step], "smoke_gate_failed"),
+		([env_gap_step], "env_gap_gaps"),
+	):
+		row = dict(trusted)
+		collector._apply_root_failure_class_from_full_logs(row, logs)
+		assert row["root_failure_class"] == expected
+	# Other step names and malformed failure points stay None.
+	for step_name in (collector.PRE_RUNNER_FAILURE_STEP_NAME, "Run tests", "set up job", None, 7):
+		row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": step_name}}
+		collector._apply_root_failure_class_from_full_logs(row, plain_logs)
+		assert row["root_failure_class"] is None, step_name
+	for failure_point in (None, "Set up job", ["Set up job"]):
+		row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": failure_point}
+		collector._apply_root_failure_class_from_full_logs(row, plain_logs)
+		assert row["root_failure_class"] is None, failure_point
+	row = {"origin_trust": "trusted", "conclusion": "failure"}
+	collector._apply_root_failure_class_from_full_logs(row, plain_logs)
+	assert row["root_failure_class"] is None
+	# Untrusted, successful and cancelled runs stay None.
+	for other_row in (
+		{"origin_trust": "fork", "conclusion": "failure", "failure_point": dict(setup_point)},
+		{"origin_trust": "trusted", "conclusion": "failure", "log_download_status": "excluded_untrusted_origin", "failure_point": dict(setup_point)},
+		{"origin_trust": "trusted", "conclusion": "success", "failure_point": dict(setup_point)},
+		{"origin_trust": "trusted", "conclusion": "cancelled", "failure_point": dict(setup_point)},
+	):
+		collector._apply_root_failure_class_from_full_logs(other_row, plain_logs)
+		assert other_row["root_failure_class"] is None, other_row
 
 
 def test_main_root_failure_class_from_promote_cycle_failed():
@@ -7501,6 +7676,135 @@ def test_cached_resolver_terminal_prepush_unverified_reasons_sanitized():
 			assert "prepush_unverified_reasons" not in sanitized, poisoned
 		else:
 			assert sanitized["prepush_unverified_reasons"] == expected, poisoned
+	legacy = collector._sanitized_resolver_terminal_entry(dict(base_entry))
+	assert legacy == base_entry
+
+
+# ---------- combined_prior_reason / combined_prior_count on resolver_terminal (Refs #12502) ----------
+
+
+def _combined_prior_line(reason: str, count: str, stamp: bool = False) -> str:
+	prefix = "2026-12-27T10:00:00.1234567Z " if stamp else ""
+	return f"{prefix}RESOLVER_PROVENANCE_COMBINED_PRIOR reason={reason} count={count}"
+
+
+def test_resolver_terminal_combined_prior_attached_to_last_entry():
+	content = "\n".join(
+		[
+			_PREPUSH_RT_LINE.format(run=1),
+			_combined_prior_line("conflict_resolver_combined_unverified", "2", stamp=True),
+			_PREPUSH_RT_LINE.format(run=2),
+		]
+	)
+	entries = _prepush_apply(content)["resolver_terminal"]
+	assert len(entries) == 2
+	assert "combined_prior_reason" not in entries[0]
+	assert "combined_prior_count" not in entries[0]
+	assert entries[-1]["combined_prior_reason"] == "conflict_resolver_combined_unverified"
+	assert entries[-1]["combined_prior_count"] == 2
+	plain = _prepush_apply(_combined_prior_line("none", "0") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert plain["resolver_terminal"][-1]["combined_prior_reason"] == "none"
+	assert plain["resolver_terminal"][-1]["combined_prior_count"] == 0
+	padded = _prepush_apply(_combined_prior_line("none", "007") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert padded["resolver_terminal"][-1]["combined_prior_count"] == 7
+
+
+def test_resolver_terminal_combined_prior_last_valid_line_wins():
+	content = "\n".join(
+		[
+			_combined_prior_line("first_reason", "1"),
+			_combined_prior_line("second_reason", "3"),
+			_PREPUSH_RT_LINE.format(run=1),
+		]
+	)
+	last = _prepush_apply(content)["resolver_terminal"][-1]
+	assert (last["combined_prior_reason"], last["combined_prior_count"]) == ("second_reason", 3)
+	multi = [
+		{"step_name": "a", "content": _combined_prior_line("step_one", "4")},
+		{"step_name": "b", "content": _combined_prior_line("step_two", "5") + "\n" + _PREPUSH_RT_LINE.format(run=1)},
+	]
+	assert collector._resolver_combined_prior_from_full_logs(multi) == ("step_two", 5)
+	kept = "\n".join(
+		[
+			_combined_prior_line("kept_reason", "6"),
+			_combined_prior_line("Bad", "1"),
+			_combined_prior_line("other", "x"),
+			_PREPUSH_RT_LINE.format(run=1),
+		]
+	)
+	last = _prepush_apply(kept)["resolver_terminal"][-1]
+	assert (last["combined_prior_reason"], last["combined_prior_count"]) == ("kept_reason", 6)
+
+
+def test_resolver_terminal_combined_prior_malformed_dropped():
+	malformed = [
+		_combined_prior_line("Upper", "1"),
+		_combined_prior_line("9starts_digit", "1"),
+		_combined_prior_line("a" * 82, "1"),
+		_combined_prior_line("ok", "-1"),
+		_combined_prior_line("ok", "abc"),
+		_combined_prior_line("ok", "12345678"),
+		_combined_prior_line("ok", ""),
+		_combined_prior_line("ok", "1") + " extra=1",
+		"+ echo " + _combined_prior_line("ok", "1"),
+		"::error::" + _combined_prior_line("ok", "1"),
+		"RESOLVER_PROVENANCE_COMBINED_PRIOR reason=ok",
+		"RESOLVER_PROVENANCE_COMBINED_PRIOR count=1 reason=ok",
+	]
+	for bad_line in malformed:
+		run = _prepush_apply(bad_line + "\n" + _PREPUSH_RT_LINE.format(run=1) + "\n")
+		last = run["resolver_terminal"][-1]
+		assert "combined_prior_reason" not in last, bad_line
+		assert "combined_prior_count" not in last, bad_line
+	at_cap = _prepush_apply(_combined_prior_line("a" * 81, "9999999") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert at_cap["resolver_terminal"][-1]["combined_prior_reason"] == "a" * 81
+	assert at_cap["resolver_terminal"][-1]["combined_prior_count"] == 9999999
+	assert collector._resolver_combined_prior_from_full_logs(None) is None
+	assert collector._resolver_combined_prior_from_full_logs([None, {"content": 5}, "x"]) is None
+	assert collector._resolver_combined_prior_from_full_logs([]) is None
+
+
+def test_resolver_terminal_combined_prior_absent_without_line():
+	run = _prepush_apply(_PREPUSH_RT_LINE.format(run=1))
+	assert "combined_prior_reason" not in run["resolver_terminal"][-1]
+	assert "combined_prior_count" not in run["resolver_terminal"][-1]
+	no_terminal = _prepush_apply(_combined_prior_line("none", "1"))
+	assert "resolver_terminal" not in no_terminal
+	content = _combined_prior_line("forged", "1") + "\n" + _PREPUSH_RT_LINE.format(run=1)
+	untrusted = _prepush_apply(content, {"origin_trust": "untrusted"})
+	assert "resolver_terminal" not in untrusted
+	excluded = _prepush_apply(content, {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"})
+	assert "resolver_terminal" not in excluded
+
+
+def test_cached_resolver_terminal_combined_prior_sanitized():
+	content = "\n".join(
+		[
+			_prepush_detail_line("gate_dir"),
+			_combined_prior_line("conflict_resolver_combined_unverified", "2"),
+			_PREPUSH_RT_LINE.format(run=1),
+		]
+	)
+	run = _prepush_apply(content)
+	cached = collector._cached_resolver_terminal({"resolver_terminal": run["resolver_terminal"]})
+	assert cached == run["resolver_terminal"]
+	assert list(cached[-1]) == list(run["resolver_terminal"][-1])
+	assert list(cached[-1])[-3:] == ["prepush_unverified_reasons", "combined_prior_reason", "combined_prior_count"]
+	base_entry = {"pr": 12, "attempts": 1, "exit_class": "provenance", "rc": 1, "fp_violations": 0, "markers": 0}
+	for bad_reason in ("Bad", "a" * 82, 5, None, "", "x y", "x\n::error::y"):
+		sanitized = collector._sanitized_resolver_terminal_entry(
+			dict(base_entry, combined_prior_reason=bad_reason, combined_prior_count=3)
+		)
+		assert sanitized is not None, bad_reason
+		assert "combined_prior_reason" not in sanitized, bad_reason
+		assert sanitized["combined_prior_count"] == 3, bad_reason
+	for bad_count in (-1, True, 1.0, "3", 10**7, None):
+		sanitized = collector._sanitized_resolver_terminal_entry(
+			dict(base_entry, combined_prior_reason="none", combined_prior_count=bad_count)
+		)
+		assert sanitized is not None, bad_count
+		assert "combined_prior_count" not in sanitized, bad_count
+		assert sanitized["combined_prior_reason"] == "none", bad_count
 	legacy = collector._sanitized_resolver_terminal_entry(dict(base_entry))
 	assert legacy == base_entry
 
