@@ -37,7 +37,7 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T17:26:32Z",
+  "tick_at": "2026-12-30T17:41:48Z",
   "totals": {
     "deferred": 0,
     "running": 2,
