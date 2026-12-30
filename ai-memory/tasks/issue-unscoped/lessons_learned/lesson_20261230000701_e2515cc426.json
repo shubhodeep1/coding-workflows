@@ -1,0 +1,30 @@
+{
+  "discovered_at": "2026-12-30T00:07:01Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/ci.yml:5783-5786; cited_path=.github/workflows/ci.yml; files_touched=.github/workflows/review_autofix.yml, agents.d/wfopt-2026-12-29-memory-read-clone-timeout.md, agents.d/wfopt-2026-12-29-review-checkout-pr-closed.md, analysis/recommendation-processing-report.md, analysis/workflow-optimization-2026-12-29.md, changelog.d/wfopt-2026-12-29-collector-runner-setup-failed.md, changelog.d/wfopt-2026-12-29-memory-read-clone-timeout.md, changelog.d/wfopt-2026-12-29-review-checkout-pr-closed.md, changelog.d/wfopt-2026-12-29-semble-python-fallback-cause.md, scripts/ai_memory_lib.py, scripts/collect_workflow_logs.py, scripts/review_autofix_step_checkout_pr_head_branch.sh, scripts/targeted_file_context.py, tests/test_ai_memory_read_retry.py, tests/test_collect_workflow_logs.py, tests/test_review_checkout_head_diagnostics.py, tests/test_targeted_file_context.py.",
+  "phase": "review_autofix",
+  "pr_number": 12528,
+  "record_id": "lesson_20261230000701_e2515cc426",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    ".github/workflows/review_autofix.yml",
+    "agents.d/wfopt-2026-12-29-memory-read-clone-timeout.md",
+    "agents.d/wfopt-2026-12-29-review-checkout-pr-closed.md",
+    "analysis/recommendation-processing-report.md",
+    "analysis/workflow-optimization-2026-12-29.md",
+    "changelog.d/wfopt-2026-12-29-collector-runner-setup-failed.md",
+    "changelog.d/wfopt-2026-12-29-memory-read-clone-timeout.md",
+    "changelog.d/wfopt-2026-12-29-review-checkout-pr-closed.md",
+    "changelog.d/wfopt-2026-12-29-semble-python-fallback-cause.md",
+    "scripts/ai_memory_lib.py",
+    "scripts/collect_workflow_logs.py",
+    "scripts/review_autofix_step_checkout_pr_head_branch.sh",
+    "scripts/targeted_file_context.py",
+    "tests/test_ai_memory_read_retry.py",
+    "tests/test_collect_workflow_logs.py",
+    "tests/test_review_checkout_head_diagnostics.py",
+    "tests/test_targeted_file_context.py"
+  ]
+}
