@@ -11,7 +11,12 @@
       "run_id": 52702343314,
       "run_status": "in_progress",
       "started_at": "2026-12-30T07:22:05Z",
-      "substate": "InitializingSession",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1681,
+        "total": 1685
+      },
       "tracking_issue": 12582,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
@@ -19,47 +24,43 @@
     {
       "github_issue": 12591,
       "head_branch": "ai/issue-12591",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52703173263",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52703173264",
       "issue_status": "done",
       "local_id": "unblock-cancel-fixup-read-retry",
       "phase": "ai:done",
-      "run_id": 52703173263,
+      "run_id": 52703173264,
       "run_status": "in_progress",
       "started_at": "2026-12-30T07:27:58Z",
+      "substate": "Succeeded",
       "tracking_issue": 12588,
       "wave": 1,
-      "workflow": "CI quick"
+      "workflow": "Internal: AI Review & Autofix"
     },
     {
       "github_issue": 12592,
       "head_branch": "ai/issue-12592",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52699790416",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52704185599",
       "issue_status": "done",
       "local_id": "drift-audit-skip-when-disabled",
       "phase": "ai:done",
-      "run_id": 52699790416,
+      "run_id": 52704185599,
       "run_status": "in_progress",
-      "started_at": "2026-12-30T07:04:15Z",
+      "started_at": "2026-12-30T07:35:08Z",
       "substate": "Succeeded",
-      "tokens": {
-        "input": 6,
-        "output": 1828,
-        "total": 1834
-      },
       "tracking_issue": 12588,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T07:37:54Z",
+  "tick_at": "2026-12-30T07:45:50Z",
   "totals": {
     "deferred": 0,
     "running": 3,
     "tokens": {
-      "input": 6,
-      "output": 1828,
-      "total": 1834
+      "input": 4,
+      "output": 1681,
+      "total": 1685
     },
     "tracking_issues": 3
   },
