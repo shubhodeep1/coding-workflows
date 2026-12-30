@@ -1221,6 +1221,26 @@ def test_normalized_run_view_passes_through_prepush_unverified_reasons():
 	assert view["resolver_terminal"][0] is not entry
 
 
+def test_normalized_run_view_passes_through_combined_prior():
+	# Refs #12502: the collector's combined-prior keys reach the analysis context unchanged.
+	entry = {
+		"pr": 12,
+		"attempts": 1,
+		"exit_class": "provenance",
+		"rc": 1,
+		"fp_violations": 0,
+		"markers": 0,
+		"prov_reason": "prepush_retry",
+		"combined_prior_reason": "none",
+		"combined_prior_count": 2,
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "resolver_terminal": [entry]})
+	assert view["resolver_terminal"][0] == entry
+	assert view["resolver_terminal"][0]["combined_prior_reason"] == "none"
+	assert view["resolver_terminal"][0]["combined_prior_count"] == 2
+	assert view["resolver_terminal"][0] is not entry
+
+
 # ---------- script-mode entry point ---------------------------------------
 # CI's "Workflow log analyzer coverage gate" invokes this file directly:
 #   python3 -m coverage run tests/test_analyze_workflow_logs.py

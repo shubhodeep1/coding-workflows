@@ -57,6 +57,10 @@
 # Fail-open: a failed listing or status read skips that PR this tick.
 # Logs: one `REVIEW_FINAL_CI_SWEEP outcome=... ` summary line, plus the
 # helper's `REVIEW_FINAL_CI` lines.
+# Both `outcome=done` summary lines (this pass and the base-sync pass) end
+# with `api_calls=<n|unknown>` (issue #12505): the `v1 cmd=` lines the gh
+# call counter shim logged during that pass (_fci_gh_call_count), `unknown`
+# when the counter is off, its log is unreadable, or the count went down.
 # Rotation (issue #12216). The cap used to go to the same newest PRs every
 # tick (the snapshot lists newest first), so with ~50 approved heads the
 # older ones were never reached; a head answered only `merge_lease_held` /
@@ -69,8 +73,8 @@
 # group larger than the cap rotates; priority heads keep coming first in
 # snapshot order, and the order between groups is unchanged. An unreadable
 # or invalid clock means slot 0, offset 0 (the old order). The done line's
-# trailing `rotate_offset=<k>` field is the known-success group's offset
-# (0 when it does not rotate). No API call and no stored state.
+# `rotate_offset=<k>` field (just before the trailing `api_calls=`) is the
+# known-success group's offset (0 when it does not rotate). No API call and no stored state.
 #
 # Base sync after a failed final CI run (final-CI self-heal, 2026-11-17).
 # A head whose only verdict is a failed CI run never gets another one:
@@ -535,6 +539,45 @@ review_final_ci_sweep_rotate_slot()
 	return 0
 }
 
+# `_fci_gh_call_count` (issue #12505): prints how many gh calls the gh call
+# counter shim (scripts/gh_call_counter/gh) has logged so far, i.e. the
+# number of lines beginning `v1 cmd=` in its log (same path expression as
+# the shim; `v1pages` lines are not counted). Prints `unknown` when
+# GH_CALL_COUNTER_ENABLED is `false` or the log is not a readable regular
+# file. Diagnostic only: reads a local file, no API call. Always returns 0.
+_fci_gh_call_count()
+{
+	local fci_gcc_log="${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}" fci_gcc_n=""
+	if [ "${GH_CALL_COUNTER_ENABLED:-true}" = "false" ] || [ ! -f "${fci_gcc_log}" ] || [ ! -r "${fci_gcc_log}" ]; then
+		echo unknown
+		return 0
+	fi
+	# grep -c exits 1 on no match but still prints 0.
+	fci_gcc_n="$(grep -c '^v1 cmd=' "${fci_gcc_log}" 2>/dev/null)" || true
+	if [[ "${fci_gcc_n}" =~ ^[0-9]+$ ]]; then
+		echo "${fci_gcc_n}"
+	else
+		echo unknown
+	fi
+	return 0
+}
+
+# `_fci_gh_call_delta <before> <after>` (issue #12505): prints after - before
+# when both are plain counts and the difference is not negative, else
+# `unknown` (a count was unknown, or the log was cut short mid-pass).
+# Always returns 0.
+_fci_gh_call_delta()
+{
+	local fci_gcc_before="${1:-}" fci_gcc_after="${2:-}"
+	if [[ "${fci_gcc_before}" =~ ^[0-9]{1,12}$ ]] && [[ "${fci_gcc_after}" =~ ^[0-9]{1,12}$ ]] \
+		&& [ "$((10#${fci_gcc_after}))" -ge "$((10#${fci_gcc_before}))" ]; then
+		echo "$(( 10#${fci_gcc_after} - 10#${fci_gcc_before} ))"
+	else
+		echo unknown
+	fi
+	return 0
+}
+
 review_final_ci_sweep_main()
 {
 	local helpers_dir wf max listing candidates count checked=0 ensured=0 skipped_gate=0 number sha ref state known_state fci_known_ci_final
@@ -546,6 +589,8 @@ review_final_ci_sweep_main()
 	# Rotation (issue #12216; header).
 	local fci_rot_slot=0 fci_rot_offset=0 fci_rot_meta=""
 	local -A fci_lane_prio=() fci_lane_updated=()
+	# Per-pass gh call counts (issue #12505; diagnostic only).
+	local fci_gh_calls_main_start="unknown" fci_gh_calls_base_start="unknown"
 	wf="${REVIEW_FINAL_CI_WORKFLOW:-}"
 	if [ -z "${wf}" ]; then
 		echo "REVIEW_FINAL_CI_SWEEP outcome=disabled"
@@ -560,6 +605,9 @@ review_final_ci_sweep_main()
 		echo "REVIEW_FINAL_CI_SWEEP outcome=skip reason=no_snapshot"
 		return 0
 	fi
+	# Issue #12505: the gh calls this pass makes, from the gh call counter log
+	# (diagnostic `api_calls=` field on the summary line; no API call).
+	fci_gh_calls_main_start="$(_fci_gh_call_count)"
 	max="${FINAL_CI_SWEEP_MAX_PER_TICK:-10}"
 	{ [[ "${max}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${max}))" -ge 1 ] && [ "$((10#${max}))" -le 50 ]; } || max=10
 	max=$((10#${max}))
@@ -770,7 +818,8 @@ review_final_ci_sweep_main()
 			base_sync_queue+="${number} ${sha} ${ref:--} ${PR_FINAL_CI_FAILED_AT:--}"$'\n'
 		fi
 	done <<< "${candidates}"
-	echo "REVIEW_FINAL_CI_SWEEP outcome=done candidates=${count} checked=${checked} gate_not_success=${skipped_gate} ensured=${ensured} cap=${max} deferred_priority_lane=${fci_lane_deferred} rotate_offset=${fci_rot_offset}"
+	echo "REVIEW_FINAL_CI_SWEEP outcome=done candidates=${count} checked=${checked} gate_not_success=${skipped_gate} ensured=${ensured} cap=${max} deferred_priority_lane=${fci_lane_deferred} rotate_offset=${fci_rot_offset} api_calls=$(_fci_gh_call_delta "${fci_gh_calls_main_start}" "$(_fci_gh_call_count)")"
+	fci_gh_calls_base_start="$(_fci_gh_call_count)"
 
 	# Base-sync pass (header: "Base sync after a failed final CI run").
 	base_sync_switch="$(printf '%s' "${FINAL_CI_SWEEP_BASE_SYNC_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
@@ -854,7 +903,7 @@ review_final_ci_sweep_main()
 			--listing-file "${FINAL_CI_SWEEP_LISTING_FILE}" --snapshot-file "${FINAL_CI_SWEEP_PR_SNAPSHOT}" 2>/dev/null || true
 	fi
 	rm -f "${FINAL_CI_SWEEP_LISTING_FILE}"
-	echo "REVIEW_FINAL_CI_SWEEP_BASE_SYNC outcome=done candidates=$(printf '%s' "${base_sync_queue}" | grep -c .) checked=${base_sync_checked} cap=${max} deferred_priority_lane=${fci_lane_deferred}"
+	echo "REVIEW_FINAL_CI_SWEEP_BASE_SYNC outcome=done candidates=$(printf '%s' "${base_sync_queue}" | grep -c .) checked=${base_sync_checked} cap=${max} deferred_priority_lane=${fci_lane_deferred} api_calls=$(_fci_gh_call_delta "${fci_gh_calls_base_start}" "$(_fci_gh_call_count)")"
 	return 0
 }
 

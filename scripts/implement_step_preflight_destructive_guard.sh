@@ -13,6 +13,17 @@
 # workspace copy. Pass values through the step env: (GitHub does not
 # substitute workflow expressions inside a script file).
 set -euo pipefail
+# IMPLEMENT_PREFLIGHT_GUARD contract (#12503): immediately before every
+# non-zero exit this script prints exactly one stdout line
+#   IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=<token>
+# with a literal token from the fixed set: canonical_delete bulk_delete
+# ledger_missing base_missing ledger_invalid automation_path heal_scope_empty
+# out_of_scope heal_scope_error. The line carries no other fields and no
+# user-controlled values. A new non-zero exit must print the line with a new
+# snake_case token, also added to ALLOWED_REASONS and EXPECTED_REASON_ORDER in
+# tests/test_implement_preflight_guard_reason.py and to
+# IMPLEMENT_PREFLIGHT_GUARD_REASONS in scripts/collect_workflow_logs.py. Implicit set -e aborts are
+# not explicit exits and print no reason line.
 
 TEMP_INDEX_FILE="$(mktemp "${TMPDIR:-/tmp}/implement-preflight-index.XXXXXX")"
 VIRTUAL_CLEANUP_FILE="$(mktemp "${TMPDIR:-/tmp}/implement-preflight-cleanup.XXXXXX")"
@@ -180,6 +191,7 @@ if [ -n "${deleted_staged}" ]; then
       printf '%s\n' "${deleted_staged}"
       echo '__DCD_EOF__'
     } >> "$GITHUB_OUTPUT"
+    echo "IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=canonical_delete"
     exit 1
   fi
 
@@ -209,6 +221,7 @@ if [ -n "${deleted_staged}" ]; then
       printf '%s\n' "${deleted_staged}"
       echo '__DCD_EOF__'
     } >> "$GITHUB_OUTPUT"
+    echo "IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=bulk_delete"
     exit 1
   fi
 fi
@@ -223,6 +236,7 @@ if [ "${is_self_repo}" = "true" ]; then
       echo "staged_support_rebase_conflict=true"
       echo "staged_support_rebase_conflict_files=${STAGED_SUPPORT_LEDGER:-STAGED_SUPPORT_LEDGER}"
     } >> "$GITHUB_OUTPUT"
+    echo "IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=ledger_missing"
     exit 1
   fi
   if [ -z "${STAGED_SUPPORT_BASE_DIR:-}" ] || [ ! -d "${STAGED_SUPPORT_BASE_DIR:-}" ]; then
@@ -231,6 +245,7 @@ if [ "${is_self_repo}" = "true" ]; then
       echo "staged_support_rebase_conflict=true"
       echo "staged_support_rebase_conflict_files=${STAGED_SUPPORT_BASE_DIR:-STAGED_SUPPORT_BASE_DIR}"
     } >> "$GITHUB_OUTPUT"
+    echo "IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=base_missing"
     exit 1
   fi
   while IFS= read -r preflight_staged_support_path; do
@@ -242,6 +257,7 @@ if [ "${is_self_repo}" = "true" ]; then
           echo "staged_support_rebase_conflict=true"
           echo "staged_support_rebase_conflict_files=${preflight_staged_support_path}"
         } >> "$GITHUB_OUTPUT"
+        echo "IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=ledger_invalid"
         exit 1
         ;;
     esac
@@ -252,6 +268,7 @@ if [ "${is_self_repo}" = "true" ]; then
         echo "staged_support_rebase_conflict=true"
         echo "staged_support_rebase_conflict_files=${preflight_staged_support_path}"
       } >> "$GITHUB_OUTPUT"
+      echo "IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=base_missing"
       exit 1
     fi
     preflight_staged_support_mode="$(stat -c '%a' -- "${preflight_staged_support_path}" 2>/dev/null || true)"
@@ -315,6 +332,7 @@ if [ -n "${automation_paths}" ]; then
     } >> "$GITHUB_OUTPUT"
     echo "::error::Automation-path grant denied ${automation_count} staged path(s)."
     echo "IMPLEMENT_AUTOMATION_PATH_GUARD mode=check outcome=rejected reason=${automation_reason} issue=${ISSUE_NUMBER} count=${automation_count}"
+    echo "IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=automation_path"
     exit 1
   fi
   echo "IMPLEMENT_AUTOMATION_PATH_GUARD mode=check outcome=granted issue=${ISSUE_NUMBER} count=0"
@@ -366,6 +384,7 @@ else
       10)
         if [ "${HEAL_ROUTE:-false}" = true ]; then
           echo '::error::Verified heal scope is empty; refusing scope check.' >&2
+          echo "IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=heal_scope_empty"
           exit 1
         fi
         echo "::notice::files_touched scope guard skipped: issue declares no files_touched allowlist."
@@ -390,12 +409,14 @@ else
             echo '__SVA_EOF__'
           } >> "$GITHUB_OUTPUT"
           rm -f "${scope_allowlist_file}"
+          echo "IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=out_of_scope"
           exit 1
         fi
         ;;
       *)
         if [ "${HEAL_ROUTE:-false}" = true ]; then
           echo "::error::Heal scope guard failed with exit ${scope_rc}; refusing scope check." >&2
+          echo "IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=heal_scope_error"
           exit 1
         fi
         echo "::warning::files_touched scope guard failed open (helper exit ${scope_rc}); staged change set not scope-checked this run."

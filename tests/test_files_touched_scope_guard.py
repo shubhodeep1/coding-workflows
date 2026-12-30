@@ -531,7 +531,13 @@ def test_fragment_master_toggle_off_skips() -> None:
 	assert "disabled" in log.lower()
 
 
-_COMMIT_RESULT_GUARD_LINE = re.compile(r"\s*IMPLEMENT_COMMIT_GUARD=[a-z0-9_]+")
+_COMMIT_RESULT_GUARD_LINE = re.compile(
+	r"\s*IMPLEMENT_COMMIT_GUARD=[a-z0-9_]+"
+	# The preflight guard prints one literal IMPLEMENT_PREFLIGHT_GUARD reason
+	# line before each refusal exit (issue #12503). Like the commit tag it is
+	# preflight-only diagnostics, not guard logic.
+	r'|\s*echo "IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=[a-z][a-z0-9_]*"'
+)
 
 
 def _strip_comments(fragment: str) -> str:
