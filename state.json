@@ -4,26 +4,6 @@
     {
       "github_issue": 12584,
       "head_branch": "ai/issue-12584",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52702343314",
-      "issue_status": "done",
-      "local_id": "unblock-invalid-verdict-name",
-      "phase": "ai:done",
-      "run_id": 52702343314,
-      "run_status": "in_progress",
-      "started_at": "2026-12-30T07:22:05Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 1681,
-        "total": 1685
-      },
-      "tracking_issue": 12582,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12584,
-      "head_branch": "ai/issue-12584",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52705166350",
       "issue_status": "done",
       "local_id": "unblock-invalid-verdict-name",
@@ -145,14 +125,14 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T08:25:30Z",
+  "tick_at": "2026-12-30T08:37:48Z",
   "totals": {
     "deferred": 0,
-    "running": 8,
+    "running": 7,
     "tokens": {
-      "input": 48,
-      "output": 15514,
-      "total": 15562
+      "input": 44,
+      "output": 13833,
+      "total": 13877
     },
     "tracking_issues": 3
   },
