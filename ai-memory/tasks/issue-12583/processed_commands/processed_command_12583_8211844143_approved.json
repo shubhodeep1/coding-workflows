@@ -5,13 +5,26 @@
   "entry_id": "processed_command_12583_8211844143_approved",
   "issue_number": 12583,
   "metadata": {
+    "branch": "ai/issue-12583",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-23-validation-duration-collector.md",
+      "scripts/analyze_workflow_logs.py",
+      "scripts/collect_workflow_logs.py",
+      "tests/test_analyze_workflow_logs.py",
+      "tests/test_collect_workflow_logs.py"
+    ],
+    "issue_number": 12583,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12583",
+    "pr_number": 12587,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12587",
+    "run_attempt": "1",
+    "run_id": "52691842307",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52691842307"
   },
   "run_attempt": 1,
   "run_id": "52691842307",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-30T06:08:04Z",
+  "status": "completed",
+  "timestamp": "2026-12-30T06:14:39Z",
   "workflow": "implement"
 }
