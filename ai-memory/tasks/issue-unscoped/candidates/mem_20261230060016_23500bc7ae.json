@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Hard limits: ... Stay inside files_touched.\" (linked issue #12553, pipeline plan grant `files_touched`: `.github/workflows/review_autofix.yml`, `tests/test_gh_app_read_workflow_review.py`, `changelog.d/github-app-read-review.md`, `tests/**`, `changelog.d/*`, `agents.d/*`)\n  expected_change_site: scripts/review_autofix_step_evaluate_gate.sh, `gate_review_code_scripts`, line 959 (outside the approved files_touched grant)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The last-run diff edits `scripts/review_autofix_step_evaluate_gate.sh:959` to add `gh_app_read_token.sh` to `gate_review_code_scripts`, and no glob in the grant covers that file. Reviewers disagree on severity: anthropic_claude-opus-5_5 says NIT, z-ai_glm-5_3-flash says MAJOR, openai_gpt-6-luna says BLOCKER (the highest). anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash say the edit was needed because `test_review_code_list_classifies_every_staged_script` (tests/test_review_autofix_clean_same_head_gate.py, tests/test_review_autofix_terminal_same_head_gate.py) fails when a staged script is not classified. They also say no in-scope alternative exists and the placement is semantically correct. They want explicit acceptance or a grant amendment, not a revert. anthropic_claude-sonnet-5_5 looked at this item and chose not to report it as a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"Stay inside files_touched.\" (issue #12553, Hard limits). The pipeline plan grant lists `.github/workflows/review_autofix.yml`, `tests/test_gh_app_read_workflow_review.py`, `changelog.d/github-app-read-review.md`, `tests/**`, `changelog.d/*` and `agents.d/*`.\n  Expected change site: scripts/review_autofix_step_evaluate_gate.sh, `gate_review_code_scripts`, line 959. No glob in the grant covers this file.\n  Evidence of absence: the last-run diff edits scripts/review_autofix_step_evaluate_gate.sh, which is outside the grant. No in-scope alternative exists. Removing the helper from the workflow breaks the fetch and cleanup steps. Exempting it in tests/** weakens the same-head-gate contract test. The issue's \"Expected files\" note asks for updates to the registries the change affects. The reviewer calls this a minimal, necessary deviation, not a missing deliverable, and says a human or the judge should record acceptance.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Stay inside files_touched.\"\n  Expected change site: The approved files_touched grant, which lists the workflow, its test, changelog fragments, tests, and agents fragments.\n  Evidence of absence: The grant does not include scripts/review_autofix_step_evaluate_gate.sh, but the last-run diff modifies that file at line 959 to add gh_app_read_token.sh to gate_review_code_scripts.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"Hard limits: ... Stay inside files_touched.\" (linked issue #12553, pipeline plan grant `files_touched`: `.github/workflows/review_autofix.yml`, `tests/test_gh_app_read_workflow_review.py`, `changelog.d/github-app-read-review.md`, `tests/**`, `changelog.d/*`, `agents.d/*`)\n  Expected change site: The approved files_touched grant \u2014 `scripts/review_autofix_step_evaluate_gate.sh` is not on it.\n  Evidence of absence: This is an out-of-grant addition, not an absence. The LAST RUN DIFF adds `gh_app_read_token.sh` to `gate_review_code_scripts` at `scripts/review_autofix_step_evaluate_gate.sh:959`. The PR made the edit necessary: `test_review_code_list_classifies_every_staged_script` (tests/test_review_autofix_clean_same_head_gate.py, tests/test_review_autofix_terminal_same_head_gate.py) fails when a staged script is unclassified, which turned delta final CI red (PR comment entry[5]). Removing the line breaks CI again, and the placement is semantically correct. The reviewer asks for an explicit grant amendment or operator acceptance, not a code revert.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b8d165e5689ab938a5e5db2d4f1ee850e2a0b25c4be52c2fe8adee62675bd991",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12563,
+    "run_id": "52688841067",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52688841067",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230060016_23500bc7ae",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12563,
+    "run_id": "52688841067"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T06:00:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
