@@ -12850,3 +12850,43 @@ def test_base_delivered_hold_ends_when_a_newer_verdict_is_recorded(tmp_path: Pat
 	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
 	result, _, _, _ = _bd_judge(tmp_path, verdict, comments=comments)
 	assert "op=base_delivered outcome=held" not in result.stdout, result.stdout + result.stderr
+
+
+# Issue #12584: the invalid-verdict skip line ends with a sanitized
+# `verdict=` token naming the refused answer's verdict.
+_HOSTILE_INVALID_VERDICT = "Retry Budget; $(id) `rm -rf /` verdict=close extra_" + "a" * 60 + "\nsecond_line"
+
+
+def _sanitized_invalid_verdict_name(raw: str) -> str:
+	first = raw.split("\n", 1)[0]
+	token = "".join(ch for ch in first if ch == "_" or "a" <= ch <= "z")[:32]
+	return token or "none"
+
+
+@pytest.mark.parametrize(
+	"verdict,expected",
+	[
+		({"verdict": "retry_budget", "reason": "r", "instructions": ""}, "retry_budget"),
+		("not json at all", "none"),
+		('{"reason": "x"}', "none"),
+		({"verdict": _HOSTILE_INVALID_VERDICT, "reason": "r", "instructions": ""}, _sanitized_invalid_verdict_name(_HOSTILE_INVALID_VERDICT)),
+		({"verdict": 5, "reason": "r"}, "none"),
+	],
+	ids=["empty_instructions", "not_json", "no_verdict_key", "hostile_value", "non_string_verdict"],
+)
+def test_invalid_verdict_skip_line_names_the_sanitized_verdict(tmp_path: Path, verdict, expected: str) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	result, _ = _judge(tmp_path, ISSUE, verdict=verdict)
+	assert result.returncode == 0, result.stderr
+	lines = [line for line in result.stdout.splitlines() if "outcome=skip reason=invalid_verdict" in line]
+	assert lines, result.stdout + result.stderr
+	line = lines[-1]
+	assert line.startswith("UNBLOCK_JUDGE item=7 kind=issue stop="), line
+	match = re.search(r" verdict=([a-z_]{1,32}|none)$", line)
+	assert match, line
+	assert match.group(1) == expected
+	assert line.endswith(f" verdict={expected}")
+	tail = line.rsplit(" verdict=", 1)[1]
+	for hostile in ("$(id)", "rm -rf", "second_line", "Retry Budget", "="):
+		assert hostile not in tail
