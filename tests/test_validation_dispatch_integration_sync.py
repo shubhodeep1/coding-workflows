@@ -276,7 +276,7 @@ def test_dispatch_path_gates_on_the_sync_and_releases_the_key() -> None:
 	assert failure_tail.index(release) < failure_tail.rindex("return 1")
 
 
-def _run_post_gate_head(sync_result: str, *, stale_result: str = "") -> str:
+def _run_post_gate_head(sync_result: str, *, stale_result: str = "", caller_hint: str = "", echo_var: str = "vdh_current_sha") -> str:
 	"""Run the real gate-to-dispatch fragment of dispatch_validation_if_needed."""
 	body = _function_text("dispatch_validation_if_needed")
 	start = body.index("  validation_sync_rc=0\n")
@@ -290,6 +290,7 @@ def _run_post_gate_head(sync_result: str, *, stale_result: str = "") -> str:
 			f"STATE_FILE={str(state_file)!r}",
 			"TRACKING_NUM=6790",
 			f"INTEGRATION_SYNC_RESULT={stale_result!r}",
+			f"VALIDATION_HEAD_BINDING_DISPATCH_HINT={caller_hint!r}",
 			f'_VALIDATION_DISPATCH_HEAD_MEMO_KEY="6790|{BRANCH}"; _VALIDATION_DISPATCH_HEAD_MEMO_SHA={old!r}',
 			f"_branch_head_sha() {{ echo {new!r}; }}",
 			f"_validation_dispatch_integration_sync() {{ INTEGRATION_SYNC_RESULT={sync_result!r}; return 0; }}",
@@ -298,7 +299,7 @@ def _run_post_gate_head(sync_result: str, *, stale_result: str = "") -> str:
 			"local validation_cycle=2 validation_sync_active_checked=false validation_cap_redispatch_fields=''",
 			f"local integration_branch={BRANCH!r} vdh_read_done=true vdh_current_sha={old!r}",
 			body[start:end],
-			'echo "head=${vdh_current_sha}"',
+			f'echo "head=${{{echo_var}}}"',
 			"}",
 			"frag",
 		])
@@ -317,6 +318,17 @@ def test_merging_gate_stores_the_post_merge_head() -> None:
 	# per-tick sync left a merged result behind.
 	assert _run_post_gate_head("") == "head=" + "a" * 40
 	assert _run_post_gate_head("", stale_result="merged") == "head=" + "a" * 40
+
+
+def test_merging_gate_drops_the_callers_pre_merge_head_hint() -> None:
+	# The moved-head re-dispatch passes the head it read before the gate's own
+	# merge. The run tests the merged head, so its pass must be bound to that
+	# one, or every pass is discarded as "head moved" while main keeps moving.
+	hint = "VALIDATION_HEAD_BINDING_DISPATCH_HINT"
+	for merged in ("merged", "merged_deterministic"):
+		assert _run_post_gate_head(merged, caller_hint="a" * 40, echo_var=hint) == "head=" + "b" * 40
+	# No merge by the gate: the caller's fresher read is kept.
+	assert _run_post_gate_head("", caller_hint="c" * 40, echo_var=hint) == "head=" + "c" * 40
 
 
 def test_sync_reports_its_outcome_for_the_gate() -> None:
