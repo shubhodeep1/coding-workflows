@@ -51,7 +51,9 @@ Order
    so the met comment says so), then posts a fixed sentence plus the marker
    with ``state=done``. A failed label POST posts nothing, so the hold stays
    open and the next run retries. Failed posts the marker with
-   ``state=expired``. Unmet past ``ISSUE_PR_AUDIT_HOLD_MAX_DAYS`` is listed in
+   ``state=expired``. A hold whose fix is the item itself is ended the same
+   way without a read (``failed``, reason ``fix_is_item``). Unmet past
+   ``ISSUE_PR_AUDIT_HOLD_MAX_DAYS`` is listed in
    ``needs_action`` (``hold_overdue``).
    The digest carries only the item's last 5 comments. When it shows no hold
    marker, the item's full comment list is read (see the budget below) so a
@@ -63,7 +65,7 @@ Order
    hold ended. A ``fix_issue`` or ``operator_step`` on an item with an open
    hold places nothing (``reason=hold_open``): a new ``state=done`` marker
    would end the hold before its fix merges. A ``fix_issue`` whose fix is not
-   filed or out of scope, and an ``operator_step`` without a title or
+   filed, out of scope or the item itself, and an ``operator_step`` without a title or
    instructions, are refused before any read. Before a ``fix_issue`` or
    ``operator_step`` the item's full comment list is read, so an open hold or
    an ended one outside the digest window still counts; an unreadable list
@@ -515,6 +517,25 @@ class ItemsRun:
 				self.counts["capped"] += 1
 				self.hold_log(entry, fix, "skipped", "cap")
 				self.record(entry, "resume", "skipped", "cap")
+				continue
+			if fix.lower() == self.item_key(entry):
+				# A hold placed on the item itself (before apply refused fix_is_item)
+				# could never be met, and the unblock scan skips the item while it is
+				# open. End it as expired without reading anything.
+				body = (
+					"This audit hold named the item itself as its fix, so it could never be met and has ended. "
+					"The next daily issue/PR audit looks at this item again.\n\n"
+					+ hold_marker(entry["number"], fix, hold["cycle"], "expired") + "\n"
+				)
+				if not self.post_comment(entry, body):
+					self.hold_log(entry, fix, "skipped", "comment_failed")
+					self.record(entry, "resume", "skipped", "comment_failed")
+					continue
+				self.writes += 1
+				self.resumed.add(self.item_key(entry))
+				self.counts["failed"] += 1
+				self.hold_log(entry, fix, "failed", "fix_is_item")
+				self.record(entry, "resume", "failed", "fix_is_item")
 				continue
 			issue, why = self.read_fix(fix)
 			if issue is None:
