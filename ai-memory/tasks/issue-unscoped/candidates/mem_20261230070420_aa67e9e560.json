@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"In tests/test_unblock_judge.py, add a contract test for ... a missing or invalid raw file, which gives verdict=none\"\n  expected_change_site: tests/test_unblock_judge.py, test_invalid_verdict_skip_line_names_the_sanitized_verdict (the `not_json` and `no_verdict_key` cases)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The `not_json` case goes through `_judge` (tests/test_unblock_judge.py:2313), and scripts/unblock_judge.sh:7103 (also 7094-7104) writes a valid `{}` to `verdict_raw.json` before the changed line 6268 reads it, so no case reaches that line with the file missing or malformed. The `2>/dev/null` fallback is never exercised. The reviewers rate this NIT (low risk), and `verdict=none` is still asserted via reachable inputs.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n\nTASK_GAP\nRequirement: \"In tests/test_unblock_judge.py, add a contract test for ... a missing or invalid raw file, which gives verdict=none\".\nExpected change site: tests/test_unblock_judge.py, test_invalid_verdict_skip_line_names_the_sanitized_verdict (the `not_json` and `no_verdict_key` cases). The missing piece is a case that leaves `${RUNTIME_DIR}/verdict_raw.json` missing or not valid JSON when line 6268 reads it.\nEvidence of absence: The `not_json` case sends \"not json at all\" through `MOCK_UNBLOCK_JUDGE_JSON` (tests/test_unblock_judge.py:2313). The parser then fails, and scripts/unblock_judge.sh:7103 writes `echo '{}' > \"${RUNTIME_DIR}/verdict_raw.json\"`, so the file the new `jq` reads is valid JSON with no `verdict` key. No case reaches line 6268 with the file absent or malformed, so the `2>/dev/null` error fallback is never run. Every current path writes verdict_raw.json before this point (lines 6982 and 7103), so the risk is low.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP\nRequirement: Add a contract test for \"a missing or invalid raw file, which gives verdict=none.\"\nExpected change site: `tests/test_unblock_judge.py`, `test_invalid_verdict_skip_line_names_the_sanitized_verdict`.\nEvidence of absence: The `not_json` case goes through `_judge`, and the script itself rewrites a malformed model answer to `{}` before the changed line runs (per the pass-1 reading of `scripts/unblock_judge.sh:7094-7104`). So the test never sees a missing or non-JSON `verdict_raw.json`. `verdict=none` is still asserted through the `no_verdict_key`, `not_json` and `non_string_verdict` cases. This is a gap in what the test exercises, not a functional defect.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n\nTASK_GAP\nRequirement: Add a contract test for \"a missing or invalid raw file, which gives verdict=none.\"\nExpected change site: tests/test_unblock_judge.py, the invalid-verdict log contract test.\nEvidence of absence: The not_json case passes malformed model output to _judge, but scripts/unblock_judge.sh converts parse failures into a valid {} verdict_raw.json before the changed logger reads it. The test therefore does not exercise a missing or malformed verdict_raw.json file.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nTASK_GAP\nRequirement: \"In tests/test_unblock_judge.py, add a contract test for: ... a missing or invalid raw file, which gives verdict=none.\"\nExpected change site: tests/test_unblock_judge.py, the new test_invalid_verdict_skip_line_names_the_sanitized_verdict parametrization.\nEvidence of absence: The delivered `not_json` and `no_verdict_key` cases feed malformed or verdict-less model output through `_judge`, but scripts/unblock_judge.sh:7094-7103 then writes valid `{}` to verdict_raw.json before the changed log line runs. No delivered case exercises the changed jq read against a literally missing or non-JSON verdict_raw.json (the `2>/dev/null` fallback branch at line 6268). `verdict=none` is covered via reachable inputs, and a missing-file state is not reachable through the `_judge` fixture, so this is a wording-level gap only.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5eae6f1edf193ead588d025be685d66e73518d64e7f2d28dcf23abf2c42b92a1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12605,
+    "run_id": "52697646616",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52697646616",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230070420_aa67e9e560",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12605,
+    "run_id": "52697646616"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T07:04:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
