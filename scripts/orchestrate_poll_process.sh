@@ -25081,9 +25081,13 @@ validation_head_freeze_poller_hold() {
     if jq --argjson ts "${vhf_now}" --argjson cycle "${vhf_cycle}" \
       '.validation_head_freeze_since_ts = $ts | .validation_head_freeze_cycle = $cycle' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
-      post_state_comment >/dev/null 2>&1 || true
+      # Best effort, as elsewhere in the poller; a failed post only
+      # restarts the 90-minute clock next tick, so make that visible.
+      post_state_comment >/dev/null 2>&1 \
+        || echo "::warning::validation head freeze: hold record for tracking ${vhf_tracking} not posted; the hold clock restarts next tick"
     else
       rm -f "${STATE_FILE}.tmp"
+      echo "::warning::validation head freeze: hold record for tracking ${vhf_tracking} not written; the hold clock restarts next tick"
     fi
   fi
   vhf_since="$((10#${vhf_since}))"
