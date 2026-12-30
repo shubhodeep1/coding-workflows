@@ -1,0 +1,27 @@
+name: "Internal: Memory Maintenance"
+
+on:
+  schedule:
+    - cron: "0 3 1 * *"  # 1st of each month at 03:00 UTC
+  workflow_dispatch:
+    # ai-memory history trim (issue #11767): run a trim now when
+    # AI_MEMORY_HISTORY_TRIM_MODE=on, or restore the old history from a
+    # backup ref (refs/ai-memory-backup/YYYY-MM) or a backup run (run:<id>).
+    inputs:
+      history_trim:
+        description: "Run the ai-memory history trim now (needs AI_MEMORY_HISTORY_TRIM_MODE=on)"
+        type: boolean
+        default: false
+      history_restore:
+        description: "Restore ai-memory history from refs/ai-memory-backup/YYYY-MM or run:<run id>"
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  maintenance:
+    uses: shubhodeep1/coding-workflows/.github/workflows/memory_maintenance.yml@promote-candidate
+    secrets: inherit

@@ -1,0 +1,5 @@
+<!-- changelog: changed -->
+- **The poller logs the security audit's verified-fixed finding ids.** Refs #11872 (issue #12535).
+
+  - `run_security_pass_inline` in `scripts/orchestrate_poll_process.sh` logs `SECURITY_PASS_VERIFIED_FIXED tracking_issue=<N> ids=<comma list>` once per audit, after the post-audit head recheck and before the passed/blocked decision, when the engine's `verified_fixed_finding_ids` is non-empty. Every character outside `[A-Za-z0-9._:-]` in an id becomes `_`, so a model-influenced id cannot inject a new log line or a workflow command. The line is informational only: no state write, comment or API call, and gating still depends only on `.findings`.
+  - The engine-result validator accepts `verified_fixed_finding_ids` as optional. When present it must be an array of non-empty strings; anything else (including `null`) fails closed through the existing `SECURITY_PASS_FAILED reason=engine_unavailable` path. A result without the key (older engine, or no prior findings) behaves exactly as before.
