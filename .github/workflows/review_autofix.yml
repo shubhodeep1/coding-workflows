@@ -853,6 +853,9 @@ jobs:
           MERGE_LEASE_INLINE_SYNC_ENABLED: ${{ vars.MERGE_LEASE_INLINE_SYNC_ENABLED || 'true' }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           ORCH_INTEGRATION_BRANCH_PATTERN: ${{ vars.ORCH_INTEGRATION_BRANCH_PATTERN || '^orchestrator/project-' }}
+          # #12620: skip a review of a project's final PR while its validation runs; false restores the old behaviour.
+          VALIDATION_HEAD_FREEZE_ENABLED: ${{ vars.VALIDATION_HEAD_FREEZE_ENABLED || 'true' }}
+          VALIDATE_WORKFLOW_NAME: ${{ vars.VALIDATE_WORKFLOW_NAME || 'ai-validate.yml' }}
           # No-PR claude-branch-review path inputs (push-without-PR caller).
           FORCE_CLAUDE_BRANCH_REVIEW: ${{ inputs.force_claude_branch_review }}
           HEAD_REF_OVERRIDE: ${{ inputs.head_ref_override }}

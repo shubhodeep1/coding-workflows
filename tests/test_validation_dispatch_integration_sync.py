@@ -491,3 +491,188 @@ def test_active_run_probe_fails_closed_on_unreadable_listings() -> None:
 	assert _active_rc(None, "", fallback_readable=False) == "rc=1"
 	# The primary 404s but the fallback reads: no run, as before.
 	assert _active_rc(None, "6790") == "rc=1"
+
+
+# Issue #12620: hold the validation dispatch while the final PR still changes.
+FINAL_PR = 7300
+
+
+def _final_pr(**over: object) -> dict:
+	pr = {"state": "open", "head": {"ref": BRANCH}, "mergeable": True, "mergeable_state": "clean"}
+	pr.update(over)
+	return pr
+
+
+def _review_run(**over: object) -> dict:
+	run = {
+		"id": 9, "status": "in_progress", "path": ".github/workflows/review_autofix.yml",
+		"head_branch": BRANCH, "created_at": _iso(int(datetime.now(timezone.utc).timestamp()) - 60),
+	}
+	run.update(over)
+	return run
+
+
+def _run_freeze(
+	state: dict,
+	*,
+	pr: dict | None = None,
+	runs: list[dict] | None = None,
+	cycle: int = 2,
+	env_lines: tuple[str, ...] = (),
+	zq_cutoff: int = 0,
+) -> tuple[subprocess.CompletedProcess, dict, str]:
+	"""Run the real validation_head_freeze_poller_hold against stubbed reads."""
+	with tempfile.TemporaryDirectory() as td:
+		tmp = Path(td)
+		state_file = tmp / "state.json"
+		state_file.write_text(json.dumps(state), encoding="utf-8")
+		pr_file = tmp / "pr.json"
+		pr_file.write_text(json.dumps(_final_pr() if pr is None else pr), encoding="utf-8")
+		runs_file = tmp / "runs.json"
+		runs_file.write_text(json.dumps({"workflow_runs": runs or []}), encoding="utf-8")
+		calls = tmp / "calls"
+		script = "\n".join([
+			"set -euo pipefail",
+			f"STATE_FILE={str(state_file)!r}",
+			*env_lines,
+			f'_fetch_pr_json() {{ echo "pr $1" >> {str(calls)!r}; cat {str(pr_file)!r}; }}',
+			f'_load_actions_runs_cached() {{ echo "runs" >> {str(calls)!r}; cat {str(runs_file)!r}; }}',
+			f'post_state_comment() {{ echo "post" >> {str(calls)!r}; }}',
+			f"zombie_queued_cutoff_epoch() {{ printf '%s' {zq_cutoff}; }}",
+			"zombie_queued_jq_def() { printf '%s' 'def is_wedged_queued($cutoff): ($cutoff > 0 and .status == \"queued\" and ((.created_at | fromdateiso8601) < $cutoff));'; }",
+			_function_text("validation_head_freeze_poller_hold"),
+			f'rc=0; validation_head_freeze_poller_hold 6790 {BRANCH} {cycle} || rc=$?',
+			'echo "rc=${rc}"',
+		])
+		result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+		final_state = json.loads(state_file.read_text(encoding="utf-8"))
+		call_log = calls.read_text(encoding="utf-8") if calls.exists() else ""
+	assert result.returncode == 0, result.stderr
+	return result, final_state, call_log
+
+
+def _freeze_line(result: subprocess.CompletedProcess) -> str:
+	lines = [ln for ln in result.stdout.splitlines() if ln.startswith("VALIDATION_HEAD_FREEZE ")]
+	assert len(lines) == 1, result.stdout
+	return lines[0]
+
+
+def test_head_freeze_hands_a_conflicting_final_pr_to_the_sync_gate() -> None:
+	# The sync gate after the hold finds the conflict, holds the dispatch and
+	# heals it in the same tick; holding here would delay the heal 90 minutes.
+	result, state, calls = _run_freeze({"final_merge_pr": FINAL_PR}, pr=_final_pr(mergeable=False, mergeable_state="dirty"))
+	assert "rc=1" in result.stdout
+	assert _freeze_line(result) == "VALIDATION_HEAD_FREEZE side=poller tracking=6790 outcome=proceed reason=pr_conflict_sync"
+	assert "validation_head_freeze_since_ts" not in state
+	assert f"pr {FINAL_PR}" in calls and "runs" in calls and "post" not in calls
+	# A live review (whose resolver works on the conflict) still holds.
+	result, state, calls = _run_freeze({"final_merge_pr": FINAL_PR}, pr=_final_pr(mergeable_state="dirty"), runs=[_review_run()])
+	assert "rc=0" in result.stdout
+	assert _freeze_line(result) == "VALIDATION_HEAD_FREEZE side=poller tracking=6790 outcome=hold reason=review_running"
+	assert isinstance(state["validation_head_freeze_since_ts"], int)
+	assert state["validation_head_freeze_cycle"] == 2
+	assert "post" in calls
+
+
+def test_head_freeze_holds_while_a_review_run_is_live() -> None:
+	for run in (
+		_review_run(),
+		_review_run(head_branch="main", pull_requests=[{"number": FINAL_PR}], status="queued"),
+		_review_run(head_branch="main", display_title=f"AI Review [pr:{FINAL_PR}]", path="internal-review.yml"),
+	):
+		result, _, _ = _run_freeze({"final_merge_pr": FINAL_PR}, runs=[run])
+		assert "rc=0" in result.stdout, run
+		assert _freeze_line(result).endswith("outcome=hold reason=review_running")
+
+
+def test_head_freeze_ignores_other_runs_and_wedged_queued_reviews() -> None:
+	now = int(datetime.now(timezone.utc).timestamp())
+	others = [
+		_review_run(status="completed"),
+		_review_run(path=".github/workflows/ai-validate.yml"),
+		_review_run(head_branch="orchestrator/project-1"),
+		_review_run(head_branch="main", pull_requests=[{"number": FINAL_PR + 1}]),
+	]
+	result, state, _ = _run_freeze({"final_merge_pr": FINAL_PR}, runs=others)
+	assert "rc=1" in result.stdout
+	assert _freeze_line(result).endswith("outcome=proceed reason=quiet")
+	assert "validation_head_freeze_since_ts" not in state
+	wedged = _review_run(status="queued", created_at=_iso(now - 90000))
+	result, _, _ = _run_freeze({"final_merge_pr": FINAL_PR}, runs=[wedged], zq_cutoff=now - 86400)
+	assert _freeze_line(result).endswith("outcome=proceed reason=quiet")
+
+
+def test_head_freeze_proceeds_after_90_minutes_of_holding() -> None:
+	now = int(datetime.now(timezone.utc).timestamp())
+	state = {"final_merge_pr": FINAL_PR, "validation_head_freeze_since_ts": now - 5401, "validation_head_freeze_cycle": 2}
+	result, final_state, calls = _run_freeze(state, runs=[_review_run()])
+	assert "rc=1" in result.stdout
+	assert _freeze_line(result).endswith("outcome=proceed reason=hold_expired")
+	# The record is kept (cleared only by a successful dispatch), no re-post.
+	assert final_state["validation_head_freeze_since_ts"] == now - 5401
+	assert "post" not in calls
+	# Still inside the bound: keep holding without rewriting the record.
+	state["validation_head_freeze_since_ts"] = now - 600
+	result, final_state, calls = _run_freeze(state, runs=[_review_run()])
+	assert "rc=0" in result.stdout
+	assert final_state["validation_head_freeze_since_ts"] == now - 600
+	assert "post" not in calls
+
+
+def test_head_freeze_new_cycle_restarts_the_clock() -> None:
+	now = int(datetime.now(timezone.utc).timestamp())
+	state = {"final_merge_pr": FINAL_PR, "validation_head_freeze_since_ts": now - 9000, "validation_head_freeze_cycle": 1}
+	result, final_state, _ = _run_freeze(state, runs=[_review_run()], cycle=2)
+	assert "rc=0" in result.stdout
+	assert final_state["validation_head_freeze_cycle"] == 2
+	assert final_state["validation_head_freeze_since_ts"] >= now
+
+
+def test_head_freeze_switch_false_proceeds_without_reads() -> None:
+	result, _, calls = _run_freeze(
+		{"final_merge_pr": FINAL_PR}, pr=_final_pr(mergeable=False), env_lines=("VALIDATION_HEAD_FREEZE_ENABLED=false",),
+	)
+	assert "rc=1" in result.stdout
+	assert _freeze_line(result).endswith("outcome=proceed reason=disabled")
+	assert calls == ""
+
+
+def test_head_freeze_fails_open_on_unreadable_or_unrelated_prs() -> None:
+	result, _, calls = _run_freeze({})
+	assert _freeze_line(result).endswith("outcome=proceed reason=no_final_pr") and calls == ""
+	result, _, _ = _run_freeze({"final_merge_pr": FINAL_PR}, pr={})
+	assert "rc=1" in result.stdout and _freeze_line(result).endswith("reason=pr_unreadable")
+	result, _, _ = _run_freeze({"final_merge_pr": FINAL_PR}, pr=_final_pr(state="closed", mergeable=False))
+	assert _freeze_line(result).endswith("reason=final_pr_not_open")
+	result, _, _ = _run_freeze({"final_merge_pr": FINAL_PR}, pr=_final_pr(head={"ref": "feature"}, mergeable=False))
+	assert _freeze_line(result).endswith("reason=final_pr_mismatch")
+	# An unknown mergeable value is not a conflict.
+	result, _, _ = _run_freeze({"final_merge_pr": FINAL_PR}, pr=_final_pr(mergeable=None, mergeable_state="unknown"))
+	assert _freeze_line(result).endswith("reason=quiet")
+
+
+def test_head_freeze_hold_leaves_the_dispatch_counts_unchanged() -> None:
+	state = {
+		"final_merge_pr": FINAL_PR, "validation_cycle_dispatch_count": 2,
+		"validation_cycle_head_reset_count": 1, "validation_runner_lost_count": 1,
+	}
+	result, final_state, _ = _run_freeze(state, runs=[_review_run()])
+	assert "rc=0" in result.stdout
+	for key in ("validation_cycle_dispatch_count", "validation_cycle_head_reset_count", "validation_runner_lost_count"):
+		assert final_state[key] == state[key]
+
+
+def test_dispatch_path_holds_on_the_head_freeze_before_the_sync() -> None:
+	body = _function_text("dispatch_validation_if_needed")
+	phase_cap = body.index('if ! phase_cap_can_dispatch "ai:validating"')
+	freeze = body.index('validation_head_freeze_poller_hold "${TRACKING_NUM:-}" "${integration_branch}" "${validation_cycle}"')
+	sync = body.index('_validation_dispatch_integration_sync "${validation_cycle}"')
+	dispatch = body.index('if dispatch_validation_workflow "${validation_cycle}" ""; then')
+	assert phase_cap < freeze < sync < dispatch
+	assert "declare -F validation_head_freeze_poller_hold" in body[phase_cap:freeze]
+	hold = body[freeze:sync]
+	assert 'echo "VALIDATION_DISPATCH_CAP outcome=head_freeze_hold ${validation_cap_redispatch_fields}"' in hold
+	assert "validation_cycle_dispatch_count" not in hold
+	# The successful dispatch write clears the hold record.
+	success = body[dispatch:body.index("post_state_comment || true", dispatch)]
+	assert "del(.validation_head_freeze_since_ts, .validation_head_freeze_cycle)" in success

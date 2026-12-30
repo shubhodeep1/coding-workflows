@@ -238,6 +238,109 @@ if [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]] && [ "${pr_state}" = "open" ]; then
   fi
 fi
 
+# Issue #12620: do not start a review on a project's final pull request while
+# runtime validation of the same integration branch runs. Any push from the
+# review loop (or the conflict resolver it routes) moves the head, and the
+# poller then discards the pass (VALIDATION_HEAD_BINDING outcome=moved) and
+# validates again, about 75 minutes each time. Applies only to an open,
+# same-repo PR whose head matches ORCH_INTEGRATION_BRANCH_PATTERN and ends in
+# -<tracking issue>; any other head returns 1 with no log and no API call.
+# Returns 0 (skip the review) only when tracking issue <n> carries
+# ai:validating AND a validate run marked [tracking:<n>] is queued or running
+# and younger than 6 h (the hosted-job limit, so a wedged run cannot freeze
+# reviews forever). Every unreadable answer reviews as today (fail open).
+# The skip writes no comment, label or status: the PR keeps the review state
+# it had, and the review sweep / poller stall recovery starts the review
+# again after validation ends. Switch: VALIDATION_HEAD_FREEZE_ENABLED
+# (default true; false restores today's behaviour).
+# Logs: VALIDATION_HEAD_FREEZE side=review tracking=<n> outcome=<hold|proceed>
+#   reason=<disabled|post_sync_test_repair|force_rb_judge|labels_unreadable|
+#   not_validating|validation_running|no_live_run|runs_unreadable>
+# §14 audit: the gate's PR read carries the PR's labels, not the tracking
+# issue's; the marker-comment and /files reads carry neither the tracking
+# issue's labels nor validate-run state. So this makes 1-3 new single-attempt
+# reads (issue labels, then the validate workflow listing and the
+# internal-validate.yml fallback, the same pair the poller's
+# validation_runs_listing_cached reads), only for integration heads.
+gate_validation_head_freeze()
+{
+  local vhf_pattern="${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}"
+  local vhf_n="" vhf_labels="" vhf_wf="" vhf_body="" vhf_live="" vhf_parsed=0 vhf_now
+  local vhf_wf_primary="${VALIDATE_WORKFLOW_NAME:-ai-validate.yml}"
+  local -a vhf_wfs=()
+  [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] || return 1
+  [ "${pr_state}" = "open" ] || return 1
+  [ "${SHOULD_RUN}" = "true" ] || return 1
+  { [ -n "${pr_head_repo_gate}" ] && [ "${pr_head_repo_gate}" = "${REPOSITORY:-}" ]; } || return 1
+  [[ "${pr_head_ref}" =~ ${vhf_pattern} ]] || return 1
+  [[ "${pr_head_ref}" =~ -([1-9][0-9]{0,9})$ ]] || return 1
+  vhf_n="${BASH_REMATCH[1]}"
+  if [ "${VALIDATION_HEAD_FREEZE_ENABLED:-true}" = "false" ]; then
+    echo "VALIDATION_HEAD_FREEZE side=review tracking=${vhf_n} outcome=proceed reason=disabled"
+    return 1
+  fi
+  # The poller dispatches the post-sync test repair once per head
+  # (integration_test_repair_sha) and the rb judge on its own schedule, often
+  # in the same tick as validation: skipping either would lose it (same
+  # exemption as the clean-same-head precheck). A push from it is still never
+  # credited (VALIDATION_HEAD_BINDING).
+  if [ "${POST_SYNC_TEST_REPAIR:-false}" = "true" ]; then
+    echo "VALIDATION_HEAD_FREEZE side=review tracking=${vhf_n} outcome=proceed reason=post_sync_test_repair"
+    return 1
+  fi
+  if [ "${FORCE_RB_JUDGE:-false}" = "true" ]; then
+    echo "VALIDATION_HEAD_FREEZE side=review tracking=${vhf_n} outcome=proceed reason=force_rb_judge"
+    return 1
+  fi
+  if ! vhf_labels="$(gh api "repos/${REPOSITORY}/issues/${vhf_n}" --jq '[.labels[]?.name | strings] | join(",")' 2>/dev/null)"; then
+    echo "VALIDATION_HEAD_FREEZE side=review tracking=${vhf_n} outcome=proceed reason=labels_unreadable"
+    return 1
+  fi
+  case ",${vhf_labels}," in
+    *",ai:validating,"*) ;;
+    *)
+      echo "VALIDATION_HEAD_FREEZE side=review tracking=${vhf_n} outcome=proceed reason=not_validating"
+      return 1
+      ;;
+  esac
+  [[ "${vhf_wf_primary}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || vhf_wf_primary="ai-validate.yml"
+  vhf_wfs=("${vhf_wf_primary}")
+  [ "${vhf_wf_primary}" = "internal-validate.yml" ] || vhf_wfs+=("internal-validate.yml")
+  vhf_now="$(date -u +%s)"
+  for vhf_wf in "${vhf_wfs[@]}"; do
+    # A 404 (the workflow does not exist here) is unreadable for that
+    # workflow only.
+    vhf_body="$(gh api "repos/${REPOSITORY}/actions/workflows/${vhf_wf}/runs?per_page=100" 2>/dev/null)" || continue
+    vhf_live="$(printf '%s' "${vhf_body}" | jq -r --arg marker "[tracking:${vhf_n}]" --argjson now "${vhf_now}" '
+      if (.workflow_runs | type) != "array" then "unparsed" else
+        [.workflow_runs[] | objects
+          | select((.status // "") | tostring | IN("queued", "in_progress", "waiting", "requested", "pending"))
+          | select((.display_title // "") | tostring | contains($marker))
+          | select(((.created_at // "") | tostring | (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null)) as $c
+              | $c != null and ($now - $c) < 21600)]
+        | length | tostring
+      end' 2>/dev/null || echo "unparsed")"
+    case "${vhf_live}" in
+      ''|*[!0-9]*) continue ;;
+    esac
+    vhf_parsed=$((vhf_parsed + 1))
+    if [ "${vhf_live}" -gt 0 ]; then
+      echo "VALIDATION_HEAD_FREEZE side=review tracking=${vhf_n} outcome=hold reason=validation_running"
+      return 0
+    fi
+  done
+  if [ "${vhf_parsed}" -gt 0 ]; then
+    echo "VALIDATION_HEAD_FREEZE side=review tracking=${vhf_n} outcome=proceed reason=no_live_run"
+  else
+    echo "VALIDATION_HEAD_FREEZE side=review tracking=${vhf_n} outcome=proceed reason=runs_unreadable"
+  fi
+  return 1
+}
+if gate_validation_head_freeze; then
+  SHOULD_RUN="false"
+  SKIP_REASON="validation_head_freeze"
+fi
+
 # post-merge-validate-dispatch runs in a separate job and cannot
 # read the codex-agent runtime files. Hand off compact caches via
 # gate outputs so the merged-PR path can reuse the already fetched
