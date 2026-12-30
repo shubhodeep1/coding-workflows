@@ -60,7 +60,11 @@ GitHub API budget (CLAUDE.md §14 / §15), per run
 State: per-repository ``cursor`` and ``last_run``, plus ``recent_titles``
 (``<created>|<number>|<12-hex title hash>`` for items created in the last 7
 days, at most 300, none for redacted repositories) so ``duplicate_title``
-also compares against items outside the window. A deep-reviewed flagged item
+also compares against items outside the window. A trusted heal issue's row
+adds ``|heal=<fp12>[.<group12>]`` (the first 12 hex characters of its heal
+fingerprint and red-main group, #12600), so a kept heal peer is compared by
+heal identity rather than by its fixed title; older three-field rows still
+parse and compare by title hash. A deep-reviewed flagged item
 left out at the model input size cap holds its repository's cursor at the
 item's earliest in-window event (``state_update``), so the next run reviews it.
 
@@ -278,7 +282,11 @@ EARLIER_REPORT_MAX_PRS = 3
 EARLIER_REPORT_MAX_ITEMS = 300
 RECENT_TITLE_DAYS = 7
 RECENT_TITLE_MAX = 300
-RECENT_TITLE_RE = re.compile(r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\|([0-9]{1,9})\|([0-9a-f]{12})$")
+# Optional ``|heal=<fp12>[.<group12>]`` suffix on trusted heal rows (#12600).
+RECENT_TITLE_RE = re.compile(
+	r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\|([0-9]{1,9})\|([0-9a-f]{12})"
+	r"(?:\|heal=([0-9a-f]{12})(?:\.([0-9a-f]{12}))?)?$"
+)
 REPORT_HEADINGS = (
 	"Executive Summary",
 	"Coverage",
@@ -1018,27 +1026,50 @@ FIXED_SESSION_TITLE_HASHES = frozenset(title_hash(key) for key in FIXED_SESSION_
 def recent_title_peers(entry: Any) -> list[dict[str, Any]]:
 	"""``duplicate_title`` peers kept in the state (``recent_titles``) for items
 	created in the last RECENT_TITLE_DAYS that may be outside this window.
-	Each entry is ``<created ISO>|<number>|<title hash>``: no title text."""
+	Each entry is ``<created ISO>|<number>|<title hash>``: no title text. A
+	trusted heal row adds ``|heal=<fp12>[.<group12>]`` (#12600), read back as
+	``heal_fp`` and ``heal_group``."""
 	peers: list[dict[str, Any]] = []
 	for raw in (entry.get("recent_titles") if isinstance(entry, dict) and isinstance(entry.get("recent_titles"), list) else []):
 		match = RECENT_TITLE_RE.match(raw) if isinstance(raw, str) else None
 		if match:
-			peers.append({"created_at": match.group(1), "number": int(match.group(2)), "title_hash": match.group(3)})
+			peer = {"created_at": match.group(1), "number": int(match.group(2)), "title_hash": match.group(3)}
+			if match.group(4):
+				peer["heal_fp"] = match.group(4)
+				if match.group(5):
+					peer["heal_group"] = match.group(5)
+			peers.append(peer)
 	return peers
 
 
-def next_recent_titles(old_peers: list[dict[str, Any]], items: list[dict[str, Any]], now: dt.datetime) -> list[str]:
+def _recent_title_row(created: str, number: int, digest: str, heal_fp: str, heal_group: str) -> str:
+	row = f"{created}|{number}|{digest}"
+	if heal_fp:
+		row += f"|heal={heal_fp}" + (f".{heal_group}" if heal_group else "")
+	return row
+
+
+def next_recent_titles(old_peers: list[dict[str, Any]], items: list[dict[str, Any]], now: dt.datetime, settings: dict[str, Any] | None = None) -> list[str]:
 	"""Merge this run's items into the kept peers; drop entries older than the
-	7-day comparison window and keep the newest RECENT_TITLE_MAX."""
+	7-day comparison window and keep the newest RECENT_TITLE_MAX.
+
+	With ``settings``, a trusted heal issue (``_heal_identity``) also keeps the
+	short form of its heal identity (#12600); without it, rows are written as
+	before."""
 	floor = now - dt.timedelta(days=RECENT_TITLE_DAYS)
-	by_number = {peer["number"]: (peer["created_at"], peer["title_hash"]) for peer in old_peers}
+	by_number = {
+		peer["number"]: (peer["created_at"], peer["title_hash"], peer.get("heal_fp", ""), peer.get("heal_group", ""))
+		for peer in old_peers
+	}
 	for item in items:
 		key = normalize_title(item.get("title", ""))
 		created = parse_time(item.get("created_at"))
 		if key and created is not None and isinstance(item.get("number"), int):
-			by_number[item["number"]] = (fmt_time(created), title_hash(key))
-	rows = sorted(((created, number, digest) for number, (created, digest) in by_number.items() if (parse_time(created) or floor - dt.timedelta(seconds=1)) >= floor), reverse=True)
-	return [f"{created}|{number}|{digest}" for created, number, digest in rows[:RECENT_TITLE_MAX]]
+			heal = _heal_identity(item, settings) if settings is not None else None
+			heal_fp, heal_group = _heal_identity_short(heal) if heal is not None else ("", "")
+			by_number[item["number"]] = (fmt_time(created), title_hash(key), heal_fp, heal_group)
+	rows = sorted(((created, number, digest, heal_fp, heal_group) for number, (created, digest, heal_fp, heal_group) in by_number.items() if (parse_time(created) or floor - dt.timedelta(seconds=1)) >= floor), reverse=True)
+	return [_recent_title_row(*row) for row in rows[:RECENT_TITLE_MAX]]
 
 
 def reopened_since(detail: dict[str, Any] | None, cursor: dt.datetime) -> bool:
@@ -1187,6 +1218,15 @@ def _heal_identity(entry: dict[str, Any], settings: dict[str, Any]) -> tuple[str
 	return fingerprint, group
 
 
+def _heal_identity_short(identity: tuple[str, str]) -> tuple[str, str]:
+	"""12-hex prefixes of a ``_heal_identity`` result, as kept in the state's
+	``recent_titles`` rows (#12600). An item's live identity is cut the same
+	way only before it is compared with a state peer; two live peers still
+	compare full identities."""
+	fingerprint, group = identity
+	return fingerprint[:12], (group[:12] if group else "")
+
+
 def _plan_decision_identity(entry: dict[str, Any], settings: dict[str, Any]) -> str | None:
 	"""The ``plan=`` path of a trusted ``ai:plan-decision`` issue; ``None`` otherwise (AUD-005, #12468).
 
@@ -1314,7 +1354,12 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 			if peer_created is None or abs((peer_created - created).total_seconds()) > RECENT_TITLE_DAYS * 86400:
 				continue
 			peer_heal = _heal_identity(peer, settings) if item_heal is not None else None
-			if "title_hash" in peer:
+			if "title_hash" in peer and item_heal is not None and peer.get("heal_fp"):
+				# #12600: a kept trusted heal peer carries its short heal identity;
+				# compare it like two live heal issues (fixed heal titles repeat).
+				item_fp12, item_group12 = _heal_identity_short(item_heal)
+				same = item_fp12 == peer["heal_fp"] or (bool(item_group12) and item_group12 == peer.get("heal_group", ""))
+			elif "title_hash" in peer:
 				# State peers (recent_title_peers) carry only a title hash.
 				same = peer.get("title_hash") == key_hash
 				# State peers carry no head ref or PR flag (coverage limit): a
@@ -1973,7 +2018,7 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 			if isinstance(peer_detail, dict) and peer_detail.get("head_ref")
 		}
 		if not redacted:
-			recent = next_recent_titles(state_peers, window + (record.get("open") or []), now)
+			recent = next_recent_titles(state_peers, window + (record.get("open") or []), now, settings=repo_signal_settings)
 			if recent:
 				next_state["repos"][display]["recent_titles"] = recent
 		for item in window:

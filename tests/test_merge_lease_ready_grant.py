@@ -962,6 +962,10 @@ class ControllerFastPath(unittest.TestCase):
 		"import os, sys\n"
 		"args = sys.argv[1:]\n"
 		"open(os.environ['FAKE_CALLS'], 'a').write(' '.join(args) + '\\n')\n"
+		# Issue #12533: the must-fix hold lists open issues; none match here.
+		"if args[:2] == ['issue', 'list']:\n"
+		"\tsys.stdout.write('[]\\n')\n"
+		"\tsys.exit(0)\n"
 		"if args and args[0] == 'api' and any('/pulls/' in a for a in args) and '-X' not in args:\n"
 		"\tsys.stdout.write(os.environ['FAKE_PULL'])\n"
 		"sys.exit(0)\n"

@@ -732,6 +732,30 @@ def test_duplicate_title_state_peers_unchanged() -> None:
 		assert "duplicate_title" not in ipa.waste_signals(item, None, [item, mismatch], settings)
 
 
+RELEASE_HEAL_TITLE = "Workflow heal: Test & Mark Stable Release failed on stable"
+
+
+def test_duplicate_title_state_peer_heal_identity() -> None:
+	# #12600: a kept heal peer with a stored heal identity is compared by that
+	# identity, not by its fixed title hash.
+	settings = _settings()
+	item = _item(number=1, title=RELEASE_HEAL_TITLE, created_at=_iso(5), body=_heal_body("a", "c"))
+	digest = ipa.title_hash(ipa.normalize_title(RELEASE_HEAL_TITLE))
+
+	def peer(number: int, **heal) -> dict:
+		return {"created_at": _iso(30), "number": number, "title_hash": digest, **heal}
+
+	assert "duplicate_title" not in ipa.waste_signals(item, None, [item, peer(90, heal_fp="b" * 12)], settings)
+	assert "duplicate_title" in ipa.waste_signals(item, None, [item, peer(91, heal_fp="a" * 12)], settings)
+	assert "duplicate_title" in ipa.waste_signals(item, None, [item, peer(92, heal_fp="b" * 12, heal_group="c" * 12)], settings)
+	assert "duplicate_title" not in ipa.waste_signals(item, None, [item, peer(93, heal_fp="b" * 12, heal_group="d" * 12)], settings)
+	# A peer saved before the change has no identity: the title hash decides.
+	assert "duplicate_title" in ipa.waste_signals(item, None, [item, peer(94)], settings)
+	# An untrusted item has no heal identity, so the title hash still decides.
+	outsider = _item(number=2, title=RELEASE_HEAL_TITLE, created_at=_iso(5), body=_heal_body("a"), author="mallory", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(outsider, None, [outsider, peer(95, heal_fp="b" * 12)], settings)
+
+
 REISSUE_TITLE = "Add the retry budget to the poller"
 
 
@@ -2052,6 +2076,57 @@ def test_duplicate_title_compares_against_kept_titles_outside_the_window() -> No
 	# Entries older than seven days are pruned.
 	_, state3 = ipa.classify(second, state2, _settings(), now=NOW + dt.timedelta(days=8), log=lambda _line: None)
 	assert "recent_titles" not in state3["repos"][HOST]
+
+
+def test_recent_titles_round_trip_heal_identity() -> None:
+	# #12600: trusted heal rows keep a short heal identity; the next run's heal
+	# with the same fixed title but another fingerprint is not a duplicate.
+	earlier = NOW - dt.timedelta(hours=20)
+	rows = [
+		_issue(1, title=RELEASE_HEAL_TITLE, created_at=_iso(30), body=_heal_body("a")),
+		_issue(3, title=RELEASE_HEAL_TITLE, created_at=_iso(29), body=_heal_body("e", "f")),
+		_issue(4, title=RELEASE_HEAL_TITLE, created_at=_iso(28), body=_heal_body("b"), author="mallory", association="NONE"),
+	]
+	first = ipa.collect(
+		FakeTransport({"user/repos": [], f"repos/{HOST}/issues?state=all": rows}),
+		host=HOST, run_id=1, state={}, settings=_settings(), checkout=REPO_ROOT, now=earlier, log=lambda _line: None,
+	)
+	_, state = ipa.classify(first, {}, _settings(), now=earlier, log=lambda _line: None)
+	recent = {row.split("|")[1]: row for row in state["repos"][HOST]["recent_titles"]}
+	digest = ipa.title_hash(ipa.normalize_title(RELEASE_HEAL_TITLE))
+	assert recent["1"].endswith(f"|1|{digest}|heal={'a' * 12}")
+	assert recent["3"].endswith(f"|3|{digest}|heal={'e' * 12}.{'f' * 12}")
+	# An untrusted author's marker is never stored.
+	assert recent["4"].endswith(f"|4|{digest}")
+	peers = {peer["number"]: peer for peer in ipa.recent_title_peers(state["repos"][HOST])}
+	assert peers[1]["heal_fp"] == "a" * 12 and "heal_group" not in peers[1]
+	assert peers[3]["heal_fp"] == "e" * 12 and peers[3]["heal_group"] == "f" * 12
+	assert "heal_fp" not in peers[4]
+	# Old three-field rows still parse, and a malformed suffix is skipped.
+	legacy = ipa.recent_title_peers({"recent_titles": [f"{_iso(30)}|7|{digest}", f"{_iso(30)}|8|{digest}|heal=xyz"]})
+	assert legacy == [{"created_at": _iso(30), "number": 7, "title_hash": digest}]
+	# Without settings the writer keeps the stored identity but adds none.
+	assert ipa.next_recent_titles(list(peers.values()), [ipa.normalize_item(HOST, _issue(5, title=RELEASE_HEAL_TITLE, created_at=_iso(2), body=_heal_body("g")))], NOW)[0].endswith(f"|5|{digest}")
+	# Next run: a new heal with a different fingerprint and no shared group.
+	# Peer 4 (untrusted, no identity) still matches by title, so it is dropped.
+	state["repos"][HOST]["recent_titles"] = [row for row in state["repos"][HOST]["recent_titles"] if row.split("|")[1] != "4"]
+	second = ipa.collect(
+		FakeTransport({"user/repos": [], f"repos/{HOST}/issues?state=all": [_issue(2, title=RELEASE_HEAL_TITLE, created_at=_iso(2), body=_heal_body("b", "d"))]}),
+		host=HOST, run_id=2, state=state, settings=_settings(), checkout=REPO_ROOT, now=NOW, log=lambda _line: None,
+	)
+	digest_out, _ = ipa.classify(second, state, _settings(), now=NOW, log=lambda _line: None)
+	assert all("duplicate_title" not in entry["signals"] for entry in digest_out["items"])
+	assert "duplicate_title" in ipa.waste_signals(
+		ipa.normalize_item(HOST, _issue(2, title=RELEASE_HEAL_TITLE, created_at=_iso(2), body=_heal_body("b", "d"))), None,
+		[{"created_at": _iso(30), "number": 1, "title_hash": digest}], _settings(),
+	), "a legacy peer without an identity still matches by title"
+	# The same fingerprint as a kept peer is still a duplicate.
+	third = ipa.collect(
+		FakeTransport({"user/repos": [], f"repos/{HOST}/issues?state=all": [_issue(6, title=RELEASE_HEAL_TITLE, created_at=_iso(2), body=_heal_body("a"))]}),
+		host=HOST, run_id=3, state=state, settings=_settings(), checkout=REPO_ROOT, now=NOW, log=lambda _line: None,
+	)
+	digest_same, _ = ipa.classify(third, state, _settings(), now=NOW, log=lambda _line: None)
+	assert any("duplicate_title" in entry["signals"] for entry in digest_same["items"])
 
 
 def test_redacted_repository_keeps_no_title_hashes() -> None:
