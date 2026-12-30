@@ -145,6 +145,14 @@ OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} review_workflow_pin_fa
 # REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF outcome=fallback reason=helper_missing
 # and the finding goes to the unreachable follow-up issue as before.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} operator_step_issue.py"
+# consumer_activation_gates.py: the gate list schema validator
+# (validate_gate_list) that the consumer activation gate list union in
+# review_conflict_prepare.sh imports from SUPPORT_SCRIPTS_DIR, never the PR
+# worktree (#12579); it imports operator_step_issue.py (above) from its own
+# directory. Optional: without it the union logs
+# CONFLICT_RESOLVER_ACTIVATION_GATES_UNION outcome=skip reason=validator_unavailable
+# and the path stays unmerged (fail closed), as before.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} consumer_activation_gates.py"
 # Merge queue controller Phase 3 (issue #12389; Refs #12239): _mc_owns in
 # pr_checks_lib.sh stands the old actors down only when both files sit next
 # to the library; when a ref lacks them the old actors run as before.

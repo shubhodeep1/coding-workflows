@@ -962,7 +962,7 @@ mcp_handshake_probe.py serena_stats_emit.py setup_serena.sh
 label_helpers.sh ledger_emit_substate.sh lint_pr_body_auto_close.py load_workflow_overlay.py
 memory_helpers.sh memory_injection_patterns.py merge_controller.py merge_controller_act.sh
 nag_reminder.sh opencode_helpers.sh
-openrouter_prompt_cache.py operator_step_issue.py orchestrate_force_tick.sh
+openrouter_prompt_cache.py operator_step_issue.py consumer_activation_gates.py orchestrate_force_tick.sh
 orchestrate_poll_process.sh orchestrate_state_v2.py partial_delivery.py post_review_comment.sh
 pr_checks_lib.sh prepush_test_gate_run.sh provider_outage.py render_prompt.py render_prompt.sh
 retarget_merged_base.sh review_agents_md_materiality.sh review_apply_fixes.sh
