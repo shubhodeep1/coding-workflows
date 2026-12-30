@@ -2139,6 +2139,9 @@ jobs:
         if: steps.find_tracking.outputs.has_work == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Issue #12533: final_merge_unreachable_must_fix_gate reads this switch;
+          # `false` turns the final-merge must-fix hold off.
+          REVIEW_UNREACHABLE_FOLLOWUP_ENABLED: ${{ vars.REVIEW_UNREACHABLE_FOLLOWUP_ENABLED || 'true' }}
           # Idle PR head-desync pass (issue #10834; scripts/review_sweep_round_cap.sh
           # carries the same defaults).
           PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
@@ -2567,6 +2570,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Issue #12533: env parity with "Process each tracking issue".
+          REVIEW_UNREACHABLE_FOLLOWUP_ENABLED: ${{ vars.REVIEW_UNREACHABLE_FOLLOWUP_ENABLED || 'true' }}
           # Idle PR head-desync pass (issue #10834; scripts/review_sweep_round_cap.sh
           # carries the same defaults).
           PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}

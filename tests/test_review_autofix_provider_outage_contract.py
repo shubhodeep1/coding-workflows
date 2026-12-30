@@ -108,12 +108,16 @@ def test_sweep_probes_before_dispatch_and_honours_pause() -> None:
 	enum_step = _step(SWEEP, "Enumerate open PRs and dispatch internal-review.yml")
 	assert "PROVIDER_OUTAGE_PAUSED: ${{ steps.provider_outage.outputs.paused }}" in enum_step
 	assert enum_step.index("ci-cancelled-pr-snapshot.json") < enum_step.index("AUTOFIX_SWEEP_SKIP reason=provider_outage")
-	assert "steps.provider_outage.outputs.paused != 'true'" in _if(_step(SWEEP, "Re-dispatch stale security holds"))
+	sweep_hold_if = _if(_step(SWEEP, "Re-dispatch stale security holds"))
+	assert "steps.provider_outage.outputs.paused != 'true'" in sweep_hold_if
+	# Issue #12533: the switch check lives in the script now.
+	assert "SINGLE_ISSUE_SECURITY_PASS_ENABLED" not in sweep_hold_if
+	assert "REVIEW_UNREACHABLE_FOLLOWUP_ENABLED: ${{ vars.REVIEW_UNREACHABLE_FOLLOWUP_ENABLED || 'true' }}" in _step(SWEEP, "Re-dispatch stale security holds")
 
 
 def test_consumer_job_is_least_privilege_and_trusted() -> None:
 	job = CONSUMER[CONSUMER.index("  provider-outage-resume:\n"):]
-	assert "if: ${{ github.event_name == 'schedule' && (vars.PROVIDER_OUTAGE_RESUME_ENABLED != 'false' || vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED == 'true') }}" in job
+	assert "if: ${{ github.event_name == 'schedule' }}" in job
 	assert "ref: stable" in job and "persist-credentials: false" in job
 	assert "contents: read" in job and "id-token" not in job and "contents: write" not in job
 	key_lines = [line for line in job.splitlines() if "OPENROUTER_API_KEY" in line]
@@ -170,7 +174,7 @@ def test_consumer_security_hold_sweep_waits_for_outage_pause() -> None:
 	# Issue #11899: the sweep is the last step of provider-outage-resume (§26 fold).
 	assert "  security-hold-sweep:\n" not in CONSUMER
 	job_if = re.search(r"\n    if: (.*)\n", outage).group(1)
-	assert job_if == "${{ github.event_name == 'schedule' && (vars.PROVIDER_OUTAGE_RESUME_ENABLED != 'false' || vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED == 'true') }}"
+	assert job_if == "${{ github.event_name == 'schedule' }}"
 	checkout = outage.index("      - name: Check out trusted provider-outage support\n")
 	probe = outage.index("      - name: Provider outage probe and resume\n")
 	sweep = outage.index("      - name: Re-dispatch stale security holds\n")
@@ -188,7 +192,11 @@ def test_consumer_security_hold_sweep_waits_for_outage_pause() -> None:
 	assert steps[0]["id"] == "provider_outage_support"
 	assert "steps.provider_outage_support.outcome == 'success'" in condition
 	assert "steps.provider_outage.outputs.paused != 'true'" in condition
-	assert "vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED == 'true'" in condition
+	# Issue #12533: the security-pass switch moved into the script, which also
+	# resumes must-fix holds while the security pass is off.
+	assert "SINGLE_ISSUE_SECURITY_PASS_ENABLED" not in condition
+	assert sweep_step["env"]["REVIEW_UNREACHABLE_FOLLOWUP_ENABLED"] == "${{ vars.REVIEW_UNREACHABLE_FOLLOWUP_ENABLED || 'true' }}"
+	assert sweep_step["env"]["SINGLE_ISSUE_SECURITY_PASS_ENABLED"] == "${{ vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED || 'false' }}"
 
 
 def test_exhaustion_label_step_exports_labelled_set() -> None:
