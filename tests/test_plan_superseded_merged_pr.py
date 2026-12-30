@@ -730,3 +730,183 @@ def test_heal_refile_cli_writes_json(tmp_path):
 	assert proc.returncode == 0, proc.stderr
 	assert json.loads(out.read_text())["outcome"] == "refile"
 	assert "PLAN_SUPERSEDED_MERGED_PR heal-refile outcome=refile reason=- paths=2" in proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# Issue #12543: a heal decision of "build nothing" is not re-filed as new work.
+# The 12541 questions comment no longer exists; option A is rebuilt from the
+# text kept in #12542, and the rationale from the sentence the issue quotes.
+
+NW_OPTION = (
+	"Build nothing; close this issue as not planned. The watchdog escalated as designed: stall recovery "
+	"re-issued the stalled issue with a `- Replaces: #12530` footer, the documented path for "
+	"`.github/workflows/ci.yml` (`analysis/issue-pr-audit-2026-12-09.md:161`)."
+)
+NW_QUESTIONS = "\n".join([
+	"**Q1:** What should this heal issue lead to?",
+	f"- **A** — {NW_OPTION} (RECOMMENDED)",
+	"- **B** — Add a footer check to `scripts/stall_recovery.sh`",
+	"",
+	"**Q2:** Which branch?",
+	"- **A** — main (RECOMMENDED)",
+	"",
+	"<!-- ai:clarification-questions -->",
+])
+NW_ANSWER = (
+	"/answer [auto-answered-by-orchestrator]\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\n"
+	"Q1: The watchdog escalated as designed; the failing run in `.github/workflows/ci.yml` is recorded in "
+	"`analysis/issue-pr-audit-2026-12-09.md:161`. The plan for this heal issue is no code change.\nQ2: main.\n"
+)
+NW_OUTPUT = "\n".join([
+	"PLAN_OUTCOME: not_planned question=Q1 option=A reason=the watchdog escalated as designed",
+	"STATUS: NOT_CLEAR",
+])
+
+
+def nw_meta(**kwargs) -> dict:
+	return dict(hr_meta(**kwargs), number=12541)
+
+
+def nw_thread(option: str = NW_OPTION, answer: str = NW_ANSWER) -> list[dict]:
+	return hr_thread(answer, questions=NW_QUESTIONS.replace(NW_OPTION, option, 1))
+
+
+def test_heal_refile_12541_no_work_decision_is_not_refiled():
+	result = psm.not_planned_decision(NW_OUTPUT, nw_thread(), nw_meta(), PIPELINE, REPO)
+	assert result["outcome"] == "not_planned", result
+	assert result["answer_source"] == "auto"
+	assert result["comment_body"].rstrip().splitlines()[-1] == "<!-- ai:plan-not-planned:v1 question=Q1 option=A -->"
+	refile = psm.heal_refile_decision(NW_OUTPUT, nw_thread(), nw_meta(), PIPELINE, REPO)
+	assert (refile["outcome"], refile["reason"]) == ("skip", "not_refile_shape:not_planned")
+	# An instruction sentence keeps the refusal, and heal-refile still does not re-file.
+	extra = nw_thread(NW_OPTION + " Then add a footer check.")
+	result = psm.not_planned_decision(NW_OUTPUT, extra, nw_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work")
+	refile = psm.heal_refile_decision(NW_OUTPUT, extra, nw_meta(), PIPELINE, REPO)
+	assert (refile["outcome"], refile["reason"]) == ("skip", "decision_no_work")
+	# Without the heal label nothing changes.
+	result = psm.not_planned_decision(NW_OUTPUT, nw_thread(), np_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work")
+	# An orchestrator-managed heal issue keeps the refusal too.
+	managed = nw_meta(labels=("ai:workflow-heal", "ai:orchestrator-managed"))
+	result = psm.not_planned_decision(NW_OUTPUT, nw_thread(), managed, PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work")
+
+
+def test_heal_refile_needs_a_refile_statement():
+	option = "Build nothing here; close this issue as not planned. The fix belongs in `scripts/foo.py`."
+	questions = HR_QUESTIONS.replace(
+		"Build nothing here; close this issue as not planned and re-file the fix in `scripts/foo.py`", option)
+	plain_answer = HR_ANSWER.replace(
+		", outside the heal scope; the planner and implementer cannot re-file it", "")
+	thread = hr_thread(plain_answer, questions=questions)
+	assert psm.not_planned_decision(HR_OUTPUT, thread, hr_meta(), PIPELINE, REPO)["reason"] == "option_not_no_work"
+	result = psm.heal_refile_decision(HR_OUTPUT, thread, hr_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("skip", "no_refile_statement")
+	# The #11633 form: outside-scope wording in the rationale only ...
+	result = psm.heal_refile_decision(HR_OUTPUT, hr_thread(questions=questions), hr_meta(), PIPELINE, REPO)
+	assert result["outcome"] == "refile", result
+	assert result["paths"] == [".github/workflows/bar.yml", "scripts/foo.py"]
+	# ... or in the question only.
+	scoped_question = questions.replace("Where does the fix for this heal go?",
+		"Where does the fix for this heal go? It lies outside the heal scope.")
+	result = psm.heal_refile_decision(HR_OUTPUT, hr_thread(plain_answer, questions=scoped_question), hr_meta(),
+		PIPELINE, REPO)
+	assert result["outcome"] == "refile", result
+
+
+def test_heal_refile_evidence_paths_never_become_scope():
+	answer = HR_ANSWER.replace("`.github/workflows/bar.yml`",
+		"`scripts/a.py` (analysis/issue-pr-audit-2026-12-09.md:161), `.github/workflows/bar.yml` and "
+		"`analysis/issue-pr-audit-2026-12-09.md:161`")
+	result = psm.heal_refile_decision(HR_OUTPUT, hr_thread(answer), hr_meta(), PIPELINE, REPO)
+	assert result["outcome"] == "refile", result
+	assert result["paths"] == [".github/workflows/bar.yml", "scripts/foo.py"]
+	assert not any(path.startswith("analysis/") for path in result["paths"])
+	assert psm._heal_refile_scope_paths(["`analysis/x.md` and `scripts/b.py`"]) == ["scripts/b.py"]
+	# A path also named once without a citation stays.
+	assert psm._heal_refile_scope_paths([
+		"`scripts/a.py` (analysis/issue-pr-audit-2026-12-09.md:161); fix `scripts/a.py`"]) == ["scripts/a.py"]
+
+
+def test_not_planned_heal_no_work_sentence_closes_only_when_safe():
+	for option, expected in (
+		("Close this issue as not planned and implement the footer check", "option_not_no_work"),
+		("Build nothing; close this issue as not planned. You should add the footer check.", "option_not_no_work"),
+		("Build nothing; close this issue as not planned. Fix #12541 later.", "option_not_no_work"),
+		("Build nothing; close this issue as not planned. The guard for #12541 is a later fix.", "option_not_no_work"),
+		("Build nothing; close this issue as not planned. Close it and add a check.", "option_not_no_work"),
+		("Build nothing; close this issue as not planned and re-file the fix.", "option_not_no_work"),
+		("Build nothing; close this issue as not planned. The watchdog already replaces the stalled run.", ""),
+	):
+		result = psm.not_planned_decision(NW_OUTPUT, nw_thread(option), nw_meta(), PIPELINE, REPO)
+		if expected:
+			assert (result["outcome"], result["reason"]) == ("plan", expected), (option, result)
+		else:
+			assert result["outcome"] == "not_planned", (option, result)
+	# The rationale must say no work.
+	answer = NW_ANSWER.replace(" The plan for this heal issue is no code change.", "").replace(
+		"The watchdog escalated as designed", "The watchdog fired")
+	result = psm.not_planned_decision(NW_OUTPUT, nw_thread(answer=answer), nw_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work")
+	negated = NW_ANSWER.replace("The watchdog escalated as designed", "The watchdog fired").replace(
+		"is no code change", "is not no code change")
+	result = psm.not_planned_decision(NW_OUTPUT, nw_thread(answer=negated), nw_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work")
+	# An automatic answer must still pick the RECOMMENDED option.
+	questions = NW_QUESTIONS.replace(" (RECOMMENDED)", "", 1)
+	thread = hr_thread(NW_ANSWER, questions=questions)
+	result = psm.not_planned_decision(NW_OUTPUT, thread, nw_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "auto_not_recommended")
+
+
+def test_heal_no_work_rationale_must_be_explicit_and_not_ask_for_work():
+	# No RATIONALE entry: the picked-option fallback never counts as a no-work rationale.
+	bare = "/answer [auto-answered-by-orchestrator]\n\nDECISIONS:\nQ1: A\nQ2: A\n"
+	result = psm.not_planned_decision(NW_OUTPUT, nw_thread(answer=bare), nw_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work")
+	refile = psm.heal_refile_decision(NW_OUTPUT, nw_thread(answer=bare), nw_meta(), PIPELINE, REPO)
+	assert (refile["outcome"], refile["reason"]) == ("skip", "no_refile_statement")
+	# A rationale that also asks for work does not say plainly that nothing is built.
+	asks = NW_ANSWER.replace(" The plan for this heal issue is no code change.", "").replace(
+		"The watchdog escalated as designed;", "The watchdog escalated as designed, but we must add a footer check;")
+	result = psm.not_planned_decision(NW_OUTPUT, nw_thread(answer=asks), nw_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work")
+
+
+def test_heal_outside_scope_wording_wins_over_no_work_rationale():
+	option = "Build nothing here; close this issue as not planned. The fix belongs in `scripts/foo.py`."
+	questions = HR_QUESTIONS.replace(
+		"Build nothing here; close this issue as not planned and re-file the fix in `scripts/foo.py`", option)
+	answer = HR_ANSWER.replace("Q1: The cause is in", "Q1: No code change in this heal. The cause is in")
+	thread = hr_thread(answer, questions=questions)
+	assert psm.not_planned_decision(HR_OUTPUT, thread, hr_meta(), PIPELINE, REPO)["reason"] == "option_not_no_work"
+	result = psm.heal_refile_decision(HR_OUTPUT, thread, hr_meta(), PIPELINE, REPO)
+	assert result["outcome"] == "refile", result
+	assert result["paths"] == [".github/workflows/bar.yml", "scripts/foo.py"]
+
+
+def test_heal_no_work_rationale_clause_and_obligation_requests_fail_closed():
+	base = NW_ANSWER.replace(" The plan for this heal issue is no code change.", "")
+	for replacement in (
+		"The watchdog escalated as designed; add a guard;",
+		"The watchdog escalated as designed; we should file a new issue to harden the footer check;",
+		"The watchdog escalated as designed; open a follow-up issue for the footer;",
+		"The watchdog escalated as designed: add a guard;",
+		"The watchdog escalated as designed, add a guard;",
+		"The watchdog escalated as designed - add a guard;",
+		"The watchdog escalated as designed\u2014add a guard;",
+	):
+		answer = base.replace("The watchdog escalated as designed;", replacement)
+		result = psm.not_planned_decision(NW_OUTPUT, nw_thread(answer=answer), nw_meta(), PIPELINE, REPO)
+		assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work"), (replacement, result)
+		refile = psm.heal_refile_decision(NW_OUTPUT, nw_thread(answer=answer), nw_meta(), PIPELINE, REPO)
+		assert refile["reason"] != "decision_no_work", (replacement, refile)
+	assert psm._rationale_says_no_work("The watchdog escalated as designed; the run is recorded in the audit.")
+	assert not psm._rationale_says_no_work("Works as designed; we should monitor it.")
+	# A colon inside an audit citation (`report.md:161`) is not a clause boundary.
+	assert psm._rationale_says_no_work("Escalated as designed (`analysis/issue-pr-audit-2026-12-09.md:161`).")
+	# The same clause split applies to the option's descriptive sentences.
+	option = "Build nothing; close this issue as not planned. The watchdog escalated as designed: add a guard."
+	result = psm.not_planned_decision(NW_OUTPUT, nw_thread(option), nw_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "option_not_no_work"), result
