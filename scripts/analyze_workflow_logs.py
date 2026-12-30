@@ -450,6 +450,25 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 				engine_attempts_view["reviewer_memory_limit_models"] = dict(
 					memory_limit_model_pairs[:ENGINE_ATTEMPTS_MAX_KEYS]
 				)
+		# workflow-optimization-2026-12-30 S2 (Refs #12631): the collector's
+		# capacity_wait ({ROLE:outcome[:reason]: count}) and broker_outage_wait
+		# ({ROLE:stage:pool_reason: count}) maps. Keys must fullmatch the
+		# collector's ENGINE_ATTEMPTS_CAPACITY_WAIT_KEY_RE /
+		# ENGINE_ATTEMPTS_BROKER_OUTAGE_WAIT_KEY_RE (parity test in
+		# tests/test_analyze_workflow_logs.py) and counts must be real ints.
+		for wait_map_name, wait_key_pattern in (
+			("capacity_wait", r"[A-Z][A-Z0-9_]{0,63}:[a-z_]{1,32}(?::[a-z0-9_]{1,64})?"),
+			("broker_outage_wait", r"[A-Z][A-Z0-9_]{0,63}:[a-z_]{1,32}:[a-z0-9_]{1,64}"),
+		):
+			wait_counts = engine_attempts.get(wait_map_name)
+			if isinstance(wait_counts, dict) and wait_counts:
+				wait_pairs = [
+					(wait_key, wait_count) for wait_key, wait_count in wait_counts.items()
+					if isinstance(wait_key, str) and re.fullmatch(wait_key_pattern, wait_key)
+					and type(wait_count) is int
+				]
+				if wait_pairs:
+					engine_attempts_view[wait_map_name] = dict(wait_pairs[:ENGINE_ATTEMPTS_MAX_KEYS])
 		if engine_attempts_view:
 			view["engine_attempts"] = engine_attempts_view
 	# R4 in analysis/workflow-optimization-2026-12-14.md (Refs #11324): the
@@ -530,6 +549,18 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 				"step": slowest_step_name,
 				"seconds": slowest_seconds,
 			}
+	# workflow-optimization-2026-12-30 S2 (Refs #12631): the collector's
+	# slowest_step_unattributed_s (slowest step seconds minus the Claude
+	# duration). Kept only as a real non-negative int next to a valid
+	# slowest_step, and never above that step's own seconds (the collector
+	# computes max(0, seconds - claude), so a larger value was not its own).
+	unattributed_seconds = run.get("slowest_step_unattributed_s")
+	if (
+		"slowest_step" in view
+		and type(unattributed_seconds) is int
+		and 0 <= unattributed_seconds <= view["slowest_step"]["seconds"]
+	):
+		view["slowest_step_unattributed_s"] = unattributed_seconds
 	# C1 in analysis/workflow-optimization-2026-12-23-3.md (Refs #11898): the
 	# collector rebuilds heal_prompt from allowlisted tokens
 	# (_sanitized_heal_prompt); pass a fresh copy through holding only

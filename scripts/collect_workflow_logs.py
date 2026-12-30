@@ -481,7 +481,10 @@ AI_MEMORY_SUMMARY_MAX_INT = AI_MEMORY_TELEMETRY_MAX_INT * AI_MEMORY_TELEMETRY_MA
 AI_MEMORY_TELEMETRY_TOKEN_RE = re.compile(r"[a-z0-9_-]{1,64}")
 AI_MEMORY_PUSH_RETRY_REASONS_MAX_ENTRIES = 16
 AI_MEMORY_SUMMARY_MAP_MAX_KEYS = 8
-AI_MEMORY_SUMMARY_MAP_KEYS = ("fail_open_ops", "fail_open_stderr_categories", "push_retry_reasons")
+# `fail_open_clone_details` (workflow-optimization-2026-12-30 R3, Refs #12631)
+# counts the `clone_detail` category that the force-tick-get/put fail-open
+# records in scripts/memory_helpers.sh carry next to stderr_category=clone_failed.
+AI_MEMORY_SUMMARY_MAP_KEYS = ("fail_open_ops", "fail_open_stderr_categories", "push_retry_reasons", "fail_open_clone_details")
 # Engine attempt outcomes (workflow-optimization-2026-12-14 R2, Refs #11324).
 # `CLAUDE_POOL run` lines come from scripts/ai_engine.sh,
 # scripts/clarify_isolated_run.sh and scripts/review_untrusted_sandbox.sh;
@@ -518,7 +521,40 @@ ENGINE_ATTEMPTS_REVIEWER_KEY_RE = re.compile(r"[a-z_]{1,64}")
 # and length as the line's model= field). scripts/analyze_workflow_logs.py
 # repeats this pattern inline; a parity test keeps them equal.
 ENGINE_ATTEMPTS_REVIEWER_MEMORY_LIMIT_MODEL_KEY_RE = re.compile(r"[A-Za-z0-9._/:-]{1,200}")
-ENGINE_ATTEMPTS_MAPS = ("claude", "reviewer", "reviewer_memory_limit_models")
+ENGINE_ATTEMPTS_MAPS = ("claude", "reviewer", "reviewer_memory_limit_models", "capacity_wait", "broker_outage_wait")
+# Capacity-wait lines (workflow-optimization-2026-12-30 S2, Refs #12631).
+# `AI_ENGINE_CAPACITY_WAIT role= reason=` comes from scripts/ai_engine.sh (no
+# outcome=; counted as outcome `wait`); the `role= outcome= [reason=]` form
+# with optional trailing stage=/pr=/repo=/kept_first_report= fields comes from
+# callers such as scripts/implement_step_run_codex_implementation.sh,
+# scripts/review_autofix_step_claude_capacity_wait.sh (some lines carry a
+# "::warning::" prefix, shown as "##[warning]" in the log archive),
+# scripts/validate_process.sh and scripts/review_conflict_resolve.sh. Only
+# role, outcome and reason are captured; trailing values (PR numbers, repo
+# names) are matched but never kept. A line with neither outcome nor reason
+# is not counted, and an invalid outcome= or reason= value makes the whole
+# line not match (trailing fields never take those names). `AI_ENGINE_BROKER_OUTAGE_WAIT role= stage= pool_reason=`
+# also comes from scripts/ai_engine.sh and goes into its own map. Both
+# patterns are anchored, bounded and used with fullmatch, so `+ echo ...`
+# xtrace lines never match. scripts/analyze_workflow_logs.py repeats the two
+# key patterns inline; a parity test keeps them equal.
+AI_ENGINE_CAPACITY_WAIT_PREFIX = "AI_ENGINE_CAPACITY_WAIT "
+AI_ENGINE_CAPACITY_WAIT_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::warning::|##\[warning\])?AI_ENGINE_CAPACITY_WAIT "
+    r"role=(?P<role>[A-Z][A-Z0-9_]{0,63})(?: outcome=(?P<outcome>[a-z_]{1,32}))?"
+    r"(?: reason=(?P<reason>[a-z0-9_]{1,64}))?(?: (?!(?:outcome|reason)=)[a-z_]{1,32}=[A-Za-z0-9._/:-]{0,128}){0,6}$"
+)
+AI_ENGINE_BROKER_OUTAGE_WAIT_PREFIX = "AI_ENGINE_BROKER_OUTAGE_WAIT "
+AI_ENGINE_BROKER_OUTAGE_WAIT_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::warning::|##\[warning\])?AI_ENGINE_BROKER_OUTAGE_WAIT "
+    r"role=(?P<role>[A-Z][A-Z0-9_]{0,63}) stage=(?P<stage>[a-z_]{1,32}) pool_reason=(?P<pool_reason>[a-z0-9_]{1,64})$"
+)
+ENGINE_ATTEMPTS_CAPACITY_WAIT_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}:[a-z_]{1,32}(?::[a-z0-9_]{1,64})?")
+ENGINE_ATTEMPTS_BROKER_OUTAGE_WAIT_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}:[a-z_]{1,32}:[a-z0-9_]{1,64}")
+# Workflow families whose rows get slowest_step_unattributed_s: the slowest
+# step's seconds minus the run's Claude duration (workflow-optimization-
+# 2026-12-30 S2, Refs #12631).
+SLOWEST_STEP_UNATTRIBUTED_FAMILIES = frozenset({"implement", "review_autofix"})
 # IMPLEMENT_COMMIT_RESULT line printed by the EXIT trap of
 # scripts/implement_commit_changes.sh (workflow-optimization-2026-12-14 R4,
 # Refs #11324). Anchored at both ends: if the emitter later adds key=value
@@ -959,6 +995,9 @@ def _sanitized_engine_attempts(value: Any) -> dict[str, dict[str, int]] | None:
         "claude": ENGINE_ATTEMPTS_CLAUDE_KEY_RE,
         "reviewer": ENGINE_ATTEMPTS_REVIEWER_KEY_RE,
         "reviewer_memory_limit_models": ENGINE_ATTEMPTS_REVIEWER_MEMORY_LIMIT_MODEL_KEY_RE,
+        # Refs #12631 (workflow-optimization-2026-12-30 S2).
+        "capacity_wait": ENGINE_ATTEMPTS_CAPACITY_WAIT_KEY_RE,
+        "broker_outage_wait": ENGINE_ATTEMPTS_BROKER_OUTAGE_WAIT_KEY_RE,
     }
     cleaned: dict[str, dict[str, int]] = {}
     for map_name in ENGINE_ATTEMPTS_MAPS:
@@ -1977,7 +2016,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "auto_merge_wait", "merge_detect_result", "validation_durations"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "auto_merge_wait", "merge_detect_result", "validation_durations", "slowest_step_unattributed_s"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -4116,6 +4155,11 @@ def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
         stderr_category = raw.get("stderr_category")
         if isinstance(stderr_category, str) and AI_MEMORY_TELEMETRY_TOKEN_RE.fullmatch(stderr_category) is not None:
             payload["stderr_category"] = stderr_category
+        # Refs #12631 (workflow-optimization-2026-12-30 R3): force-tick-get/put
+        # clone fail-opens carry a clone_detail category.
+        clone_detail = raw.get("clone_detail")
+        if isinstance(clone_detail, str) and AI_MEMORY_TELEMETRY_TOKEN_RE.fullmatch(clone_detail) is not None:
+            payload["clone_detail"] = clone_detail
         raw_retry_reasons = raw.get("push_retry_reasons")
         if isinstance(raw_retry_reasons, list):
             retry_reasons = [
@@ -4175,6 +4219,7 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
         fail_open_ops: dict[str, int] = {}
         fail_open_stderr_categories: dict[str, int] = {}
         push_retry_reason_counts: dict[str, int] = {}
+        fail_open_clone_details: dict[str, int] = {}
         accepted = 0
         scanned = 0
         for step in steps:
@@ -4218,6 +4263,9 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
                     stderr_category = payload.get("stderr_category")
                     if isinstance(stderr_category, str):
                         _ai_memory_bump_capped(fail_open_stderr_categories, stderr_category)
+                    clone_detail = payload.get("clone_detail")
+                    if isinstance(clone_detail, str):
+                        _ai_memory_bump_capped(fail_open_clone_details, clone_detail)
                 for reason in payload.get("push_retry_reasons", []):
                     # Counted on every payload: retries also precede pushes that succeed.
                     _ai_memory_bump_capped(push_retry_reason_counts, reason)
@@ -4256,6 +4304,7 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
             ("fail_open_ops", fail_open_ops),
             ("fail_open_stderr_categories", fail_open_stderr_categories),
             ("push_retry_reasons", push_retry_reason_counts),
+            ("fail_open_clone_details", fail_open_clone_details),
         ):
             if map_counts:
                 summary[map_name] = dict(map_counts)
@@ -4286,7 +4335,11 @@ def _engine_attempts_from_full_logs(full_logs: Any) -> dict[str, dict[str, int]]
     captured); reviewer keys are the failure_class. A reviewer line with
     failure_class=memory_limit also counts its model into
     reviewer_memory_limit_models (R5 in workflow-optimization-2026-12-23-3,
-    Refs #11898), independently of the reviewer map's cap. The parent/child dedup of
+    Refs #11898), independently of the reviewer map's cap. AI_ENGINE_CAPACITY_WAIT
+    lines count into capacity_wait keyed "<ROLE>:<outcome>[:<reason>]" (outcome
+    `wait` when the line has none) and AI_ENGINE_BROKER_OUTAGE_WAIT lines into
+    broker_outage_wait keyed "<ROLE>:<stage>:<pool_reason>"
+    (workflow-optimization-2026-12-30 S2, Refs #12631). The parent/child dedup of
     _ai_memory_from_full_logs applies. At most ENGINE_ATTEMPTS_MAX_LINES_PER_RUN
     prefixed lines are read, lines over ENGINE_ATTEMPTS_MAX_LINE_BYTES or
     matching neither pattern are skipped, and a map takes no new key once it
@@ -4296,7 +4349,12 @@ def _engine_attempts_from_full_logs(full_logs: Any) -> dict[str, dict[str, int]]
     try:
         if not isinstance(full_logs, list):
             return None
-        prefixes = (CLAUDE_POOL_RUN_PREFIX, REVIEWER_ATTEMPT_RESULT_PREFIX)
+        prefixes = (
+            CLAUDE_POOL_RUN_PREFIX,
+            REVIEWER_ATTEMPT_RESULT_PREFIX,
+            AI_ENGINE_CAPACITY_WAIT_PREFIX,
+            AI_ENGINE_BROKER_OUTAGE_WAIT_PREFIX,
+        )
         steps: list[dict[str, str]] = []
         line_step_names: dict[str, set[str]] = {}
         scanned = 0
@@ -4352,6 +4410,25 @@ def _engine_attempts_from_full_logs(full_logs: Any) -> dict[str, dict[str, int]]
                                 memory_limit_target[memory_limit_model] += 1
                             elif len(memory_limit_target) < ENGINE_ATTEMPTS_MAX_KEYS:
                                 memory_limit_target[memory_limit_model] = 1
+                    else:
+                        # Refs #12631 (workflow-optimization-2026-12-30 S2).
+                        capacity_match = AI_ENGINE_CAPACITY_WAIT_LINE.fullmatch(line_text)
+                        if capacity_match is not None:
+                            capacity_outcome = capacity_match.group("outcome")
+                            capacity_reason = capacity_match.group("reason")
+                            if capacity_outcome is not None or capacity_reason is not None:
+                                map_name = "capacity_wait"
+                                count_key = f"{capacity_match.group('role')}:{capacity_outcome or 'wait'}"
+                                if capacity_reason is not None:
+                                    count_key += f":{capacity_reason}"
+                        else:
+                            broker_match = AI_ENGINE_BROKER_OUTAGE_WAIT_LINE.fullmatch(line_text)
+                            if broker_match is not None:
+                                map_name = "broker_outage_wait"
+                                count_key = (
+                                    f"{broker_match.group('role')}:{broker_match.group('stage')}"
+                                    f":{broker_match.group('pool_reason')}"
+                                )
                 if not map_name:
                     continue
                 target = counts[map_name]
@@ -4362,6 +4439,48 @@ def _engine_attempts_from_full_logs(full_logs: Any) -> dict[str, dict[str, int]]
         return _sanitized_engine_attempts(counts)
     except Exception:  # noqa: BLE001
         return None
+
+
+def _slowest_step_unattributed_seconds(row: Any) -> int | None:
+    """Seconds of the slowest step not covered by the run's Claude duration
+    (workflow-optimization-2026-12-30 S2, Refs #12631).
+
+    Only implement and review_autofix rows (SLOWEST_STEP_UNATTRIBUTED_FAMILIES)
+    with a valid slowest_step and cost_telemetry holding claude_calls >= 1 and
+    claude_duration_ms >= 0 (real ints, not bools) qualify; cost_audit defaults
+    claude_duration_ms to 0, so a run without Claude calls is omitted. Returns
+    max(0, floor((seconds * 1000 - claude_duration_ms) / 1000)) or None.
+    Never raises.
+    """
+    try:
+        if not isinstance(row, dict) or row.get("workflow_family") not in SLOWEST_STEP_UNATTRIBUTED_FAMILIES:
+            return None
+        slowest = _valid_cached_slowest_step(row.get("slowest_step"))
+        if slowest is None:
+            return None
+        telemetry = row.get("cost_telemetry")
+        if not isinstance(telemetry, dict):
+            return None
+        claude_calls = telemetry.get("claude_calls")
+        claude_duration_ms = telemetry.get("claude_duration_ms")
+        if type(claude_calls) is not int or claude_calls < 1:
+            return None
+        if type(claude_duration_ms) is not int or claude_duration_ms < 0:
+            return None
+        return max(0, (slowest["seconds"] * 1000 - claude_duration_ms) // 1000)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_slowest_step_unattributed(row: dict[str, Any]) -> None:
+    """Drop any carried slowest_step_unattributed_s and recompute it from the
+    row's revalidated inputs, so a cached value is never trusted (Refs #12631)."""
+    if not isinstance(row, dict):
+        return
+    row.pop("slowest_step_unattributed_s", None)
+    unattributed_seconds = _slowest_step_unattributed_seconds(row)
+    if unattributed_seconds is not None:
+        row["slowest_step_unattributed_s"] = unattributed_seconds
 
 
 def _apply_engine_attempts_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
@@ -5665,6 +5784,10 @@ def main(argv: list[str] | None = None) -> int:
                 canonical["diagnostic_failure_reason"] = run["diagnostic_failure_reason"]
             _append_log_error(errors, repository, run_id, exc)
 
+    # Refs #12631: slowest_step can arrive after the log pass (slow-run jobs
+    # fetch), so the unattributed seconds are recomputed once for every row.
+    for unattributed_row in run_rows:
+        _apply_slowest_step_unattributed(unattributed_row)
     run_rows.sort(key=lambda item: (item.get("created_at") or ""), reverse=True)
     if pat_budget_day_utc is not None:
         budget_report = build_pat_budget_report(

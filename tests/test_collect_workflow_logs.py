@@ -5540,7 +5540,7 @@ def test_cached_ai_memory_revalidates_fail_open_maps():
 
 def test_copy_ai_memory_isolates_fail_open_maps():
 	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(
-		[_AM_SHELL_FAIL_OPEN_PUSH, _AM_PUSH_RETRY]
+		[_AM_SHELL_FAIL_OPEN_PUSH, _AM_PUSH_RETRY, _AM_FORCE_TICK_CLONE_FAIL_OPEN]
 	) + "\n"}])
 	original = {name: dict(summary[name]) for name in collector.AI_MEMORY_SUMMARY_MAP_KEYS}
 	copied = collector._copy_ai_memory(summary)
@@ -5552,6 +5552,70 @@ def test_copy_ai_memory_isolates_fail_open_maps():
 	bad = collector._copy_ai_memory({"ops": 1, "fail_open_ops": "x", "keyword_method": {}})
 	assert "fail_open_ops" not in bad
 	assert "push_retry_reasons" not in collector._copy_ai_memory({"ops": 1})
+
+
+# Shaped like the force-tick-get clone fail-open record in
+# scripts/memory_helpers.sh (workflow-optimization-2026-12-30 R3, Refs #12631).
+_AM_FORCE_TICK_CLONE_FAIL_OPEN = (
+	'AI_MEMORY_TELEMETRY: {"op":"force-tick-get","ok":false,"fail_open":true,"source":"shell",'
+	'"stderr_category":"clone_failed","clone_detail":"network"}'
+)
+
+
+def test_ai_memory_fail_open_clone_details():
+	assert collector.AI_MEMORY_SUMMARY_MAP_KEYS[:3] == ("fail_open_ops", "fail_open_stderr_categories", "push_retry_reasons")
+	assert collector.AI_MEMORY_SUMMARY_MAP_KEYS[-1] == "fail_open_clone_details"
+	payload = collector._ai_memory_telemetry_payload(_AM_FORCE_TICK_CLONE_FAIL_OPEN)
+	assert payload["clone_detail"] == "network"
+	assert payload["stderr_category"] == "clone_failed"
+	for bad in ('"Network"', '"not found"', '"' + "a" * 65 + '"', '""', "5", "null", '["auth"]', "true"):
+		line = f'AI_MEMORY_TELEMETRY: {{"op":"force-tick-put","fail_open":true,"clone_detail":{bad}}}'
+		assert collector._ai_memory_telemetry_payload(line) == {"op": "force-tick-put", "fail_open": True}, bad
+	put_line = _AM_FORCE_TICK_CLONE_FAIL_OPEN.replace("force-tick-get", "force-tick-put").replace('"network"', '"auth"')
+	# clone_detail only counts on fail_open payloads.
+	not_fail_open = 'AI_MEMORY_TELEMETRY: {"op":"force-tick-get","ok":true,"clone_detail":"disk"}'
+	invalid = 'AI_MEMORY_TELEMETRY: {"op":"force-tick-get","fail_open":true,"clone_detail":"Bad Detail"}'
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(
+		[_AM_FORCE_TICK_CLONE_FAIL_OPEN, _AM_FORCE_TICK_CLONE_FAIL_OPEN, put_line, not_fail_open, invalid]
+	) + "\n"}])
+	assert summary["fail_open_clone_details"] == {"network": 2, "auth": 1}
+	assert summary["fail_open_stderr_categories"] == {"clone_failed": 3}
+	assert summary["fail_open"] == 4
+	# Rows without clone_detail do not gain the map.
+	plain = collector._ai_memory_from_full_logs([{"step_name": "s", "content": f"{_AM_SHELL_FAIL_OPEN_PUSH}\n"}])
+	assert "fail_open_clone_details" not in plain
+	# The map is capped (first seen wins; a known key keeps counting).
+	details = [f"d{index}" for index in range(10)]
+	lines = [
+		f'AI_MEMORY_TELEMETRY: {{"op":"force-tick-get","fail_open":true,"clone_detail":"{detail}"}}'
+		for detail in details
+	]
+	lines.append('AI_MEMORY_TELEMETRY: {"op":"force-tick-get","fail_open":true,"clone_detail":"d0"}')
+	capped = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert list(capped["fail_open_clone_details"]) == details[: collector.AI_MEMORY_SUMMARY_MAP_MAX_KEYS]
+	assert capped["fail_open_clone_details"]["d0"] == 2
+	# Cached rows are revalidated.
+	assert collector._cached_ai_memory({"ai_memory": summary}) == summary
+	cleaned = collector._cached_ai_memory({"ai_memory": {
+		"ops": 2,
+		"fail_open_clone_details": {"network": 2, "Bad Key": 1, "flag": True, "neg": -1, "auth": "1", 7: 1},
+	}})
+	assert cleaned["fail_open_clone_details"] == {"network": 2}
+	poisoned = collector._cached_ai_memory({"ai_memory": {"ops": 2, "fail_open_clone_details": {"Bad Key": 1}}})
+	assert "fail_open_clone_details" not in poisoned
+	many = collector._cached_ai_memory({"ai_memory": {"ops": 2, "fail_open_clone_details": {f"k{index}": 1 for index in range(12)}}})
+	assert len(many["fail_open_clone_details"]) == collector.AI_MEMORY_SUMMARY_MAP_MAX_KEYS
+	# _copy_ai_memory isolates the map.
+	copied = collector._copy_ai_memory(summary)
+	assert copied["fail_open_clone_details"] == summary["fail_open_clone_details"]
+	assert copied["fail_open_clone_details"] is not summary["fail_open_clone_details"]
+	# A summary row carries the map through main().
+	log_text = f"2026-04-10T12:00:00.0000000Z {_AM_FORCE_TICK_CLONE_FAIL_OPEN}\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["ai_memory"]["fail_open_clone_details"] == {"network": 1}
 
 
 def test_main_ai_memory_telemetry_on_trusted_run_only():
@@ -6220,6 +6284,224 @@ def test_cached_engine_attempts_reviewer_memory_limit_models():
 	assert rc == 0
 	assert fetched == []
 	assert report["runs"][0]["engine_attempts"] == cached_value
+
+
+# ---------- capacity_wait / broker_outage_wait (workflow-optimization-2026-12-30 S2, Refs #12631) ----------
+
+
+_EA_CAPACITY_AI_ENGINE = "AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT reason=all_gated"
+_EA_CAPACITY_DEFERRED = "AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred stage=implement"
+_EA_CAPACITY_WARNING = "::warning::AI_ENGINE_CAPACITY_WAIT role=REVIEW outcome=skip reason=support_missing"
+_EA_CAPACITY_EMPTY_PR = "AI_ENGINE_CAPACITY_WAIT role=REVIEW outcome=deferred reason=all_gated pr="
+_EA_BROKER_OUTAGE = "AI_ENGINE_BROKER_OUTAGE_WAIT role=PLAN stage=plan pool_reason=broker_unavailable_5xx"
+
+
+def test_engine_attempts_capacity_wait_counts_and_caps():
+	content = "\n".join([
+		f"2026-12-30T10:00:00.1234567Z {_EA_CAPACITY_AI_ENGINE}",
+		f"2026-12-30T10:00:01.0000000Z {_EA_CAPACITY_DEFERRED}",
+		_EA_CAPACITY_DEFERRED,
+		_EA_CAPACITY_WARNING,
+		"##[warning]AI_ENGINE_CAPACITY_WAIT role=REVIEW outcome=skip reason=support_missing",
+		_EA_CAPACITY_EMPTY_PR,
+		"AI_ENGINE_CAPACITY_WAIT role=RETRO outcome=deferred repo=owner/repo",
+		"AI_ENGINE_CAPACITY_WAIT role=ISSUE_PR_AUDIT outcome=deferred stage=issue_pr_audit kept_first_report=true",
+		"unrelated line",
+	]) + "\n"
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": content}]) == {
+		"capacity_wait": {
+			"IMPLEMENT:wait:all_gated": 1,
+			"IMPLEMENT:deferred": 2,
+			"REVIEW:skip:support_missing": 2,
+			"REVIEW:deferred:all_gated": 1,
+			"RETRO:deferred": 1,
+			"ISSUE_PR_AUDIT:deferred": 1,
+		},
+	}
+	# Trailing values (PR numbers, repo names) never reach the report.
+	assert "owner/repo" not in json.dumps(collector._engine_attempts_from_full_logs([{"step_name": "s", "content": content}]))
+	# The 16-key cap: new keys are refused once full, existing keys keep counting.
+	lines = [f"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred reason=r{i}" for i in range(20)]
+	lines.append("AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred reason=r0")
+	parsed = collector._engine_attempts_from_full_logs([{"step_name": "s", "content": "\n".join(lines)}])
+	assert len(parsed["capacity_wait"]) == collector.ENGINE_ATTEMPTS_MAX_KEYS == 16
+	assert parsed["capacity_wait"]["IMPLEMENT:deferred:r0"] == 2
+	assert "IMPLEMENT:deferred:r19" not in parsed["capacity_wait"]
+	oversized = (
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred reason=" + "r" * 64
+		+ "".join(f" {'k' * 31}{chr(97 + i)}=" + "a" * 128 for i in range(6))
+	)
+	assert len(oversized.encode("utf-8")) > collector.ENGINE_ATTEMPTS_MAX_LINE_BYTES
+	assert collector.AI_ENGINE_CAPACITY_WAIT_LINE.fullmatch(oversized) is not None
+	for bad in (
+		oversized,
+		'+ echo "AI_ENGINE_CAPACITY_WAIT role=${role} reason=${reason}"',
+		"AI_ENGINE_CAPACITY_WAIT role=implement outcome=deferred",
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred reason=IGNORE",
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT reason=",
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=Deferred",
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT",
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT stage=implement",
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred note=has space",
+		"prefix AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred",
+	):
+		assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": bad + "\n"}]) is None, bad
+	with patch.object(collector, "ENGINE_ATTEMPTS_MAX_LINES_PER_RUN", 3):
+		capped = collector._engine_attempts_from_full_logs(
+			[{"step_name": "s", "content": "\n".join([_EA_CAPACITY_DEFERRED] * 10)}]
+		)
+	assert capped == {"capacity_wait": {"IMPLEMENT:deferred": 3}}
+	# The job-level log repeats the step's line: counted once.
+	full_logs = [
+		{"step_name": "job", "content": f"2026-12-30T10:00:00.1000000Z {_EA_CAPACITY_AI_ENGINE}\n"},
+		{"step_name": "job/step", "content": f"2026-12-30T10:00:00.1000009Z {_EA_CAPACITY_AI_ENGINE}\n"},
+	]
+	assert collector._engine_attempts_from_full_logs(full_logs) == {"capacity_wait": {"IMPLEMENT:wait:all_gated": 1}}
+
+
+def test_engine_attempts_broker_outage_wait_counts():
+	content = "\n".join([
+		_EA_CAPACITY_AI_ENGINE.replace("IMPLEMENT", "PLAN").replace("all_gated", "no_credential"),
+		f"2026-12-30T10:00:00.0000000Z {_EA_BROKER_OUTAGE}",
+		_EA_BROKER_OUTAGE,
+		"AI_ENGINE_BROKER_OUTAGE_WAIT role=IMPLEMENT stage=implement pool_reason=broker_unavailable_429",
+		"AI_ENGINE_BROKER_OUTAGE_WAIT role=PLAN stage=plan pool_reason=Bad-Reason",
+		"AI_ENGINE_BROKER_OUTAGE_WAIT role=PLAN stage=plan pool_reason=",
+		"AI_ENGINE_BROKER_OUTAGE_WAIT role=PLAN stage= pool_reason=broker_unavailable_5xx",
+		"AI_ENGINE_BROKER_OUTAGE_WAIT role=PLAN stage=plan pool_reason=broker_unavailable_5xx extra=x",
+	]) + "\n"
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": content}]) == {
+		"capacity_wait": {"PLAN:wait:no_credential": 1},
+		"broker_outage_wait": {
+			"PLAN:plan:broker_unavailable_5xx": 2,
+			"IMPLEMENT:implement:broker_unavailable_429": 1,
+		},
+	}
+	malformed = "AI_ENGINE_BROKER_OUTAGE_WAIT role=PLAN stage=plan pool_reason=Bad-Reason\n"
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": malformed}]) is None
+
+
+def test_cached_engine_attempts_capacity_wait_revalidated():
+	assert collector.ENGINE_ATTEMPTS_MAPS[:3] == ("claude", "reviewer", "reviewer_memory_limit_models")
+	cached_value = {
+		"capacity_wait": {"IMPLEMENT:deferred": 2, "IMPLEMENT:wait:all_gated": 1, "REVIEW:skip:wait_disabled": 1},
+		"broker_outage_wait": {"PLAN:plan:broker_unavailable_5xx": 1},
+	}
+	cached = collector._cached_engine_attempts({"engine_attempts": cached_value})
+	assert cached == cached_value
+	assert cached["capacity_wait"] is not cached_value["capacity_wait"]
+	for poisoned in (
+		{"capacity_wait": {"IMPLEMENT:deferred": True}},
+		{"capacity_wait": {"IMPLEMENT:deferred": "2"}},
+		{"capacity_wait": {"IMPLEMENT:deferred": 0}},
+		{"capacity_wait": {"IMPLEMENT:deferred": collector.ENGINE_ATTEMPTS_MAX_LINES_PER_RUN + 1}},
+		{"capacity_wait": {"implement:deferred": 1}},
+		{"capacity_wait": {"IMPLEMENT": 1}},
+		{"capacity_wait": {"IMPLEMENT:deferred:Bad Reason": 1}},
+		{"capacity_wait": {}},
+		{"capacity_wait": "IMPLEMENT:deferred"},
+		{"broker_outage_wait": {"PLAN:plan": 1}},
+		{"broker_outage_wait": {"PLAN:plan:Bad": 1}},
+		{"broker_outage_wait": {"PLAN:plan:broker_unavailable_5xx": False}},
+	):
+		assert collector._cached_engine_attempts({"engine_attempts": poisoned}) is None, poisoned
+	mixed = {"capacity_wait": {"IMPLEMENT:deferred": 1, "bad key": 1}, "broker_outage_wait": {"x": 1}}
+	assert collector._cached_engine_attempts({"engine_attempts": mixed}) == {"capacity_wait": {"IMPLEMENT:deferred": 1}}
+	many = {"capacity_wait": {f"ROLE_{chr(65 + i)}:deferred": 1 for i in range(20)}}
+	assert len(collector._cached_engine_attempts({"engine_attempts": many})["capacity_wait"]) == collector.ENGINE_ATTEMPTS_MAX_KEYS
+	# Trusted-origin gating keeps both maps out of untrusted runs.
+	full_logs = [{"step_name": "s", "content": f"{_EA_CAPACITY_AI_ENGINE}\n{_EA_BROKER_OUTAGE}\n"}]
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_engine_attempts_from_full_logs(trusted, full_logs)
+	assert set(trusted["engine_attempts"]) == {"capacity_wait", "broker_outage_wait"}
+	fork = {"origin_trust": "fork", "engine_attempts": dict(cached_value)}
+	collector._apply_engine_attempts_from_full_logs(fork, full_logs)
+	assert "engine_attempts" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_engine_attempts_from_full_logs(excluded, full_logs)
+	assert "engine_attempts" not in excluded
+
+
+def test_slowest_step_unattributed_seconds():
+	def row(**overrides: object) -> dict:
+		base = {
+			"workflow_family": "implement",
+			"slowest_step": {"job": "implement", "step": "Run Codex implementation", "seconds": 8015},
+			"cost_telemetry": {"claude_calls": 1, "claude_duration_ms": 48892},
+		}
+		base.update(overrides)
+		return base
+
+	assert collector._slowest_step_unattributed_seconds(row()) == 7966
+	assert collector._slowest_step_unattributed_seconds(row(workflow_family="review_autofix")) == 7966
+	# Clamped at 0 when Claude ran longer than the slowest step.
+	assert collector._slowest_step_unattributed_seconds(
+		row(cost_telemetry={"claude_calls": 2, "claude_duration_ms": 9_000_000})
+	) == 0
+	# Integer floor arithmetic.
+	assert collector._slowest_step_unattributed_seconds(
+		row(slowest_step={"job": "j", "step": "s", "seconds": 10}, cost_telemetry={"claude_calls": 1, "claude_duration_ms": 1})
+	) == 9
+	assert collector._slowest_step_unattributed_seconds(
+		row(cost_telemetry={"claude_calls": 1, "claude_duration_ms": 0})
+	) == 8015
+	for bad in (
+		row(workflow_family="ci"),
+		row(workflow_family=None),
+		row(slowest_step=None),
+		row(slowest_step={"job": "j", "step": "s", "seconds": True}),
+		row(slowest_step={"job": "j", "step": "s", "seconds": -1}),
+		row(slowest_step={"job": "j", "step": "s"}),
+		row(cost_telemetry=None),
+		row(cost_telemetry="x"),
+		row(cost_telemetry={"claude_duration_ms": 48892}),
+		row(cost_telemetry={"claude_calls": 1}),
+		row(cost_telemetry={"claude_calls": 0, "claude_duration_ms": 48892}),
+		row(cost_telemetry={"claude_calls": True, "claude_duration_ms": 48892}),
+		row(cost_telemetry={"claude_calls": 1, "claude_duration_ms": True}),
+		row(cost_telemetry={"claude_calls": 1, "claude_duration_ms": -5}),
+		row(cost_telemetry={"claude_calls": 1, "claude_duration_ms": 1.5}),
+		None,
+		"row",
+	):
+		assert collector._slowest_step_unattributed_seconds(bad) is None, bad
+	no_slowest = {"workflow_family": "implement", "cost_telemetry": {"claude_calls": 1, "claude_duration_ms": 1}}
+	assert collector._slowest_step_unattributed_seconds(no_slowest) is None
+	# _apply_slowest_step_unattributed always recomputes: a stale value is popped.
+	applied = row()
+	applied["slowest_step_unattributed_s"] = 1
+	collector._apply_slowest_step_unattributed(applied)
+	assert applied["slowest_step_unattributed_s"] == 7966
+	stale = row(workflow_family="ci", slowest_step_unattributed_s=99)
+	collector._apply_slowest_step_unattributed(stale)
+	assert "slowest_step_unattributed_s" not in stale
+	forged = row(cost_telemetry={"claude_calls": 0, "claude_duration_ms": 0}, slowest_step_unattributed_s=-3)
+	collector._apply_slowest_step_unattributed(forged)
+	assert "slowest_step_unattributed_s" not in forged
+	# Untrusted-origin rows lose the field.
+	fork = row(origin_trust="fork", slowest_step_unattributed_s=7966)
+	assert collector._apply_untrusted_origin_exclusion(fork) is True
+	assert "slowest_step_unattributed_s" not in fork
+	# main() drops a stale cached value its inputs do not support.
+	trusted_run = _api_run(9, "push", None)
+	cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+	cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+	cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+	cached_row["slowest_step_unattributed_s"] = 12345
+	cache_payload = {
+		"schema_version": "v1",
+		"repositories": {
+			"owner/repo": {
+				"jobs_seen_set": [9],
+				"cancelled_failure_point_version": 1,
+				"logs_seen_set": [9],
+				"rows_snapshot": [cached_row],
+			}
+		},
+	}
+	rc, report, _fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+	assert rc == 0
+	assert "slowest_step_unattributed_s" not in report["runs"][0]
 
 
 # ---------- implement_commit (workflow-optimization-2026-12-14 R4, Refs #11324) ----------

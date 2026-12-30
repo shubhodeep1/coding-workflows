@@ -1382,6 +1382,81 @@ def test_normalized_run_view_passes_through_combined_prior():
 	assert view["resolver_terminal"][0] is not entry
 
 
+# ---------- capacity_wait + slowest_step_unattributed_s (workflow-optimization-2026-12-30 S2, Refs #12631)
+
+
+def test_normalized_run_view_passes_through_capacity_wait_and_unattributed():
+	attempts = {
+		"capacity_wait": {"IMPLEMENT:deferred": 2, "IMPLEMENT:wait:all_gated": 1},
+		"broker_outage_wait": {"PLAN:plan:broker_unavailable_5xx": 1},
+	}
+	slowest = {"job": "implement", "step": "Run Codex implementation", "seconds": 8015}
+	run = {"repository": "o/r", "run_id": 1, "engine_attempts": attempts, "slowest_step": slowest, "slowest_step_unattributed_s": 7966}
+	view = analyzer._normalized_run_view(run)
+	assert view["engine_attempts"] == attempts
+	assert view["engine_attempts"]["capacity_wait"] is not attempts["capacity_wait"]
+	view["engine_attempts"]["capacity_wait"]["IMPLEMENT:deferred"] = 99
+	assert attempts["capacity_wait"]["IMPLEMENT:deferred"] == 2
+	assert view["slowest_step_unattributed_s"] == 7966
+	zero = analyzer._normalized_run_view(dict(run, slowest_step_unattributed_s=0))
+	assert zero["slowest_step_unattributed_s"] == 0
+	filtered = analyzer._normalized_run_view(
+		{"run_id": 1, "engine_attempts": {
+			"capacity_wait": {
+				"IMPLEMENT:deferred": 1, "implement:deferred": 1, "IMPLEMENT": 1, "IMPLEMENT:deferred:Bad Reason": 1,
+				"REVIEW:skip": True, "VALIDATE:deferred": "2", 7: 1,
+			},
+			"broker_outage_wait": {"PLAN:plan": 1, "PLAN:plan:Bad": 1, "PLAN:plan:broker_unavailable_429": 3},
+		}}
+	)
+	assert filtered["engine_attempts"] == {
+		"capacity_wait": {"IMPLEMENT:deferred": 1},
+		"broker_outage_wait": {"PLAN:plan:broker_unavailable_429": 3},
+	}
+	for bad in (
+		{"capacity_wait": {}},
+		{"capacity_wait": "IMPLEMENT:deferred"},
+		{"capacity_wait": {"bad key": 1}},
+		{"broker_outage_wait": {"PLAN:plan:x": False}},
+	):
+		bad_view = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": bad})
+		assert "engine_attempts" not in bad_view, bad
+	cap = analyzer.ENGINE_ATTEMPTS_MAX_KEYS
+	many = {"capacity_wait": {f"ROLE_{chr(65 + i)}:deferred": 1 for i in range(cap + 4)}}
+	capped = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": many})
+	assert list(capped["engine_attempts"]["capacity_wait"]) == [f"ROLE_{chr(65 + i)}:deferred" for i in range(cap)]
+	# 8016 exceeds the slowest step's own 8015 seconds.
+	for bad_seconds in (True, -1, "7966", 1.5, None, 8016):
+		bad_view = analyzer._normalized_run_view(dict(run, slowest_step_unattributed_s=bad_seconds))
+		assert "slowest_step_unattributed_s" not in bad_view, bad_seconds
+	# Without a valid slowest_step the value is dropped.
+	no_slowest = analyzer._normalized_run_view({"run_id": 1, "slowest_step_unattributed_s": 5})
+	assert "slowest_step_unattributed_s" not in no_slowest
+	bad_slowest = analyzer._normalized_run_view(
+		{"run_id": 1, "slowest_step": dict(slowest, seconds=-1), "slowest_step_unattributed_s": 5}
+	)
+	assert "slowest_step_unattributed_s" not in bad_slowest
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [dict(run, conclusion="failure", workflow_family="implement")]}}
+	)
+	assert context["failing_runs"][0]["engine_attempts"] == attempts
+	assert context["failing_runs"][0]["slowest_step_unattributed_s"] == 7966
+
+
+def test_capacity_wait_key_regex_matches_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	analyzer_text = ANALYZER_PATH.read_text(encoding="utf-8")
+	for collector_name, map_name in (
+		("ENGINE_ATTEMPTS_CAPACITY_WAIT_KEY_RE", "capacity_wait"),
+		("ENGINE_ATTEMPTS_BROKER_OUTAGE_WAIT_KEY_RE", "broker_outage_wait"),
+	):
+		match = re.search(rf'^{collector_name} = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE)
+		assert match is not None, collector_name
+		assert f'("{map_name}", r"{match.group(1)}")' in analyzer_text, collector_name
+
+
 # ---------- script-mode entry point ---------------------------------------
 # CI's "Workflow log analyzer coverage gate" invokes this file directly:
 #   python3 -m coverage run tests/test_analyze_workflow_logs.py
