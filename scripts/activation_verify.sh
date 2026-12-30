@@ -1285,7 +1285,8 @@ activation_record_fix_merge_gaps()
 	# The writer cuts instructions at 2,000 characters (MAX_FIELD in
 	# operator_step_issue.py) and a verdict may hold 20 titles of 200 characters,
 	# so the verdict link and the closing sentence come before the title list,
-	# and the joined titles are capped at 1,400 characters; the verdict comment
+	# and the joined titles are capped at 1,400 characters (a longer list is cut
+	# at 1,340 and ends with a notice that it was shortened); the verdict comment
 	# keeps the full list.
 	if ! jq --arg source_label "${activation_fg_label}" --arg repo "${REPOSITORY}" --arg link "${activation_fg_link}" '
 		[.gaps[] | select(.kind == "code" and .open_pr == null and .open_issue == null and (.release_pending | not)) | .title] as $titles
@@ -1295,7 +1296,8 @@ activation_record_fix_merge_gaps()
 				+ "Verdict: " + $link
 				+ "\nOpen an activation-fix issue for the gaps that need code, or accept them, then tick this step.\n"
 				+ "Code gaps:\n"
-				+ (($titles | map("- " + .) | join("\n")) | .[0:1400])),
+				+ (($titles | map("- " + .) | join("\n"))
+					| if length > 1400 then .[0:1340] + "\n(list shortened; the verdict above lists every gap)" else . end)),
 			dormant_until: ""}]' "${activation_fg_verdict}" > "${activation_fg_steps}" 2>/dev/null; then
 		activation_fg_rc=1
 		echo "could not write the steps file" > "${RUNTIME_DIR}/operator_step_issue.log"

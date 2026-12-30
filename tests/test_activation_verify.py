@@ -417,6 +417,7 @@ def test_fix_merge_many_long_code_gaps_keep_verdict_link_in_entry(tmp_path: Path
 	assert f"https://github.com/o/r/issues/7#issuecomment-{verdict_comment['id']}" in entry
 	assert "then tick this step." in entry
 	assert "Gap 00 " in entry
+	assert "(list shortened; the verdict above lists every gap)" in entry
 
 
 @pytest.mark.parametrize("verdict", [
