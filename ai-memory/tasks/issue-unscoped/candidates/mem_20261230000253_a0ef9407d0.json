@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/internal-issue-pr-status.yml:17-19 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment on the `sync-status` job's `permissions:` block says the grant reaches \"sync-issue-status too, which does not use it\". That is now stale: the new fetch step in `issue_pr_status.yml` runs `scripts/gh_app_read_token.sh fetch --scope own`, and that call requests an OIDC token through `id-token: write`.\n  WHY: Nothing fails at runtime, but a maintainer who trusts the comment and tightens least-privilege grants could remove `id-token: write`, which would break the App-token fetch. All three reviewers rated it NIT, which maps to low here. sonnet and glm filed it under NAMING / BACKWARD COMPATIBILITY and luna under CORRECTNESS & LOGIC. The file is outside the plan's `files_touched` grant, so fixing it is the editor's call. anthropic_claude-opus-5_5 re-checked the same item and did not report it: it reads \"it\" in that sentence as `contents: read`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/internal-issue-pr-status.yml:lines 17-19, the comment above the `sync-status` job's `permissions:` block (\"(sync-issue-status too, which does not use it)\") | severity=NIT | confidence=4\n  PROBLEM: This PR makes `sync-issue-status` use `id-token: write` for the App-token fetch, so the parenthetical is now false. It is documentation drift only; the file is outside the plan's `files_touched` grant, so the editor should correct it only if it judges that acceptable.\n  WHY: Nothing fails at runtime, but the comment would mislead later least-privilege maintenance.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/internal-issue-pr-status.yml:Line 18, comment says \"sync-issue-status too, which does not use it\" | severity=NIT | confidence=4\n  PROBLEM: The new fetch step in `issue_pr_status.yml` invokes `gh_app_read_token.sh fetch --scope own`. When `GH_APP_READ_ENABLED=true`, that helper requests an OIDC token, so the comment is now inaccurate.\n  WHY: Nothing fails while the switch is off, but if maintainers follow the comment and remove `id-token: write`, the fetch would fail and the read-only GitHub App token would not be obtained.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/internal-issue-pr-status.yml:lines 17-18 (comment on the sync-status job permissions block) | severity=NIT | confidence=4\n  PROBLEM: The comment says the job-scoped grant \"reaches every job of the called workflow (sync-issue-status too, which does not use it)\". This PR's new fetch step runs scripts/gh_app_read_token.sh fetch, which reads ACTIONS_ID_TOKEN_REQUEST_URL/TOKEN (scripts/gh_app_read_token.sh:343-344) to mint the App token, so the parenthetical is now false.\n  WHY: Nothing fails at runtime. This is stale documentation introduced by this change, and it will mislead whoever next maintains least-privilege grants on this wrapper. The file is outside the plan's `files_touched` grant, so fixing it is an editor judgment call.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "37835951aee423ad48d898b467430263d39f64815404f324b84694537bb06422",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12561,
+    "run_id": "52638550685",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52638550685",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230000253_a0ef9407d0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12561,
+    "run_id": "52638550685"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T00:02:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
