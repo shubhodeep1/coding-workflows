@@ -51,7 +51,9 @@ goes in one pass, nearest the closed root first, so a closed parent is never
 left behind an open child. An open item that is not a candidate (a real task,
 or a fix-up that is in flight) keeps its fix-up. Re-issues, follow-ups
 (`Accepted with this follow-up`) and `Source issue` / `Parent issue` links are
-new work, not fix-ups, and are never matched.
+new work, not fix-ups, and are never matched; a review-blocked follow-up's
+`Parent issue` line may name a pull request (#12544) and is not matched
+either. Only the first-line fix-up marker counts.
 
 Output of `select`: one JSON line
 `{"close": [{"number", "parent", "root", "depth", "root_reason", "chain"}],

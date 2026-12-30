@@ -1599,7 +1599,8 @@ def test_sweep_rotation_reaches_every_known_success_head_in_three_ticks(fake_gh,
 		prs = _dispatched_prs(calls)
 		assert len(prs) == 10, result.stdout + result.stderr
 		assert prs[0] == str(offset + 1), prs
-		assert _done_line(result.stdout).endswith(f"deferred_priority_lane=0 rotate_offset={offset}"), result.stdout
+		# Issue #12505: api_calls= follows rotate_offset= as the last field.
+		assert f" deferred_priority_lane=0 rotate_offset={offset} api_calls=" in _done_line(result.stdout), result.stdout
 		assert "candidates=25 checked=10 " in result.stdout
 		reached.update(prs)
 	assert reached == {str(n) for n in range(1, 26)}
@@ -1611,7 +1612,7 @@ def test_sweep_rotation_keeps_order_when_group_fits_the_cap(fake_gh, tmp_path: P
 	result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, 7 * 1800,
 		{"FINAL_CI_SWEEP_MAX_PER_TICK": str(count)})
 	assert _dispatched_prs(calls) == [str(n) for n in range(1, count + 1)], result.stdout + result.stderr
-	assert _done_line(result.stdout).endswith("deferred_priority_lane=0 rotate_offset=0"), result.stdout
+	assert " deferred_priority_lane=0 rotate_offset=0 api_calls=" in _done_line(result.stdout), result.stdout
 
 
 def test_sweep_rotation_keeps_priority_heads_first(fake_gh, tmp_path: Path) -> None:
@@ -1621,7 +1622,7 @@ def test_sweep_rotation_keeps_priority_heads_first(fake_gh, tmp_path: Path) -> N
 			{"FINAL_CI_SWEEP_MAX_PER_TICK": "1"})
 		assert _dispatched_prs(calls) == ["13"], result.stdout + result.stderr
 		assert "PRIORITY_LANE pr=13 outcome=first reason=verified_label surface=final_ci" in result.stdout
-		assert _done_line(result.stdout).endswith(f"rotate_offset={slot % 12}"), result.stdout
+		assert f" rotate_offset={slot % 12} api_calls=" in _done_line(result.stdout), result.stdout
 
 
 def test_sweep_rotation_rotates_unread_heads_on_their_own_size(fake_gh, tmp_path: Path) -> None:
@@ -1635,19 +1636,126 @@ def test_sweep_rotation_rotates_unread_heads_on_their_own_size(fake_gh, tmp_path
 		assert len(prs) == 10, result.stdout + result.stderr
 		firsts.append(prs[0])
 		# The known-success group is empty, so the reported offset stays 0.
-		assert _done_line(result.stdout).endswith("rotate_offset=0"), result.stdout
+		assert " rotate_offset=0 api_calls=" in _done_line(result.stdout), result.stdout
 	assert firsts == ["1", "11"]
 
 
 @pytest.mark.parametrize("epoch", ["abc", "", "-5", "12345678901234"])
 def test_sweep_rotation_invalid_clock_gives_offset_zero(fake_gh, tmp_path: Path, epoch: str) -> None:
 	snapshot = _rotation_snapshot(12)
+	# Issue #12505: pin the gh call counter log to a missing file, so the
+	# runner's own ${RUNNER_TEMP}/gh_call_counter.log cannot leak in.
 	result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, epoch,
-		{"FINAL_CI_SWEEP_MAX_PER_TICK": "10"})
+		{"FINAL_CI_SWEEP_MAX_PER_TICK": "10", "GH_CALL_COUNTER_LOG": str(tmp_path / "no-counter.log")})
 	assert _dispatched_prs(calls) == [str(n) for n in range(1, 11)], result.stdout + result.stderr
 	line = _done_line(result.stdout)
 	assert line == ("REVIEW_FINAL_CI_SWEEP outcome=done candidates=12 checked=10 gate_not_success=0 ensured=10 cap=10 "
-		"deferred_priority_lane=0 rotate_offset=0"), line
+		"deferred_priority_lane=0 rotate_offset=0 api_calls=unknown"), line
+
+
+# --- per-pass gh call counts on the summary lines (issue #12505) -------------
+
+
+def _base_sync_done_line(stdout: str) -> str:
+	lines = [line for line in stdout.splitlines() if line.startswith("REVIEW_FINAL_CI_SWEEP_BASE_SYNC outcome=done ")]
+	assert len(lines) == 1, stdout
+	return lines[0]
+
+
+def _gated_sweep_fixture() -> tuple[list, dict]:
+	"""The data of test_sweep_dispatches_only_for_gated_heads_without_a_run."""
+	c_sha, d_sha = "c" * 40, "d" * 40
+	snapshot = [
+		{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA},
+		{"number": 2, "head_ref": "ai/issue-2", "head_sha": OTHER_SHA},
+		{"number": 3, "head_ref": "orchestrator/project-3", "head_sha": c_sha},
+		{"number": 4, "head_ref": "ai/issue-4", "head_sha": d_sha},
+	]
+	fixtures = {
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": {"workflow_runs": [
+			{"head_sha": OTHER_SHA, "status": "completed", "conclusion": "success", "path": ".github/workflows/ci.yml"},
+		]}},
+		f"repos/{REPO}/commits/{SHA}/status": {"body": {"statuses": [{"context": "ai-review/head-gate", "state": "success"}]}},
+		f"repos/{REPO}/commits/{d_sha}/status": {"body": {"statuses": [{"context": "ai-review/head-gate", "state": "pending"}]}},
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?head_sha={SHA}": {"body": {"workflow_runs": []}},
+	}
+	return snapshot, fixtures
+
+
+def _v1_cmd_lines(log: Path) -> int:
+	return sum(1 for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("v1 cmd="))
+
+
+def test_sweep_summary_lines_carry_api_calls(fake_gh, tmp_path: Path) -> None:
+	counter_dir = tmp_path / "counter"
+	counter_dir.mkdir()
+	shim = counter_dir / "gh"
+	shim.write_text((SCRIPTS / "gh_call_counter" / "gh").read_text(encoding="utf-8"), encoding="utf-8")
+	shim.chmod(0o755)
+	counter_log = tmp_path / "gh_call_counter.log"
+	# An earlier step's lines: neither counts towards this sweep's passes.
+	counter_log.write_text("v1 cmd=api paginate=0 token=pat step=earlier\nv1pages pages=3 step=earlier\n", encoding="utf-8")
+	snapshot, fixtures = _gated_sweep_fixture()
+	env = {
+		"PATH": f"{counter_dir}:{tmp_path / 'bin'}:{os.environ.get('PATH', '')}",
+		"GH_CALL_COUNTER_LOG": str(counter_log),
+	}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures, env)
+	main_line = _done_line(result.stdout)
+	base_line = _base_sync_done_line(result.stdout)
+	assert main_line.startswith("REVIEW_FINAL_CI_SWEEP outcome=done candidates=2 checked=2 gate_not_success=1 ensured=1 cap=10 "
+		"deferred_priority_lane=0 rotate_offset=0 api_calls="), main_line
+	main_match = re.search(r" api_calls=([0-9]+)$", main_line)
+	base_match = re.search(r" api_calls=([0-9]+)$", base_line)
+	assert main_match and base_match, result.stdout + result.stderr
+	assert re.match(r"^REVIEW_FINAL_CI_SWEEP_BASE_SYNC outcome=done candidates=[0-9]+ checked=[0-9]+ cap=10 "
+		r"deferred_priority_lane=0 api_calls=[0-9]+$", base_line), base_line
+	main_calls, base_calls = int(main_match.group(1)), int(base_match.group(1))
+	assert main_calls >= 1  # at least the runs listing
+	assert main_calls + base_calls == _v1_cmd_lines(counter_log) - 1, counter_log.read_text(encoding="utf-8")
+	assert _dispatches(calls) and len(calls) >= main_calls + base_calls
+
+
+def test_sweep_summary_api_calls_unknown_without_counter(fake_gh, tmp_path: Path) -> None:
+	snapshot, fixtures = _gated_sweep_fixture()
+	result, _calls = _sweep(fake_gh, tmp_path, snapshot, fixtures, {"GH_CALL_COUNTER_LOG": str(tmp_path / "absent.log")})
+	assert _done_line(result.stdout).endswith(" rotate_offset=0 api_calls=unknown"), result.stdout + result.stderr
+	assert _base_sync_done_line(result.stdout).endswith(" deferred_priority_lane=0 api_calls=unknown"), result.stdout
+	present = tmp_path / "present.log"
+	present.write_text("v1 cmd=api paginate=0 token=pat step=x\n", encoding="utf-8")
+	result, _calls = _sweep(fake_gh, tmp_path, snapshot, fixtures,
+		{"GH_CALL_COUNTER_LOG": str(present), "GH_CALL_COUNTER_ENABLED": "false"})
+	assert _done_line(result.stdout).endswith(" api_calls=unknown"), result.stdout + result.stderr
+	assert _base_sync_done_line(result.stdout).endswith(" api_calls=unknown"), result.stdout
+
+
+def test_fci_gh_call_count_helper(tmp_path: Path) -> None:
+	log = tmp_path / "counter.log"
+	log.write_text("v1 cmd=api paginate=1 token=pat step=a\nv1pages pages=2 step=a\n v1 cmd=api paginate=0 token=pat step=b\n"
+		"xv1 cmd=pr paginate=0 token=pat step=c\n", encoding="utf-8")
+	empty = tmp_path / "empty.log"
+	empty.write_text("", encoding="utf-8")
+	adir = tmp_path / "a-dir"
+	adir.mkdir()
+	script = textwrap.dedent(f"""
+		source "{SCRIPTS}/review_final_ci_sweep.sh"
+		for p in {shlex.quote(str(log))} {shlex.quote(str(empty))} {shlex.quote(str(adir))} {shlex.quote(str(tmp_path / "missing.log"))}; do
+			GH_CALL_COUNTER_LOG="$p" _fci_gh_call_count; echo "rc=$?"
+		done
+		GH_CALL_COUNTER_LOG={shlex.quote(str(log))} GH_CALL_COUNTER_ENABLED=false _fci_gh_call_count; echo "rc=$?"
+		for pair in "5 3" "unknown 3" "3 x" "3 7" "0 0" "08 09"; do
+			_fci_gh_call_delta $pair; echo "rc=$?"
+		done
+	""")
+	env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GH_"))}
+	env.pop("BASH_ENV", None)
+	result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.split() == [
+		"1", "rc=0", "0", "rc=0", "unknown", "rc=0", "unknown", "rc=0",
+		"unknown", "rc=0",
+		"unknown", "rc=0", "unknown", "rc=0", "unknown", "rc=0", "4", "rc=0", "0", "rc=0", "1", "rc=0",
+	], result.stdout + result.stderr
 
 
 # ---------------------------------------------------------------------------
