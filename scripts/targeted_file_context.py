@@ -177,6 +177,47 @@ def _normalized_semble_log_context() -> str | None:
 	return context or None
 
 
+def _semble_fallback_cause_token(environ: "dict[str, str] | None" = None) -> str:
+	"""Mirror `_semble_fallback_cause` in scripts/semble_helpers.sh.
+
+	Returns one of `disabled`, `eager_not_ready`, `prior_bootstrap_failed`
+	or `unknown`, token for token with the shell helper, so the Python
+	overflow `SEMBLE_FALLBACK reason=binary-unavailable` line carries the
+	same `cause=` field that scripts/cost_audit.py folds into
+	`semble_fallback_causes`. State-file content is never printed or
+	returned, and any OSError yields `unknown`.
+	"""
+	env = os.environ if environ is None else environ
+	if (env.get("SEMBLE_ENABLED") or "false") != "true":
+		return "disabled"
+	# Shell matches `[Ll][Aa][Zz][Yy]` against the raw value (no stripping);
+	# the ASCII guard keeps non-ASCII case folding from matching.
+	mode = env.get("SEMBLE_BOOTSTRAP_MODE") or "eager"
+	if not (mode.isascii() and mode.lower() == "lazy"):
+		return "eager_not_ready"
+	state_path = env.get("SEMBLE_BOOTSTRAP_STATE_FILE") or ""
+	run_id = env.get("GITHUB_RUN_ID") or ""
+	if not state_path and run_id.isascii() and run_id.isdecimal():
+		# Same default as scripts/semble_helpers.sh line 13 when the caller never
+		# sourced it; the shell $BASHPID fallback has no Python twin (stays unknown).
+		runtime_dir = env.get("RUNTIME_DIR") or env.get("RUNNER_TEMP") or "/tmp"
+		state_path = f"{runtime_dir}/semble_bootstrap-{run_id}-{env.get('GITHUB_RUN_ATTEMPT') or '1'}.state"
+	try:
+		if state_path and os.path.isfile(state_path) and os.access(state_path, os.R_OK):
+			with open(state_path, "rb") as state_handle:
+				for raw_state_line in state_handle:
+					# `IFS= read -r` keeps a trailing \r and bash drops NUL bytes.
+					state_line = raw_state_line[:-1] if raw_state_line.endswith(b"\n") else raw_state_line
+					state_line = state_line.replace(b"\x00", b"")
+					if state_line.startswith(b"state="):
+						if state_line == b"state=failed":
+							return "prior_bootstrap_failed"
+						break
+	except OSError:
+		return "unknown"
+	return "unknown"
+
+
 def _log_semble_event(prefix: str, **fields: object) -> None:
 	rendered_fields = dict(fields)
 	run_id = os.getenv("GITHUB_RUN_ID", "")
@@ -669,13 +710,17 @@ def emit_context(
 					# text as a reason, and stop querying for later paths.
 					semble_overflow_budget_exhausted = True
 					payload = "budget-exhausted"
-				_log_semble_event(
-					"SEMBLE_FALLBACK",
-					target="overflow",
-					file=rel,
-					reason=payload or "unknown",
-					ms=elapsed_ms,
-				)
+				fallback_fields: dict[str, object] = {
+					"target": "overflow",
+					"file": rel,
+					"reason": payload or "unknown",
+				}
+				if payload == "binary-unavailable":
+					# Same additive `cause=` token as semble_query_block in
+					# scripts/semble_helpers.sh (wfopt 2026-12-29 R3).
+					fallback_fields["cause"] = _semble_fallback_cause_token()
+				fallback_fields["ms"] = elapsed_ms
+				_log_semble_event("SEMBLE_FALLBACK", **fallback_fields)
 			if semble_fallback == "read":
 				remaining_bytes = max_bytes - used_bytes
 				if remaining_bytes <= 0:
