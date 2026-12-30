@@ -770,7 +770,6 @@ jobs:
         run: |
           h="${GITHUB_WORKSPACE}/.codex-head-gate-src/scripts/gh_app_read_token.sh"
           if [ -f "$h" ] && [ ! -L "$h" ]; then bash "$h" fetch --scope own || true; else echo "::notice::gh_app_read_token.sh is not in the head-gate support checkout; the read-only GitHub App token is not fetched."; fi
-          exit 0
 
       - name: Evaluate review gate
         id: evaluate
@@ -969,7 +968,6 @@ jobs:
         run: |
           h="${GITHUB_WORKSPACE}/.codex-head-gate-src/scripts/gh_app_read_token.sh"
           if [ -f "$h" ] && [ ! -L "$h" ]; then bash "$h" cleanup || true; else echo "::notice::gh_app_read_token.sh is not in the head-gate support checkout; nothing to clean up."; fi
-          exit 0
       - name: Record GH_PAT budget at review gate end
         if: always()
         env:
@@ -1351,7 +1349,6 @@ jobs:
         run: |
           h="${GITHUB_WORKSPACE}/.codex-freshness-src/scripts/gh_app_read_token.sh"
           if [ -f "$h" ] && [ ! -L "$h" ]; then bash "$h" fetch --scope own || true; else echo "::notice::gh_app_read_token.sh is not in the merge-base freshness support checkout; the read-only GitHub App token is not fetched."; fi
-          exit 0
 
       - name: Record GH_PAT budget at deterministic-skip-merge start
         env:
@@ -1535,7 +1532,6 @@ jobs:
         run: |
           h="${GITHUB_WORKSPACE}/.codex-freshness-src/scripts/gh_app_read_token.sh"
           if [ -f "$h" ] && [ ! -L "$h" ]; then bash "$h" cleanup || true; else echo "::notice::gh_app_read_token.sh is not in the merge-base freshness support checkout; nothing to clean up."; fi
-          exit 0
 
       - name: Record GH_PAT budget at deterministic-skip-merge end
         if: always()
@@ -2215,7 +2211,6 @@ jobs:
         run: |
           h="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/gh_app_read_token.sh"
           if [ -f "$h" ] && [ ! -L "$h" ]; then bash "$h" fetch --scope own || true; else echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; the read-only GitHub App token is not fetched."; fi
-          exit 0
 
       - name: Install gh call counter
         # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
@@ -5320,4 +5315,3 @@ jobs:
         run: |
           h="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/gh_app_read_token.sh"
           if [ -f "$h" ] && [ ! -L "$h" ]; then bash "$h" cleanup || true; else echo "::notice::gh_app_read_token.sh is not in the workflow support checkout; nothing to clean up."; fi
-          exit 0
