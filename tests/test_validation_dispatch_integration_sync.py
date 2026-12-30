@@ -557,15 +557,21 @@ def _freeze_line(result: subprocess.CompletedProcess) -> str:
 	return lines[0]
 
 
-def test_head_freeze_holds_on_a_conflicting_final_pr() -> None:
+def test_head_freeze_hands_a_conflicting_final_pr_to_the_sync_gate() -> None:
+	# The sync gate after the hold finds the conflict, holds the dispatch and
+	# heals it in the same tick; holding here would delay the heal 90 minutes.
 	result, state, calls = _run_freeze({"final_merge_pr": FINAL_PR}, pr=_final_pr(mergeable=False, mergeable_state="dirty"))
+	assert "rc=1" in result.stdout
+	assert _freeze_line(result) == "VALIDATION_HEAD_FREEZE side=poller tracking=6790 outcome=proceed reason=pr_conflict_sync"
+	assert "validation_head_freeze_since_ts" not in state
+	assert f"pr {FINAL_PR}" in calls and "runs" in calls and "post" not in calls
+	# A live review (whose resolver works on the conflict) still holds.
+	result, state, calls = _run_freeze({"final_merge_pr": FINAL_PR}, pr=_final_pr(mergeable_state="dirty"), runs=[_review_run()])
 	assert "rc=0" in result.stdout
-	assert _freeze_line(result) == "VALIDATION_HEAD_FREEZE side=poller tracking=6790 outcome=hold reason=pr_conflict"
+	assert _freeze_line(result) == "VALIDATION_HEAD_FREEZE side=poller tracking=6790 outcome=hold reason=review_running"
 	assert isinstance(state["validation_head_freeze_since_ts"], int)
 	assert state["validation_head_freeze_cycle"] == 2
-	assert f"pr {FINAL_PR}" in calls and "post" in calls
-	# The conflict wins: the run listing is not even read.
-	assert "runs" not in calls
+	assert "post" in calls
 
 
 def test_head_freeze_holds_while_a_review_run_is_live() -> None:
@@ -650,7 +656,7 @@ def test_head_freeze_hold_leaves_the_dispatch_counts_unchanged() -> None:
 		"final_merge_pr": FINAL_PR, "validation_cycle_dispatch_count": 2,
 		"validation_cycle_head_reset_count": 1, "validation_runner_lost_count": 1,
 	}
-	result, final_state, _ = _run_freeze(state, pr=_final_pr(mergeable=False))
+	result, final_state, _ = _run_freeze(state, runs=[_review_run()])
 	assert "rc=0" in result.stdout
 	for key in ("validation_cycle_dispatch_count", "validation_cycle_head_reset_count", "validation_runner_lost_count"):
 		assert final_state[key] == state[key]

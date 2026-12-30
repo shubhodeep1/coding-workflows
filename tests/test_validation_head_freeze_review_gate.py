@@ -221,6 +221,20 @@ def test_switch_false_reviews(tmp_path: Path) -> None:
 	assert not any(arg.endswith(f"/issues/{TRACKING}") for call in calls for arg in call)
 
 
+def test_repair_and_rb_judge_runs_are_never_frozen(tmp_path: Path) -> None:
+	# The poller dispatches these once per head, often in the tick that starts
+	# validation, so skipping them would lose them.
+	for env_key, reason in (("POST_SYNC_TEST_REPAIR", "post_sync_test_repair"), ("FORCE_RB_JUDGE", "force_rb_judge")):
+		case = tmp_path / reason
+		case.mkdir()
+		result, outputs, calls = _run_gate(case, _fixture(), **{env_key: "true"})
+		assert outputs.get("skip_reason", "") != "validation_head_freeze", result.stdout
+		assert _freeze_lines(result) == [
+			f"VALIDATION_HEAD_FREEZE side=review tracking={TRACKING} outcome=proceed reason={reason}"
+		], result.stdout
+		assert not any(arg.endswith(f"/issues/{TRACKING}") for call in calls for arg in call)
+
+
 def test_custom_validate_workflow_name_is_read(tmp_path: Path) -> None:
 	runs = {"validate.yml": [_run()], "internal-validate.yml": None}
 	result, outputs, _ = _run_gate(tmp_path, _fixture(runs=runs), VALIDATE_WORKFLOW_NAME="validate.yml")

@@ -254,8 +254,8 @@ fi
 # again after validation ends. Switch: VALIDATION_HEAD_FREEZE_ENABLED
 # (default true; false restores today's behaviour).
 # Logs: VALIDATION_HEAD_FREEZE side=review tracking=<n> outcome=<hold|proceed>
-#   reason=<disabled|labels_unreadable|not_validating|validation_running|
-#   no_live_run|runs_unreadable>
+#   reason=<disabled|post_sync_test_repair|force_rb_judge|labels_unreadable|
+#   not_validating|validation_running|no_live_run|runs_unreadable>
 # §14 audit: the gate's PR read carries the PR's labels, not the tracking
 # issue's; the marker-comment and /files reads carry neither the tracking
 # issue's labels nor validate-run state. So this makes 1-3 new single-attempt
@@ -279,6 +279,19 @@ gate_validation_head_freeze()
     echo "VALIDATION_HEAD_FREEZE side=review tracking=${vhf_n} outcome=proceed reason=disabled"
     return 1
   fi
+  # The poller dispatches the post-sync test repair once per head
+  # (integration_test_repair_sha) and the rb judge on its own schedule, often
+  # in the same tick as validation: skipping either would lose it (same
+  # exemption as the clean-same-head precheck). A push from it is still never
+  # credited (VALIDATION_HEAD_BINDING).
+  if [ "${POST_SYNC_TEST_REPAIR:-false}" = "true" ]; then
+    echo "VALIDATION_HEAD_FREEZE side=review tracking=${vhf_n} outcome=proceed reason=post_sync_test_repair"
+    return 1
+  fi
+  if [ "${FORCE_RB_JUDGE:-false}" = "true" ]; then
+    echo "VALIDATION_HEAD_FREEZE side=review tracking=${vhf_n} outcome=proceed reason=force_rb_judge"
+    return 1
+  fi
   if ! vhf_labels="$(gh api "repos/${REPOSITORY}/issues/${vhf_n}" --jq '[.labels[]?.name | strings] | join(",")' 2>/dev/null)"; then
     echo "VALIDATION_HEAD_FREEZE side=review tracking=${vhf_n} outcome=proceed reason=labels_unreadable"
     return 1
@@ -297,7 +310,7 @@ gate_validation_head_freeze()
   for vhf_wf in "${vhf_wfs[@]}"; do
     # A 404 (the workflow does not exist here) is unreadable for that
     # workflow only.
-    vhf_body="$(gh api "repos/${REPOSITORY}/actions/workflows/${vhf_wf}/runs?per_page=50" 2>/dev/null)" || continue
+    vhf_body="$(gh api "repos/${REPOSITORY}/actions/workflows/${vhf_wf}/runs?per_page=100" 2>/dev/null)" || continue
     vhf_live="$(printf '%s' "${vhf_body}" | jq -r --arg marker "[tracking:${vhf_n}]" --argjson now "${vhf_now}" '
       if (.workflow_runs | type) != "array" then "unparsed" else
         [.workflow_runs[] | objects

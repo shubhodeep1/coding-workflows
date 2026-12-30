@@ -24981,8 +24981,18 @@ validation_dispatch_integration_head() {
 # Returns 0 to hold, 1 to proceed. Prints exactly one line:
 #   VALIDATION_HEAD_FREEZE side=poller tracking=<n> outcome=<hold|proceed> reason=<token>
 # Reasons: disabled, no_final_pr, pr_unreadable, final_pr_not_open,
-# final_pr_mismatch, quiet, hold_expired (proceed); pr_conflict,
+# final_pr_mismatch, quiet, pr_conflict_sync, hold_expired (proceed);
 # review_running (hold).
+# A conflicting final PR with no live review proceeds (pr_conflict_sync): the
+# default-branch sync gate that runs next in dispatch_validation_if_needed
+# finds the conflict, holds the dispatch (sync_conflict_hold) and hands it to
+# heal_integration_branch_conflict in the same tick. Holding here would keep
+# that sync, the only conflict heal for a validating project (the per-tick
+# sync skips validating, the conflict sweep skips orchestrator/project-*),
+# from running until hold_expired.
+# Known gap: in the source repository the post-sync test repair starts
+# review_autofix.yml by workflow_dispatch with no [pr:N] run name, on the
+# default branch and with no pull_requests, so such a run is not seen here.
 # The hold is bounded: 90 minutes (vhf_max_hold_secs) after the
 # first hold since the last successful dispatch of this cycle the dispatch
 # goes ahead. The hold record (validation_head_freeze_since_ts / _cycle) is
@@ -25035,29 +25045,31 @@ validation_head_freeze_poller_hold() {
   fi
   # A null / unknown mergeable value is not a conflict.
   vhf_pr_conflict="$(printf '%s' "${vhf_pr_json}" | jq -r 'if (.mergeable == false or .mergeable_state == "dirty") then "true" else "false" end' 2>/dev/null || echo "false")"
-  if [ "${vhf_pr_conflict}" = "true" ]; then
-    vhf_reason="pr_conflict"
-  else
-    vhf_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
-    [[ "${vhf_zq_cutoff}" =~ ^[0-9]+$ ]] || vhf_zq_cutoff=0
-    vhf_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
-    vhf_runs_blob="$(_load_actions_runs_cached 2>/dev/null || echo '{"workflow_runs":[]}')"
-    vhf_review_hits="$(printf '%s' "${vhf_runs_blob}" \
-      | jq -r --argjson zq_cutoff "${vhf_zq_cutoff}" --arg branch "${vhf_branch}" --arg pr "${vhf_final_pr}" "${vhf_zq_def}"'
-        [(.workflow_runs // [])[]? | objects
-          | select((.status // "") | IN("queued", "in_progress", "waiting", "requested", "pending"))
-          | select((.path // "") | tostring | test("(^|/)(review_autofix|internal-review|ai-review)[^/]*\\.ya?ml(@.*)?$"))
-          | select(((.head_branch // "") == $branch)
-              or any(.pull_requests[]?; ((.number // "") | tostring) == $pr)
-              or ((.display_title // "") | tostring | contains("[pr:" + $pr + "]")))
-          | select(is_wedged_queued($zq_cutoff) | not)] | length' 2>/dev/null || echo 0)"
-    [[ "${vhf_review_hits}" =~ ^[0-9]+$ ]] || vhf_review_hits=0
-    if [ "${vhf_review_hits}" -gt 0 ]; then
-      vhf_reason="review_running"
-    fi
+  [ "${vhf_pr_conflict}" = "true" ] || vhf_pr_conflict="false"
+  vhf_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+  [[ "${vhf_zq_cutoff}" =~ ^[0-9]+$ ]] || vhf_zq_cutoff=0
+  vhf_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
+  vhf_runs_blob="$(_load_actions_runs_cached 2>/dev/null || echo '{"workflow_runs":[]}')"
+  vhf_review_hits="$(printf '%s' "${vhf_runs_blob}" \
+    | jq -r --argjson zq_cutoff "${vhf_zq_cutoff}" --arg branch "${vhf_branch}" --arg pr "${vhf_final_pr}" "${vhf_zq_def}"'
+      [(.workflow_runs // [])[]? | objects
+        | select((.status // "") | IN("queued", "in_progress", "waiting", "requested", "pending"))
+        | select((.path // "") | tostring | test("(^|/)(review_autofix|internal-review|ai-review)[^/]*\\.ya?ml(@.*)?$"))
+        | select(((.head_branch // "") == $branch)
+            or any(.pull_requests[]?; ((.number // "") | tostring) == $pr)
+            or ((.display_title // "") | tostring | contains("[pr:" + $pr + "]")))
+        | select(is_wedged_queued($zq_cutoff) | not)] | length' 2>/dev/null || echo 0)"
+  [[ "${vhf_review_hits}" =~ ^[0-9]+$ ]] || vhf_review_hits=0
+  if [ "${vhf_review_hits}" -gt 0 ]; then
+    vhf_reason="review_running"
   fi
   if [ -z "${vhf_reason}" ]; then
-    echo "VALIDATION_HEAD_FREEZE side=poller tracking=${vhf_tracking} outcome=proceed reason=quiet"
+    if [ "${vhf_pr_conflict}" = "true" ]; then
+      # The sync gate below holds the dispatch and heals the conflict.
+      echo "VALIDATION_HEAD_FREEZE side=poller tracking=${vhf_tracking} outcome=proceed reason=pr_conflict_sync"
+    else
+      echo "VALIDATION_HEAD_FREEZE side=poller tracking=${vhf_tracking} outcome=proceed reason=quiet"
+    fi
     return 1
   fi
   vhf_now="$(date +%s)"
@@ -25443,10 +25455,11 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
   fi
 
   # Issue #12620: do not start validation while the open final pull request
-  # of the integration branch is still changing (it conflicts with its base,
-  # or a review run on it is queued or running): a push during the run voids
-  # its pass. Checked before the default-branch sync below, whose merge is
-  # itself a push. The hold spends no dispatch, head reset or runner-lost
+  # of the integration branch is still changing (a review run on it is queued
+  # or running): a push during the run voids its pass. Checked before the
+  # default-branch sync below, whose merge is itself a push. A conflicting
+  # final PR with no live review falls through to that sync, which holds the
+  # dispatch and hands the conflict to the heal in the same tick. The hold spends no dispatch, head reset or runner-lost
   # count, and is bounded at 90 minutes (validation_head_freeze_poller_hold).
   # The declare -F guard keeps harnesses that extract only this function on
   # today's behaviour.
