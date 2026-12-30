@@ -18,7 +18,7 @@ concurrency:
 jobs:
   drift-audit:
     # Skip at the job level unless the switch is on, so a default install
-    # holds no runner slot (CLAUDE.md §26). The values mirror the case arm in
+    # holds no runner slot (CLAUDE.md §33). The values mirror the case arm in
     # scripts/drift_audit.sh (1|true|yes|on, lowercased); GitHub's string ==
     # ignores case. The step env and the script keep their own check.
     if: vars.DRIFT_AUDIT_ENABLED == 'true' || vars.DRIFT_AUDIT_ENABLED == '1' || vars.DRIFT_AUDIT_ENABLED == 'yes' || vars.DRIFT_AUDIT_ENABLED == 'on'

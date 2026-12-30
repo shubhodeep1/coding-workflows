@@ -1049,7 +1049,7 @@ def _load_drift_audit_job() -> dict:
 
 def test_drift_audit_job_skips_unless_enabled() -> None:
 	# The job-level gate keeps a default install from holding a runner slot
-	# every day (CLAUDE.md section 26); the step env stays as a second check.
+	# every day (CLAUDE.md section 33); the step env stays as a second check.
 	job = _load_drift_audit_job()
 	assert job.get("if") == DRIFT_AUDIT_JOB_CONDITION
 	assert job.get("timeout-minutes") == 60
