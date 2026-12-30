@@ -58,81 +58,27 @@
     {
       "github_issue": 12554,
       "head_branch": "ai/issue-12554",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52648305473",
-      "issue_status": "done",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52659505161",
+      "issue_status": "merged",
       "local_id": "p3-poller",
-      "phase": "ai:done",
-      "run_id": 52648305473,
+      "phase": "ai:merged",
+      "run_id": 52659505161,
       "run_status": "in_progress",
-      "started_at": "2026-12-30T00:43:48Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 6,
-        "output": 2053,
-        "total": 2059
-      },
+      "started_at": "2026-12-30T02:02:45Z",
       "tracking_issue": 12405,
       "wave": 6,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12554,
-      "head_branch": "ai/issue-12554",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52651233400",
-      "issue_status": "done",
-      "local_id": "p3-poller",
-      "phase": "ai:done",
-      "run_id": 52651233400,
-      "run_status": "in_progress",
-      "started_at": "2026-12-30T01:03:48Z",
-      "tracking_issue": 12405,
-      "wave": 6,
-      "workflow": "CI [pr:12559] [delta]"
-    },
-    {
-      "github_issue": 12555,
-      "head_branch": "ai/issue-12555",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52645668110",
-      "issue_status": "done",
-      "local_id": "p3-source-jobs",
-      "phase": "ai:done",
-      "run_id": 52645668110,
-      "run_status": "in_progress",
-      "started_at": "2026-12-30T00:26:03Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 2382,
-        "total": 2386
-      },
-      "tracking_issue": 12405,
-      "wave": 6,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12555,
-      "head_branch": "ai/issue-12555",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52651224787",
-      "issue_status": "done",
-      "local_id": "p3-source-jobs",
-      "phase": "ai:done",
-      "run_id": 52651224787,
-      "run_status": "in_progress",
-      "started_at": "2026-12-30T01:03:45Z",
-      "tracking_issue": 12405,
-      "wave": 6,
-      "workflow": "CI [pr:12562] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T01:58:23Z",
+  "tick_at": "2026-12-30T02:17:15Z",
   "totals": {
     "deferred": 0,
-    "running": 7,
+    "running": 4,
     "tokens": {
-      "input": 22,
-      "output": 9160,
-      "total": 9182
+      "input": 12,
+      "output": 4725,
+      "total": 4737
     },
     "tracking_issues": 3
   },
@@ -159,13 +105,13 @@
     },
     {
       "current_wave": 6,
-      "integration_ahead_by": "14",
+      "integration_ahead_by": "15",
       "issue_counts": {
         "closed": 0,
-        "done": 4,
+        "done": 3,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 1,
+        "merged": 2,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
