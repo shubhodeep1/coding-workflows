@@ -84,8 +84,10 @@ def test_fetch_step_contract(workflow: str, job: str, scope: str, anchor: str) -
 	# The helper prints ::add-mask:: on stdout; capturing it would hide the
 	# mask from the runner, so no command substitution may wrap the helper.
 	assert "$(" not in run
-	assert "env" not in step, "the fetch step must carry no secret or token"
-	assert "secrets." not in yaml.safe_dump(step)
+	# Step-level only: job env still reaches this step (the heal-intake `intake`
+	# job env carries GH_PAT and other secrets to every step, this one included).
+	assert "env" not in step, "the fetch step must carry no step-level env"
+	assert "secrets." not in yaml.safe_dump(step), "the fetch step must reference no secret"
 
 
 @pytest.mark.parametrize(("workflow", "job", "scope", "anchor"), CASES)
@@ -118,8 +120,8 @@ def test_cleanup_step_contract(workflow: str, job: str, scope: str, anchor: str)
 	assert f"${{GITHUB_WORKSPACE}}/{HELPER_REL}" in step["run"]
 	assert " cleanup" in step["run"]
 	assert "$(" not in step["run"]
-	assert "env" not in step
-	assert "secrets." not in yaml.safe_dump(step)
+	assert "env" not in step, "the cleanup step must carry no step-level env (job env still applies)"
+	assert "secrets." not in yaml.safe_dump(step), "the cleanup step must reference no secret"
 
 
 @pytest.mark.parametrize(("workflow", "job", "scope", "anchor"), CASES)
