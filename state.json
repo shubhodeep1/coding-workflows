@@ -11,21 +11,40 @@
       "run_id": 52850252583,
       "run_status": "in_progress",
       "started_at": "2026-12-30T22:10:20Z",
-      "substate": "BuildingPrompt",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1961,
+        "total": 1965
+      },
       "tracking_issue": 12588,
       "wave": 5,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12635,
+      "head_branch": "ai/issue-12635",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52853546446",
+      "issue_status": "done",
+      "local_id": "collector-claude-cost-by-step",
+      "phase": "ai:done",
+      "run_id": 52853546446,
+      "run_status": "in_progress",
+      "started_at": "2026-12-30T22:31:04Z",
+      "tracking_issue": 12588,
+      "wave": 5,
+      "workflow": "CI [pr:12636] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T22:25:46Z",
+  "tick_at": "2026-12-30T22:40:42Z",
   "totals": {
     "deferred": 0,
-    "running": 1,
+    "running": 2,
     "tokens": {
-      "input": 0,
-      "output": 0,
-      "total": 0
+      "input": 4,
+      "output": 1961,
+      "total": 1965
     },
     "tracking_issues": 1
   },
