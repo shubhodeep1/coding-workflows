@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pipeline_watchdog.py:303-307 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above APPROVAL_RETRY_ONCE_REASONS says the person wait applies when the preflight refuses the watchdog's own retry \"with the same reason\". The guard at line 727 (`if refused in APPROVAL_RETRY_ONCE_REASONS and newest is not original:`) checks only the retry's refusal reason, from `_approval_refusals(...).get(newest[\"id\"])` at line 723, and never compares it with the original's reason. So an original refused with another non-owner reason (`guard_refused` or `wrong_phase`) followed by a retry refused with `origin_unverified` also becomes a kind-6 `approval_hold_origin_unverified` wait.\n  WHY: All four reviewers rated this NIT, mapped here to low. Nothing fails at runtime and the routing is sound. The agents.d fragment describes the real behavior correctly. The risk is that a later edit adds a reason-equality check to match the comment. Suggested fix: replace \"with the same reason\" with \"with a reason in this list\" (1 line).\n- scripts/pipeline_watchdog.py:727-730 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: In `_approval_kinds`, every refusal of the watchdog's retry with `origin_unverified` now becomes a kind-6 person wait with route \"none\". But `check_origin_chain` also returns `origin_unverified` for transient read failures (scripts/files_touched_scope_guard.py:576-581: fetch returns a non-dict) and when depth or read bounds are exceeded (:577, :589, :593). Two transient failures in a row therefore end in a person wait instead of the kind-7 heal report.\n  WHY: The reviewer rated this NIT, downgraded from the pass-1 MAJOR, because the approved issue's Risk section documents and accepts this tradeoff, and a person can still recover by sending a fresh approval. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 explicitly rejected the pass-1 version as intended behavior that the linked issue asks for.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/pipeline_watchdog.py:lines 303-306, the comment above APPROVAL_RETRY_ONCE_REASONS: \"When the preflight refuses the watchdog's own retry with the same reason, only a person can clear it\". Compare the guard at line 727: `if refused in APPROVAL_RETRY_ONCE_REASONS and newest is not original:` | severity=NIT | confidence=4\n  PROBLEM: The comment says the person wait needs the retry's refusal reason to equal the original's. In fact `refused` comes only from the retry's refusal (`_approval_refusals(trusted, number).get(newest[\"id\"])` at line 723). So an original refused with `guard_refused` and a retry refused with `origin_unverified` also becomes a kind-6 `approval_hold_origin_unverified` wait. The agents.d fragment describes this correctly.\n  WHY: Nothing fails at runtime and the routing is sound. The risk is that a later edit \"fixes\" the code to match the comment. Fix: on line 305, replace \"with the same reason\" with \"with a reason in this list\". This is also the reviewer's only hardening suggestion (HARDENING_RISK_SCORE: 1). The reviewer rejected the pass-1 MAJOR finding at scripts/pipeline_watchdog.py:727-730 because the linked issue's Risk section accepts the long-outage case.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/pipeline_watchdog.py:comment above APPROVAL_RETRY_ONCE_REASONS (about lines 303-307) and the guard `if refused in APPROVAL_RETRY_ONCE_REASONS and newest is not original:` at line 727. | severity=NIT | confidence=3\n  PROBLEM: The comment says \"with the same reason\", but the guard does not compare reasons. `refused` comes only from the retry's refusal (line 723). So an original refused with `guard_refused` followed by a retry refused with `origin_unverified` still becomes kind 6 `approval_hold_origin_unverified`.\n  WHY: It does not fail at runtime, but the inaccurate comment could mislead a later edit. Fix: replace \"with the same reason\" with \"with a reason in this list\". The reviewer rejected the pass-1 MAJOR finding at scripts/pipeline_watchdog.py lines 727-730 as the routing the linked issue asks for (HARDENING_RISK_SCORE: 0).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/pipeline_watchdog.py:303-306 | severity=NIT | confidence=4\n  PROBLEM: The comment says the person wait applies when the retry is refused \"with the same reason\", but the condition at lines 727-730 checks only the retry's refusal reason.\n  WHY: If the original is refused with a different non-owner reason and the retry is refused with `origin_unverified`, the watchdog still returns a kind-6 person wait, so the comment misstates the routing behavior.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pipeline_watchdog.py:line 305 (comment above APPROVAL_RETRY_ONCE_REASONS) vs. the guard at line 727 | severity=NIT | confidence=4\n  PROBLEM: The comment says \"with the same reason\", but the guard at line 727 checks only the retry's refusal reason against the list and never compares it with the original's reason. So an original refused with `wrong_phase` followed by a retry refused with `origin_unverified` also becomes the kind-6 person wait.\n  WHY: Nothing fails at runtime, but the comment could lead a later editor to add a reason-equality check that was never there.\n- scripts/pipeline_watchdog.py:`_approval_kinds`, lines 727-730 | severity=NIT | confidence=4\n  PROBLEM: Every refused retry with `origin_unverified` becomes a kind-6 person wait with route \"none\". But `check_origin_chain` also returns `origin_unverified` for transient read failures (scripts/files_touched_scope_guard.py:576-581) and when depth or read bounds are exceeded (:577, :589, :593), so two transient failures in a row now go to a person instead of the kind-7 heal report.\n  WHY: A person must re-approve even after the source read has recovered, and there is no automatic recovery. The reviewer downgraded this from the pass-1 MAJOR because the approved issue's Risk section accepts this tradeoff.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4e52eecbe42a853a8010b0f061bd08f789c2fde2c7ebec7b4adca551fbb85407",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12607,
+    "run_id": "52700550303",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52700550303",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230073024_4e0deb4fd4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12607,
+    "run_id": "52700550303"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T07:30:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
