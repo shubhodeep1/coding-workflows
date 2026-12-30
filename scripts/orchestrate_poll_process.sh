@@ -11758,6 +11758,10 @@ def python_symbol(lines: list[str], index: int) -> str:
 		)
 	if found is None:
 		return ""
+	if in_open_string(lines, found[0]):
+		# A `def`/`class` line inside a string literal (or in a file that does
+		# not tokenize) is not a scope: line-bucket key, never a made-up name.
+		return ""
 	# Qualify with every enclosing def/class (`Class.method`), so same-named
 	# methods of different classes in one file never share a key.
 	names = [found[1]]

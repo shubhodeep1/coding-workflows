@@ -424,10 +424,15 @@ def test_shared_fix_key_never_bare_when_stray_quote_token_or_bracket_precedes_th
 		"app/comment.py": head_lines + ['    # note: """'] + sql + tail,
 		"app/literal.py": head_lines + ["    DELIM = '\"\"\"'"] + sql + tail,
 		"app/bracket.py": head_lines + ["    VALUES = [", "1,", "    ]"] + tail,
-		"app/broken.py": head_lines + tail[1:] + ['x = """unterminated'],
 	}
+	broken = head_lines + tail[1:] + ['x = """unterminated']
+	# A `def` line inside a method docstring, and a flush-left `def run` inside
+	# a module-level template string, are not scopes.
+	docdef = head_lines + ["    def method(self):", '        """Example:', "    def fake(self):", "        return eval(x)", '        """', "        return 1"]
+	template = ['TEMPLATE = """', "def run(x):", "    return eval(x)", '"""', ""] + ["def run(x):", "    return eval(x)"]
+	extra = {"app/broken.py": broken, "app/docdef.py": docdef, "app/template.py": template}
 	repo = tmp_path / "repo"
-	head = _commit(repo, {path: "\n".join(lines) + "\n" for path, lines in cases.items()})
+	head = _commit(repo, {path: "\n".join(lines) + "\n" for path, lines in {**cases, **extra}.items()})
 	harness = _Harness(tmp_path, repo)
 	for path, lines in cases.items():
 		cited = lines.index("        return eval(x)", 2) + 1
@@ -436,6 +441,19 @@ def test_shared_fix_key_never_bare_when_stray_quote_token_or_bracket_precedes_th
 		assert top["symbol"] == "run", path
 		assert method["symbol"] == "" and method["anchor"] == f"lines:{cited // 50}", path
 		assert method["key"] != top["key"], path
+	# A file that does not tokenize gets the line bucket for every finding.
+	for cited in (2, broken.index("        return eval(x)", 2) + 1):
+		finding = harness.identity(_finding(cited, file="app/broken.py"), head)
+		assert finding["symbol"] == "" and finding["anchor"] == f"lines:{cited // 50}", cited
+	docdef_top = harness.identity(_finding(2, file="app/docdef.py"), head)
+	docdef_fake = harness.identity(_finding(docdef.index("        return eval(x)", 2) + 1, file="app/docdef.py"), head)
+	assert docdef_top["symbol"] == "run"
+	assert docdef_fake["symbol"] == "" and docdef_fake["key"] != docdef_top["key"]
+	template_fake = harness.identity(_finding(3, file="app/template.py"), head)
+	template_real = harness.identity(_finding(len(template), file="app/template.py"), head)
+	assert template_real["symbol"] == "run"
+	assert template_fake["symbol"] == "" and template_fake["anchor"] == "lines:0"
+	assert template_fake["key"] != template_real["key"]
 	# A well-formed class keeps its qualified name with the tokenizer check.
 	good = "\n".join(head_lines + ['    DELIM = \'"""\''] + tail) + "\n"
 	head = _commit(repo, {"app/good.py": good})
