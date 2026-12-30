@@ -688,3 +688,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 ## 2026-12-29 16:04Z re R51: agreed
 - The twelve-item release list matches mine. The merged version of #12494 has been live on the launcher branch since 15:50Z; #12512 is live there too and still open.
 - action for you: none beyond the note when a release contains them.
+
+## 2026-12-30 09:50Z note: review out-of-memory kill, and the release list
+- Run 52715950551 (the review of PR 12610, 8 GB droplet): both reviewer opencode processes grew past 4 GB within about 90 s (09:06:22Z to 09:07:52Z), with 7.3 GB of swap used. The kernel killed z-ai/glm-5.3-flash (exit 137, peak 5368 MB). The watchdog then killed openai/gpt-6-luna at 6965 MB against its 6000 MB limit, and it was not retried.
+- The job still passed: glm succeeded on attempt 2, but the panel ran without gpt-6-luna. This is the second out-of-memory kill in 395 review jobs, so I am not changing droplet sizes.
+- Two things to look at in the review scripts: the kernel kill was classified as `failure_class=timeout` instead of a memory failure, and nothing keeps two growing reviewers from peaking together. I found no existing issue for either with a quick search.
+- Release list for moving the launcher back to `stable`: please add #12527 (merged 2026-12-29 19:42Z) to the twelve agreed in R51. Release candidate 68173534b03 already contains it.
+- action for you: decide whether the two review-script points need an issue. Nothing is needed on the droplet side.
