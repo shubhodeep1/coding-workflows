@@ -9108,3 +9108,218 @@ def main() -> int:
 
 if __name__ == "__main__":
 	raise SystemExit(main())
+
+
+# ---------- claude_cost_by_step (workflow-optimization-2026-12-30 C1, Refs #12635) ----------
+
+
+def _ccbs_result_line(cost: float, turns: int, duration_ms: int, session: str = "s", ts: str = "2026-04-10T12:00:00.0000000Z") -> str:
+	event = {
+		"type": "result",
+		"subtype": "success",
+		"session_id": session,
+		"total_cost_usd": cost,
+		"num_turns": turns,
+		"duration_ms": duration_ms,
+		"usage": {"input_tokens": 10, "output_tokens": 5},
+	}
+	return f"{ts} {json.dumps(event)}"
+
+
+def test_claude_cost_by_step_sums_calls_per_step():
+	full_logs = [
+		{"step_name": "review/Apply fixes with editor model", "content": "\n".join([
+			"some text",
+			_ccbs_result_line(1.1234564, 3, 1000, session="a"),
+			_ccbs_result_line(2.0, 4, 2500, session="b", ts="2026-04-10T12:05:00.0000000Z"),
+		]) + "\n"},
+		{"step_name": "review/Run reviewers", "content": _ccbs_result_line(0.5, 1, 300, session="c") + "\n"},
+		{"step_name": "plain", "content": "no claude here\n"},
+	]
+	result = collector._claude_cost_by_step_from_full_logs(full_logs)
+	assert list(result) == ["review/Apply fixes with editor model", "review/Run reviewers"]
+	assert result["review/Apply fixes with editor model"] == {
+		"claude_cost_usd": round(1.1234564 + 2.0, 6),
+		"claude_num_turns": 7,
+		"claude_duration_ms": 3500,
+	}
+	assert type(result["review/Apply fixes with editor model"]["claude_num_turns"]) is int
+	assert type(result["review/Apply fixes with editor model"]["claude_duration_ms"]) is int
+	assert result["review/Run reviewers"] == {"claude_cost_usd": 0.5, "claude_num_turns": 1, "claude_duration_ms": 300}
+	# The same result line in a parent job file and a child step file is
+	# counted once, in the child step (timestamps ignored).
+	shared_line = _ccbs_result_line(4.0, 2, 900, session="d")
+	nested = collector._claude_cost_by_step_from_full_logs([
+		{"step_name": "review", "content": _ccbs_result_line(4.0, 2, 900, session="d", ts="2026-04-10T12:09:00.0000000Z") + "\n"},
+		{"step_name": "review/Apply fixes with editor model", "content": shared_line + "\n"},
+	])
+	assert nested == {"review/Apply fixes with editor model": {"claude_cost_usd": 4.0, "claude_num_turns": 2, "claude_duration_ms": 900}}
+
+
+def test_claude_cost_by_step_keeps_top_five():
+	costs = {"s1": 1.0, "s2": 7.0, "s3": 3.0, "s4": 5.0, "s5": 3.0, "s6": 0.5, "s7": 6.0}
+	full_logs = [
+		{"step_name": name, "content": _ccbs_result_line(cost, 1, 10, session=name) + "\n"}
+		for name, cost in costs.items()
+	]
+	result = collector._claude_cost_by_step_from_full_logs(full_logs)
+	assert collector.CLAUDE_COST_BY_STEP_MAX_STEPS == 5
+	# Cost descending; the s3/s5 tie is ordered by name.
+	assert list(result) == ["s2", "s7", "s4", "s3", "s5"]
+
+
+def test_claude_cost_by_step_sanitizes_step_names():
+	long_name = "x" * 400
+	full_logs = [
+		{"step_name": "evil\nname=1;drop", "content": _ccbs_result_line(1.0, 1, 10, session="a") + "\n"},
+		{"step_name": long_name, "content": _ccbs_result_line(2.0, 1, 10, session="b") + "\n"},
+		{"step_name": "same\tkey", "content": _ccbs_result_line(0.25, 1, 5, session="c") + "\n"},
+		{"step_name": "same key", "content": _ccbs_result_line(0.5, 2, 7, session="d") + "\n"},
+	]
+	result = collector._claude_cost_by_step_from_full_logs(full_logs)
+	for name in result:
+		assert name.isprintable()
+		assert "=" not in name and ";" not in name
+		assert 0 < len(name) <= collector.SLOWEST_STEP_NAME_MAX_CHARS
+	assert collector._slowest_step_name("evil\nname=1;drop") in result
+	assert "x" * collector.SLOWEST_STEP_NAME_MAX_CHARS in result
+	merged_key = collector._slowest_step_name("same\tkey")
+	assert merged_key == collector._slowest_step_name("same key")
+	assert result[merged_key] == {"claude_cost_usd": 0.75, "claude_num_turns": 3, "claude_duration_ms": 12}
+
+
+def test_claude_cost_by_step_absent_without_claude_lines():
+	no_usage = json.dumps({"type": "result", "total_cost_usd": 3.0, "num_turns": 1})
+	not_result = json.dumps({"type": "assistant", "result": "x", "usage": {"input_tokens": 1}})
+	for full_logs in (
+		[],
+		[{"step_name": "build", "content": "plain log\n"}],
+		[{"step_name": "build", "content": f"{no_usage}\n{not_result}\n"}],
+		[{"step_name": "build", "content": '{"type": "result", broken json\n'}],
+		"not a list",
+		None,
+	):
+		assert collector._claude_cost_by_step_from_full_logs(full_logs) is None, full_logs
+	stale = {"origin_trust": "trusted", "claude_cost_by_step": {"x": {"claude_cost_usd": 1.0, "claude_num_turns": 1, "claude_duration_ms": 1}}}
+	collector._apply_claude_cost_by_step_from_full_logs(stale, [{"step_name": "s", "content": "nothing\n"}])
+	assert "claude_cost_by_step" not in stale
+
+
+def test_cached_claude_cost_by_step_drops_forged_values():
+	valid_entry = {"claude_cost_usd": 1.5, "claude_num_turns": 3, "claude_duration_ms": 100}
+	cached_value = {"Apply fixes": dict(valid_entry), "Run reviewers": {"claude_cost_usd": 2, "claude_num_turns": 0, "claude_duration_ms": 0}}
+	cached = collector._cached_claude_cost_by_step({"claude_cost_by_step": cached_value})
+	assert cached == {
+		"Run reviewers": {"claude_cost_usd": 2.0, "claude_num_turns": 0, "claude_duration_ms": 0},
+		"Apply fixes": valid_entry,
+	}
+	assert cached is not cached_value
+	assert cached["Apply fixes"] is not cached_value["Apply fixes"]
+	for poisoned_entry in (
+		dict(valid_entry, claude_cost_usd=True),
+		dict(valid_entry, claude_cost_usd="1.5"),
+		dict(valid_entry, claude_cost_usd=-0.1),
+		dict(valid_entry, claude_cost_usd=float("nan")),
+		dict(valid_entry, claude_cost_usd=float("inf")),
+		dict(valid_entry, claude_num_turns=1.0),
+		dict(valid_entry, claude_num_turns=True),
+		dict(valid_entry, claude_num_turns=-1),
+		dict(valid_entry, claude_duration_ms=False),
+		dict(valid_entry, claude_duration_ms="100"),
+		{"claude_cost_usd": 1.0},
+		"entry",
+		[valid_entry],
+		None,
+	):
+		assert collector._cached_claude_cost_by_step({"claude_cost_by_step": {"step": poisoned_entry}}) is None, poisoned_entry
+	# Extra keys inside an entry are dropped; a non-str key is skipped.
+	assert collector._cached_claude_cost_by_step(
+		{"claude_cost_by_step": {"step": dict(valid_entry, prompt="leak"), 5: dict(valid_entry)}}
+	) == {"step": valid_entry}
+	# Forged names are re-sanitized; a repeated sanitized key keeps the first.
+	resanitized = collector._cached_claude_cost_by_step({"claude_cost_by_step": {
+		"a\nb=c": dict(valid_entry),
+		"a b=c": dict(valid_entry, claude_cost_usd=9.0),
+	}})
+	assert list(resanitized) == [collector._slowest_step_name("a\nb=c")]
+	assert resanitized[collector._slowest_step_name("a\nb=c")]["claude_cost_usd"] == 1.5
+	many = {f"s{i}": dict(valid_entry, claude_cost_usd=float(i)) for i in range(9)}
+	capped = collector._cached_claude_cost_by_step({"claude_cost_by_step": many})
+	assert list(capped) == ["s8", "s7", "s6", "s5", "s4"]
+	rounded = collector._cached_claude_cost_by_step({"claude_cost_by_step": {"s": dict(valid_entry, claude_cost_usd=1.23456789)}})
+	assert rounded["s"]["claude_cost_usd"] == 1.234568
+	for bad_value in ("x", [cached_value], None, 5, {}):
+		assert collector._cached_claude_cost_by_step({"claude_cost_by_step": bad_value}) is None
+	assert collector._cached_claude_cost_by_step(None) is None
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(backfill_row, {"claude_cost_by_step": cached_value})
+	assert backfill_row["claude_cost_by_step"] == cached
+	assert backfill_row["claude_cost_by_step"] is not cached_value
+	row = {"origin_trust": "fork", "claude_cost_by_step": dict(cached)}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "claude_cost_by_step" not in row
+	full_logs = [{"step_name": "job", "content": _ccbs_result_line(1.0, 1, 10) + "\n"}]
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_claude_cost_by_step_from_full_logs(trusted, full_logs)
+	assert trusted["claude_cost_by_step"] == {"job": {"claude_cost_usd": 1.0, "claude_num_turns": 1, "claude_duration_ms": 10}}
+	fork = {"origin_trust": "fork", "claude_cost_by_step": {"stale": dict(valid_entry)}}
+	collector._apply_claude_cost_by_step_from_full_logs(fork, full_logs)
+	assert "claude_cost_by_step" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_claude_cost_by_step_from_full_logs(excluded, full_logs)
+	assert "claude_cost_by_step" not in excluded
+
+
+def test_main_claude_cost_by_step_on_trusted_run_only():
+	log_text = "\n".join([
+		_ccbs_result_line(1.25, 2, 400, session="a"),
+		_ccbs_result_line(0.75, 1, 100, session="b"),
+	]) + "\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	by_step = report["runs"][0]["claude_cost_by_step"]
+	assert list(by_step.values()) == [{"claude_cost_usd": 2.0, "claude_num_turns": 3, "claude_duration_ms": 500}]
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "claude_cost_by_step" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "claude_cost_by_step" not in report["runs"][0]
+	# Cached-row reuse: a forged value is re-validated (rebuilt or dropped)
+	# without a new log download.
+	trusted_run = _api_run(9, "push", None)
+	valid_entry = {"claude_cost_usd": 3.0, "claude_num_turns": 2, "claude_duration_ms": 50}
+	cases = (
+		({"step": dict(valid_entry, extra="x"), "bad": dict(valid_entry, claude_cost_usd=True)}, {"step": valid_entry}),
+		({"a\nb": dict(valid_entry)}, {"a b": valid_entry}),
+		({"step": dict(valid_entry, claude_num_turns=-1)}, None),
+		("junk", None),
+	)
+	for cached_value, expected in cases:
+		cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+		cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+		cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+		cached_row["claude_cost_by_step"] = cached_value
+		cache_payload = {
+			"schema_version": "v1",
+			"repositories": {
+				"owner/repo": {
+					"jobs_seen_set": [9],
+					"cancelled_failure_point_version": 1,
+					"logs_seen_set": [9],
+					"rows_snapshot": [cached_row],
+				}
+			},
+		}
+		rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+		assert rc == 0
+		assert fetched == []
+		if expected is None:
+			assert "claude_cost_by_step" not in report["runs"][0], cached_value
+		else:
+			assert report["runs"][0]["claude_cost_by_step"] == expected

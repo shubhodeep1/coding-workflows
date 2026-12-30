@@ -1466,6 +1466,62 @@ def test_capacity_wait_key_regex_matches_collector():
 # non-zero exit so the coverage gate fails loudly on regressions.
 
 
+# ---------- claude_cost_by_step passthrough (workflow-optimization-2026-12-30 C1, Refs #12635)
+
+
+def test_normalized_run_view_passes_through_claude_cost_by_step():
+	entry = {"claude_cost_usd": 1.5, "claude_num_turns": 3, "claude_duration_ms": 100}
+	source = {
+		"Apply fixes with editor model": dict(entry, claude_cost_usd=34.3, extra="dropped"),
+		"Run reviewers": dict(entry),
+	}
+	view = analyzer._normalized_run_view({"run_id": 1, "claude_cost_by_step": source})
+	assert view["claude_cost_by_step"] == {
+		"Apply fixes with editor model": {"claude_cost_usd": 34.3, "claude_num_turns": 3, "claude_duration_ms": 100},
+		"Run reviewers": entry,
+	}
+	assert list(view["claude_cost_by_step"]) == ["Apply fixes with editor model", "Run reviewers"]
+	assert view["claude_cost_by_step"]["Run reviewers"] is not source["Run reviewers"]
+	forged = {
+		"bad=name": dict(entry),
+		"bad;name": dict(entry),
+		"bad\nname": dict(entry),
+		"": dict(entry),
+		"x" * (analyzer.SLOWEST_STEP_NAME_MAX_CHARS + 1): dict(entry),
+		"bool cost": dict(entry, claude_cost_usd=True),
+		"str cost": dict(entry, claude_cost_usd="1"),
+		"neg cost": dict(entry, claude_cost_usd=-1.0),
+		"nan cost": dict(entry, claude_cost_usd=float("nan")),
+		"inf cost": dict(entry, claude_cost_usd=float("inf")),
+		"float turns": dict(entry, claude_num_turns=1.0),
+		"bool turns": dict(entry, claude_num_turns=True),
+		"neg duration": dict(entry, claude_duration_ms=-5),
+		"missing": {"claude_cost_usd": 1.0},
+		"not a dict": "entry",
+	}
+	assert "claude_cost_by_step" not in analyzer._normalized_run_view({"run_id": 2, "claude_cost_by_step": forged})
+	mixed = dict(forged, good=dict(entry))
+	assert analyzer._normalized_run_view({"run_id": 3, "claude_cost_by_step": mixed})["claude_cost_by_step"] == {"good": entry}
+	many = {f"s{i}": dict(entry, claude_cost_usd=float(i)) for i in range(8)}
+	capped = analyzer._normalized_run_view({"run_id": 4, "claude_cost_by_step": many})["claude_cost_by_step"]
+	assert list(capped) == ["s7", "s6", "s5", "s4", "s3"]
+	for bad_value in ("x", [entry], None, 5, {}):
+		assert "claude_cost_by_step" not in analyzer._normalized_run_view({"run_id": 5, "claude_cost_by_step": bad_value})
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "claude_cost_by_step": source}]}}
+	)
+	assert context["failing_runs"][0]["claude_cost_by_step"]["Run reviewers"] == entry
+
+
+def test_claude_cost_by_step_cap_matches_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	match = re.search(r"^CLAUDE_COST_BY_STEP_MAX_STEPS = (\d+)$", collector_text, re.MULTILINE)
+	assert match is not None
+	assert int(match.group(1)) == analyzer.CLAUDE_COST_BY_STEP_MAX_STEPS == 5
+
+
 def main() -> int:
 	test_funcs = sorted(
 		(name, obj)

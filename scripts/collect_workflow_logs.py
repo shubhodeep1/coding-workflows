@@ -52,6 +52,12 @@ try:
         aggregate_run_cost_telemetry,
         build_run_cost_telemetry,
         validated_mcp_telemetry_event,
+        # Claude stream-json result parser and value guards cost_audit.parse_log
+        # uses for claude_cost_usd / claude_num_turns / claude_duration_ms;
+        # reused per step by _claude_cost_by_step_from_full_logs (Refs #12635).
+        parse_claude_result_line,
+        _claude_cost,
+        _claude_count,
     )
 except ModuleNotFoundError:
     from scripts.cost_audit import (
@@ -62,6 +68,12 @@ except ModuleNotFoundError:
         aggregate_run_cost_telemetry,
         build_run_cost_telemetry,
         validated_mcp_telemetry_event,
+        # Claude stream-json result parser and value guards cost_audit.parse_log
+        # uses for claude_cost_usd / claude_num_turns / claude_duration_ms;
+        # reused per step by _claude_cost_by_step_from_full_logs (Refs #12635).
+        parse_claude_result_line,
+        _claude_cost,
+        _claude_count,
     )
 
 SCHEMA_VERSION = "workflow_log_collector.v2"
@@ -84,6 +96,11 @@ DIAGNOSTIC_FAILURE_REASON_MAX_CHARS = 512
 # keeps an equal SLOWEST_STEP_NAME_MAX_CHARS (parity test in
 # tests/test_analyze_workflow_logs.py).
 SLOWEST_STEP_NAME_MAX_CHARS = 256
+# Cap on claude_cost_by_step entries per run (top steps by Claude cost;
+# workflow-optimization-2026-12-30 C1, Refs #12635). The analyzer keeps an
+# equal CLAUDE_COST_BY_STEP_MAX_STEPS (parity test in
+# tests/test_analyze_workflow_logs.py).
+CLAUDE_COST_BY_STEP_MAX_STEPS = 5
 # Bound for coverage.repositories_failed[].message (P3). The text is gh/API
 # error output, so it is sanitized and capped before it enters the report.
 COVERAGE_MESSAGE_MAX_CHARS = 300
@@ -2016,7 +2033,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "auto_merge_wait", "merge_detect_result", "validation_durations", "slowest_step_unattributed_s"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "auto_merge_wait", "merge_detect_result", "validation_durations", "slowest_step_unattributed_s", "claude_cost_by_step"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -2366,6 +2383,9 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
     carried_engine_attempts = _cached_engine_attempts(cached_row)
     if carried_engine_attempts is not None:
         row["engine_attempts"] = carried_engine_attempts
+    carried_claude_cost_by_step = _cached_claude_cost_by_step(cached_row)
+    if carried_claude_cost_by_step is not None:
+        row["claude_cost_by_step"] = carried_claude_cost_by_step
     carried_implement_commit = _cached_implement_commit(cached_row)
     if carried_implement_commit is not None:
         row["implement_commit"] = carried_implement_commit
@@ -4497,6 +4517,127 @@ def _apply_engine_attempts_from_full_logs(run: dict[str, Any], full_logs: list[d
         run.pop("engine_attempts", None)
 
 
+def _finalize_claude_cost_by_step(buckets: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
+    """Order claude_cost_by_step buckets by cost (desc, then name), keep the
+    top CLAUDE_COST_BY_STEP_MAX_STEPS and round costs to 6 decimals.
+
+    Shared by the full-log parser and the cached-row revalidation. Returns a
+    fresh insertion-ordered dict, or None when there is nothing to keep.
+    """
+    if not buckets:
+        return None
+    ordered = sorted(buckets.items(), key=lambda item: (-float(item[1]["claude_cost_usd"]), item[0]))
+    finalized: dict[str, dict[str, Any]] = {}
+    for step_key, totals in ordered[:CLAUDE_COST_BY_STEP_MAX_STEPS]:
+        finalized[step_key] = {
+            "claude_cost_usd": round(float(totals["claude_cost_usd"]), 6),
+            "claude_num_turns": int(totals["claude_num_turns"]),
+            "claude_duration_ms": int(totals["claude_duration_ms"]),
+        }
+    return finalized or None
+
+
+def _claude_cost_by_step_from_full_logs(full_logs: Any) -> dict[str, dict[str, Any]] | None:
+    """Per-step sums of Claude stream-json result events (Refs #12635).
+
+    Reuses cost_audit's parse_claude_result_line / _claude_cost /
+    _claude_count, so the per-step numbers follow the run-level
+    claude_cost_usd / claude_num_turns / claude_duration_ms rules. A result
+    line present in a parent job file and a child step file (compared without
+    its timestamp) is credited only to the child step, the descendant rule
+    _dedupe_structured_cost_telemetry_full_logs uses. Step names go through
+    the slowest_step sanitizer and cap (_slowest_step_name); names that
+    sanitize to the same key are summed. Returns None when no step has a
+    Claude result line.
+    """
+    if not isinstance(full_logs, list):
+        return None
+    step_events: list[tuple[str, list[tuple[str, dict[str, Any]]]]] = []
+    line_key_steps: dict[str, set[str]] = {}
+    for raw_step in full_logs:
+        step = _normalized_full_log_step(raw_step)
+        if step is None or '"result"' not in step["content"]:
+            continue
+        step_name = step["step_name"]
+        events: list[tuple[str, dict[str, Any]]] = []
+        for line in step["content"].splitlines():
+            event = parse_claude_result_line(line)
+            if event is None:
+                continue
+            line_key = _strip_structured_cost_telemetry_key_timestamp(line.rstrip())
+            events.append((line_key, event))
+            line_key_steps.setdefault(line_key, set()).add(step_name)
+        if events:
+            step_events.append((step_name, events))
+    buckets: dict[str, dict[str, Any]] = {}
+    for step_name, events in step_events:
+        for line_key, event in events:
+            if _step_name_has_descendant_match(step_name, line_key_steps.get(line_key, set())):
+                continue
+            bucket = buckets.setdefault(
+                _slowest_step_name(step_name),
+                {"claude_cost_usd": 0.0, "claude_num_turns": 0, "claude_duration_ms": 0},
+            )
+            bucket["claude_cost_usd"] += _claude_cost(event.get("total_cost_usd"))
+            bucket["claude_num_turns"] += _claude_count(event.get("num_turns"))
+            bucket["claude_duration_ms"] += _claude_count(event.get("duration_ms"))
+    return _finalize_claude_cost_by_step(buckets)
+
+
+def _sanitized_claude_cost_by_step(value: Any) -> dict[str, dict[str, Any]] | None:
+    """Rebuild a claude_cost_by_step map from untrusted (cached) data.
+
+    Keys are re-sanitized with _slowest_step_name (first wins on a repeat);
+    each value must be a dict whose claude_cost_usd is a finite, non-negative
+    int/float (not bool) and whose claude_num_turns / claude_duration_ms are
+    non-negative ints (not bool). Other keys are dropped, failing entries are
+    skipped, and the result is re-capped and re-rounded. Fresh dict or None.
+    """
+    if not isinstance(value, dict) or not value:
+        return None
+    buckets: dict[str, dict[str, Any]] = {}
+    for raw_step_name, totals in value.items():
+        if not isinstance(raw_step_name, str) or not isinstance(totals, dict):
+            continue
+        cost = totals.get("claude_cost_usd")
+        turns = totals.get("claude_num_turns")
+        duration_ms = totals.get("claude_duration_ms")
+        if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+            continue
+        if type(turns) is not int or turns < 0 or type(duration_ms) is not int or duration_ms < 0:
+            continue
+        step_key = _slowest_step_name(raw_step_name)
+        if step_key in buckets:
+            continue
+        buckets[step_key] = {
+            "claude_cost_usd": float(cost),
+            "claude_num_turns": turns,
+            "claude_duration_ms": duration_ms,
+        }
+    return _finalize_claude_cost_by_step(buckets)
+
+
+def _cached_claude_cost_by_step(row: dict[str, Any] | None) -> dict[str, dict[str, Any]] | None:
+    """Re-validate a cached row's claude_cost_by_step (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_claude_cost_by_step(row.get("claude_cost_by_step"))
+
+
+def _apply_claude_cost_by_step_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["claude_cost_by_step"] for a trusted-origin run with Claude result lines; otherwise drop the key."""
+    cost_by_step: dict[str, dict[str, Any]] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        cost_by_step = _claude_cost_by_step_from_full_logs(full_logs)
+    if cost_by_step is not None:
+        run["claude_cost_by_step"] = cost_by_step
+    else:
+        run.pop("claude_cost_by_step", None)
+
+
 def _implement_commit_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
     """Parse IMPLEMENT_COMMIT_RESULT lines (R4, Refs #11324).
 
@@ -4953,6 +5094,7 @@ def export_categorized_logs(
                 _apply_validation_summary_from_full_logs(run, full_logs)
                 _apply_validation_durations_from_full_logs(run, full_logs)
                 _apply_engine_attempts_from_full_logs(run, full_logs)
+                _apply_claude_cost_by_step_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
                 _apply_auto_merge_wait_from_full_logs(run, full_logs)
                 _apply_merge_detect_result_from_full_logs(run, full_logs)
@@ -5341,6 +5483,11 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["engine_attempts"] = reused_engine_attempts
                 else:
                     row_copy.pop("engine_attempts", None)
+                reused_claude_cost_by_step = _cached_claude_cost_by_step(row_copy)
+                if reused_claude_cost_by_step is not None:
+                    row_copy["claude_cost_by_step"] = reused_claude_cost_by_step
+                else:
+                    row_copy.pop("claude_cost_by_step", None)
                 reused_implement_commit = _cached_implement_commit(row_copy)
                 if reused_implement_commit is not None:
                     row_copy["implement_commit"] = reused_implement_commit
@@ -5585,6 +5732,9 @@ def main(argv: list[str] | None = None) -> int:
                     cached_engine_attempts = _cached_engine_attempts(cached_row)
                     if cached_engine_attempts is not None:
                         run["engine_attempts"] = _sanitized_engine_attempts(cached_engine_attempts)
+                    cached_claude_cost_by_step = _cached_claude_cost_by_step(cached_row)
+                    if cached_claude_cost_by_step is not None:
+                        run["claude_cost_by_step"] = _sanitized_claude_cost_by_step(cached_claude_cost_by_step)
                     cached_implement_commit = _cached_implement_commit(cached_row)
                     if cached_implement_commit is not None:
                         run["implement_commit"] = dict(cached_implement_commit)
@@ -5617,6 +5767,8 @@ def main(argv: list[str] | None = None) -> int:
                             canonical["validation_durations"] = _sanitized_validation_durations(cached_validation_durations)
                         if cached_engine_attempts is not None:
                             canonical["engine_attempts"] = _sanitized_engine_attempts(cached_engine_attempts)
+                        if cached_claude_cost_by_step is not None:
+                            canonical["claude_cost_by_step"] = _sanitized_claude_cost_by_step(cached_claude_cost_by_step)
                         if cached_implement_commit is not None:
                             canonical["implement_commit"] = dict(cached_implement_commit)
                         if cached_auto_merge_wait is not None:
@@ -5643,6 +5795,7 @@ def main(argv: list[str] | None = None) -> int:
                 _apply_validation_summary_from_full_logs(run, full_logs)
                 _apply_validation_durations_from_full_logs(run, full_logs)
                 _apply_engine_attempts_from_full_logs(run, full_logs)
+                _apply_claude_cost_by_step_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
                 _apply_auto_merge_wait_from_full_logs(run, full_logs)
                 _apply_merge_detect_result_from_full_logs(run, full_logs)
@@ -5657,6 +5810,7 @@ def main(argv: list[str] | None = None) -> int:
                 run.pop("validation_summary", None)
                 run.pop("validation_durations", None)
                 run.pop("engine_attempts", None)
+                run.pop("claude_cost_by_step", None)
                 run.pop("implement_commit", None)
                 run.pop("auto_merge_wait", None)
                 run.pop("merge_detect_result", None)
@@ -5700,6 +5854,11 @@ def main(argv: list[str] | None = None) -> int:
                     canonical["engine_attempts"] = _sanitized_engine_attempts(run["engine_attempts"])
                 else:
                     canonical.pop("engine_attempts", None)
+                synced_claude_cost_by_step = _sanitized_claude_cost_by_step(run.get("claude_cost_by_step"))
+                if synced_claude_cost_by_step is not None:
+                    canonical["claude_cost_by_step"] = synced_claude_cost_by_step
+                else:
+                    canonical.pop("claude_cost_by_step", None)
                 if "implement_commit" in run:
                     canonical["implement_commit"] = dict(run["implement_commit"])
                 else:
@@ -5753,6 +5912,11 @@ def main(argv: list[str] | None = None) -> int:
                             merged_row["engine_attempts"] = _sanitized_engine_attempts(run["engine_attempts"])
                         else:
                             merged_row.pop("engine_attempts", None)
+                        merged_claude_cost_by_step = _sanitized_claude_cost_by_step(run.get("claude_cost_by_step"))
+                        if merged_claude_cost_by_step is not None:
+                            merged_row["claude_cost_by_step"] = merged_claude_cost_by_step
+                        else:
+                            merged_row.pop("claude_cost_by_step", None)
                         if "implement_commit" in run:
                             merged_row["implement_commit"] = dict(run["implement_commit"])
                         else:
