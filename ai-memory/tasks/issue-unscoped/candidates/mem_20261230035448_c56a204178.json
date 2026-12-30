@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/workflow-failure-heal-intake.yml:775-778 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The recovery-scan job env comment \"This job fetches no App token, so the gh helpers keep their PAT path.\" is wrong for `GH_RETRY_READ_ROUTING_ENABLED`, because with the switch at `true`, `gh_retry` sends same-repo GET reads through `gh_read --same-repo-only`, which tries the job token (`GH_READ_TOKEN: github.token`, line 674) before the PAT.\n  WHY: Nothing fails at runtime and the behaviour matches the intake job, but an operator would wrongly think the recovery scan uses only GH_PAT and would misjudge which token's quota those reads use; all three reviewers rated it SEVERITY: NIT (shown here as low) with confidence 3-4, and the suggested fix is a 2-line rewording of the comment.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/workflow-failure-heal-intake.yml:lines 775-778, the `recovery-scan` job env comment \"This job fetches no App token, so the gh helpers keep their PAT path.\" placed above `GH_RETRY_READ_ROUTING_ENABLED: ${{ vars.GH_RETRY_READ_ROUTING_ENABLED || 'false' }}` | severity=NIT | confidence=4\n  PROBLEM: The comment is right about `GH_APP_READ_ENABLED`, because the job has no fetch step. It is wrong about `GH_RETRY_READ_ROUTING_ENABLED`: the job sets `GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}` (line 674), and with the switch at `true`, `_gh_retry_read_route_ok` in scripts/gh_helpers.sh (lines 4192-4207, which call `_gh_retry_read_route_check` at lines 4132-4177) sends same-repo GET reads to `gh_read --same-repo-only`, which tries the job token before the PAT.\n  WHY: Nothing breaks. The behaviour matches the intake job, as the parity test `test_heal_scope_recovery_scan_workflow_wiring` in tests/test_workflow_failure_heal.py (lines 10460-10461) requires. Only the comment misleads operators. Suggested wording: \"This job fetches no App token, so the App step of gh_read is inert here; GH_RETRY_READ_ROUTING_ENABLED still sends same-repo reads through the job token first, as in the intake job.\"\n- TASK COMPLETENESS / INTENT GAPS: NONE. Checked against issue #12555. The \"strip list\" requirement does not apply because the three workflow files have no YAML strip list.\n- HARDENING_SUGGESTIONS: .github/workflows/workflow-failure-heal-intake.yml lines 775-776: reword the comment as in the NIT (estimated 2 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/workflow-failure-heal-intake.yml:the comment above `GH_RETRY_READ_ROUTING_ENABLED` in the recovery-scan job env (about lines 775-778): \"This job fetches no App token, so the gh helpers keep their PAT path.\" | severity=NIT | confidence=3\n  PROBLEM: The comment is accurate for `GH_APP_READ_ENABLED`, because `_gh_read_app_token_dir` in `scripts/gh_helpers.sh` (line 1970) returns nothing when no token folder exists. It is not accurate for `GH_RETRY_READ_ROUTING_ENABLED`: the job sets `GH_READ_TOKEN` to the job token at line 674 and has no `GH_PAT:` env key, so when routing is on, `_gh_retry_read_route_check` (`scripts/gh_helpers.sh`, line 4132) can send same-repo GET reads through `gh_read`, which uses the job token before the PAT.\n  WHY: Nothing fails, and the behaviour matches the intake job. The comment would only mislead an operator who expects the PAT to stay in use once routing is on. Suggested fix, about 2 lines: reword the comment.\n- TASK COMPLETENESS / INTENT GAPS: NONE. Every deliverable in the linked issue appears in the diff. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/workflow-failure-heal-intake.yml:775-778 | severity=NIT | confidence=4\n  PROBLEM: The comment says the recovery-scan job's helpers \"keep their PAT path,\" but the added GH_RETRY_READ_ROUTING_ENABLED setting turns routing on when that repository variable is true.\n  WHY: With routing on, gh_retry sends eligible same-repository reads through gh_read --same-repo-only. The job sets GH_READ_TOKEN to github.token at line 674, so those reads try the job token before GH_PAT, and operators who rely on the comment will get wrong which token's quota those reads use.\n- TASK COMPLETENESS / INTENT GAPS: NONE\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a1f54e64bcdb8fc182794cbcc60fde65b4138ce79e2490343d08b2e590d119ae",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12562,
+    "run_id": "52671875952",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52671875952",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230035448_c56a204178",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12562,
+    "run_id": "52671875952"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T03:54:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
