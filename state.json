@@ -20,13 +20,27 @@
       "tracking_issue": 12588,
       "wave": 4,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12633,
+      "head_branch": "ai/issue-12633",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52822917392",
+      "issue_status": "done",
+      "local_id": "implement-pr-changed-files",
+      "phase": "ai:done",
+      "run_id": 52822917392,
+      "run_status": "in_progress",
+      "started_at": "2026-12-30T19:24:29Z",
+      "tracking_issue": 12588,
+      "wave": 4,
+      "workflow": "CI [pr:12634] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T19:29:47Z",
+  "tick_at": "2026-12-30T19:41:49Z",
   "totals": {
     "deferred": 0,
-    "running": 1,
+    "running": 2,
     "tokens": {
       "input": 4,
       "output": 1713,
