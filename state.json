@@ -2,24 +2,33 @@
   "deferred": [],
   "running": [
     {
-      "github_issue": 12554,
-      "head_branch": "ai/issue-12554",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52642579753",
+      "github_issue": 12553,
+      "head_branch": "ai/issue-12553",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52646320827",
       "issue_status": "done",
-      "local_id": "p3-poller",
+      "local_id": "p3-review",
       "phase": "ai:done",
-      "run_id": 52642579753,
+      "run_id": 52646320827,
       "run_status": "in_progress",
-      "started_at": "2026-12-30T00:05:51Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 10,
-        "output": 4204,
-        "total": 4214
-      },
+      "started_at": "2026-12-30T00:30:26Z",
+      "substate": "Failed",
       "tracking_issue": 12405,
       "wave": 6,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12554,
+      "head_branch": "ai/issue-12554",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52648305258",
+      "issue_status": "done",
+      "local_id": "p3-poller",
+      "phase": "ai:done",
+      "run_id": 52648305258,
+      "run_status": "in_progress",
+      "started_at": "2026-12-30T00:43:48Z",
+      "tracking_issue": 12405,
+      "wave": 6,
+      "workflow": "CI quick"
     },
     {
       "github_issue": 12555,
@@ -31,24 +40,15 @@
       "run_id": 52645668110,
       "run_status": "in_progress",
       "started_at": "2026-12-30T00:26:03Z",
-      "substate": "Failed",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 2382,
+        "total": 2386
+      },
       "tracking_issue": 12405,
       "wave": 6,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12555,
-      "head_branch": "ai/issue-12555",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52645668251",
-      "issue_status": "done",
-      "local_id": "p3-source-jobs",
-      "phase": "ai:done",
-      "run_id": 52645668251,
-      "run_status": "in_progress",
-      "started_at": "2026-12-30T00:26:03Z",
-      "tracking_issue": 12405,
-      "wave": 6,
-      "workflow": "CI quick"
     },
     {
       "github_issue": 12556,
@@ -86,27 +86,26 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-30T00:42:33Z",
+  "tick_at": "2026-12-30T00:55:12Z",
   "totals": {
     "deferred": 0,
     "running": 5,
     "tokens": {
-      "input": 14,
-      "output": 6043,
-      "total": 6057
+      "input": 8,
+      "output": 4221,
+      "total": 4229
     },
     "tracking_issues": 4
   },
   "tracking_issues": [
     {
-      "current_wave": 7,
-      "integration_ahead_by": "28",
+      "current_wave": 0,
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 1,
+        "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -114,10 +113,10 @@
       },
       "number": 11872,
       "project_complete": false,
-      "status": "waiting",
+      "status": "in-progress",
       "title": "[Orchestrator] Integration conflicts from duplicate fixes + security pass convergence (verified-fixed reporting)",
-      "total_waves": 7,
-      "wave_complete": true
+      "total_waves": 0,
+      "wave_complete": false
     },
     {
       "current_wave": 6,
