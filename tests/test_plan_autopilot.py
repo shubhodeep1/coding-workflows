@@ -2792,12 +2792,18 @@ def test_next_state_sets_and_clears_maintenance_conflict() -> None:
 	assert pa.next_state({"gate": {"prior_state": {key: observation}}}, NOW)[key] == observation
 
 
+def _autofix_commit(subject: str | None = None, author_email: str = "claude-bot@users.noreply.invalid", committer_email: str = "codex-bot@users.noreply.invalid") -> dict[str, Any]:
+	# How GitHub lists a review autofix commit: its .invalid emails link it to
+	# no account, so the author and committer objects are null.
+	return {
+		"author": None,
+		"committer": None,
+		"commit": {"message": subject or pa.PIPELINE_FIX_COMMIT_SUBJECT, "author": {"email": author_email}, "committer": {"email": committer_email}},
+	}
+
+
 def test_gate_closes_conflicting_pr_with_pipeline_review_fix_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-	commits = [
-		_bot_commit(),
-		_bot_commit(subject=pa.PIPELINE_FIX_COMMIT_SUBJECT),
-		_bot_commit(subject="Apply the review fix to docs/plans/a.md (PR #9)", author=PIPELINE_LOGIN, committer=PIPELINE_LOGIN),
-	]
+	commits = [_bot_commit(), _autofix_commit()]
 	fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=commits))
 	monkeypatch.setattr(pa, "gh_api", fake)
 	out = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
@@ -2805,11 +2811,33 @@ def test_gate_closes_conflicting_pr_with_pipeline_review_fix_commits(tmp_path: P
 	assert ("PATCH", "repos/o/r/pulls/9", {"state": "closed"}) in _writes(fake)
 	# The audit input no longer lists the closed PR as open.
 	assert [p["number"] for p in out["open_prs"]] == []
-	# A subject that only starts like a review-fix commit does not count.
-	fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=[_bot_commit(subject="Apply the review fix to x (PR #9) and more")]))
+	for index, foreign in enumerate((
+		# A person's manual fix from the operator-step commands.
+		_bot_commit(subject="Apply the review fix to docs/plans/a.md (PR #9)", author=PIPELINE_LOGIN, committer=PIPELINE_LOGIN),
+		# The autofix subject from a linked account is not an autofix commit.
+		_bot_commit(subject=pa.PIPELINE_FIX_COMMIT_SUBJECT),
+		# An unlinked commit with another email or another subject.
+		_autofix_commit(author_email="alice@example.com"),
+		_autofix_commit(subject="[ai-autofix] apply PR fixes and more"),
+	)):
+		fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=[_bot_commit(), foreign]))
+		monkeypatch.setattr(pa, "gh_api", fake)
+		out = pa.run_gate("o/r", _workdir(tmp_path / f"foreign{index}"), 24, NOW)
+		assert (out["reason"], out["save_marker"]) == ("maintenance_pr_open", True) and _writes(fake) == [], foreign
+
+
+def test_gate_pipeline_login_review_comment_counts_as_a_person(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# The pipeline login can be a person's account: its own review comment blocks the close.
+	comments = [{"user": {"login": PIPELINE_LOGIN, "type": "User"}, "body": "Please keep this plan."}]
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), comments=comments))
 	monkeypatch.setattr(pa, "gh_api", fake)
-	out = pa.run_gate("o/r", _workdir(tmp_path / "2"), 24, NOW)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
 	assert (out["reason"], out["save_marker"]) == ("maintenance_pr_open", True) and _writes(fake) == []
+	# A pipeline thread-resolution reply does not.
+	comments = [{"user": {"login": PIPELINE_LOGIN, "type": "User"}, "body": f"{pa.PIPELINE_REVIEW_REPLY_MARKER}PRRT_x -->\nAI autofix did not apply this suggestion"}]
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), comments=comments))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	assert pa.run_gate("o/r", _workdir(tmp_path / "2"), 24, NOW)["proceed"] is True
 
 
 def test_gate_drops_conflict_record_when_no_maintenance_pr_is_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

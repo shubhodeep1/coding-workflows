@@ -112,8 +112,9 @@ with GH_TOKEN (the GH_PAT); listings follow at most PAGE_CAP pages of 100.
   apply:     one ai:orchestrator-tracking re-listing (projects started
              during the audit own their plans), one GET /issues/{n} per
              archived plan's Refs issue (at most MAX_REFS_LOOKUPS), the
-             lint's own lookups, one PR create, and first (#12704) one
-             git/ref/heads/<default> read plus one compare/{sha}...{tip}
+             lint's own lookups, one PR create, and (#12704) two
+             git/ref/heads/<default> reads (before staging and again right
+             before the push), each followed by one compare/{sha}...{tip}
              read only when the tip moved; on the first run only (no
              status issue yet) one label create and one status-issue create,
              so the PR body and commits can carry `Refs #N`.
@@ -205,21 +206,32 @@ SUPERSEDING_PATH_PREFIXES = ("docs/plans/", "docs/completed/")
 # GitHub lists at most this many files in a compare response.
 COMPARE_FILES_CAP = 300
 # The commit subjects run_apply writes (refresh / archive / sweep); the
-# conflicting-PR close accepts only commits with one of these first lines,
-# or one of the review pipeline's own fix commits below.
+# conflicting-PR close accepts only commits with one of these first lines
+# (author and committer the pipeline login or github-actions[bot]), or the
+# review autofix pipeline's own fix commits below.
 MAINTENANCE_COMMIT_SUBJECTS = {
 	"refresh": "docs(plans): refresh stale plans (plan autopilot)",
 	"archive": "docs(plans): archive verified-complete plans (plan autopilot)",
 	"sweep": "chore: remove scripts whose removal trigger is met (plan autopilot)",
 }
 # The review autofix pipeline also commits to the PRs it reviews (the
-# maintenance branch is not exempt): scripts/review_commit_changes.sh
-# ("[ai-autofix] apply PR fixes") and scripts/review_apply_fixes.sh
-# ("Apply the review fix to <path> (PR #<n>)"). Matched on the whole first
-# line, and only together with the author/committer check, because the
-# pipeline login can be a person's account.
+# maintenance branch is not exempt): scripts/review_commit_changes.sh commits
+# "[ai-autofix] apply PR fixes" as claude-bot or codex-bot on the reserved
+# .invalid domain, so GitHub links the commit to no account (author and
+# committer come back null). Such a commit counts as the pipeline's only when
+# both git-level emails are in PIPELINE_FIX_COMMIT_EMAILS and the whole first
+# line is PIPELINE_FIX_COMMIT_SUBJECT. A git email can be set by anyone who
+# can push to the branch, but push access already implies write access, and
+# the exact subject is required as well. ("Apply the review fix to <path>
+# (PR #<n>)" from scripts/review_apply_fixes.sh is a command a person runs by
+# hand, so it is never accepted.)
 PIPELINE_FIX_COMMIT_SUBJECT = "[ai-autofix] apply PR fixes"
-PIPELINE_FIX_COMMIT_SUBJECT_RE = re.compile(r"Apply the review fix to \S(?:.*\S)? \(PR #[0-9]+\)")
+PIPELINE_FIX_COMMIT_EMAILS = frozenset({"claude-bot@users.noreply.invalid", "codex-bot@users.noreply.invalid"})
+# The only inline review comments the pipeline posts are its thread
+# resolution replies (scripts/review_resolve_review_threads.sh), which start
+# with this marker. Any other review comment by a User account, the pipeline
+# login included (it can be a person's account), counts as a person's.
+PIPELINE_REVIEW_REPLY_MARKER = "<!-- ai-autofix-review-resolution:"
 BOT_COMMIT_LOGIN = "github-actions[bot]"
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 AUDIT_TIMEOUT_SECONDS = 75 * 60
@@ -1400,12 +1412,14 @@ def _maintenance_pr_conflict(repo: str, pr: dict[str, Any], prior_state: dict[st
 	pipeline login, GitHub reported mergeable=false on two gate runs at least
 	MAINTENANCE_CONFLICT_MIN_SECONDS apart on the same head SHA, every commit
 	is a pipeline or github-actions[bot] commit with one of the autopilot's
-	or the review pipeline's fix subjects, and no person left a review
-	comment. Review comments by the pipeline login itself never count as a
-	person's: when GH_PAT belongs to a person, that person's own review
-	comments do not stop the close (code cannot tell the two apart because
-	they share one account). mergeable=null is no observation. The branch is never deleted. Raises ReadError on a failed
-	read or close (nothing is closed then).
+	subjects or a review autofix commit (null GitHub author and committer,
+	PIPELINE_FIX_COMMIT_EMAILS, PIPELINE_FIX_COMMIT_SUBJECT), and no person
+	left a review comment. A review comment by the pipeline login counts as
+	a person's unless it is a pipeline thread-resolution reply
+	(PIPELINE_REVIEW_REPLY_MARKER), because the pipeline login can be a
+	person's account. mergeable=null is no observation. The branch is never
+	deleted. Raises ReadError on a failed read or close (nothing is closed
+	then).
 	"""
 	wait_daily = {"close": False, "save_marker": True, "observation": None}
 	number = _as_int(pr.get("number"))
@@ -1443,13 +1457,22 @@ def _maintenance_pr_conflict(repo: str, pr: dict[str, Any], prior_state: dict[st
 	commits = gh_list(f"repos/{repo}/pulls/{number}/commits")
 	own_commits = bool(commits)
 	for commit in commits:
+		git_commit = commit.get("commit") if isinstance(commit.get("commit"), dict) else {}
+		message = str(git_commit.get("message") or "")
+		subject = (message.splitlines() or [""])[0].strip()
 		people = [commit.get("author"), commit.get("committer")]
+		if all(p is None for p in people):
+			# A review autofix commit: linked to no account (see
+			# PIPELINE_FIX_COMMIT_EMAILS).
+			emails = [str((git_commit.get(k) or {}).get("email") or "") if isinstance(git_commit.get(k), dict) else "" for k in ("author", "committer")]
+			if subject != PIPELINE_FIX_COMMIT_SUBJECT or not all(e in PIPELINE_FIX_COMMIT_EMAILS for e in emails):
+				own_commits = False
+				break
+			continue
 		if not all(isinstance(p, dict) and str(p.get("login") or "") in allowed for p in people):
 			own_commits = False
 			break
-		message = str((commit.get("commit") or {}).get("message") or "") if isinstance(commit.get("commit"), dict) else ""
-		subject = (message.splitlines() or [""])[0].strip()
-		if subject not in subjects and subject != PIPELINE_FIX_COMMIT_SUBJECT and not PIPELINE_FIX_COMMIT_SUBJECT_RE.fullmatch(subject):
+		if subject not in subjects:
 			own_commits = False
 			break
 	if not own_commits:
@@ -1458,9 +1481,12 @@ def _maintenance_pr_conflict(repo: str, pr: dict[str, Any], prior_state: dict[st
 	comments = gh_list(f"repos/{repo}/pulls/{number}/comments")
 	for comment in comments:
 		who = comment.get("user") if isinstance(comment.get("user"), dict) else {}
-		if str(who.get("type") or "") == "User" and str(who.get("login") or "") != login:
-			print(f"::notice::plan autopilot maintenance PR #{number} conflicts but has a review comment by a person; waiting for a person")
-			return wait_daily
+		if str(who.get("type") or "") != "User":
+			continue
+		if str(who.get("login") or "") == login and str(comment.get("body") or "").lstrip().startswith(PIPELINE_REVIEW_REPLY_MARKER):
+			continue
+		print(f"::notice::plan autopilot maintenance PR #{number} conflicts but has a review comment by a person; waiting for a person")
+		return wait_daily
 	gh_api(f"repos/{repo}/pulls/{number}", "PATCH", {"state": "closed"})
 	body = (
 		f"The plan autopilot closed this maintenance pull request. GitHub has reported it as not mergeable since {_iso(first_seen)} "

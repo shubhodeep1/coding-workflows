@@ -23,12 +23,15 @@ login (`GET user`), `GET pulls/{n}` gave `mergeable=false` on two gate runs at
 least `MAINTENANCE_CONFLICT_MIN_SECONDS` (15 minutes) apart on the same head
 SHA, every commit's author and committer is the pipeline login or
 `github-actions[bot]` with one of the `MAINTENANCE_COMMIT_SUBJECTS` first
-lines or a review pipeline fix subject (`PIPELINE_FIX_COMMIT_SUBJECT`
-`[ai-autofix] apply PR fixes`, or the whole line
-`Apply the review fix to <path> (PR #<n>)`), and no `type=User` account other
-than the pipeline login left a review comment (review comments by the
-pipeline login never count as a person's, so when `GH_PAT` belongs to a
-person that person's own comments do not stop the close). The closed PR is
+lines, or is a review autofix commit (GitHub author and committer null,
+both git emails in `PIPELINE_FIX_COMMIT_EMAILS`, the `.invalid` claude-bot and
+codex-bot addresses, and the whole first line `PIPELINE_FIX_COMMIT_SUBJECT`
+`[ai-autofix] apply PR fixes`; `Apply the review fix to <path> (PR #<n>)` is a
+command a person runs by hand and never counts), and no `type=User` account
+left a review comment. A review comment by the pipeline login counts as a
+person's too (it can be a person's account), unless it starts with the
+pipeline's thread-resolution marker `PIPELINE_REVIEW_REPLY_MARKER`
+(`<!-- ai-autofix-review-resolution:`). The closed PR is
 removed from the gate's `open_prs`; a stored record with no maintenance PR
 open is removed. `run_apply` reads the tip a second time right before the
 push and drops the result the same way. The first observation is kept in the status issue's state marker as
