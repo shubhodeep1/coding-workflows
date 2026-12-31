@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12695,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12695\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12715\",\"pr_number\":12715,\"branch\":\"ai/issue-12695\",\"run_id\":\"52927292480\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52927292480\",\"changed_files\":[\".github/workflows/clarify.yml\",\".github/workflows/implement.yml\",\".github/workflows/plan.yml\",\"changelog.d/wfopt-2026-12-31-sec001-checkouts-c.md\",\"tests/test_workflow_support_ref_follows_pin.py\"]}",
+  "fingerprint": "2c47db55184f70ec75676c542d9b8a5055bf05ade7bcf7b8126d36b6543ce262",
+  "lineage": {
+    "issue_number": 12695,
+    "parent_ids": [],
+    "pr_number": 12715,
+    "run_id": "52927292480",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52927292480",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12715"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261231083130_0cd25a0cf7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12695,
+    "level": "run",
+    "pr_number": 12715,
+    "run_id": "52927292480"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12695: https://github.com/shubhodeep1/coding-workflows/pull/12715",
+  "timestamps": {
+    "created_at": "2026-12-31T08:31:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
