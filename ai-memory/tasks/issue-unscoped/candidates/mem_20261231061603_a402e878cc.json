@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.65,
+  "details": "Changes to how the orchestrator polls, gates or heals issues affect several files at once: the poll workflow, the poll script or helper script, the README description and the agents fragment, plus tests. A plan for such a change should list every file and cite the exact trigger entry point.",
+  "fingerprint": "47c1cb70fb3c9164c36c8eec1f0b33955aec229d6d443be7890928bd599ec330",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52913384511",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52913384511",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12597",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12631",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12633",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12635",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12637",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12612",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12632",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12634",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12636",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12638"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261231061603_a402e878cc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator gating changes (WIP cap, validation head freeze, plan decision re-ask guard) usually touch orchestrate_poll.yml and scripts/orchestrate_poll_process.sh or a plan_* script. They also update README.md and agents.d.",
+  "timestamps": {
+    "created_at": "2026-12-31T06:16:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
