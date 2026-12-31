@@ -225,19 +225,21 @@ def test_contracts_reject_unknown_placeholder_for_all_validate_and_workflow_mode
 
 
 def test_workflow_audit_prompt_states_repository_file_size_limits() -> None:
-	text = _normalized_text(_prompt_path("mode-workflow-audit"))
+	# Check the legacy prompt and its assembly template so neither drifts back.
+	for prompt_file in (_prompt_path("mode-workflow-audit"), PROMPTS_DIR / "_templates" / "mode-workflow-audit.txt"):
+		text = _normalized_text(prompt_file)
 
-	assert "512,000" in text
-	assert "480,000" in text
-	assert "tests/test_workflow_file_size_limit.py" in text
-	assert "1,048,576" not in text
-	assert "800 KB" not in text
-	for stale_anchor in (
-		"review_autofix.yml:2370",
-		"review_autofix.yml:2576",
-		"orchestrate_poll_process.sh:3",
-	):
-		assert stale_anchor not in text
+		assert "512,000" in text, prompt_file
+		assert "480,000" in text, prompt_file
+		assert "tests/test_workflow_file_size_limit.py" in text, prompt_file
+		assert "1,048,576" not in text, prompt_file
+		assert "800 KB" not in text, prompt_file
+		for stale_anchor in (
+			"review_autofix.yml:2370",
+			"review_autofix.yml:2576",
+			"orchestrate_poll_process.sh:3",
+		):
+			assert stale_anchor not in text, prompt_file
 
 
 def main() -> int:

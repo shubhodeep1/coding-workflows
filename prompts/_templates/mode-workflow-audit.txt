@@ -73,9 +73,9 @@ For each finding, propose: which shared module (`scripts/*_helpers.sh` or a new 
 GitHub Actions enforces a hard limit of 21,000 characters per template expression (any single `${{ }}` block, including interpolated `run:` bodies). The runner rejects the entire workflow with `Exceeded max expression length 21000` if any expression exceeds this.
 
 This repo has already hit this limit at least 3 times:
-- `review_autofix.yml:2370` — step split after hitting 24.6 KB.
-- `review_autofix.yml:2576` — prompt heredoc moved to external file.
-- `orchestrate_poll_process.sh:3` — extracted from `orchestrate_poll.yml`.
+- `review_autofix.yml` — a step was split after its body hit 24.6 KB.
+- `review_autofix.yml` — a prompt heredoc was moved to an external file under `prompts/`.
+- `orchestrate_poll.yml` — the poll processing body was moved out to `scripts/orchestrate_poll_process.sh`.
 
 Audit each workflow:
 - For every `run:` block that contains `${{ }}` interpolations, measure the total character count of the fully-expanded expression. Flag any block where the expression body exceeds 18,000 characters (85% threshold) as High risk, and any exceeding 15,000 characters (71% threshold) as Medium risk.
@@ -90,7 +90,7 @@ For every flagged block, propose one of:
 
 State estimated current character count and headroom remaining for each finding.
 
-Additionally, note the overall workflow file size limit of 1 MB (1,048,576 characters). Flag any workflow exceeding 800 KB.
+Additionally, note the overall workflow file size limit: GitHub does not start runs for a workflow file over 512,000 bytes (500 KiB), and it reports no error. Flag any `.github/workflows/*.yml` at or above 480,000 bytes, the repository's split threshold. `tests/test_workflow_file_size_limit.py` already enforces both the 480,000-byte file guard and the 18,000-character guard on `run:` bodies that contain `${{ }}` expressions.
 
 ### Section 5: Cross-Cutting Concerns
 - Dead code — functions/steps/variables that are defined but never called.
