@@ -1109,9 +1109,15 @@ single_pass_delta_source()
 # PR closes, not audit follow-ups. One paginated issues listing (one API call
 # per page), shared by the gate's follow-up count and the report's clean-audit
 # retirement. An incomplete or malformed listing returns 1.
+# Issue #12672: an optional second argument `all` keeps every open
+# pipeline-authored ai:security issue (same single listing) and adds a boolean
+# `on_branch` field (the `Integration branch:` test above), so the clean-audit
+# retirement can deduplicate re-filed findings without a second listing. Without
+# it the output is unchanged.
 single_pass_followup_issues()
 {
-	local followup_ref="$1" followup_file followup_list
+	local followup_ref="$1" followup_mode="${2:-}" followup_file followup_list followup_all="false"
+	[ "${followup_mode}" = "all" ] && followup_all="true"
 	followup_file="$(mktemp)" || return 1
 	if ! { if type gh_retry >/dev/null 2>&1; then
 		gh_retry gh api --paginate --slurp "repos/${REPOSITORY}/issues?labels=ai:security&state=open&per_page=100"
@@ -1123,19 +1129,21 @@ single_pass_followup_issues()
 		rm -f "${followup_file}"
 		return 1
 	fi
-	if ! followup_list="$(jq -c --arg ref "${followup_ref}" --arg author "${SECURITY_PASS_AUTHOR_LOGIN}" '
+	if ! followup_list="$(jq -c --arg ref "${followup_ref}" --arg author "${SECURITY_PASS_AUTHOR_LOGIN}" --argjson all "${followup_all}" '
 		[.[][] | select(type == "object" and .pull_request == null and .user.login == $author and .state == "open")
 		| select((.body | type) == "string")
-		| select(.body | split("\n") | any(.[];
+		| (.body | split("\n") | any(.[];
 			gsub("^\\s+|\\s+$"; "") | sub("^-\\s*"; "")
 			| if startswith("Integration branch:") then ltrimstr("Integration branch:")
 			  elif startswith("**Integration branch:**") then ltrimstr("**Integration branch:**")
 			  else "" end
 			| gsub("^\\s+|\\s+$"; "") | sub("^`"; "") | sub("`$"; "")
-			| gsub("^\\s+|\\s+$"; "") | . == $ref))
+			| gsub("^\\s+|\\s+$"; "") | . == $ref)) as $on_branch
+		| select($all or $on_branch)
 		| {number: (.number // null),
 		   marker: (.body | split("\n")[0] | if test("^<!-- ai:security-finding:[^<>\\r\\n]+ -->$") then . else "" end),
-		   body: .body}]
+		   body: .body}
+		+ (if $all then {on_branch: $on_branch} else {} end)]
 	' "${followup_file}" 2>/dev/null)" || [ -z "${followup_list}" ]; then
 		rm -f "${followup_file}"
 		return 1
@@ -1181,30 +1189,256 @@ single_pass_open_followups()
 }
 
 # Called by single_pass_report after a status=clean marker for <head_sha> is
-# posted. The clean audit supersedes every earlier finding on this branch, so
-# its open follow-up issues (pipeline-authored, first-line finding marker,
-# `Integration branch:` == <head_ref>) and their open PRs into <head_ref> are
-# closed; otherwise their merges would move the clean head (#9479, PR #9356).
-# Matches PRs by the implement branch convention ai/issue-<n>, same repository.
-# API budget: the shared issues listing, one paginated pulls?base= listing only
-# when an issue matches, then a comment and a close per retired item (a failed
-# comment still closes the item; closes use gh_retry when sourced). Fails
-# open: every failure logs outcome=followup_retire_failed and it returns 0.
+# posted. The open follow-up issues of this branch (pipeline-authored,
+# first-line finding marker, `Integration branch:` == <head_ref>) and their
+# open PRs into <head_ref> are closed; otherwise their merges would move the
+# clean head (#9479, PR #9356). Matches PRs by the implement branch convention
+# ai/issue-<n>, same repository.
+# Issue #12672: model audits are not deterministic, so a clean result alone
+# does not prove an earlier finding is gone. Before anything closes, each
+# candidate is classified from the lines security_audit.sh wrote into its body
+# (leading marker block, `- Audited head:`, and the first `- Location:` of each
+# `### <n>. <id>` section), comparing each cited path between the audited head
+# and <head_sha> in the local audit checkout (SECURITY_PASS_AUDIT_CHECKOUT,
+# default $GITHUB_WORKSPACE/audit-data; no API reads):
+#   - a check cannot be made (no audited head, which covers every legacy
+#     per-finding body; unparseable location; git error; merge base
+#     unavailable): outcome=followup_kept, the issue and its PRs stay open. The
+#     gate ignores them: it counts only current-head finding IDs;
+#   - a cited file is unchanged and exists at the PR's merge base
+#     (SECURITY_AUDIT_DIFF_BASE, else the merge base with
+#     refs/remotes/origin/<DEFAULT_BRANCH>): those findings are re-filed as one
+#     new ai:security issue with no `Integration branch:` and no `Pull request:`
+#     line (so it routes to the default branch and never gates or ties to the
+#     audited PR), skipping finding markers already on another open
+#     pipeline-authored issue; outcome=followup_refiled, then the old issue
+#     retires. A failed create logs outcome=followup_refile_failed and keeps it;
+#   - otherwise outcome=followup_retired reason=location_changed |
+#     location_pr_introduced | refile_duplicate.
+# API budget: the shared issues listing (all mode, also the dedup set); one
+# issue create per re-filed issue (not retried: not idempotent); one paginated
+# pulls?base= listing only when an issue retires; then a comment and a close
+# per retired item (a failed comment still closes the item; closes use gh_retry
+# when sourced). Fails open: every failure logs outcome=followup_retire_failed
+# or followup_kept and it returns 0.
 single_pass_retire_followups()
 {
-	local retire_pr="$1" retire_ref="$2" retire_sha="$3" retire_issues retire_issue_json retire_listing retire_prs_file retire_prs="" retire_ref_uri
+	local retire_pr="$1" retire_ref="$2" retire_sha="$3" retire_issues="" retire_issue_json retire_listing retire_prs_file retire_prs="" retire_ref_uri
 	local retire_item retire_body retire_issue_count=0 retire_pr_count=0
 	local retire_marker="<!-- ai:single-issue-security-pass-followup-retired:v1 head=${retire_sha} -->"
-	if ! retire_listing="$(single_pass_followup_issues "${retire_ref}")" \
-		|| ! retire_issue_json="$(jq -c '[.[] | select((.number | type) == "number" and .number >= 1 and (.number | floor) == .number and (.marker | type) == "string" and (.marker | length) > 0) | .number] | unique' <<< "${retire_listing}" 2>/dev/null)" \
-		|| ! retire_issues="$(jq -r '.[]' <<< "${retire_issue_json}" 2>/dev/null)"; then
+	local retire_checkout="${SECURITY_PASS_AUDIT_CHECKOUT:-${GITHUB_WORKSPACE:-.}/audit-data}"
+	local retire_candidates retire_candidate_numbers retire_known_ids retire_parsed retire_reason retire_detail retire_audited
+	local retire_finding_count retire_index retire_path retire_diff_rc retire_tree retire_base="" retire_base_done="false"
+	local retire_unchanged_pre retire_unchanged_new retire_outcome_reason retire_refile_json retire_refile_count
+	local retire_refile_body retire_refile_title retire_refile_file retire_refile_out retire_refile_url retire_refile_number retire_extra
+	local retire_kept_count=0 retire_refiled_count=0
+	local -A retire_refiled_as=()
+	if ! retire_listing="$(single_pass_followup_issues "${retire_ref}" all)" \
+		|| ! retire_candidates="$(jq -c '[.[] | select(.on_branch == true and (.number | type) == "number" and .number >= 1 and (.number | floor) == .number and (.marker | type) == "string" and (.marker | length) > 0)] | unique_by(.number)' <<< "${retire_listing}" 2>/dev/null)" \
+		|| ! retire_candidate_numbers="$(jq -r '.[].number' <<< "${retire_candidates}" 2>/dev/null)" \
+		|| ! retire_known_ids="$(jq -r '
+			[.[] | select((.on_branch == true and (.number | type) == "number" and .number >= 1 and (.number | floor) == .number and (.marker | type) == "string" and (.marker | length) > 0) | not)
+			| .body | split("\n") | map(gsub("\\s+$"; ""))
+			| (map(test("^<!-- ai:security-finding:[^<>]+ -->$")) | index(false)) as $block_end
+			| .[0:($block_end // length)][] | capture("^<!-- ai:security-finding:(?<id>[^<>]+) -->$").id] | unique | .[]
+		' <<< "${retire_listing}" 2>/dev/null)"; then
 		echo "::warning::Could not list the security follow-ups of PR #${retire_pr}; superseded follow-ups stay open, and the merge-side guard refuses their PRs."
 		single_pass_log "mode=report pr=${retire_pr} head=${retire_sha} outcome=followup_retire_failed reason=listing_failed"
 		return 0
 	fi
-	if [ -z "${retire_issues}" ]; then
+	if [ -z "${retire_candidate_numbers}" ]; then
 		return 0
 	fi
+	while IFS= read -r retire_item; do
+		[[ "${retire_item}" =~ ^[1-9][0-9]*$ ]] || continue
+		# The body is pipeline-authored (the listing filters by author); only the
+		# lines security_audit.sh writes are read, and an ambiguous or missing
+		# line makes the parser report a keep reason instead of guessing.
+		retire_parsed="$(jq -r --argjson n "${retire_item}" 'first(.[] | select(.number == $n) | .body) // ""' <<< "${retire_candidates}" 2>/dev/null | PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import json, re, sys
+lines = [line.rstrip() for line in sys.stdin.read().split("\n")]
+def done(result):
+	print(json.dumps(result))
+	sys.exit(0)
+marker_re = re.compile(r"<!-- ai:security-finding:([^<>\r\n]+) -->")
+ids = []
+for line in lines:
+	match = marker_re.fullmatch(line)
+	if not match:
+		break
+	ids.append(match.group(1))
+if not ids or len(set(ids)) != len(ids):
+	done({"reason": "location_unparseable"})
+header_end = next((i for i, line in enumerate(lines) if line.startswith("## ")), len(lines))
+header = lines[:header_end]
+heads = [m.group(1) for m in (re.fullmatch(r"- Audited head: `([0-9a-f]{40})`", line) for line in header) if m]
+if len(heads) != 1:
+	done({"reason": "no_audited_head"})
+location_re = re.compile(r"- Location: `([^`<>]+):([1-9][0-9]{0,8})`")
+field_res = {key: re.compile(r"- %s: `([^`<>]+)`" % label) for key, label in (("category", "Category"), ("severity", "Severity"), ("confidence", "Confidence"))}
+findings = []
+for fid in ids:
+	heading_re = re.compile(r"### [1-9][0-9]*\. " + re.escape(fid))
+	starts = [i for i in range(header_end, len(lines)) if heading_re.fullmatch(lines[i])]
+	if len(starts) == 1:
+		stop = next((j for j in range(starts[0] + 1, len(lines)) if lines[j].startswith("### ")), len(lines))
+		scope = lines[starts[0] + 1:stop]
+	elif not starts and len(ids) == 1:
+		scope = header
+	else:
+		done({"reason": "location_unparseable"})
+	finding = {"id": fid}
+	for line in scope:
+		match = location_re.fullmatch(line)
+		if match and "file" not in finding:
+			finding["file"], finding["line"] = match.group(1), match.group(2)
+		for key, field_re in field_res.items():
+			match = field_re.fullmatch(line)
+			if match and key not in finding:
+				finding[key] = match.group(1)
+	path = finding.get("file", "")
+	if (not path or path != path.strip() or path.startswith(("/", "-")) or ".." in path.split("/")
+			or any(ord(ch) < 32 or ord(ch) == 127 or ch in "\"\\" for ch in path)):
+		done({"reason": "location_unparseable"})
+	findings.append(finding)
+done({"reason": "", "audited_head": heads[0], "findings": findings})
+' 2>/dev/null)" || retire_parsed=""
+		retire_reason="location_unparseable"
+		if [ -n "${retire_parsed}" ]; then
+			retire_reason="$(jq -r 'if (.reason | type) == "string" then .reason else "location_unparseable" end' <<< "${retire_parsed}" 2>/dev/null)" || retire_reason="location_unparseable"
+		fi
+		retire_detail=""
+		retire_unchanged_pre="[]"
+		retire_unchanged_new=0
+		if [ -z "${retire_reason}" ]; then
+			retire_audited="$(jq -r '.audited_head' <<< "${retire_parsed}")"
+			retire_finding_count="$(jq -r '.findings | length' <<< "${retire_parsed}")"
+			[[ "${retire_audited}" =~ ^[0-9a-f]{40}$ ]] && [[ "${retire_finding_count}" =~ ^[1-9][0-9]*$ ]] || retire_reason="location_unparseable"
+		fi
+		if [ -z "${retire_reason}" ]; then
+			for ((retire_index = 0; retire_index < retire_finding_count; retire_index++)); do
+				retire_path="$(jq -r --argjson i "${retire_index}" '.findings[$i].file' <<< "${retire_parsed}")"
+				# Literal pathspecs make pathspec magic inert; no external diff
+				# or textconv helper runs. Exit 0: unchanged, 1: changed.
+				GIT_LITERAL_PATHSPECS=1 git -C "${retire_checkout}" diff --quiet --no-ext-diff --no-textconv --no-renames "${retire_audited}" "${retire_sha}" -- "${retire_path}" >/dev/null 2>&1
+				retire_diff_rc=$?
+				if [ "${retire_diff_rc}" -eq 1 ]; then
+					continue
+				fi
+				if [ "${retire_diff_rc}" -ne 0 ]; then
+					retire_reason="diff_failed"
+					break
+				fi
+				if [ "${retire_base_done}" != "true" ]; then
+					# Worked out at most once per run, only when a path is unchanged.
+					# The workflow's "Verify audit data and resolve scope" step exports
+					# SECURITY_AUDIT_DIFF_BASE; no fetch is made here.
+					retire_base_done="true"
+					if [[ "${SECURITY_AUDIT_DIFF_BASE:-}" =~ ^[0-9a-f]{40}$ ]] \
+						&& git -C "${retire_checkout}" merge-base --is-ancestor "${SECURITY_AUDIT_DIFF_BASE}" "${retire_sha}" >/dev/null 2>&1; then
+						retire_base="${SECURITY_AUDIT_DIFF_BASE}"
+					elif [ -n "${DEFAULT_BRANCH:-}" ] \
+						&& git -C "${retire_checkout}" check-ref-format --branch "${DEFAULT_BRANCH}" >/dev/null 2>&1 \
+						&& retire_base="$(git -C "${retire_checkout}" merge-base "${retire_sha}" "refs/remotes/origin/${DEFAULT_BRANCH}" 2>/dev/null)" \
+						&& [[ "${retire_base}" =~ ^[0-9a-f]{40}$ ]]; then
+						:
+					else
+						retire_base=""
+					fi
+				fi
+				if [ -z "${retire_base}" ]; then
+					retire_reason="diff_failed"
+					retire_detail=" detail=merge_base_unavailable"
+					break
+				fi
+				# ls-tree tells "absent" (empty output) from "error" (non-zero exit).
+				if ! retire_tree="$(GIT_LITERAL_PATHSPECS=1 git -C "${retire_checkout}" -c core.quotePath=false ls-tree --full-tree --name-only "${retire_base}" -- "${retire_path}" 2>/dev/null)"; then
+					retire_reason="diff_failed"
+					break
+				fi
+				if grep -Fxq -- "${retire_path}" <<< "${retire_tree}"; then
+					retire_unchanged_pre="$(jq -c --argjson i "${retire_index}" --argjson acc "${retire_unchanged_pre}" '$acc + [.findings[$i]]' <<< "${retire_parsed}")"
+				else
+					retire_unchanged_new=$((retire_unchanged_new + 1))
+				fi
+			done
+		fi
+		if [ -n "${retire_reason}" ]; then
+			single_pass_log "mode=report pr=${retire_pr} head=${retire_sha} outcome=followup_kept reason=${retire_reason}${retire_detail} item=${retire_item}"
+			retire_kept_count=$((retire_kept_count + 1))
+			continue
+		fi
+		retire_outcome_reason="location_changed"
+		[ "${retire_unchanged_new}" -gt 0 ] && retire_outcome_reason="location_pr_introduced"
+		if [ "$(jq -r 'length' <<< "${retire_unchanged_pre}")" != "0" ]; then
+			retire_refile_json="$(jq -c --arg known "${retire_known_ids}" '($known | split("\n")) as $k | map(select(.id as $id | ($k | index([$id])) | not))' <<< "${retire_unchanged_pre}" 2>/dev/null)" || retire_refile_json="[]"
+			retire_refile_count="$(jq -r 'length' <<< "${retire_refile_json}" 2>/dev/null)" || retire_refile_count=0
+			if [ "${retire_refile_count}" = "0" ]; then
+				retire_outcome_reason="refile_duplicate"
+			else
+				# No `Integration branch:` line (resolve_integration_ref.sh routes
+				# it to the default branch) and no `Pull request:` line (the WIP
+				# cap, dependency parking and plan security links would tie it to
+				# the audited PR). Model-written prose is not copied.
+				retire_refile_body="$(jq -r --arg old "${retire_item}" --arg pr "${retire_pr}" --arg clean "${retire_sha}" --arg audited "${retire_audited}" '
+					([.[] | "<!-- ai:security-finding:" + .id + " -->"] | join("\n"))
+					+ "\nRefs #" + $old + "\n\n"
+					+ "Re-filed from #" + $old + ": the clean single-issue security audit of `" + $clean + "` on PR #" + $pr
+					+ " did not repeat these findings, but their cited file is unchanged since `" + $audited + "` and exists on the default branch."
+					+ ([to_entries[] | "\n\n### " + ((.key + 1) | tostring) + ". " + .value.id + "\n\n"
+						+ ([(if .value.category then "- Category: `" + .value.category + "`" else empty end),
+							(if .value.severity then "- Severity: `" + .value.severity + "`" else empty end),
+							(if .value.confidence then "- Confidence: `" + .value.confidence + "`" else empty end),
+							("- Location: `" + .value.file + ":" + .value.line + "`")] | join("\n"))] | join(""))
+				' <<< "${retire_refile_json}" 2>/dev/null)" || retire_refile_body=""
+				if [ "${retire_refile_count}" = "1" ]; then
+					retire_refile_title="$(jq -r '.[0] | "[security-audit] " + .id + ": " + (if .severity then .severity + " " else "" end) + .file + ":" + .line' <<< "${retire_refile_json}" 2>/dev/null)" || retire_refile_title=""
+				else
+					retire_refile_title="[security-audit] re-filed from #${retire_item}: ${retire_refile_count} findings"
+				fi
+				retire_refile_title="${retire_refile_title:0:256}"
+				retire_refile_number=""
+				retire_refile_file=""
+				if [ -n "${retire_refile_body}" ] && [ -n "${retire_refile_title}" ]; then
+					retire_refile_file="$(mktemp 2>/dev/null)" || retire_refile_file=""
+				fi
+				# Issue creation is not idempotent, so it is not retried; an
+				# unclear result keeps the old issue and the next clean report
+				# deduplicates by finding marker.
+				if [ -n "${retire_refile_file}" ] && printf '%s\n' "${retire_refile_body}" > "${retire_refile_file}" \
+					&& retire_refile_out="$(gh issue create --repo "${REPOSITORY}" --title "${retire_refile_title}" --label "ai:security" --body-file "${retire_refile_file}" 2>/dev/null)"; then
+					retire_refile_url="$(printf '%s\n' "${retire_refile_out}" | awk 'NF { last = $0 } END { print last }')"
+					retire_refile_url="${retire_refile_url%$'\r'}"
+					if [[ "${retire_refile_url}" == "https://github.com/${REPOSITORY}/issues/"* ]]; then
+						retire_refile_number="${retire_refile_url#"https://github.com/${REPOSITORY}/issues/"}"
+						[[ "${retire_refile_number}" =~ ^[1-9][0-9]*$ ]] || retire_refile_number=""
+					fi
+				fi
+				[ -n "${retire_refile_file}" ] && rm -f "${retire_refile_file}"
+				if [ -z "${retire_refile_number}" ]; then
+					echo "::warning::Could not re-file the unchanged findings of security follow-up #${retire_item}; it stays open."
+					single_pass_log "mode=report pr=${retire_pr} head=${retire_sha} outcome=followup_refile_failed item=${retire_item}"
+					retire_kept_count=$((retire_kept_count + 1))
+					continue
+				fi
+				retire_refiled_as["${retire_item}"]="${retire_refile_number}"
+				retire_refiled_count=$((retire_refiled_count + 1))
+				retire_known_ids+=$'\n'"$(jq -r '.[].id' <<< "${retire_refile_json}" 2>/dev/null)"
+				single_pass_log "mode=report pr=${retire_pr} head=${retire_sha} outcome=followup_refiled reason=location_unchanged item=${retire_item} refiled=${retire_refile_number}"
+				retire_issues+="${retire_item}"$'\n'
+				continue
+			fi
+		fi
+		single_pass_log "mode=report pr=${retire_pr} head=${retire_sha} outcome=followup_retired reason=${retire_outcome_reason} item=${retire_item}"
+		retire_issues+="${retire_item}"$'\n'
+	done <<< "${retire_candidate_numbers}"
+	if [ -z "${retire_issues}" ]; then
+		# Every candidate was kept: no PR listing, nothing closes.
+		single_pass_log "mode=report pr=${retire_pr} head=${retire_sha} outcome=followups_retired issues=0 prs=0 kept=${retire_kept_count} refiled=${retire_refiled_count}"
+		return 0
+	fi
+	# Only retired issues: a kept issue's ai/issue-<n> PR must not match below.
+	retire_issue_json="$(printf '%s' "${retire_issues}" | jq -Rnc '[inputs | select(test("^[1-9][0-9]*$")) | tonumber] | unique' 2>/dev/null)" || retire_issue_json="[]"
 	# The issues listing carries no PR state or base, and the report's
 	# pulls/<n> read covers only the audited PR, so one batched listing of the
 	# open PRs into this branch finds the follow-up PRs (no per-issue reads).
@@ -1258,9 +1492,13 @@ ${retire_marker}"
 	# report retries this head, and the merge-side guard refuses that PR.
 	while IFS= read -r retire_item; do
 		[[ "${retire_item}" =~ ^[1-9][0-9]*$ ]] || continue
+		retire_extra=""
+		if [ -n "${retire_refiled_as[${retire_item}]:-}" ]; then
+			retire_extra=$'\n\n'"The finding(s) in code that this PR did not change were re-filed against the default branch as #${retire_refiled_as[${retire_item}]}."
+		fi
 		retire_body="## Superseded by a clean security audit
 
-The clean single-issue security audit of \`${retire_sha}\` (PR #${retire_pr}) superseded this finding, so it is closed as not planned.
+The clean single-issue security audit of \`${retire_sha}\` (PR #${retire_pr}) superseded this finding, so it is closed as not planned.${retire_extra}
 
 ${retire_marker}"
 		if ! gh api "repos/${REPOSITORY}/issues/${retire_item}/comments" -f body="${retire_body}" >/dev/null 2>&1; then
@@ -1276,7 +1514,7 @@ ${retire_marker}"
 		fi
 		retire_issue_count=$((retire_issue_count + 1))
 	done <<< "${retire_issues}"
-	single_pass_log "mode=report pr=${retire_pr} head=${retire_sha} outcome=followups_retired issues=${retire_issue_count} prs=${retire_pr_count}"
+	single_pass_log "mode=report pr=${retire_pr} head=${retire_sha} outcome=followups_retired issues=${retire_issue_count} prs=${retire_pr_count} kept=${retire_kept_count} refiled=${retire_refiled_count}"
 	return 0
 }
 
