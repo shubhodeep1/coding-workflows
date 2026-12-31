@@ -113,3 +113,12 @@ def test_template_assembles_to_the_prompt_and_contract_is_render_only() -> None:
 	assert proc.stdout == _prompt()
 	keys = {line.split(":", 1)[0] for line in CONTRACT.read_text(encoding="utf-8").splitlines() if line and not line.startswith((" ", "-", "#"))}
 	assert keys <= {"required_vars", "optional_vars", "forbidden_vars"}
+
+
+def test_prompt_forbids_self_changing_facts_in_refreshes() -> None:
+	"""Issue #12682: refreshes must not chase facts that change by themselves."""
+	for text in (_prompt(), TEMPLATE.read_text(encoding="utf-8")):
+		assert "change without any work on that plan" in text
+		assert "`changelog.d/` or `agents.d/`" in text
+		assert "remove it once instead of updating it" in text
+		assert "does not make a plan STALE" in text

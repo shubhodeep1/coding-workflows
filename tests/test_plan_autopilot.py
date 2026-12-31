@@ -226,6 +226,144 @@ def test_gate_proceeds_when_idle_and_reads_trusted_status_issue(tmp_path: Path, 
 	assert out["wrapper"] == "ai-orchestrate.yml"
 
 
+# Issue #12682: no same-day re-audit after the autopilot's own maintenance merge.
+OWN_LAST = "a" * 40
+OWN_HEAD = "b" * 40
+OWN_C1 = "c" * 40
+OWN_C2 = "d" * 40
+
+
+def _own_pr(number: int = 40, ref: str = "ai/plan-autopilot-20261125-abcdef0", repo: str = "o/r", merged: bool = True, base: str = "main") -> dict[str, Any]:
+	return {"number": number, "head": {"ref": ref, "repo": {"full_name": repo}}, "base": {"ref": base}, "merged_at": "2026-11-25T11:00:00Z" if merged else None, "title": "Plan autopilot maintenance"}
+
+
+def _own_routes(state: dict[str, Any], compare: Any = None, pulls: dict[str, Any] | None = None) -> dict[str, Any]:
+	marker = pa.render_state_marker(state)
+	routes = _gate_routes(status=[{"number": 2, "author_association": "OWNER", "body": f"{pa.TRACKER_MARKER}\n{marker}"}])
+	routes["GET repos/o/r/compare/"] = compare if compare is not None else {"status": "ahead", "behind_by": 0, "total_commits": 1, "commits": [{"sha": OWN_C1}]}
+	pulls_by_sha = pulls if pulls is not None else {OWN_C1: [_own_pr()]}
+	routes["GET repos/o/r/commits/"] = lambda path, _body: pulls_by_sha.get(path.split("/")[4], [])
+	return routes
+
+
+def _own_state(**overrides: Any) -> dict[str, Any]:
+	data = {"last_audit_sha": OWN_LAST, "last_audit_at": "2026-11-25T08:00:00Z", "last_audit_skip_reason": "no_recommendation"}
+	data.update(overrides)
+	return {k: v for k, v in data.items() if v is not None}
+
+
+def test_gate_skips_after_only_own_maintenance_merge_same_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("PLAN_AUTOPILOT_DEFAULT_BRANCH", raising=False)
+	monkeypatch.setattr(pa, "_git_head", lambda _w: OWN_HEAD)
+	fake = FakeGh(_own_routes(_own_state()))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "own_maintenance_only", True)
+	compares = [p for _, p, _ in fake.calls if p.startswith("repos/o/r/compare/")]
+	assert compares == [f"repos/o/r/compare/{OWN_LAST}...{OWN_HEAD}?per_page=10"]
+	assert [p for _, p, _ in fake.calls if p.startswith("repos/o/r/commits/")] == [f"repos/o/r/commits/{OWN_C1}/pulls"]
+	# The skip goes through report with the marker saved and the state unchanged.
+	report_fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", report_fake)
+	prior = pa.run_report("o/r", {"gate": {"proceed": True, "status_issue": "2", "prior_state": {}}, "audit": {"completed": True, "result": _result()}, "collect": {"input": {"head_sha": OWN_LAST}}, "dispatch": {"dispatched_plans": [], "skip_reason": "no_recommendation"}}, NOW)
+	assert prior["save_marker"] is True
+	prior_body = [b["body"] for m, p, b in report_fake.calls if m == "PATCH"][-1]
+	gate = dict(out, status_issue_body=prior_body, prior_state=pa.parse_state_marker(prior_body))
+	skip = pa.run_report("o/r", {"gate": gate}, NOW)
+	assert (skip["outcome"], skip["reason"], skip["save_marker"]) == ("skip", "own_maintenance_only", True)
+	body = [b["body"] for m, p, b in report_fake.calls if m == "PATCH"][-1]
+	assert "reason `own_maintenance_only`" in body
+	assert pa.parse_state_marker(body)["last_audit_skip_reason"] == "no_recommendation"
+
+
+def _copied_title_pulls() -> dict[str, Any]:
+	other = _own_pr(number=41, ref="feature/copy")
+	other["title"] = "Plan autopilot maintenance"
+	return {OWN_C1: [other]}
+
+
+@pytest.mark.parametrize("case", [
+	"previous_day", "other_commit", "recommended_plan_edited", "copied_title", "fork_head", "not_merged", "other_base",
+	"compare_failed", "pulls_failed", "diverged", "behind", "too_many", "old_state", "same_head", "invalid_sha", "commit_count_mismatch",
+])
+def test_gate_runs_when_own_maintenance_rule_does_not_apply(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("PLAN_AUTOPILOT_DEFAULT_BRANCH", raising=False)
+	head = OWN_HEAD
+	state = _own_state()
+	compare: Any = None
+	pulls: dict[str, Any] | None = None
+	two = {"status": "ahead", "behind_by": 0, "total_commits": 2, "commits": [{"sha": OWN_C1}, {"sha": OWN_C2}]}
+	if case == "previous_day":
+		state = _own_state(last_audit_at="2026-11-24T23:59:00Z")
+	elif case == "other_commit":
+		compare = two
+		pulls = {OWN_C1: [_own_pr()], OWN_C2: [_own_pr(number=50, ref="feature/x")]}
+	elif case == "recommended_plan_edited":
+		state = _own_state(last_audit_skip_reason="recommended_plan_edited")
+	elif case == "copied_title":
+		pulls = _copied_title_pulls()
+	elif case == "fork_head":
+		pulls = {OWN_C1: [_own_pr(repo="evil/r")]}
+	elif case == "not_merged":
+		pulls = {OWN_C1: [_own_pr(merged=False)]}
+	elif case == "other_base":
+		pulls = {OWN_C1: [_own_pr(base="release")]}
+	elif case == "compare_failed":
+		compare = pa.ReadError("boom")
+	elif case == "pulls_failed":
+		pulls = None
+	elif case == "diverged":
+		compare = {"status": "diverged", "behind_by": 1, "total_commits": 1, "commits": [{"sha": OWN_C1}]}
+	elif case == "behind":
+		compare = {"status": "ahead", "behind_by": 1, "total_commits": 1, "commits": [{"sha": OWN_C1}]}
+	elif case == "too_many":
+		compare = {"status": "ahead", "behind_by": 0, "total_commits": 6, "commits": [{"sha": f"{i}" * 40} for i in range(6)]}
+	elif case == "old_state":
+		state = _own_state(last_audit_skip_reason=None)
+	elif case == "same_head":
+		head = OWN_LAST
+	elif case == "invalid_sha":
+		state = _own_state(last_audit_sha="abc/../x")
+	elif case == "commit_count_mismatch":
+		compare = dict(two, commits=[{"sha": OWN_C1}])
+	monkeypatch.setattr(pa, "_git_head", lambda _w: head)
+	routes = _own_routes(state, compare, pulls)
+	if case == "pulls_failed":
+		routes["GET repos/o/r/commits/"] = pa.ReadError("boom")
+	fake = FakeGh(routes)
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert out["proceed"] is True and out["reason"] == "idle"
+	compares = [p for _, p, _ in fake.calls if p.startswith("repos/o/r/compare/")]
+	lookups = [p for _, p, _ in fake.calls if p.startswith("repos/o/r/commits/")]
+	if case in ("previous_day", "recommended_plan_edited", "old_state", "same_head", "invalid_sha"):
+		assert compares == [] and lookups == []
+	else:
+		assert len(compares) == 1
+	if case in ("too_many", "diverged", "behind", "compare_failed", "commit_count_mismatch"):
+		assert lookups == []
+	if case == "other_commit":
+		assert len(lookups) == 2
+
+
+def test_next_state_records_last_audit_skip_reason() -> None:
+	def state(dispatch: Any = None, error: Any = None) -> dict[str, Any]:
+		out: dict[str, Any] = {"gate": {"prior_state": {"last_audit_skip_reason": "no_recommendation", "last_audit_sha": OWN_LAST}}, "audit": {"completed": True}, "collect": {"input": {"head_sha": OWN_HEAD}}}
+		if dispatch is not None:
+			out["dispatch"] = dispatch
+		if error is not None:
+			out["error"] = error
+		return out
+	edited = pa.next_state(state({"dispatched_plans": [], "skip_reason": "recommended_plan_edited"}), NOW)
+	assert edited["last_audit_skip_reason"] == "recommended_plan_edited" and edited["last_audit_sha"] == OWN_HEAD
+	dispatched = pa.next_state(state({"dispatched_plans": ["docs/plans/a.md"], "dispatched_run": "7", "skip_reason": ""}), NOW)
+	assert dispatched["last_audit_skip_reason"] == "none"
+	assert "last_audit_skip_reason" not in pa.next_state(state(), NOW)
+	errored = pa.next_state(state({"dispatched_plans": [], "skip_reason": "recommended_plan_edited"}, {"stage": "apply", "reason": "x"}), NOW)
+	assert errored["last_audit_skip_reason"] == "no_recommendation" and errored["last_audit_sha"] == OWN_LAST
+	assert pa.parse_state_marker(pa.render_state_marker(edited))["last_audit_skip_reason"] == "recommended_plan_edited"
+
+
 def test_wrapper_selection_prefers_consumer_wrapper(tmp_path: Path) -> None:
 	work = _workdir(tmp_path, wrapper="internal-orchestrate.yml")
 	assert pa.select_wrapper(work) == "internal-orchestrate.yml"

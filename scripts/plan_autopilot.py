@@ -27,8 +27,12 @@ Subcommands, in job order:
             and finished_projects) and pick the orchestrate wrapper. Skips
             with save_marker=true for deterministic reasons (no_plans,
             no_orchestrator, project_open, maintenance_pr_open,
-            dispatch_pending) and save_marker=false on read_failed, or on a
-            project_open verdict built on a failed read.
+            dispatch_pending, own_maintenance_only) and save_marker=false on
+            read_failed, or on a project_open verdict built on a failed read.
+            own_maintenance_only (issue #12682): the last audit ran on the
+            same UTC day, did not end with recommended_plan_edited, and every
+            commit since its SHA belongs to a merged autopilot maintenance
+            PR into the default branch.
   collect   Write the model's input bundle (.plan-autopilot/audit_input.json
             in the checkout): the waiting and finished projects
             (open_tracking), open
@@ -68,8 +72,12 @@ with GH_TOKEN (the GH_PAT); listings follow at most PAGE_CAP pages of 100.
              and only when every open sub-issue is ai:blocked: one GET user
              and one comments listing per blocked sub-issue (at most
              MAX_WAIT_COMMENT_READS; above that the project blocks). The
-             tracking and pulls listings above are reused. Finished check
-             (#12665): only for an ai:validated project with no open
+             tracking and pulls listings above are reused. Only when the
+             gate would otherwise proceed and the state shows a same-day
+             audit at another commit (issue #12682): one compare call, then
+             one commits/{sha}/pulls read per commit, at most
+             OWN_MAINTENANCE_MAX_COMMITS; a failed read runs the audit.
+             Finished check (#12665): only for an ai:validated project with no open
              sub-issue, one GET user (shared with the hold reads) and one
              comments listing per such project; the sub-issue listing also
              runs at MAX_OPEN_PROJECTS or more open when a project carries
@@ -169,6 +177,9 @@ ENGINE_LABEL_WAIT_SECONDS = 60
 # pending even when its run is not listed yet (closes the double-dispatch
 # window between the dispatch POST and the run / tracking issue appearing).
 DISPATCH_GRACE_SECONDS = 30 * 60
+# Issue #12682: at most this many commits since the last audit are looked up
+# for the own_maintenance_only gate skip; more commits run the audit.
+OWN_MAINTENANCE_MAX_COMMITS = 5
 AUDIT_TIMEOUT_SECONDS = 75 * 60
 DEFAULT_STALE_HOURS = 24
 # Issue #12598: a decision the autopilot applied within this many hours is not
@@ -1260,8 +1271,78 @@ def run_gate(repo: str, workdir: Path, stale_hours: int, now: dt.datetime | None
 	if dispatched_at is not None and 0 <= (now - dispatched_at).total_seconds() < DISPATCH_GRACE_SECONDS:
 		result.update(reason="dispatch_pending", save_marker=False)
 		return result
+	# Issue #12682: checked last, so its reads run only when the gate would
+	# otherwise start an audit.
+	if _own_maintenance_only(repo, workdir, result["prior_state"] or {}, now):
+		result.update(reason="own_maintenance_only", save_marker=True)
+		return result
 	result.update(proceed=True, reason="idle")
 	return result
+
+
+_SHA40_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _own_maintenance_only(repo: str, workdir: Path, prior: dict[str, Any], now: dt.datetime) -> bool:
+	"""True only when the default branch moved since today's audit by maintenance merges alone.
+
+	Issue #12682: the autopilot's own maintenance PR merging changes the
+	default-branch SHA, which misses the (SHA, UTC day) cache marker and would
+	start a new audit the same day. Every condition must hold; anything else
+	(old state, a failed read, an unexpected response, a history that is not
+	a plain fast-forward, more than OWN_MAINTENANCE_MAX_COMMITS commits)
+	returns False and the audit runs as before. The commit title is never
+	read: each commit must belong to a merged same-repository maintenance PR
+	(is_maintenance_pr) whose base is the default branch.
+	"""
+	if not isinstance(prior, dict):
+		return False
+	last_at = _parse_ts(prior.get("last_audit_at"))
+	if last_at is None or last_at > now or last_at.date() != now.astimezone(dt.timezone.utc).date():
+		return False
+	last_sha = prior.get("last_audit_sha")
+	if not isinstance(last_sha, str) or not _SHA40_RE.fullmatch(last_sha):
+		return False
+	skip_reason = prior.get("last_audit_skip_reason")
+	if not isinstance(skip_reason, str) or not skip_reason or skip_reason == "recommended_plan_edited":
+		return False
+	head = _git_head(workdir)
+	if not head or head == last_sha:
+		return False
+	default_branch = _default_branch()
+	merged: list[str] = []
+	try:
+		compare = gh_api(f"repos/{repo}/compare/{last_sha}...{head}?per_page=10")
+		if not isinstance(compare, dict) or compare.get("status") != "ahead" or compare.get("behind_by") != 0:
+			return False
+		total = compare.get("total_commits")
+		if not isinstance(total, int) or isinstance(total, bool) or not 1 <= total <= OWN_MAINTENANCE_MAX_COMMITS:
+			return False
+		commits = compare.get("commits")
+		if not isinstance(commits, list) or len(commits) != total:
+			return False
+		shas = [c.get("sha") if isinstance(c, dict) else None for c in commits]
+		if not all(isinstance(sha, str) and _SHA40_RE.fullmatch(sha) for sha in shas):
+			return False
+		for sha in shas:
+			pulls = gh_api(f"repos/{repo}/commits/{sha}/pulls")
+			if not isinstance(pulls, list):
+				return False
+			match = next((
+				pr for pr in pulls
+				if isinstance(pr, dict) and is_maintenance_pr(pr, repo) and pr.get("merged_at")
+				and str((pr.get("base") or {}).get("ref") or "") == default_branch
+			), None)
+			if match is None:
+				return False
+			number = str(match.get("number") or "")
+			if number and number not in merged:
+				merged.append(number)
+	except ReadError as exc:
+		print(f"::warning::plan autopilot own-maintenance check failed: {_one_line(exc, 300)}")
+		return False
+	print(f"plan autopilot: only maintenance PR merges since the audit at {last_sha[:7]}: {', '.join('#' + n for n in merged) or 'none'}")
+	return True
 
 
 def is_maintenance_pr(pr: dict[str, Any], repo: str) -> bool:
@@ -3043,6 +3124,14 @@ def next_state(state: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
 		data["last_audit_at"] = _iso(now)
 		decisions = (state.get("decisions") or {}).get("decision_issues")
 		data["decision_issues"] = decisions if decisions is not None else (collect_seen or data.get("decision_issues") or {})
+		# Issue #12682: the gate's own_maintenance_only skip needs to know the
+		# last audit did not end with recommended_plan_edited. Without a
+		# dispatch result the field is dropped, so the next gate runs the audit.
+		dispatch_stage = state.get("dispatch")
+		if isinstance(dispatch_stage, dict) and dispatch_stage:
+			data["last_audit_skip_reason"] = str(dispatch_stage.get("skip_reason") or "none")
+		else:
+			data.pop("last_audit_skip_reason", None)
 	dispatch = state.get("dispatch") or {}
 	if dispatch.get("dispatched_plans"):
 		data["dispatched_run"] = dispatch.get("dispatched_run", "")
