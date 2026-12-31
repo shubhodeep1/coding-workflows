@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (153)
+## Processed source docs (155)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -159,6 +159,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-27.md`
 - `analysis/workflow-optimization-2026-12-28.md`
 - `analysis/workflow-optimization-2026-12-29.md`
+- `analysis/workflow-optimization-2026-12-30.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2665,3 +2666,41 @@ Source commit: `68173534b03e91ebd69cccd87b3e4934a067be51`
 | No-change sections (AI Memory Health, GH API audit, Prompt Cache, Orchestrator Health indicators, Pipeline Flow, Per-Repo restatements, Metrics Appendix, Reviewer Findings, Data gaps) | rejected | The doc proposes no separate change. |
 | Doc-dropped "already fixed on this ref" (Semble contract-test/runtime fallback split in `scripts/cost_audit.py`; CI `failure_point.failing_test`, 12-22 R4, PR 11748) | already-implemented | Already on the ref, per the doc's own notes. |
 | Doc-dropped "previously decided" (tier1 zero-second consumer failures; consumer npm and dependency audit and Finalize Project 26; CI re-sharding and queue separation; issue-comment router and skipped fan-out; poller `SEMBLE_AVAILABLE=false` under lazy mode; Semble index cache; prompt-cache and memory instrumentation) | rejected | Decided earlier, as the doc itself records. |
+
+### `analysis/workflow-optimization-2026-12-30.md`
+Source doc: `analysis/workflow-optimization-2026-12-30.md`
+Processed: 2026-12-30
+Source commit: `05347d63c57058c2383d18d53ae7ecfba1c91d6a`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 step 1 (collector `auto_merge_wait` from `AUTOFIX_AUTO_MERGE_CHECKS`) | applied | `auto_merge_wait` is in `scripts/collect_workflow_logs.py` and passed through by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-30-collector-review-signals.md`; no agents fragment. Merged as PR 12629 (issue 12628). |
+| R1 (`merge_detect_result` and the `merge_detect_error` fallback class) | applied | Both are in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-30-collector-review-signals.md`; no agents fragment. Merged as PR 12629 (issue 12628). |
+| S2 (`engine_attempts.capacity_wait` from `AI_ENGINE_CAPACITY_WAIT` / `AI_ENGINE_BROKER_OUTAGE_WAIT`, and `slowest_step_unattributed_s`) | applied | Both are in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-30-collector-wait-clone-detail.md`; no agents fragment. Merged as PR 12632 (issue 12631). |
+| R3 (`fail_open_clone_details`) | applied | `clone_detail` is kept and aggregated into `fail_open_clone_details` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-30-collector-wait-clone-detail.md`; no agents fragment. Merged as PR 12632 (issue 12631). |
+| C1 (`claude_cost_by_step`) | applied | Per-step Claude cost (top 5 per run) in `scripts/collect_workflow_logs.py`, passed through by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-30-collector-claude-cost-by-step.md`; no agents fragment. Merged as PR 12636 (issue 12635). |
+| R2 (resolver closed-PR clean exit) | applied | `REVIEW_CONFLICT_RESOLVE outcome=skipped_closed` in `scripts/review_autofix_step_conflict_resolver_commit.sh`. Changelog `changelog.d/wfopt-2026-12-30-resolver-closed-pr.md`, fragment `agents.d/wfopt-2026-12-30-resolver-closed-pr.md`. Merged as PR 12616 (issue 12589). |
+| BUG-001, BUG-002, SEC-002 and EXPR-003 (inline-expression part) | applied | Hardened the "Handle no-op implementation" step in `.github/workflows/implement.yml`: guarded comment POST, bounded ancestry threshold, filtered no-op phrase count, and runner env vars instead of inline `${{ github.* }}`. Changelog `changelog.d/wfopt-2026-12-30-implement-noop-hardening.md`, fragment `agents.d/12590-implement-noop-hardening.md`. Merged as PR 12621 (issue 12590). |
+| BUG-003 | applied | "Collect PR metadata and changed files" in `.github/workflows/implement.yml` reads files through a paginated, `gh_retry`-wrapped read of `pulls/<n>/files` and keeps the `git show` fallback. Changelog `changelog.d/wfopt-2026-12-30-implement-pr-changed-files.md`; no agents fragment. Merged as PR 12634 (issue 12633). |
+| CONSIST-003 | applied | The cancel path's fix-up issue read in `scripts/unblock_judge.sh` goes through `gh_retry`. Changelog `changelog.d/wfopt-2026-12-30-unblock-cancel-fixup-retry.md`; no agents fragment. Merged as PR 12611 (issue 12591). |
+| DEBT-001 | applied | A job-level `if:` on `vars.DRIFT_AUDIT_ENABLED` in `.github/workflows/drift-audit.yml`, so no runner is taken while the audit is off. Changelog `changelog.d/wfopt-2026-12-30-drift-audit-skip.md`; no agents fragment. Merged as PR 12606 (issue 12592). |
+| EXPR-001 and EXPR-002 | applied | `github.repository` and `github.sha` are passed through step `env:` in the "Resolve integration ref" steps of `.github/workflows/plan.yml` and `.github/workflows/clarify.yml`. Changelog `changelog.d/wfopt-2026-12-30-resolver-step-expression-env.md`; no agents fragment. Merged as PR 12615 (issue 12593). |
+| S1 step 2 (bound or stop the auto-merge wait early) | rejected | The doc itself gates it on step-1 data, which does not exist yet. |
+| SEC-001 (argv `http.extraHeader` sites) | rejected | The runner's secret masker also masks base64 encodings of registered secrets, and the 15-byte `x-access-token:` prefix keeps the token's base64 aligned. argv visibility reaches only processes in the same job, which already inherit `GH_TOKEN`. The fix is broad churn across 8 shared workflows. |
+| DUP-004 (`git_with_token_header` helper) | rejected | Depends on SEC-001. |
+| SHELL-001 | rejected | The jq output is numeric IDs, so it is safe today; the change would be style-only. |
+| API-001, API-002, API-003, API-005 and MERGE-003 | rejected | Tagged RISKY_SKIP by the doc (retry, pagination and race-defending paths). |
+| API-004 | rejected | Saves at most 2 calls on the rare plan-split path, and the proposed listing is a single page. |
+| BATCH-001 | rejected | N is usually 1, and the doc says it is only worth doing when N is 3 or more. |
+| DUP-001, DUP-002, DUP-003 and DUP-005 | rejected | Refactors with no defect (CLAUDE.md §9). DUP-002's relay URL is operator-controlled config. |
+| EXPR-003 script extraction and EXPR-004 | rejected | The 18,000-character guard test enforces the limit, and there is ample headroom. |
+| DEAD-001 | rejected | The doc itself recommends keeping the function; the change would be comment-only. |
+| CONSIST-001 | rejected | `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS` is set at job level in `test-and-mark-stable.yml` and `cancel_on_pr_close.yml`, so porting the cap would make file-variant callers exit 75 instead of waiting. It needs a per-caller audit. |
+| CONSIST-002 | rejected | A boolean input with no injection; the change would be style-only. |
+| DEBT-002 (memory maintenance `concurrency:` group) | rejected | A concurrency group keeps only one pending run and cancels older pending ones, so a queued scheduled trim or the release gate's dispatched maintenance run could be cancelled. The lease push and `backup_ref_exists` already guard the trim. |
+| MERGE-001 | rejected | Saves 1 call only on the fallback path, and a NOT_FOUND alias could break the `LINKED_ISSUES_JSON` export. |
+| MERGE-002 | rejected | Consistent with the earlier deferral (report lines 255 and 589). |
+| REUSE-001 | rejected | A narrow saving that needs a new cross-job output in `review_autofix.yml`. |
+| No-change sections (pre-push gate timing, Semble/Serena, AI Memory Health, GH API Call Audit, Prompt Cache, Orchestrator Health, Pipeline Flow, Per-Repo restatements, Reviewer Findings, data gaps) | rejected | The doc proposes no change. |
+| Doc-dropped "already fixed on this ref" (poller fetch hang via the issue 12514 per-attempt limits; zombie queued-run guard; `consolidator_missing` detail already printed as `warnings=` in `scripts/review_findings_record.py`) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (fun-token dependency audit gate; CI runner queue and re-sharding; Semble bootstrap and index cache; memory push contention; poller `process_tracking` calls; skipped-run fan-out; prompt-cache layout) | rejected | Decided earlier, as the doc itself records. |
