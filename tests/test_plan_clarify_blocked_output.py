@@ -232,13 +232,13 @@ def test_open_pr_blocker_routes_to_blocked() -> None:
 def test_plan_workflow_detects_blocked_before_needs_clarification() -> None:
 	wf = _read(PLAN_WF)
 	plan_runner = _read(PLAN_RUNNER)
-	blocked_section = wf.split('BLOCKED_REASON="$(perl -ne \'', 1)[1].split(
+	blocked_section = wf.split("          plan_none_scan()\n", 1)[1].split(
 		'if [ -n "${BLOCKED_REASON}" ]; then', 1
 	)[0]
 
 	assert "- name: Parse planning output" in wf
 	assert "PLAN_SELF_CHECK_ENABLED: ${{ vars.PLAN_SELF_CHECK_ENABLED || 'true' }}" in wf
-	assert "if (/^\\s*BLOCKED:\\s*(.*\\S)\\s*$/i)" in wf
+	assert "next unless /^\\s*BLOCKED:\\s*(.*\\S)\\s*$/i;" in wf
 	assert "echo \"blocked=true\" >> \"$GITHUB_OUTPUT\"" in wf
 	assert "${CODEX_OUTPUT_PARSE_FILE}" in blocked_section
 	assert "${CODEX_OUTPUT_FILE}" not in blocked_section
@@ -1519,7 +1519,9 @@ def test_waiting_line_is_parsed_before_blocked_in_both_parse_steps() -> None:
 	for workflow, step in PARSE_STEPS:
 		text = _step_text(workflow, step)
 		assert "DEPENDENCY_WAIT_RESUME_ENABLED: ${{ vars.DEPENDENCY_WAIT_RESUME_ENABLED || 'true' }}" in text
-		assert text.index("parse-waiting") < text.index("BLOCKED_REASON=\"$(perl")
+		# Issue #12702: plan.yml scans BLOCKED: lines through plan_none_apply.
+		blocked_scan = "plan_none_apply blocked" if workflow == PLAN_WF else "BLOCKED_REASON=\"$(perl"
+		assert text.index("parse-waiting") < text.index(blocked_scan)
 		assert '[ -f "${DEP_WAIT_HELPER}" ] && [ ! -L "${DEP_WAIT_HELPER}" ]' in text
 		assert "DEPENDENCY_WAIT_PARK op=parse outcome=skip reason=helper_missing" in text
 		with tempfile.TemporaryDirectory() as td:
@@ -1686,6 +1688,8 @@ def test_plan_prompts_route_run_time_credentials_to_setup_required() -> None:
 			assert phrase in text, (source, phrase)
 		# The existing BLOCKED rule is narrowed, not removed.
 		assert "emit exactly `BLOCKED: <short reason>`" in text
+		# Issue #12702: the live heredoc and both prompt files say not to write "BLOCKED: none".
+		assert "Leave the `BLOCKED:` line out when nothing blocks the plan; never write `BLOCKED: none`." in text, source
 
 
 def test_clear_plan_with_setup_required_block_stays_clear() -> None:
@@ -1716,3 +1720,189 @@ def test_plan_records_setup_operator_steps_after_posting_the_plan() -> None:
 	assert 'setup_op_dir="${SUPPORT_SCRIPTS_DIR:-scripts}"' in block
 	assert 'bash "${setup_op_dir}/setup_required_operator_step.sh"' in block
 	assert "outcome=none reason=helper_missing" in block
+
+
+# Issue #12702 (run 52921149597): a reply line that says there is no blocker
+# must not park a finished plan. These tests run the real "Parse planning
+# output" step body from plan.yml.
+RUN_52921149597_LINE = "BLOCKED: none. This planning run produced the plan below."
+PLAN_BODY_12702 = (
+	"Implementation Plan\n\n"
+	"## Files likely to change\n\n"
+	"- `scripts/x.sh`\n\n"
+	"## Decisions\n\n"
+	"### D1 — Keep it small\n"
+	"- Chosen: a\n- Alternatives considered: b\n- Why: c\n\n"
+	"STATUS: CLEAR\n"
+	"PLAN_SELF_CHECK: PASS\n"
+)
+
+
+def _parse_plan_step_run() -> str:
+	(step,) = [step for step in _steps("plan.yml") if step.get("name") == "Parse planning output"]
+	assert step["id"] == "parse_plan"
+	run = step["run"]
+	assert not re.findall(r"\$\{\{[^}]*\}\}", run)
+	return run
+
+
+def _read_github_file(path: Path) -> dict[str, str]:
+	values: dict[str, str] = {}
+	lines = path.read_text(encoding="utf-8").splitlines()
+	index = 0
+	while index < len(lines):
+		line = lines[index]
+		index += 1
+		if "<<" in line and ("=" not in line or line.index("<<") < line.index("=")):
+			key, delim = line.split("<<", 1)
+			body: list[str] = []
+			while index < len(lines) and lines[index] != delim:
+				body.append(lines[index])
+				index += 1
+			index += 1
+			values[key] = "\n".join(body)
+		elif "=" in line:
+			key, value = line.split("=", 1)
+			values[key] = value
+	return values
+
+
+def _run_parse_plan(tmp: Path, reply: str, *, plan_self_check: str = "true") -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+	import os
+	import shutil
+
+	import pytest
+
+	for tool in ("perl", "jq", "python3"):
+		if shutil.which(tool) is None:
+			pytest.skip(f"{tool} is required")
+	(tmp / "codex_output.txt").write_text(reply, encoding="utf-8")
+	output = tmp / "github_output"
+	env_file = tmp / "github_env"
+	output.write_text("", encoding="utf-8")
+	env_file.write_text("", encoding="utf-8")
+	env = {
+		"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+		"CODEX_OUTPUT_FILE": str(tmp / "codex_output.txt"),
+		"RUNTIME_DIR": str(tmp),
+		"GITHUB_OUTPUT": str(output),
+		"GITHUB_ENV": str(env_file),
+		"ISSUE_NUMBER": "12683",
+		"GITHUB_REPOSITORY": "owner/repo",
+		"PLAN_SELF_CHECK_ENABLED": plan_self_check,
+		"DEPENDENCY_WAIT_RESUME_ENABLED": "true",
+		"SUPPORT_SCRIPTS_DIR": str(REPO_ROOT / "scripts"),
+		"PYTHONDONTWRITEBYTECODE": "1",
+	}
+	result = subprocess.run(["bash", "-c", _parse_plan_step_run()], cwd=tmp, env=env, capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "produced the plan below" not in result.stdout + result.stderr
+	return result, _read_github_file(output)
+
+
+def _ignored_sources(result: subprocess.CompletedProcess[str]) -> list[str]:
+	return [line for line in result.stdout.splitlines() if line.startswith("PLAN_BLOCKED_NONE_IGNORED")]
+
+
+def test_parse_step_ignores_blocked_none_line_of_run_52921149597_with_plan() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		result, out = _run_parse_plan(Path(tmp), RUN_52921149597_LINE + "\n\n" + PLAN_BODY_12702)
+	assert out["blocked"] == "false"
+	assert out["blocked_reason"] == ""
+	assert out["needs_clarification"] == "false"
+	assert out["plan_self_check_state"] == "pass"
+	assert _ignored_sources(result) == ["PLAN_BLOCKED_NONE_IGNORED issue=12683 source=blocked"]
+
+
+def test_parse_step_ignores_bare_blocked_none_with_plan() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		result, out = _run_parse_plan(Path(tmp), "BLOCKED: none\n" + PLAN_BODY_12702)
+	assert out["blocked"] == "false"
+	assert _ignored_sources(result) == ["PLAN_BLOCKED_NONE_IGNORED issue=12683 source=blocked"]
+
+
+def test_parse_step_ignores_na_and_no_blockers_with_plan() -> None:
+	for line in ("BLOCKED: n/a", "BLOCKED: No blockers.", "  blocked:   NO BLOCKER  ", "BLOCKED: N/A."):
+		with tempfile.TemporaryDirectory() as tmp:
+			result, out = _run_parse_plan(Path(tmp), line + "\n" + PLAN_BODY_12702)
+		assert out["blocked"] == "false", line
+		assert _ignored_sources(result) == ["PLAN_BLOCKED_NONE_IGNORED issue=12683 source=blocked"], line
+
+
+def test_parse_step_ignores_self_check_blocker_none() -> None:
+	reply = PLAN_BODY_12702 + "PLAN_SELF_CHECK: BLOCKER: none\n"
+	with tempfile.TemporaryDirectory() as tmp:
+		result, out = _run_parse_plan(Path(tmp), reply)
+	assert out["blocked"] == "false"
+	assert out["needs_clarification"] == "false"
+	assert out["plan_self_check_blocker_count"] == "0"
+	assert out["plan_self_check_state"] == "pass"
+	assert out["plan_self_check_reopen_clarification"] == "false"
+	assert _ignored_sources(result) == ["PLAN_BLOCKED_NONE_IGNORED issue=12683 source=self_check"]
+
+
+def test_parse_step_self_check_real_blocker_after_none_still_blocks() -> None:
+	reply = PLAN_BODY_12702 + "PLAN_SELF_CHECK: BLOCKER: none\nPLAN_SELF_CHECK: BLOCKER: the target file is missing\n"
+	with tempfile.TemporaryDirectory() as tmp:
+		result, out = _run_parse_plan(Path(tmp), reply)
+	assert out["plan_self_check_blocker_count"] == "1"
+	assert out["plan_self_check_state"] == "blocker"
+	assert out["blocked"] == "true"
+	assert out["blocked_reason"] == "the target file is missing"
+	assert _ignored_sources(result) == ["PLAN_BLOCKED_NONE_IGNORED issue=12683 source=self_check"]
+
+
+def test_parse_step_keeps_blocked_none_with_tail_and_no_plan() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		result, out = _run_parse_plan(Path(tmp), RUN_52921149597_LINE + "\nSome prose without a plan.\n")
+	assert out["blocked"] == "true"
+	assert out["blocked_reason"] == "none. This planning run produced the plan below."
+	assert _ignored_sources(result) == []
+
+
+def test_parse_step_fenced_files_heading_is_not_a_plan_body() -> None:
+	reply = RUN_52921149597_LINE + "\n```\n## Files likely to change\n- `a.py`\n```\n"
+	with tempfile.TemporaryDirectory() as tmp:
+		result, out = _run_parse_plan(Path(tmp), reply)
+	assert out["blocked"] == "true"
+	assert _ignored_sources(result) == []
+
+
+def test_parse_step_keeps_blocked_none_of_the_named_files() -> None:
+	for line in ("BLOCKED: none of the named files exist", "BLOCKED: none; files missing", "BLOCKED: N/A - no access", "BLOCKED: none.txt is missing", "BLOCKED: N/A.json cannot be fetched"):
+		with tempfile.TemporaryDirectory() as tmp:
+			result, out = _run_parse_plan(Path(tmp), line + "\n" + PLAN_BODY_12702)
+		assert out["blocked"] == "true", line
+		assert out["blocked_reason"] == line.split(": ", 1)[1], line
+		assert _ignored_sources(result) == [], line
+
+
+REAL_BLOCKED_12702 = "scope-too-large; estimate=90 minutes; recommend splitting into sequential sub-issues"
+
+
+def test_parse_step_later_real_blocked_line_still_blocks() -> None:
+	reply = "BLOCKED: none\n" + PLAN_BODY_12702 + "BLOCKED: " + REAL_BLOCKED_12702 + "\n"
+	with tempfile.TemporaryDirectory() as tmp:
+		_, out = _run_parse_plan(Path(tmp), reply)
+	assert out["blocked"] == "true"
+	assert out["needs_clarification"] == "false"
+
+
+def test_parse_step_later_real_blocked_line_gives_the_reason() -> None:
+	real = REAL_BLOCKED_12702
+	reply = "BLOCKED: none\n" + PLAN_BODY_12702 + "BLOCKED: " + real + "\n"
+	with tempfile.TemporaryDirectory() as tmp:
+		result, out = _run_parse_plan(Path(tmp), reply)
+	assert out["blocked"] == "true"
+	assert out["blocked_reason"] == real
+	assert _ignored_sources(result) == ["PLAN_BLOCKED_NONE_IGNORED issue=12683 source=blocked"]
+
+
+def test_parse_step_waiting_next_to_blocked_none_waits() -> None:
+	reply = "WAITING: pr=owner/repo#7\nBLOCKED: none\nSTATUS: NOT_CLEAR\n"
+	with tempfile.TemporaryDirectory() as tmp:
+		result, out = _run_parse_plan(Path(tmp), reply)
+	assert out["waiting"] == "true"
+	assert out["blocked"] == "true"
+	assert out["blocked_reason"].startswith("WAITING: ")
+	assert "owner/repo#7" in out["blocked_reason"]

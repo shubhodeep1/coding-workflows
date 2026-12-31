@@ -1,0 +1,3 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `PLAN_BLOCKED_NONE_IGNORED` (`.github/workflows/plan.yml`, "Parse planning output"): one stdout line `PLAN_BLOCKED_NONE_IGNORED issue=<N> source=<blocked|self_check>`, printed at most once per source per run when a `BLOCKED:` or `PLAN_SELF_CHECK: BLOCKER:` line only says there is no blocker (`none`, `n/a`, `no blocker`, `no blockers`, any case, ending there or with a full stop; text after the full stop is skipped only when the reply has a "Files ... change" plan heading) and is skipped. `issue=` is digits only; the reply text is never logged. Issue #12702.
+LOG_PREFIX.name=PLAN_BLOCKED_NONE_IGNORED
