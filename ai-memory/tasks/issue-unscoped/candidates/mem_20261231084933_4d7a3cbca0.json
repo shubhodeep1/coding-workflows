@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12669-audit-tracking-url-rule.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The agents fragment still describes the rule as \"when the field does not start with the word `none` (any case)\". It leaves out that `TRACKING_NONE_RE` at scripts/issue_pr_audit_act.py:160 also skips a leading list bullet, backticks or emphasis before `none`, which the module docstring, the `plan_tracking_url` docstring and the changelog fragment all describe.\n  WHY: This is documentation drift with no runtime failure: the lasting architecture note under-describes what `plan_tracking_url` does. Both reviewers rated it NIT, mapped here to low. anthropic_claude-opus-5_5 and openai_gpt-6-luna raised the same drift as a hardening suggestion only. The suggested fix is to change \"(any case)\" to \"(any case, after any leading list bullet, backticks or emphasis)\".\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/12669-audit-tracking-url-rule.md:line 2, \"only when the field does not start with the word `none` (any case)\" | severity=NIT\n  PROBLEM: (Hardening suggestion.) The fragment still describes the rule from before the hardening rounds. Both script docstrings (scripts/issue_pr_audit_act.py lines 26 and 289) and the changelog fragment say that a list bullet, backticks or emphasis before \"none\" is skipped, which matches TRACKING_NONE_RE at line 160. The fragment does not say this.\n  WHY: The change is documentation only and nothing changes at runtime, but the architecture note now under-describes plan_tracking_url. The \"## Workflow architecture\" section exists, so the marker is valid. The fix is to replace \"(any case)\" with \"(any case, after any leading list bullet, backticks or emphasis)\"; estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/12669-audit-tracking-url-rule.md:line 2, \"counts a plan's **Existing tracking** field as a tracker only when the field does not start with the word `none` (any case)\" | severity=NIT | confidence=4\n  PROBLEM: The fragment still describes the rule from before the hardening rounds. `TRACKING_NONE_RE` at `scripts/issue_pr_audit_act.py:160` also treats a `none` that follows a list bullet, backticks or emphasis as naming no tracker. The module docstring, the `plan_tracking_url` docstring and the changelog fragment say this, but the agents fragment does not.\n  WHY: It does not fail at runtime, but the lasting architecture note under-describes `plan_tracking_url`. The fix is to change \"(any case)\" to \"(any case, after any leading list bullet, backticks or emphasis)\". The reviewer repeated this as a hardening suggestion; estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/12669-audit-tracking-url-rule.md:line 2, Existing tracking rule\n  PROBLEM: (Hardening suggestion.) The architecture note omits that leading list bullets, backticks or emphasis before `none` are ignored, although the current source documents and implements that behaviour.\n  WHY: The fix is to add \"after any leading list bullet, backticks or emphasis\" after \"(any case)\"; estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/12669-audit-tracking-url-rule.md:line 2, \"when the field does not start with the word `none` (any case)\" | severity=NIT | confidence=4\n  PROBLEM: The last run updated the module docstring and the `plan_tracking_url` docstring in scripts/issue_pr_audit_act.py (lines 24-27 and 286-290) to say that a leading list bullet, backtick or emphasis before `none` is skipped. This matches `TRACKING_NONE_RE = re.compile(r\"[-*`_\\s]*none(?![A-Za-z0-9])\", re.IGNORECASE)` at scripts/issue_pr_audit_act.py:160. The agents fragment still says only \"(any case)\". The changelog fragment (changelog.d/12669-audit-tracking-url-rule.md, line 5) already has the fuller wording.\n  WHY: Nothing fails at runtime, but the fragment is the lasting architecture note that future runs and readers consult, and it now lags the code. The fix is to change \"(any case)\" to \"(any case, after any leading list bullet, backticks or emphasis)\" on line 2. The reviewer repeated this as a hardening suggestion; estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1007359ae97dde5e9e43b4738af44ada353626cad31e533147919275bf945a17",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12703,
+    "run_id": "52932178140",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52932178140",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231084933_4d7a3cbca0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12703,
+    "run_id": "52932178140"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T08:49:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
