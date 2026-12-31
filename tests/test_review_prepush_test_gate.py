@@ -601,7 +601,8 @@ def test_repair_that_reverts_the_review_edit_keeps_it(tmp_path):
 	assert len(final) == 1
 	assert "outcome=fail initial=fail failures=1" in final[0]
 	# Issue #11935: selected / ran / not_run are appended after every existing field.
-	assert final[0].endswith("repair=reverted_it_removed_the_review_edit reason=repair_reverted_review_edit selected=1 ran=1 not_run=unknown")
+	# wfopt-2026-12-31 Speed 1: elapsed_secs is appended after not_run.
+	assert re.search(r"repair=reverted_it_removed_the_review_edit reason=repair_reverted_review_edit selected=1 ran=1 not_run=unknown elapsed_secs=[0-9]+$", final[0]), final[0]
 	text = _summary(tmp_path).read_text(encoding="utf-8")
 	assert "Repair turn: reverted (it removed the review edit)" in text and "Status: **fail**" in text
 	assert "tests/test_a.py" in text
@@ -2239,10 +2240,25 @@ def test_final_line_appends_selected_ran_and_not_run(tmp_path):
 	line = _final_review_gate_line(proc)
 	# The existing fields keep their order; the counts come after all of them.
 	assert line.startswith("PREPUSH_TEST_GATE phase=review outcome=unverified initial=unverified failures=0 inherited=0 mode=repair repair=")
-	assert line.endswith(" selected=650 ran=1 not_run=125")
+	assert re.search(r" selected=650 ran=1 not_run=125 elapsed_secs=[0-9]+$", line), line
 	text = _summary(tmp_path).read_text(encoding="utf-8")
 	assert "- Not started (budget spent): 125" in text
 	assert "- Ranks not finished: 1 (names a function changed in this round), 2 (other selected tests)" in text
+
+
+def test_final_line_appends_elapsed_secs(tmp_path):
+	# wfopt-2026-12-31 Speed 1: the final line ends with elapsed_secs=<int>
+	# (wall seconds since the gate started); every earlier key is unchanged.
+	repo, env = _setup(tmp_path, [dict(PASS)])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	line = _final_review_gate_line(proc)
+	assert line.startswith("PREPUSH_TEST_GATE phase=review outcome=pass initial=pass failures=0 inherited=0 mode="), line
+	match = re.search(r" mode=[a-z_]+ repair=\S+ selected=1 ran=1 not_run=unknown elapsed_secs=([0-9]+)$", line)
+	assert match is not None, line
+	assert int(match.group(1)) >= 0
+	assert line.count(" elapsed_secs=") == 1
+	assert "repair_secs" not in line
 
 
 @pytest.mark.parametrize("forged", ["7", True, -3, None])
@@ -2253,7 +2269,7 @@ def test_final_line_reports_unknown_for_a_missing_or_forged_not_run(tmp_path, fo
 	repo, env = _setup(tmp_path, [result])
 	proc = _run_step(tmp_path, repo, env)
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
-	assert _final_review_gate_line(proc).endswith(" selected=1 ran=1 not_run=unknown")
+	assert re.search(r" selected=1 ran=1 not_run=unknown elapsed_secs=[0-9]+$", _final_review_gate_line(proc))
 	assert "Not started" not in _summary(tmp_path).read_text(encoding="utf-8")
 
 

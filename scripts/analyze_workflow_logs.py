@@ -95,6 +95,10 @@ IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
 AUTO_MERGE_WAIT_WAITED_S_MAX = 86400
 MERGE_DETECT_RESULT_RC_MAX = 255
 MERGE_DETECT_RESULT_LINE_MAX = 100000
+# Mirrors PREPUSH_ELAPSED_SECS_MAX in scripts/collect_workflow_logs.py (same
+# reason as above; parity test in tests/test_analyze_workflow_logs.py,
+# wfopt-2026-12-31 Speed 1).
+PREPUSH_ELAPSED_SECS_MAX = 86400
 # Mirror HEAL_PROMPT_BYTES_MAX and HEAL_PROMPT_RUNS_MAX in
 # scripts/collect_workflow_logs.py (same reason as above; parity test in
 # tests/test_analyze_workflow_logs.py, workflow-optimization-2026-12-23-3 C1,
@@ -566,6 +570,13 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		and 0 <= unattributed_seconds <= view["slowest_step"]["seconds"]
 	):
 		view["slowest_step_unattributed_s"] = unattributed_seconds
+	# wfopt-2026-12-31 Speed 1: the collector's prepush_elapsed_secs (the
+	# review pre-push gate's elapsed_secs from its final line). Cached rows are
+	# untrusted, so keep it only as a real int (not bool) in
+	# 0..PREPUSH_ELAPSED_SECS_MAX.
+	prepush_elapsed_secs = run.get("prepush_elapsed_secs")
+	if type(prepush_elapsed_secs) is int and 0 <= prepush_elapsed_secs <= PREPUSH_ELAPSED_SECS_MAX:
+		view["prepush_elapsed_secs"] = prepush_elapsed_secs
 	# workflow-optimization-2026-12-30 C1 (Refs #12635): the collector's
 	# claude_cost_by_step map ({step: {claude_cost_usd, claude_num_turns,
 	# claude_duration_ms}}, top CLAUDE_COST_BY_STEP_MAX_STEPS by cost). Cached

@@ -6900,6 +6900,99 @@ def test_cached_auto_merge_wait_and_merge_detect_result_revalidated():
 	assert "merge_detect_result" not in poisoned_backfill
 
 
+# --- wfopt-2026-12-31 Speed 1: review pre-push gate elapsed_secs ------------
+
+_PPG_FINAL = (
+	"PREPUSH_TEST_GATE phase=review outcome=pass initial=fail failures=0 inherited=0 mode=repair "
+	"repair=ran selected=12 ran=12 not_run=0 elapsed_secs=2294"
+)
+_PPG_FINAL_OLD = (
+	"PREPUSH_TEST_GATE phase=review outcome=pass initial=pass failures=0 inherited=0 mode=repair "
+	"repair=none selected=1 ran=1 not_run=unknown"
+)
+
+
+def test_prepush_elapsed_secs_parsed_from_full_logs():
+	assert collector._prepush_elapsed_secs_from_full_logs(_amw_logs(_PPG_FINAL)) == 2294
+	stamped = [{"step_name": "s", "content": f"2026-12-31T08:00:00.0000000Z {_PPG_FINAL}\r\n"}]
+	assert collector._prepush_elapsed_secs_from_full_logs(stamped) == 2294
+	reverted = _PPG_FINAL.replace("repair=ran ", "repair=reverted_it_removed_the_review_edit reason=repair_reverted_review_edit ")
+	assert collector._prepush_elapsed_secs_from_full_logs(_amw_logs(reverted)) == 2294
+	# An older script's final line has no elapsed_secs.
+	assert collector._prepush_elapsed_secs_from_full_logs(_amw_logs(_PPG_FINAL_OLD)) is None
+	# Later non-final review lines and resolver lines are not final lines.
+	assert collector._prepush_elapsed_secs_from_full_logs(
+		_amw_logs(
+			_PPG_FINAL,
+			"PREPUSH_TEST_GATE phase=review outcome=repair_reverted reason=repair_reverted_review_edit",
+			"PREPUSH_TEST_GATE phase=review outcome=skipped reason=no_changes",
+			"PREPUSH_TEST_GATE phase=resolver_detail status=pass unverified=0 not_run=0 selected=3 "
+			"elapsed_secs=99 unverified_reasons=",
+		)
+	) == 2294
+	assert collector._prepush_elapsed_secs_from_full_logs(
+		_amw_logs(
+			"PREPUSH_TEST_GATE phase=resolver_detail status=pass unverified=0 not_run=0 selected=3 "
+			"elapsed_secs=99 unverified_reasons="
+		)
+	) is None
+	# The last final line decides; an older valid one is never used.
+	assert collector._prepush_elapsed_secs_from_full_logs(_amw_logs(_PPG_FINAL, _PPG_FINAL_OLD)) is None
+	assert collector._prepush_elapsed_secs_from_full_logs(
+		_amw_logs(_PPG_FINAL_OLD, _PPG_FINAL.replace("=2294", "=61"))
+	) == 61
+	# The last final line can come from a later step.
+	two_steps = _amw_logs(_PPG_FINAL) + _amw_logs(_PPG_FINAL.replace("=2294", "=7"))
+	assert collector._prepush_elapsed_secs_from_full_logs(two_steps) == 7
+	for bad_line in (
+		_PPG_FINAL.replace("=2294", "=86401"),
+		_PPG_FINAL.replace("=2294", "=12345678"),
+		_PPG_FINAL.replace("=2294", "=abc"),
+		_PPG_FINAL.replace("=2294", "=-1"),
+		_PPG_FINAL.replace("=2294", "="),
+		_PPG_FINAL + " extra=1",
+		_PPG_FINAL.replace("outcome=pass", "outcome=PASS"),
+		"+ echo " + _PPG_FINAL,
+	):
+		assert collector._prepush_elapsed_secs_from_full_logs(_amw_logs(bad_line)) is None, bad_line
+	assert collector._prepush_elapsed_secs_from_full_logs(_amw_logs("nothing")) is None
+	assert collector._prepush_elapsed_secs_from_full_logs(None) is None
+	assert collector._prepush_elapsed_secs_from_full_logs([None, {"content": 5}]) is None
+
+
+def test_prepush_elapsed_secs_cache_and_trust_paths():
+	full_logs = _amw_logs(_PPG_FINAL)
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_prepush_elapsed_secs_from_full_logs(trusted, full_logs)
+	assert trusted["prepush_elapsed_secs"] == 2294
+	for untrusted in (
+		{"origin_trust": "fork", "prepush_elapsed_secs": 5},
+		{"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin", "prepush_elapsed_secs": 5},
+	):
+		collector._apply_prepush_elapsed_secs_from_full_logs(untrusted, full_logs)
+		assert "prepush_elapsed_secs" not in untrusted
+	quiet = {"origin_trust": "trusted", "prepush_elapsed_secs": 5}
+	collector._apply_prepush_elapsed_secs_from_full_logs(quiet, _amw_logs("nothing"))
+	assert "prepush_elapsed_secs" not in quiet
+	row = {"origin_trust": "fork", "prepush_elapsed_secs": 2294}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "prepush_elapsed_secs" not in row
+	assert collector._sanitized_prepush_elapsed_secs(0) == 0
+	assert collector._sanitized_prepush_elapsed_secs(collector.PREPUSH_ELAPSED_SECS_MAX) == collector.PREPUSH_ELAPSED_SECS_MAX
+	for poisoned in (True, False, -1, "5", 5.0, None, collector.PREPUSH_ELAPSED_SECS_MAX + 1, [5], {}):
+		assert collector._sanitized_prepush_elapsed_secs(poisoned) is None, poisoned
+		assert collector._cached_prepush_elapsed_secs({"prepush_elapsed_secs": poisoned}) is None, poisoned
+	assert collector._cached_prepush_elapsed_secs({"prepush_elapsed_secs": 42}) == 42
+	assert collector._cached_prepush_elapsed_secs(None) is None
+	assert collector._cached_prepush_elapsed_secs({}) is None
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(backfill_row, {"prepush_elapsed_secs": 42})
+	assert backfill_row["prepush_elapsed_secs"] == 42
+	forged_backfill: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(forged_backfill, {"prepush_elapsed_secs": True})
+	assert "prepush_elapsed_secs" not in forged_backfill
+
+
 def test_main_auto_merge_wait_and_merge_detect_result_on_trusted_run_only():
 	log_text = (
 		f"2026-12-30T12:00:00.0000000Z {_AMW_SUCCESS}\n"
