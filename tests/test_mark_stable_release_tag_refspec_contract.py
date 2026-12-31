@@ -1480,7 +1480,7 @@ def test_release_path_tag_fetches_use_an_explicit_tag_refspec() -> None:
 				assert "refs/tags/*:refs/tags/*" in line, (
 					f"{source.name}:{line_number}: a bare `git fetch --tags` also fetches every branch (issue #12640)"
 				)
-			assert not re.search(r"git\s+fetch\s+(?:--\S+\s+)*origin\s*(?:$|2>|>|;)", line), (
+			assert not re.search(r"git\s+fetch\s+(?:--\S+\s+)*origin\s*(?:$|2>|>|;|\||&|\))", line), (
 				f"{source.name}:{line_number}: a git fetch without a refspec fetches every branch (issue #12640)"
 			)
 	for name, step_name in RELEASE_PATH_RESOLVE_STEPS.items():
