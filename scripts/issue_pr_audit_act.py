@@ -23,7 +23,8 @@ Input
 
 Tracking (#12669): a plan is ``tracked`` when its report is processed or in
 flight (above), or when its **Existing tracking** field does not start with
-the word ``none`` (any case) and names at least one issue or PR URL whose
+the word ``none`` (any case, after any leading list bullet, backticks or
+emphasis) and names at least one issue or PR URL whose
 item (repository, case-insensitive, and number; ``/issues/N`` and
 ``/pull/N`` are one item) is not also under its **Evidence**. The first such
 URL is recorded as the row's ``url``. A URL that is also evidence never
@@ -285,7 +286,8 @@ def plan_tracking_url(plan: dict[str, Any]) -> str:
 	The first URL under **Existing tracking** whose item is not also among
 	the plan's **Evidence** URLs: an item cited as evidence of the cause is
 	not the work that fixes it. A field that starts with the word ``none``
-	(any case) names no tracker, whatever URLs follow it.
+	(any case, after any leading list bullet, backticks or emphasis) names
+	no tracker, whatever URLs follow it.
 	"""
 	fields = plan.get("fields") or {}
 	tracking = (fields.get("existing tracking") or "").strip()
