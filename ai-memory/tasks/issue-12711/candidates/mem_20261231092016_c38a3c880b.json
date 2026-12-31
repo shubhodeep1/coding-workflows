@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12711,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12711\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12723\",\"pr_number\":12723,\"branch\":\"ai/issue-12711\",\"run_id\":\"52930664656\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52930664656\",\"changed_files\":[\"agents.d/wfopt-2026-12-31-2-prepush-gate-timing.md\",\"changelog.d/wfopt-2026-12-31-2-prepush-gate-timing.md\",\"scripts/implement_step_prepush_test_gate.sh\",\"scripts/review_autofix_step_prepush_test_gate.sh\",\"tests/test_implement_prepush_test_gate.py\",\"tests/test_review_prepush_test_gate.py\"]}",
+  "fingerprint": "0e9fcae3379f133e3afd8ec442aa2de1d6400fe323785385aa5af3a05bae3816",
+  "lineage": {
+    "issue_number": 12711,
+    "parent_ids": [],
+    "pr_number": 12723,
+    "run_id": "52930664656",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52930664656",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12723"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261231092016_c38a3c880b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12711,
+    "level": "run",
+    "pr_number": 12723,
+    "run_id": "52930664656"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12711: https://github.com/shubhodeep1/coding-workflows/pull/12723",
+  "timestamps": {
+    "created_at": "2026-12-31T09:20:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
