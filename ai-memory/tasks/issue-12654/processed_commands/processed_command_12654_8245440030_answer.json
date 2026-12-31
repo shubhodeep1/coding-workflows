@@ -5,14 +5,23 @@
   "entry_id": "processed_command_12654_8245440030_answer",
   "issue_number": 12654,
   "metadata": {
+    "answer_hash": "9214e7049cb2380d04a2cbd39f75a4143234140c2080544ece6db544a219687a",
     "clarify_comment_id": 8245440030,
+    "clarify_hash": "8546746bb1541f038a43b875a9e55825c7fb03172c754a42cfe4e34000c7da10",
+    "cycle": 1,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12654",
+    "loop_block_reason": "none",
+    "loop_blocked": true,
+    "loop_break_comment_id": 8245544262,
+    "max_cycles": 3,
+    "previous_answer_comment_id": 0,
+    "previous_clarify_comment_id": 0,
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52909652805"
   },
   "run_attempt": 1,
   "run_id": "52909652805",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-31T05:39:56Z",
+  "status": "blocked_loop",
+  "timestamp": "2026-12-31T05:42:11Z",
   "workflow": "orchestrate_clarify_respond"
 }
