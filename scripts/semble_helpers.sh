@@ -258,6 +258,10 @@ semble_ensure_ready()
 {
 	local target="${1:-semble}" bootstrap_root timeout_secs deadline remaining index_path wrapper_path install_result start_ms install_ms=0 workspace_root build_log="" build_rc=1
 	local state_status=0 build_start_ms="" failed_index_ms=0
+	# fail_stage: closed token set appended as stage= on lazy-bootstrap failure lines:
+	# lock_timeout|install_missing|deadline|install_timeout|install_failed|install_unavailable|
+	# build_missing|build_failed|index_empty|wrapper_missing|state_write_failed|unknown
+	local fail_stage="unknown" install_rc=0
 	if [ "${SEMBLE_AVAILABLE:-false}" = "true" ] && [ "${SEMBLE_INDEX_AVAILABLE:-false}" = "true" ]; then return 0; fi
 	_semble_bootstrap_mode
 	[ "${_SEMBLE_RESOLVED_BOOTSTRAP_MODE}" = "lazy" ] && [ "${SEMBLE_ENABLED:-false}" = "true" ] || return 1
@@ -280,7 +284,7 @@ semble_ensure_ready()
 	exec {lock_fd}>"${SEMBLE_BOOTSTRAP_STATE_FILE}.lock" || return 1
 	if ! flock -w "${timeout_secs}" "${lock_fd}"; then
 		exec {lock_fd}>&-
-		_semble_log_event "SEMBLE_FALLBACK" "target=${target}" "reason=lazy-bootstrap-failed"
+		_semble_log_event "SEMBLE_FALLBACK" "target=${target}" "reason=lazy-bootstrap-failed" "stage=lock_timeout"
 		return 1
 	fi
 	_semble_state_read && { exec {lock_fd}>&-; return 0; }
@@ -292,7 +296,7 @@ semble_ensure_ready()
 	remaining="$((deadline - $(date +%s)))"
 	start_ms="$(_semble_now_ms)"
 	if [ "${remaining}" -gt 0 ] && [ -f "${_SEMBLE_HELPERS_SCRIPT_DIR}/install_semble.sh" ] &&
-		(cd "${bootstrap_root}" && GITHUB_WORKSPACE="${workspace_root}" SEMBLE_INSTALL_RESULT_FILE="${install_result}" env -u BASH_ENV -u ENV timeout "${remaining}" bash "${_SEMBLE_HELPERS_SCRIPT_DIR}/install_semble.sh") &&
+		{ (cd "${bootstrap_root}" && GITHUB_WORKSPACE="${workspace_root}" SEMBLE_INSTALL_RESULT_FILE="${install_result}" env -u BASH_ENV -u ENV timeout "${remaining}" bash "${_SEMBLE_HELPERS_SCRIPT_DIR}/install_semble.sh") || { install_rc=$?; false; }; } &&
 		[ "$(cat "${install_result}" 2>/dev/null)" = "available" ]; then
 		install_ms="$(_semble_elapsed_ms "${start_ms}")"
 		export SEMBLE_INSTALL_MS="${install_ms}"
@@ -310,14 +314,44 @@ semble_ensure_ready()
 			exec {lock_fd}>&-
 			return 0
 		fi
+		if [ -z "${build_start_ms}" ]; then
+			# The builder never ran: no build log, deadline passed, or no builder script.
+			if [ -z "${build_log}" ]; then
+				fail_stage="build_missing"
+			elif [ "${remaining}" -le 0 ]; then
+				fail_stage="deadline"
+			else
+				fail_stage="build_missing"
+			fi
+		elif [ "${build_rc}" -ne 0 ]; then
+			fail_stage="build_failed"
+		elif [ ! -s "${index_path}" ]; then
+			fail_stage="index_empty"
+		elif [ ! -x "${wrapper_path}" ]; then
+			fail_stage="wrapper_missing"
+		else
+			fail_stage="state_write_failed"
+		fi
 		if [ -z "${build_log}" ] || ! grep -q '^SEMBLE_BOOTSTRAP ' "${build_log}"; then
 			# A killed or silent builder still spent index time; report it.
 			[ -z "${build_start_ms}" ] || failed_index_ms="$(_semble_elapsed_ms "${build_start_ms}")"
-			_semble_log_event "SEMBLE_BOOTSTRAP" "mode=lazy" "state=failed" "install_ms=${install_ms}" "index_ms=${failed_index_ms}" "reason=lazy-bootstrap-failed"
+			_semble_log_event "SEMBLE_BOOTSTRAP" "mode=lazy" "state=failed" "install_ms=${install_ms}" "index_ms=${failed_index_ms}" "reason=lazy-bootstrap-failed" "stage=${fail_stage}"
 		fi
 	else
 		install_ms="$(_semble_elapsed_ms "${start_ms}")"
-		_semble_log_event "SEMBLE_BOOTSTRAP" "mode=lazy" "state=failed" "install_ms=${install_ms}" "index_ms=0" "reason=lazy-bootstrap-failed"
+		# Same order as the install gate above; remaining is not reassigned here.
+		if [ "${remaining}" -le 0 ]; then
+			fail_stage="deadline"
+		elif [ ! -f "${_SEMBLE_HELPERS_SCRIPT_DIR}/install_semble.sh" ]; then
+			fail_stage="install_missing"
+		elif [ "${install_rc}" -eq 124 ]; then
+			fail_stage="install_timeout"
+		elif [ "${install_rc}" -ne 0 ]; then
+			fail_stage="install_failed"
+		else
+			fail_stage="install_unavailable"
+		fi
+		_semble_log_event "SEMBLE_BOOTSTRAP" "mode=lazy" "state=failed" "install_ms=${install_ms}" "index_ms=0" "reason=lazy-bootstrap-failed" "stage=${fail_stage}"
 	fi
 	rm -f -- "${install_result}" "${build_log}"
 	_semble_state_write failed '' "${index_path}" || true
@@ -325,7 +359,7 @@ semble_ensure_ready()
 	if [ -n "${GITHUB_ENV:-}" ]; then
 		printf 'SEMBLE_AVAILABLE=false\nSEMBLE_INDEX_AVAILABLE=false\n' >> "${GITHUB_ENV}" || true
 	fi
-	_semble_log_event "SEMBLE_FALLBACK" "target=${target}" "reason=lazy-bootstrap-failed"
+	_semble_log_event "SEMBLE_FALLBACK" "target=${target}" "reason=lazy-bootstrap-failed" "stage=${fail_stage}"
 	exec {lock_fd}>&-
 	return 1
 }

@@ -28,6 +28,7 @@ from cost_audit import (  # noqa: E402
 	parse_log,
 	sanitize_semble_fallback_reasons,
 	sanitize_semble_fallback_targets,
+	sanitize_semble_bootstrap_failed_stages,
 )
 from openrouter_prompt_cache import format_openrouter_usage_line  # noqa: E402
 import analyze_soft_errors  # noqa: E402
@@ -1394,6 +1395,116 @@ def test_sanitize_semble_fallback_targets_drops_forged_entries() -> None:
 	capped = sanitize_semble_fallback_targets(many)
 	assert len(capped) == cost_audit.FALLBACK_REASON_KEY_CAP
 	assert list(capped) == list(many)[:cost_audit.FALLBACK_REASON_KEY_CAP]
+
+
+
+def test_parse_log_counts_semble_bootstrap_failed_stages() -> None:
+	log = "\n".join([
+		# Helper bootstrap line and its paired fallback carry the same stage: counted once.
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=5 index_ms=0 reason=lazy-bootstrap-failed stage=install_unavailable run=9-1",
+		"SEMBLE_FALLBACK target=reviewer-context reason=lazy-bootstrap-failed stage=install_unavailable run=9-1 sources=0",
+		# Fallback-only lock timeout (no bootstrap line is printed for it).
+		"SEMBLE_FALLBACK target=reviewer-context reason=lazy-bootstrap-failed stage=lock_timeout sources=0",
+		# Builder printed its own unstaged line; the helper fallback carries the stage.
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=1 index_ms=2",
+		"SEMBLE_FALLBACK target=reviewer-context reason=lazy-bootstrap-failed stage=build_failed sources=0",
+		# Stage token outside the allowlist becomes unknown.
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=0 reason=lazy-bootstrap-failed stage=$(rm",
+		"SEMBLE_FALLBACK target=reviewer-context reason=lazy-bootstrap-failed stage=Weird_Stage sources=0",
+		# Contract-test lines are ignored for both sources.
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=0 reason=lazy-bootstrap-failed stage=deadline context=contract-test",
+		"SEMBLE_FALLBACK target=reviewer-context reason=lazy-bootstrap-failed stage=deadline context=contract-test",
+		# A ready bootstrap line never counts, even with a stage field.
+		"SEMBLE_BOOTSTRAP mode=lazy state=ready install_ms=0 index_ms=0 stage=index_empty",
+		# A non-bootstrap fallback reason with a stage field never counts.
+		"SEMBLE_FALLBACK target=reviewer-context reason=timeout stage=wrapper_missing ms=5000",
+		# Echo line from another run is dropped by the run_key filter.
+		"SEMBLE_FALLBACK target=reviewer-context reason=lazy-bootstrap-failed stage=install_missing run=8-1",
+	])
+	parsed = parse_log(log, run_key="9-1")
+	assert parsed["semble_bootstrap_failed_stages"] == {
+		"install_unavailable": 1,
+		"unknown": 1,
+		"lock_timeout": 1,
+		"build_failed": 1,
+	}
+	assert parsed["semble_echo_lines_dropped"] == 1
+
+	two_failures = "\n".join([
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=0 reason=lazy-bootstrap-failed stage=deadline",
+		"SEMBLE_FALLBACK target=a reason=lazy-bootstrap-failed stage=deadline",
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=0 reason=lazy-bootstrap-failed stage=deadline",
+		"SEMBLE_FALLBACK target=b reason=lazy-bootstrap-failed stage=deadline",
+	])
+	assert parse_log(two_failures)["semble_bootstrap_failed_stages"] == {"deadline": 2}
+
+
+def test_parse_log_legacy_semble_bootstrap_lines_without_stage() -> None:
+	legacy = "\n".join([
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=5 index_ms=0 reason=lazy-bootstrap-failed",
+		"SEMBLE_FALLBACK target=reviewer-context reason=lazy-bootstrap-failed sources=0",
+		"SEMBLE_FALLBACK target=reviewer-context reason=lazy-bootstrap-failed stage=",
+	])
+	parsed = parse_log(legacy)
+	assert parsed["semble_bootstrap_failed_stages"] == {}
+	assert parsed["semble_bootstraps_failed"] == 1
+	assert build_run_cost_telemetry(legacy)["semble_bootstrap_failed_stages"] == {}
+	assert build_run_cost_telemetry("tokens used\n1")["semble_bootstrap_failed_stages"] == {}
+
+
+def test_run_cost_telemetry_carries_semble_bootstrap_failed_stages() -> None:
+	log = "\n".join([
+		"SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=5 index_ms=0 reason=lazy-bootstrap-failed stage=install_timeout",
+		"SEMBLE_FALLBACK target=reviewer-context reason=lazy-bootstrap-failed stage=install_timeout sources=0",
+	])
+	telemetry = build_run_cost_telemetry(log)
+	assert telemetry["semble_bootstrap_failed_stages"] == {"install_timeout": 1}
+	assert json.loads(json.dumps(telemetry))["semble_bootstrap_failed_stages"] == {"install_timeout": 1}
+
+	fields = list(RUN_COST_TELEMETRY_FIELDS)
+	assert fields.index("semble_bootstrap_failed_stages") == fields.index("semble_fallback_targets") + 1
+	assert fields.index("semble_bootstrap_failed_stages") < fields.index("wall_clock_p99_ms")
+	assert "semble_bootstrap_failed_stages" not in cost_audit.AGGREGATABLE_COST_FIELDS
+	assert "semble_bootstrap_failed_stages" not in cost_audit.FALLBACK_REASON_MAP_FIELDS
+	assert RUN_COST_TELEMETRY_FIELDS[-6] == "claude_cost_usd"
+	assert list(telemetry)[:len(RUN_COST_TELEMETRY_FIELDS)] == list(RUN_COST_TELEMETRY_FIELDS)
+
+	aggregate = aggregate_run_cost_telemetry([{"cost_telemetry": telemetry}])
+	assert "semble_bootstrap_failed_stages" not in aggregate
+	assert aggregate["semble_bootstraps_failed"] == 1
+
+
+def test_sanitize_semble_bootstrap_failed_stages_drops_forged_entries() -> None:
+	forged = {
+		"lock_timeout": 2,
+		"$(rm -rf /)": 1,
+		"__proto__": 9,
+		"Lock_Timeout": 1,
+		"build-failed": 1,
+		7: 1,
+		"install_failed": -1,
+		"deadline": 0,
+		"index_empty": 1.5,
+		"wrapper_missing": "3",
+		"build_failed": True,
+		"install_missing": None,
+		"state_write_failed": 10**12,
+		"unknown": 4,
+	}
+	snapshot = dict(forged)
+	result = sanitize_semble_bootstrap_failed_stages(forged)
+	assert result == {
+		"lock_timeout": 2,
+		"state_write_failed": cost_audit.SEMBLE_FALLBACK_REASON_COUNT_MAX,
+		"unknown": 4,
+	}
+	assert forged == snapshot
+	assert result is not forged
+	for bad in (None, [], ["deadline"], "deadline=1", 5, True):
+		assert sanitize_semble_bootstrap_failed_stages(bad) == {}
+	every_stage = {stage: 1 for stage in sorted(cost_audit.SEMBLE_BOOTSTRAP_FAILED_STAGES)}
+	assert sanitize_semble_bootstrap_failed_stages(every_stage) == every_stage
+	assert len(cost_audit.SEMBLE_BOOTSTRAP_FAILED_STAGES) == 12
 
 
 def main() -> int:

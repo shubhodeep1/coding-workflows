@@ -1012,6 +1012,44 @@ def test_normalized_run_view_sanitizes_semble_fallback_targets():
 		assert view["cost_telemetry"] == {"log_parsed": True}
 
 
+def test_normalized_run_view_sanitizes_semble_bootstrap_failed_stages():
+	telemetry = {
+		"log_parsed": True,
+		"semble_bootstrap_failed_stages": {
+			"install_unavailable": 3,
+			"lock_timeout": 1,
+			"$(rm -rf /)": 9,
+			"__proto__": 9,
+			"Build_Failed": 1,
+			"zero_count": 0,
+			"deadline": 0,
+			"install_failed": -2,
+			"build_failed": True,
+			"unknown": 10**15,
+		},
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "cost_telemetry": telemetry})
+	assert view["cost_telemetry"]["semble_bootstrap_failed_stages"] == {
+		"install_unavailable": 3,
+		"lock_timeout": 1,
+		"unknown": 1_000_000,
+	}
+	assert view["cost_telemetry"]["log_parsed"] is True
+	# The input row is not changed.
+	assert "$(rm -rf /)" in telemetry["semble_bootstrap_failed_stages"]
+	assert telemetry["semble_bootstrap_failed_stages"]["unknown"] == 10**15
+
+	valid = {"log_parsed": True, "semble_bootstrap_failed_stages": {"build_failed": 2}}
+	passed = analyzer._normalized_run_view({"run_id": 3, "cost_telemetry": valid})
+	assert passed["cost_telemetry"] == valid
+
+	for bad in ({"$(bad)": 1, "deadline": -1}, {"deadline": 0}, {}, ["deadline"], "deadline=2", None, 3):
+		row = {"run_id": 2, "cost_telemetry": {"log_parsed": True, "semble_bootstrap_failed_stages": bad}}
+		view = analyzer._normalized_run_view(row)
+		assert "semble_bootstrap_failed_stages" not in view["cost_telemetry"], bad
+		assert view["cost_telemetry"] == {"log_parsed": True}
+
+
 # ---------- engine_attempts passthrough (Refs #11324) ----------------------
 
 
