@@ -24,6 +24,30 @@
 >   and the "system instructions ... above" sentence in
 >   `scripts/run_plan_codex.sh` is at about lines 20-23.
 
+> **Refresh (plan autopilot audit, 2026-12-31).** Goals, scope and phases are
+> unchanged. Phase 4 is the remaining work, plus one log line in the heal
+> intake:
+> - **The heal-intake index has shipped through other work.** The diagnosis
+>   prompt in `scripts/workflow_failure_heal_intake.sh` ("Run the diagnosis
+>   model", about line 5935) no longer inlines `agents.md`. It runs
+>   `scripts/build_static_context.sh agents-index ... agents.md` and pastes the
+>   index. The isolated run adds `agents.md` with `--include` so the model can
+>   read sections. It was changed after every diagnosis was refused with
+>   "Prompt is too long" once `agents.md` passed 2.6 MB (run 51892280758). When
+>   the index fails, the site pastes a 100,000-byte excerpt, not the whole file.
+>   It does not read `STATIC_CONTEXT_AGENTS_MODE`, because the full file no
+>   longer fits a prompt. For this site the Phase 2 rollback is therefore that
+>   excerpt fallback, not `inline`. What is still missing here is the
+>   `STATIC_CONTEXT_SIZE phase=<p> mode=<index|excerpt> bytes=<n>` line (Goal 3).
+>   The site logs only its internal `heal_agents_context_mode`.
+> - **Phase 4 is still not shipped.** `claude_run` in `scripts/ai_engine.sh`
+>   passes `--system-prompt-file /support/instructions.md` (about line 1232).
+>   `scripts/clarify_isolated_run.sh` (about lines 495 and 503) and
+>   `scripts/review_untrusted_sandbox.sh` (about line 961) pass
+>   `--system-prompt-file /instructions.md`. The codex fallback in
+>   `claude_run_selected` is now about line 1496 (`"$@" < "${prompt_file}"`).
+>   No system-instruction begin/end markers or Claude-only strip exist.
+
 ## Summary
 Stop pasting the whole of `agents.md` (about 708 KB with `agents.d/` fragments
 folded in) into every unattended prompt. Paste a generated section index

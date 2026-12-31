@@ -2,6 +2,28 @@
 
 **Status: waiting for the owner's go. Do not start this plan before it.** The owner asked for the plan only (Q240 A, 2026-12-28).
 
+> **Refresh (plan autopilot audit, 2026-12-31).** The build half of this plan
+> has shipped (Refs #12405). The "waiting for the owner's go" line above now
+> covers only the Rollout steps 2-6. Goals, scope and phases are unchanged.
+> - **Phase 1 is done.** The broker route `POST /v1/github-read-token` lives in
+>   `tools/claude-pool-broker/src/github_read_token.ts` and `src/index.ts`, with
+>   tests in `test/github_read_token.test.ts` and `test/github_read_route.test.ts`.
+>   `scripts/gh_app_read_token.sh` and `tests/test_gh_app_read_token.py` exist.
+>   The App step and its latch are in `gh_read` (`scripts/gh_helpers.sh`) and in
+>   `scripts/comprehensive_test_and_release_gh_api.sh`, and the `app` token kind
+>   is in `scripts/gh_call_counter/gh` and `gh-call-counter-summary`. The
+>   registry entry for `scripts/gh_app_read_token.sh` is in
+>   `docs/scripts-pending-removal.md`.
+> - **Phase 2 is done.** `GH_RETRY_READ_ROUTING_ENABLED` routing is in
+>   `gh_retry` (`scripts/gh_helpers.sh`).
+> - **Phase 3 is done.** All ten workflows in Files & Modules run
+>   `gh_app_read_token.sh` fetch and cleanup steps. `README.md` documents both
+>   switches in the Variables table and in "Read-only GitHub App token".
+> - **Still open:** Rollout steps 2-6 (create the App, set the Worker secret,
+>   deploy the broker, turn on the switches, which each need the owner's go)
+>   and Goal 6, which can be measured only after 7 days with the switch on.
+>   There is no code work left for an orchestrator project.
+
 ## Summary
 
 The pipelines in all 8 repositories share one allowance of 5,000 GitHub requests an hour, and normal work now uses all of it. This plan gives pipeline **reads** their own allowance of at least 5,000 an hour through a read-only GitHub App. Writes stay on `GH_PAT`. Every switch is off until the owner turns it on.

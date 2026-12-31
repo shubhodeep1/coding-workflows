@@ -409,6 +409,6 @@ PRs each have `AI_ENGINE_<ROLE>=codex` as rollback. Phase 3e has
 ## References
 
 - `docs/completed/replace-claude-sessions-with-cli-engine-plan.md`
-- `docs/plans/remove-unattended-pipeline-stuck-states-plan.md`
-- `docs/plans/security-pass-convergence-plan.md`
+- `docs/completed/remove-unattended-pipeline-stuck-states-plan.md` (archived 2026-12-31; P1-P13 shipped, Refs #8291)
+- `docs/completed/security-pass-convergence-plan.md` (archived 2026-12-31; verified-fixed reporting shipped, Refs #11872)
 - PRs #6622, #6606, #6614, #6615, #6209, #6610, #6515, #6594
