@@ -649,6 +649,7 @@ _REJECTED_RESULTS = {
 	"only_static_passed": _budget_result(ran=["ruff", "generate-check", "tests/test_b.py"]),
 	"generate_check_timed_out": _budget_result(unverified=_with_unverified({"item": "generate-check", "reason": "timeout"})),
 	"ruff_timed_out": _budget_result(unverified=_with_unverified({"item": "ruff", "reason": "timeout"})),
+	"ruff_inherited": _budget_result(inherited=[{"test": "ruff"}]),
 	"missing_timeout_direct_key": {k: v for k, v in _budget_result().items() if k != "timeout_direct"},
 	"wrong_schema": _budget_result(schema="other.v1"),
 	"status_mismatch": _budget_result(status="pass"),

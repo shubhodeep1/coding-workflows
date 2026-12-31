@@ -2118,7 +2118,8 @@ except Exception:
 #   - `timeout_direct` is present and an empty list (a test the PR directly
 #     touches finished; the wrapper's synthetic container_rc_*/result_invalid
 #     results carry no such key, so they never pass);
-#   - no timed-out item is a static or registry check: BUDGET_EXEMPT_IDS is a
+#   - no timed-out or inherited item is a static or registry check (the
+#     issue requires those units to have passed): BUDGET_EXEMPT_IDS is a
 #     copy of the hook's SUMMARY_CHECK_IDS
 #     (workflow-templates/.claude/hooks/prepush_affected_tests.py) and a
 #     parity test keeps the two in line;
@@ -2190,6 +2191,8 @@ try:
 	inherited = data.get("inherited", [])
 	if not all(isinstance(item, str) for item in ran):
 		raise ValueError("ran")
+	if test_ids(inherited) & BUDGET_EXEMPT_IDS:
+		raise ValueError("exempt_inherited")
 	passed = set(ran)
 	passed -= test_ids(failures) | test_ids(inherited) | BUDGET_EXEMPT_IDS | timed_out
 	if not passed:
