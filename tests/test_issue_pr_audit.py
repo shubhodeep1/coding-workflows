@@ -3294,6 +3294,13 @@ def test_autopilot_silent_47h_is_not_reported() -> None:
 	assert AP_VARIABLE not in transport.calls
 
 
+def test_autopilot_silent_exactly_48h_is_not_reported() -> None:
+	transport = _ap_transport([_ap_status(48), _ap_tracking(12, 30)], variable={"value": "true"})
+	_, digest, _, _ = _ap_run(transport)
+	assert _ap_entries(digest) == [] and _ap_cov(digest)["autopilot"] == "ok"
+	assert AP_VARIABLE not in transport.calls
+
+
 def test_autopilot_project_updated_within_24h_is_not_reported() -> None:
 	transport = _ap_transport([_ap_status(100), _ap_tracking(12, 10), _ap_tracking(14, 200)], variable={"value": "true"})
 	_, digest, _, logs = _ap_run(transport)
@@ -3386,6 +3393,8 @@ def test_autopilot_known_item_not_new_on_second_run() -> None:
 	_, digest2, state2, _ = _ap_run(transport, state, now=later)
 	entries = _ap_entries(digest2)
 	assert [entry["new"] for entry in entries] == [False]
+	# Report-only: never listed as actionable, so the hold step skips it.
+	assert entries[0]["actionable"] is False
 	assert state2["blocked"][f"{HOST}#40"]["since"] == state["blocked"][f"{HOST}#40"]["since"]
 	fresh = _ap_transport([_ap_status(2), _ap_tracking(12, 30)], variable={"value": "true"})
 	_, digest3, state3, _ = _ap_run(fresh, state2)

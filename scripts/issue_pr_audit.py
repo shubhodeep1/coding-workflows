@@ -1838,8 +1838,9 @@ def evaluate_autopilot(transport: Any, record: dict[str, Any], details: dict[str
 			info["last_audit_at"] = fmt_time(last)
 			age = now - last
 			info["age_hours"] = max(int(age.total_seconds() // 3600), 0)
-			if age < dt.timedelta(hours=AUTOPILOT_SILENT_HOURS):
-				# A timestamp in the future counts as fresh.
+			if age <= dt.timedelta(hours=AUTOPILOT_SILENT_HOURS):
+				# Silent only when more than AUTOPILOT_SILENT_HOURS old; a
+				# timestamp in the future counts as fresh.
 				info["outcome"] = "ok"
 			else:
 				holders, running = _autopilot_holders(record, details, login, now)
@@ -2344,6 +2345,9 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 			entry.update({"latch": latch, "since": fmt_time(since), "new": is_new, "fingerprint": fingerprint})
 			if latch == AUTOPILOT_SILENT_LATCH:
 				entry["autopilot_note"] = autopilot_note(record.get("autopilot") or {}, now)
+				# A report-only alarm on the pipeline's own status tracker: never
+				# offered for an action, so the hold step leaves the issue alone.
+				entry["actionable"] = False
 			entry["log_tail"] = (raw.get("logs") or {}).get(key, "") if not redacted else ""
 			blocked.append(entry)
 			cov["blocked"] += 1
