@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/semble_helpers.sh:307,323-339 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The real builder `scripts/build_semble_wrapper.sh` is fail-soft (`mark_unavailable` removes the index and ends with `exit 0`, lines 142-166), so `semble_ensure_ready` gets `build_rc=0` and labels builder failures `stage=index_empty` instead of `build_failed`. The new tests use `exit 1`, which the real builder never returns.\n  WHY: The stage telemetry cannot tell packaging failures from indexing failures, so `semble_bootstrap_failed_stages` in `scripts/cost_audit.py` reaches the wrong conclusion. Severity disagreement: opus-5_5 said MAJOR, while sonnet-5_5, luna and glm-5_3-flash said NIT. The highest is used.\n- scripts/collect_workflow_logs.py:1238-1242,1253-1259,1271 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `_sanitized_prepush_gate_timing` docstring says \"a stored False is never raised\". But a stored False sets `run2_single_run=False`, and `_prepush_gate_hit_timeout` still raises it to True when `run1_secs >= timeout_secs > 0`.\n  WHY: Only hand-edited or poisoned cache rows are affected. The docstring misstates the contract, and the collector and `scripts/analyze_workflow_logs.py` differ on such rows. All three reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/semble_helpers.sh:307,326-334 | severity=MAJOR | confidence=4\n  PROBLEM: The real builder is fail-soft and always exits 0. Failures go through `mark_unavailable` (lines 142-167), so they arrive with `build_rc=0` and no index file and are classed `index_empty`, not `build_failed`. The `build_failed` tests use `exit 1`, which the real builder never returns.\n  WHY: The feature exists to separate packaging failures from indexing failures. The builder's unstaged failed line suppresses the helper's staged line, so `semble_bootstrap_failed_stages` in `scripts/cost_audit.py` counts these as `index_empty`. Suggested fix: add a branch for `build_rc` 0 plus a `state=failed` line in the build log.\n- scripts/collect_workflow_logs.py:1238-1242,1253-1271 | severity=NIT | confidence=5\n  PROBLEM: The docstring says \"a stored False is never raised\", but a stored False with `run1_secs >= timeout_secs > 0` is raised to True via `_prepush_gate_hit_timeout`. The analyzer (`scripts/analyze_workflow_logs.py` lines 671-677) keeps it False.\n  WHY: Only hand-edited or poisoned cache rows are affected. The docstring is wrong about the contract, and the collector and analyzer differ. Suggested fix: reword the docstring.\n- HARDENING_SUGGESTIONS: scripts/semble_helpers.sh, the fail_stage chain at lines 326-334. Add an `elif` for `build_rc=0` plus `state=failed` in the build log. About 2-3 lines.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py (`_sanitized_prepush_gate_timing` docstring, `run2_single_run`, `_prepush_gate_hit_timeout`) | severity=NIT | confidence=4\n  PROBLEM: The docstring is wrong. A stored False is still raised to True when `run1_secs >= timeout_secs > 0`.\n  WHY: Nothing breaks at runtime, and only hand-edited or poisoned cache rows are affected. The collector says True and the analyzer keeps False. Fix: reword the docstring.\n- scripts/semble_helpers.sh (`semble_ensure_ready` fail_stage chain) | severity=NIT | confidence=3\n  PROBLEM: `build_semble_wrapper.sh` is fail-soft (`mark_unavailable` calls at lines 234 and 332-386, `exit 0` at line 166). Real builder failures arrive with `build_rc=0` and are classed `index_empty` or `wrapper_missing`, not `build_failed`. The new tests use `exit 1`.\n  WHY: Only the diagnostic `stage=` label is affected. The failure line is still logged, and the return code and state file are unchanged. Fix: when `build_rc` is 0 and the build log has a `state=failed` line, set `build_failed`.\n- Checked and not a finding: the `build_rc` capture and the `deadline` handling for 124. The `prepush_hit_timeout` change in `analyze_workflow_logs.py` was also checked, and no defect was found.\n- HARDENING_SUGGESTIONS: scripts/semble_helpers.sh, the fail_stage chain. Add a `build_rc` 0 plus `state=failed` check before the index checks. About 3 lines.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/semble_helpers.sh:331-334 (also scripts/build_semble_wrapper.sh:142-166, 232-235) | severity=NIT | confidence=5\n  PROBLEM: Builder failures are reported as `stage=index_empty`. The builder's `mark_unavailable` removes the index and exits 0, so the helper reaches the empty-index check instead of classifying `build_failed`.\n  WHY: The new stage telemetry misattributes real bootstrap failures and does not give the failure-stage diagnosis this change is meant to record.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:1238-1242,1253-1259,1271 | severity=NIT | confidence=4\n  PROBLEM: The docstring says \"a stored False is never raised\", but a stored False sets `run2_single_run=False` and `run1_secs >= timeout_secs` still derives True. `scripts/analyze_workflow_logs.py` `_normalized_run_view` (line ~674) keeps a stored False, so the two derive different flags for the same row.\n  WHY: No runtime failure. The harm is a documented contract the code contradicts, and a collector/analyzer disagreement on hand-edited rows only. Fix: reword the docstring.\n- scripts/semble_helpers.sh:~323-339 | severity=NIT | confidence=3\n  PROBLEM: `build_semble_wrapper.sh` is fail-soft (\"Exit code: always 0\", lines 21-22; `mark_unavailable` `exit 0` at line 166), so `build_rc -ne 0` and `-eq 124` rarely fire for real builder failures. The failure removes the index and is classed `index_empty`. The new test `test_lazy_stage_build_failed_silent_builder` uses `exit 1`.\n  WHY: The gate still fails closed and logs `state=failed`, but `semble_bootstrap_failed_stages` merges packaging failures into `index_empty`. Fix: when the build log has a `state=failed` line, set `build_failed`.\n- HARDENING_SUGGESTIONS: scripts/semble_helpers.sh, `semble_ensure_ready` build-failure classification block (~lines 323-339). Add an `elif` that greps the build log for `state=failed` before the empty-index check. About 2 lines.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "582c669d887d7a0ac17eed0816153f677e90f5ee9a24df310129f4372d2e0e35",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12727,
+    "run_id": "53003319070",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53003319070",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231171129_1f8ec85d57",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12727,
+    "run_id": "53003319070"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T17:11:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
