@@ -31,21 +31,26 @@
       "run_id": 52971862601,
       "run_status": "in_progress",
       "started_at": "2026-12-31T13:19:31Z",
-      "substate": "BuildingPrompt",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 10,
+        "output": 6291,
+        "total": 6301
+      },
       "tracking_issue": 12709,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-31T13:34:35Z",
+  "tick_at": "2026-12-31T13:42:04Z",
   "totals": {
     "deferred": 0,
     "running": 2,
     "tokens": {
-      "input": 12,
-      "output": 6755,
-      "total": 6767
+      "input": 22,
+      "output": 13046,
+      "total": 13068
     },
     "tracking_issues": 3
   },
