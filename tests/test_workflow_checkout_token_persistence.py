@@ -24,6 +24,7 @@ Checkouts using only ``github.token`` and other paths are not selected.
 from __future__ import annotations
 
 import posixpath
+import re
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,8 @@ SUPPORT_SOURCE_SNAPSHOT_PREFIX = ".codex-workflow-src-"
 MIN_EXPECTED_SUPPORT_CHECKOUTS = 40
 CHECKOUT_ACTION_PREFIX = "actions/checkout@"
 GH_PAT_TOKEN_MARKER = "secrets.GH_PAT"
+# Index form `secrets['GH_PAT']`, matched on the lowercased token text.
+GH_PAT_TOKEN_INDEX_RE = re.compile(r"secrets\[\s*['\"]gh_pat['\"]\s*\]")
 
 # Explicit exemptions keyed by (repo-relative workflow path, step name), value
 # is the reason. Add an entry only for a step that is marked in the workflow
@@ -97,7 +100,11 @@ def _gh_pat_support_checkouts() -> list[tuple[str, str, str, dict[str, Any]]]:
 					continue
 				# GitHub resolves secret names case-insensitively, so
 				# `secrets.gh_pat` must be selected too.
-				if GH_PAT_TOKEN_MARKER.lower() not in str(with_block.get("token", "")).lower():
+				token_text = str(with_block.get("token", "")).lower()
+				if (
+					GH_PAT_TOKEN_MARKER.lower() not in token_text
+					and not GH_PAT_TOKEN_INDEX_RE.search(token_text)
+				):
 					continue
 				step_name = step.get("name")
 				if not isinstance(step_name, str) or not step_name:
