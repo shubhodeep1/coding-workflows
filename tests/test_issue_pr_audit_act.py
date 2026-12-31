@@ -205,18 +205,26 @@ def test_tracking_url_and_processed_report_count_as_tracked(tmp_path: Path) -> N
 
 
 def test_tracking_field_starting_with_none_files_the_plan(tmp_path: Path) -> None:
-	"""#12669: `none. <url> (closed)` and a bare `None` name no tracker, so the plan is filed."""
-	text = _report(["closed tracker plan", "bare none plan"], tracking={
-		1: f"none. https://github.com/{HOST}/issues/12467 (closed) covered only part of it",
+	"""#12669: `none. <url> (closed)`, a bare `None`, and a bulleted, backticked or emphasised `none` name no tracker."""
+	closed = f"https://github.com/{HOST}/issues/12467 (closed)"
+	text = _report(["closed tracker plan", "bare none plan", "bulleted none plan", "backticked none plan", "emphasised none plan"], tracking={
+		1: f"none. {closed} covered only part of it",
 		2: "None",
+		3: f"\n  - none. {closed}",
+		4: f"`none`. {closed}",
+		5: f"**none**. {closed}",
 	})
 	plans = act.parse_plans(text)
-	assert [act.plan_tracking_url(plan) for plan in plans] == ["", ""]
+	assert plans[2]["fields"]["existing tracking"].startswith("- none.")
+	assert [act.plan_tracking_url(plan) for plan in plans] == ["", "", "", "", ""]
 	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-30.md": text})
 	transport = FakeTransport()
 	result = _file(transport, sources)
-	assert result["counts"]["filed"] == 2 and result["counts"]["tracked"] == 0
-	assert [payload["title"] for payload in transport.created] == ["Audit fix: closed tracker plan", "Audit fix: bare none plan"]
+	assert result["counts"]["filed"] == 5 and result["counts"]["tracked"] == 0
+	assert [payload["title"] for payload in transport.created] == [
+		"Audit fix: closed tracker plan", "Audit fix: bare none plan", "Audit fix: bulleted none plan",
+		"Audit fix: backticked none plan", "Audit fix: emphasised none plan",
+	]
 	assert result["complete_reports"] == ["issue-pr-audit-2026-11-30.md"]
 
 

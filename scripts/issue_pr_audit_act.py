@@ -154,7 +154,9 @@ PLAN_HEADING_RE = re.compile(r"^### +(AUD-[0-9]{3}):[ \t]*(.*?)\s*$")
 FIELD_RE = re.compile(r"^(?:[-*][ \t]+)?\*\*([A-Za-z][A-Za-z /-]{0,40}?)(?::\*\*|\*\*:)[ \t]*(.*)$")
 GITHUB_ITEM_URL_RE = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pull)/[0-9]{1,9}(?![0-9])")
 # #12669: an **Existing tracking** field starting with this word names no tracker.
-TRACKING_NONE_RE = re.compile(r"none\b", re.IGNORECASE)
+# Leading Markdown noise is skipped: parse_plans keeps continuation lines as
+# written, so a bulleted (`- none.`), backticked or emphasised `none` counts too.
+TRACKING_NONE_RE = re.compile(r"[-*`_\s]*none(?![A-Za-z0-9])", re.IGNORECASE)
 RUN_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]{1,20}$")
 AUTO_CLOSE_RE = re.compile(
 	r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[ \t]*:?[ \t]*"
