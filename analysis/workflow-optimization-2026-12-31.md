@@ -644,3 +644,217 @@ Existing guard: `tests/test_workflow_file_size_limit.py:66-98` fails CI for any 
 | Code modularization | `.github/actions/install-codex/action.yml`, new `.github/actions/resolve-support-ref/action.yml`, new `scripts/wla_phase_helpers.sh`, `.github/workflows/workflow-log-analysis.yml`, `.github/workflows/plan.yml`, the 11 workflows holding the support-ref bootstrap, `tests/test_workflow_support_ref_follows_pin.py` | Large |
 | Expression size reduction | `.github/workflows/plan.yml`, `.github/workflows/orchestrate_poll.yml`, `.github/workflows/test-and-mark-stable.yml` | Small |
 | Medium/Low fixes | `.github/workflows/{cancel_on_pr_close,sync_ai_labels,orchestrate}.yml` and the other support-checkout sites (SEC-001), new `tests/test_workflow_checkout_credentials.py`, `.github/workflows/workflow_integrity.yml`, `.github/workflows/review_autofix_sweep.yml`, `.github/workflows/orchestrate_poll.yml`, `.github/workflows/workflow-log-analysis.yml`, `prompts/mode-workflow-audit.txt`, `tests/test_workflow_file_size_limit.py`, an `agents.d/` fragment, this report's Reliability 3 / Speed 1 text | Medium |
+## API Call Consolidation & Dead-Call Analysis (2026-12-31)
+
+### Safety Tag Legend
+`SAFE_TO_MERGE` means static reading proves every merge precondition: same endpoint and parameters, same token, same pagination, same step or function, no mutation in between that could change the answer, the same error handling, and any existing cache contract kept. The implement stage may act on these without further review. `NEEDS_VERIFICATION` means the change looks right, but at least one of those preconditions can't be proven from the code alone. The listed checks must pass before anyone implements it. `RISKY_SKIP` means a hard trigger applies: pagination, a retry or stall-recovery path, code written to defend against races, the poll path, or a log line that a test or parser reads. These are listed only so they are visible. Do not auto-implement them.
+
+### Consolidation Candidates (MERGE-###)
+
+**MERGE-001**
+- **Safety tag:** `NEEDS_VERIFICATION`
+- **Files:**
+  - `.github/workflows/cancel_on_pr_close.yml:321-465`: `_cpr_match_unlinked_closed_pr_runs`, GraphQL call at 389-394.
+  - `.github/workflows/cancel_on_pr_close.yml:475-542`: `_cpr_fetch_pr_state_batches`, GraphQL call at 509-513.
+  - Both are called back to back in the scheduled branch at 576-585.
+- **Calls:**
+  - Today: `ceil(linked PRs / 50)` + `ceil(unlinked branches / 50)` GraphQL calls per scheduled tick.
+  - Proposed: `ceil((linked PRs + unlinked branches) / 50)`. That saves 1 call on a tick where both sets are non-empty and together fit in one batch.
+- **Endpoints:** `POST /graphql`. One query uses `repository.pullRequest(number:)` aliases; the other uses `repository.pullRequests(headRefName:, first:20)` aliases.
+- **Evidence:** both helpers read the same snapshot file, one right after the other, with no write in between:
+  ```bash
+              _cpr_fetch_pr_state_batches \
+                "${cleanup_tmp_dir}/pr-numbers.txt" \
+                "${pr_states_file}"
+              unlinked_match_file="${cleanup_tmp_dir}/unlinked-matched-ids.txt"
+              _cpr_match_unlinked_closed_pr_runs "${active_runs_file}" "${unlinked_match_file}"
+  ```
+  - Both build aliased `repository{...}` queries in batches of 50 and fail open by keeping the runs.
+  - The batching note at 319-320 only checked that the PR-state helper cannot answer branch lookups. It did not consider sending both alias sets in one query.
+- **Proposed fix:**
+  - Add a combined builder that puts the `pr_<n>:pullRequest(number:)` aliases and the `b<i>:pullRequests(headRefName:)` aliases into the same `repository{}` selection, capped at 50 aliases in total per call.
+  - Parse each half out with the existing jq filters.
+  - Keep both helpers as fallbacks.
+  - Keep `CANCEL_ON_PR_CLOSE op=sweep_unlinked … lookup=` (line 464) computed from the unlinked aliases only.
+- **Safety rationale:** the two reads are in the same step with no mutation between them, but they handle errors separately. Today a failed PR-state batch does not stop the unlinked lookup. A combined call would fail both, and both would then fail open by keeping the runs. The query's GraphQL node cost is also unproven.
+- **Downstream signal:** before implementing:
+  1. Confirm from real ticks how often both sets are non-empty. The five consumer runs in this window were idle (`examined=0`), so the saving may be close to zero.
+  2. Confirm that 50 `pullRequests(first:20)` aliases plus PR aliases stay under GitHub's GraphQL node limit.
+  3. Confirm that `GH_RETRY_MAX_ATTEMPTS: "2"` and the 120 s rate-limit cap (lines 215-223) still fit the 5-minute job with one larger query.
+  4. Confirm no test pins the per-helper batch warnings.
+
+**MERGE-002**
+- **Safety tag:** `RISKY_SKIP`
+- **Files:**
+  - `scripts/review_merge_train.sh:5969-5974`: the first marker listing, through `_mt_find_marker_comment_id` → `_mt_find_marker_comment` at 995-1001, listing at 999-1000.
+  - `scripts/review_merge_train.sh:5993-5994`: `_mt_upsert_comment` lists again at 1073, then reads one comment at 1077, then writes at 1081 or 1084.
+  - Writes in between: 5975-5981 (`_mt_replace_comment` PATCH), 5985 (label DELETE that claims the release), 5990 (review dispatch).
+- **Calls:**
+  - Today, per released PR: 2 paginated comment listings (at least 2 calls), plus 1 single-comment GET when a released marker already exists, plus 1 write.
+  - Proposed: 1 listing filtered for both `<!-- merge-train:queued -->` and `<!-- merge-train:released -->` (lines 207-208), with no GET, plus 1 write.
+- **Endpoints:** `GET /repos/{r}/issues/{pr}/comments?per_page=100` (`--paginate`) twice, and `GET /repos/{r}/issues/comments/{id}`.
+- **Evidence:**
+  ```bash
+  		if ! _mt_resolve_automation_login || ! release_queue_comment_id="$(_mt_find_marker_comment_id "${num}" "${MT_MARKER}")"; then
+  ...
+  			_mt_upsert_comment "${num}" "${MT_RELEASED_MARKER}" "${release_comment_body}" \
+  ```
+  `_mt_upsert_comment` gets no 4th argument here, so it runs the same paginated listing again (line 1073) for the same PR.
+- **Proposed fix:** one listing per release iteration that returns the newest ids for both markers. Pass the released-marker id as the 4th argument to `_mt_upsert_comment`.
+- **Safety rationale:** three hard triggers apply:
+  - The listing is paginated.
+  - The calls sit around a release claim built to stop two concurrent release invocations from both claiming a PR ("Concurrent release invocations cannot both claim it", 5982-5984).
+  - The path runs in the poll's `merge_train_release` step (`orchestrate_poll.yml:434`), which made 22–23 calls per tick on the shared PAT in this window.
+- **Downstream signal:** do not auto-implement. Manual review must show that no peer, such as the `cancel_on_pr_close.yml` event-path release, can post or edit a released marker between the pre-claim listing and the upsert. Otherwise the merged version could POST a duplicate where today it PATCHes.
+
+### Redundant Re-Fetch (REUSE-###)
+
+**REUSE-001**
+- **Safety tag:** `SAFE_TO_MERGE`
+- **Files:**
+  - `tools/runner_scaler/env_gap_check.py:180-239`: `recent_droplet_jobs`, jobs read at 202.
+  - `tools/runner_scaler/env_gap_check.py:253-287`: `hosted_baseline` → `_hosted_job_in_runs`, jobs read at 281.
+  - `tools/runner_scaler/env_gap_check.py:305-314` and `345`: `check()` declares the cache and calls both functions.
+  - All run in one Python process from the "Scan do-runner job logs" step (`.github/workflows/runner-env-gap-check.yml:52`, invoked at 124).
+  - The file is under `tools/`, not `scripts/`, but its calls are this workflow step's API calls. That is the `runner_env_gap_check` row in the report: 116 calls, run 52888313858.
+- **Calls:**
+  - Today: 1 jobs read for every run in the window, plus up to 20 jobs reads per uncached baseline lookup (docstring at 256-257). The cache is seeded only by baseline reads, so each completed run that `recent_droplet_jobs` already read is read again.
+  - Proposed: 0 repeat reads for completed runs already read in this pass.
+  - The exact saving was not measured. It is at most 10 reads per baseline lookup from the first window.
+- **Endpoint:** `GET /repos/{r}/actions/runs/{run_id}/jobs?per_page=100`. Both sites use the same URL and the same `Client`.
+  ```python
+  			run_jobs = client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])   # 202
+  			run_jobs = client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])   # 281
+  	# Jobs listings read for baselines, shared by every marker job of a pass.
+  	run_jobs_cache: dict = {}
+  ...
+  			jobs = recent_droplet_jobs(client, repo, since, max_jobs, errors)
+  ```
+- **Evidence:** lines 246-249 say the baseline walks a workflow's newest runs first. Those are the droplet runs that `recent_droplet_jobs` has just listed jobs for. The cache key is `(repo, run["id"])` (line 277), and only the baseline path fills it (lines 282-283).
+- **Proposed fix:**
+  - Add an optional trailing parameter `run_jobs_cache: dict | None = None` to `recent_droplet_jobs`. This is the same name and meaning as the existing parameter in `hosted_baseline` and `_hosted_job_in_runs`, so nothing new is introduced.
+  - After a successful read at line 202, when `run.get("status") == "completed"`, set `run_jobs_cache[(repo, run["id"])] = run_jobs`.
+  - Pass `run_jobs_cache` at line 314; it is already declared at 307, before the loop.
+  - Update the comment at 306 to say the cache is also seeded by the window scan.
+  - Do not cache failed reads; the `except` at 203-207 stays as it is.
+- **Safety rationale:**
+  - Same endpoint, parameters, token and single page.
+  - One read-only step, no concurrency.
+  - Failed reads are not cached, so errors behave exactly as today.
+  - Both reads go through the same transport retry in `Client._open` (90-128); there is no retry loop in the caller.
+  - It extends the documented pass-local cache.
+  - Caching only completed runs avoids storing jobs that are still running.
+  - The `api_calls=` key is unchanged; only its value goes down (`scripts/collect_workflow_logs.py:227` parses the key).
+- **Downstream signal:** in `tools/runner_scaler/env_gap_check.py`, have `recent_droplet_jobs` store each successful jobs read for a `completed` run in `check()`'s existing `run_jobs_cache`, passed as a new optional trailing parameter, so `_hosted_job_in_runs` stops reading those runs again.
+
+**REUSE-002**
+- **Safety tag:** `NEEDS_VERIFICATION`
+- **Files:**
+  - `.github/workflows/review_autofix_sweep.yml:507-513`: the default-branch read.
+  - `.github/workflows/review_autofix_sweep.yml:371-385`: the open-PR listing in the same step, made earlier.
+  - Readers of the value: 584 and 612-613 (provenance check, #6629), 781 and 803.
+- **Calls:** today 1 per tick that has at least one candidate. Proposed: 0.
+  - Both calls use `READ_TOKEN` (`github.token`, line 258), so this does not relieve the shared PAT.
+- **Endpoints:** `GET /repos/{r}`, which can be replaced by `base.repo.default_branch` from `GET /repos/{r}/pulls?state=open`.
+  ```bash
+            sweep_default_branch="$(GH_TOKEN="${READ_TOKEN}" gh api "repos/${REPOSITORY}" --jq .default_branch 2>/dev/null || true)"
+  ```
+- **Evidence:** the read runs only after `total > 0` (494-498), so the PR listing always has at least one row with `base.repo`. `scripts/unblock_judge.sh:3838` and `5155` already take `.base.repo.default_branch` from a PR payload.
+- **Proposed fix:**
+  - Add `default_branch: (.base.repo.default_branch // "")` to the projection at 373-385, or compute it once from the raw pages.
+  - Require every row to have the same value.
+  - Keep the regex check and the `AUTOFIX_SWEEP_SKIPPED reason=default_branch_unavailable` fallback at 508-513.
+- **Safety rationale:** same step, same token, nothing written in between. But it replaces the source of a provenance guard, and a test pins the current call text exactly.
+- **Downstream signal:**
+  1. Confirm that the list-pulls response includes `base.repo.default_branch`.
+  2. Update `tests/test_review_autofix_sweep_stale_queued.py:425` (stub) and `525-531`, which `index()` the exact read text and assert `count("--jq .default_branch") == 1`.
+  3. Confirm the projected `prs_json` rows (which `review_sweep_annotate_head_gate` passes through) gain no new field that changes `ci-cancelled-pr-snapshot.json` for the consumers at 1321 and 1350.
+
+**REUSE-003**
+- **Safety tag:** `NEEDS_VERIFICATION`
+- **Files:**
+  - `scripts/review_merge_train.sh:1069-1086`: `_mt_upsert_comment`, GET at 1077.
+  - The id comes from the listing at 1157 (`_mt_find_marker_comment`, 995-1001) on the gate path at 1191-1199.
+- **Calls:** today, per queued-PR gate pass with an existing marker: listing + GET + (PATCH unless the body is identical). Proposed: listing + (PATCH unless identical).
+- **Endpoint:** `GET /repos/{r}/issues/comments/{id}`. The body was already in the paginated `GET /repos/{r}/issues/{pr}/comments` response.
+  ```bash
+  		existing_body="$(gh_retry gh api "repos/${MT_REPO}/issues/comments/${existing_id}" --jq '.body' 2>/dev/null || true)"
+  ```
+- **Evidence:** the listing at 999-1000 receives full comment objects, but its `--jq` keeps only `"\(.id) \(.created_at)"`.
+- **Proposed fix:**
+  - Add a separate helper, `_mt_find_marker_comment_with_body` (no existing identifier has that name), that also emits `(.body | @base64)`.
+  - Use it only on the gate path, and pass the decoded body to a new optional 5th argument of `_mt_upsert_comment`.
+- **Safety rationale:** the existing output format can't be extended. Line 1163 reads `queued_comment_created="${queued_comment#* }"`, and `scripts/merge_controller_act.sh:263` uses the `_id` wrapper, so a third field would corrupt `created_at`. The change also touches a paginated call.
+- **Downstream signal:**
+  1. Confirm that a base64 round trip matches today's `$(...)` exact-string comparison at 1078, where trailing newlines are stripped on both sides.
+  2. Confirm the saving matters: the gate path runs once per review run of a queued PR, not per poll tick.
+  3. Confirm no test stubs exactly two `gh` invocations for this path.
+
+**REUSE-004**
+- **Safety tag:** `NEEDS_VERIFICATION`
+- **Files:**
+  - `scripts/review_final_ci_sweep.sh:661`: `ci.yml/runs?per_page=100` on `GH_PAT || github.token`, from step "Ensure the final CI run on reviewed PR heads" (`.github/workflows/review_autofix_sweep.yml:1336-1399`, token at 1341).
+  - `scripts/ci_cancelled_rerun.py:1406-1413`, with `list_runs` at 774-822: `ci.yml/runs` for completed, queued, in_progress and pending, each `per_page=100`, using `github.token`. This is the step just before, "Re-run cancelled CI failed jobs once" (1307-1328, token at 1310).
+- **Calls:** today 1 PAT call per tick, plus 4 job-token calls. Proposed: 0 PAT calls when the earlier step's listings were written and validated, with the PAT read kept as the fallback.
+- **Endpoint:** `GET /repos/{r}/actions/workflows/ci.yml/runs`.
+  ```bash
+  	listing="$(gh_retry _safe_gh_jq "repos/${REPOSITORY}/actions/workflows/${wf}/runs?per_page=100" 2>/dev/null || echo "")"
+  ```
+- **Evidence:**
+  - `list_runs` rejects any truncated active listing (795-797).
+  - Together, the newest 100 completed runs and the complete active lists contain every run in the newest-100-of-any-status window. A completed run inside that window has fewer than 100 newer runs of any status, so it is also among the newest 100 completed. Coverage (676-689) can therefore only grow.
+  - The shared PAT fell to 1,106 remaining at this sweep (report GH API table), so moving a call to the job token is the saving that matters.
+- **Proposed fix:**
+  - Have `ci_cancelled_rerun.py` write `{"workflow_runs": completed + active}` to `${RUNNER_TEMP}/ci-runs-listing.json` after a successful listing.
+  - In `review_final_ci_sweep.sh`, use that file when it is present, not a symlink, and of the right shape. Otherwise keep line 661.
+- **Safety rationale:**
+  - The token is different (job token vs PAT).
+  - A write happens in between: `rerun-failed-jobs` POST at `ci_cancelled_rerun.py:904` moves a run from completed back to queued.
+  - `ci_cancelled_rerun.py` may list nothing; it returns early at 1402-1403 when no PR is eligible, though the backstop at 4366-4382 still lists.
+  - The listing has two more readers whose expectations about its shape are unverified: base-sync red-wins (294, through `FINAL_CI_SWEEP_LISTING_FILE`, 857-858) and `pipeline_loop_vitals.py` (902-903).
+- **Downstream signal:**
+  1. Confirm `_pr_final_ci_decision` gives the same `exists …` answer for a run that was re-run during the tick.
+  2. Confirm `base_red_wins_jq` (around 294) and `pipeline_loop_vitals.py --listing-file` accept a listing that is not just the newest 100 runs.
+  3. Confirm the job token's `actions: read` scope covers the read.
+  4. Measure how often the file would be missing.
+
+**REUSE-005**
+- **Safety tag:** `RISKY_SKIP`
+- **Files:** `scripts/ci_cancelled_rerun.py:851-870` (`current_pr_heads`, called at 1417 and 4397). It lists open PRs again although the sweep's snapshot from `.github/workflows/review_autofix_sweep.yml:371-385` is passed in as `CI_CANCELLED_PR_SNAPSHOT` (1321).
+- **Calls:** today 1 or more pages per tick on the job token. Proposed: unchanged.
+- **Endpoint:** `GET /repos/{r}/pulls?state=open&per_page=100` (`--paginate --slurp`).
+  ```python
+  	# The sweep's earlier /pulls listing predates review dispatch; its
+  	# review-run cache has no live PR heads. Refresh once for all PRs,
+  	# not per PR; a failed/partial page cannot authorize a rerun.
+  ```
+- **Safety rationale:** the read is paginated and exists to guard against a race: heads can move during the dispatch loop between the two steps. Reusing the snapshot would let a stale head authorize a `rerun-failed-jobs` POST.
+- **Downstream signal:** do not implement. It is listed only so that no later pass "deduplicates" it.
+
+### Dead Calls (DEAD-API-###)
+No findings. Every read checked in this pass has its result used:
+- `smoke_issue_state` (`review_autofix_sweep.yml:906-907`)
+- `review_sweep_final_ci_state`'s runs read (`review_sweep_head_gate.sh:485-501`)
+- `existing_body` (`review_merge_train.sh:1077-1078`)
+- `fixture_login` (`auto_release_stable.sh:1174-1180`)
+- the `_mt_lease_idle_probe` refs listing, already reused through `_MT_LEASE_REFS_SEED` (`review_merge_train.sh:2508`, `2833-2836`)
+
+### Cross-References to Deep Audit Section
+- API-001: NEEDS_VERIFICATION — new details:
+  - The per-head read uses `READ_TOKEN` (the job token), so it does not touch the shared PAT.
+  - It and `review_sweep_judge_final_ci_wait` (`review_sweep_head_gate.sh:745-770`) never run on the same PR: one needs `head_gate_state == "success"`, the other `!= "success"`. So each PR gets at most one per-head read per tick.
+  - The fix should reuse `_pr_ensure_final_ci`'s existing hook for a caller-supplied listing (`PR_FINAL_CI_RUNS_JSON`, `pr_checks_lib.sh:2097` and `2128-2130`) instead of a new format.
+  - Keep the per-head fallback for any head whose runs straddle the listing window. A listing that holds the newer failed run but not an older success turns the answer into `failure`.
+- API-002: NEEDS_VERIFICATION — agreed. New details: the issue-state read uses `READ_TOKEN` (line 906). The only PAT call on this path is `gh api user` (894), read once per tick and only when a smoke PR exists. Check that the `closingIssuesReferences` selection that feeds the projection at `review_sweep_head_gate.sh:449-450` can add `state` without changing the `pl.closing` shape that `pr_priority_lane_verified` reads.
+- API-003: RISKY_SKIP — `tests/test_auto_release_stable.py:1111` asserts the log line `AUTO_RELEASE_FIXTURE_CLEANUP outcome=read_failed lookup=search kind=issue`, which the merge would change. Each search also reads a single `per_page=100` page (`auto_release_stable.sh:1181`), so one combined search would halve the room for each kind.
+
+### Summary Counts
+
+| Tag | Count | IDs |
+|---|---|---|
+| SAFE_TO_MERGE | 1 | REUSE-001 |
+| NEEDS_VERIFICATION | 6 | MERGE-001, REUSE-002, REUSE-003, REUSE-004; cross-ref API-001, API-002 |
+| RISKY_SKIP | 3 | MERGE-002, REUSE-005; cross-ref API-003 |
+
+### Implement-Stage Handoff
+- REUSE-001: seed `check()`'s existing `run_jobs_cache` from `recent_droplet_jobs` in `tools/runner_scaler/env_gap_check.py`. Cache only successful reads of `completed` runs; the parameter is optional and added last.
