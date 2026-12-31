@@ -12,37 +12,14 @@
       "run_status": "in_progress",
       "started_at": "2026-12-31T09:28:34Z",
       "substate": "Succeeded",
+      "tokens": {
+        "input": 18,
+        "output": 10308,
+        "total": 10326
+      },
       "tracking_issue": 12667,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12691,
-      "head_branch": "ai/issue-12691",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52933465379",
-      "issue_status": "done",
-      "local_id": "follower-state-detail",
-      "phase": "ai:done",
-      "run_id": 52933465379,
-      "run_status": "in_progress",
-      "started_at": "2026-12-31T08:42:56Z",
-      "tracking_issue": 12690,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12691,
-      "head_branch": "ai/issue-12691",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52936558435",
-      "issue_status": "done",
-      "local_id": "follower-state-detail",
-      "phase": "ai:done",
-      "run_id": 52936558435,
-      "run_status": "in_progress",
-      "started_at": "2026-12-31T09:05:50Z",
-      "tracking_issue": 12690,
-      "wave": 1,
-      "workflow": "CI [pr:12718] [delta]"
     },
     {
       "github_issue": 12692,
@@ -54,87 +31,15 @@
       "run_id": 52939967819,
       "run_status": "in_progress",
       "started_at": "2026-12-31T09:30:03Z",
-      "substate": "LaunchingAgentProcess",
-      "tracking_issue": 12690,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12693,
-      "head_branch": "ai/issue-12693",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52932347572",
-      "issue_status": "done",
-      "local_id": "sec001-checkouts-a",
-      "phase": "ai:done",
-      "run_id": 52932347572,
-      "run_status": "in_progress",
-      "started_at": "2026-12-31T08:34:38Z",
       "substate": "Succeeded",
       "tokens": {
-        "input": 6,
-        "output": 2461,
-        "total": 2467
+        "input": 2,
+        "output": 1623,
+        "total": 1625
       },
       "tracking_issue": 12690,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12693,
-      "head_branch": "ai/issue-12693",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52936949424",
-      "issue_status": "done",
-      "local_id": "sec001-checkouts-a",
-      "phase": "ai:done",
-      "run_id": 52936949424,
-      "run_status": "in_progress",
-      "started_at": "2026-12-31T09:08:36Z",
-      "tracking_issue": 12690,
-      "wave": 1,
-      "workflow": "CI [pr:12717] [delta]"
-    },
-    {
-      "github_issue": 12695,
-      "head_branch": "ai/issue-12695",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52931910793",
-      "issue_status": "done",
-      "local_id": "sec001-checkouts-c",
-      "phase": "ai:done",
-      "run_id": 52931910793,
-      "run_status": "in_progress",
-      "started_at": "2026-12-31T08:31:27Z",
-      "substate": "StreamingTurn",
-      "tracking_issue": 12690,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12695,
-      "head_branch": "ai/issue-12695",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52936552130",
-      "issue_status": "done",
-      "local_id": "sec001-checkouts-c",
-      "phase": "ai:done",
-      "run_id": 52936552130,
-      "run_status": "in_progress",
-      "started_at": "2026-12-31T09:05:48Z",
-      "tracking_issue": 12690,
-      "wave": 1,
-      "workflow": "CI [pr:12715] [delta]"
-    },
-    {
-      "github_issue": 12696,
-      "head_branch": "ai/issue-12696",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52940978990",
-      "issue_status": "done",
-      "local_id": "sweep-pr-listing-retry",
-      "phase": "ai:done",
-      "run_id": 52940978990,
-      "run_status": "in_progress",
-      "started_at": "2026-12-31T09:37:09Z",
-      "tracking_issue": 12690,
-      "wave": 1,
-      "workflow": "CI quick"
     },
     {
       "github_issue": 12696,
@@ -146,6 +51,12 @@
       "run_id": 52940979121,
       "run_status": "in_progress",
       "started_at": "2026-12-31T09:37:09Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 2072,
+        "total": 2076
+      },
       "tracking_issue": 12690,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
@@ -169,6 +80,20 @@
       "tracking_issue": 12690,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12698,
+      "head_branch": "ai/issue-12698",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52940416164",
+      "issue_status": "done",
+      "local_id": "workflow-audit-prompt-limits",
+      "phase": "ai:done",
+      "run_id": 52940416164,
+      "run_status": "in_progress",
+      "started_at": "2026-12-31T09:33:08Z",
+      "tracking_issue": 12690,
+      "wave": 1,
+      "workflow": "CI [pr:12713] [delta]"
     },
     {
       "github_issue": 12710,
@@ -226,14 +151,14 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-31T09:45:50Z",
+  "tick_at": "2026-12-31T10:14:34Z",
   "totals": {
     "deferred": 0,
-    "running": 14,
+    "running": 8,
     "tokens": {
-      "input": 16,
-      "output": 7861,
-      "total": 7877
+      "input": 34,
+      "output": 19403,
+      "total": 19437
     },
     "tracking_issues": 3
   },
@@ -261,13 +186,13 @@
     },
     {
       "current_wave": 1,
-      "integration_ahead_by": "1",
+      "integration_ahead_by": "2",
       "issue_counts": {
         "closed": 1,
-        "done": 6,
+        "done": 5,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 1,
+        "merged": 2,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
