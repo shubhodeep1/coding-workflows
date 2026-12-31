@@ -132,7 +132,18 @@
 # created; a failed comment fails the ops (no create, no reset). A failed
 # listing (more than 2000 records, or an unknown pipeline login) falls back to
 # creating the issue (fail open).
+# Issue #12673: for a pull request item (ITEM_KIND=pr) with no such
+# follow-up, the same listing also matches the review loop's open
+# review-findings follow-up of the PR (review_apply_fixes.sh: title exactly
+# `Review findings the autofix editor cannot reach - PR #<n>` and a body line
+# exactly `<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=<n> -->`), unless a body
+# line routes it `pr_branch` (`<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=<n>
+# route=pr_branch ...`, a must-fix blocker, #12533). An unblock follow-up wins
+# over a findings issue; the instructions are commented on the oldest match
+# and nothing is created. Issue items never take this match.
 # Log keys: UNBLOCK_JUDGE item=<n> op=create_issue outcome=deduped|dedupe_comment_failed existing=<m>,
+# UNBLOCK_JUDGE item=<n> op=create_issue outcome=followup_merged_into_existing existing=<m>,
+# UNBLOCK_JUDGE item=<n> op=create_issue outcome=dedupe_comment_failed existing=<m> match=review_findings,
 # UNBLOCK_JUDGE item=<n> op=followup_lookup outcome=none|failed|truncated [reason=login_unknown],
 # UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED (default true; #10383; `false` off, any
 # other value off with a warning; also read by scripts/unblock_actions.py):
@@ -2510,11 +2521,24 @@ unblock_send_heal_report()
 # grows with the login's open-issue backlog, so at most 2000 records are read
 # (`head` stops the listing); more returns 2 (truncated) and the caller
 # creates the issue (fail open).
+# Issue #12673: for a pull request item (ITEM_KIND=pr) the same listing also
+# yields the review loop's open review-findings follow-up of the PR, so no
+# extra call is made (the §14 audit above holds). review_apply_fixes.sh files
+# it under the pipeline token with the title `Review findings the autofix
+# editor cannot reach - PR #<n>` and the body line
+# `<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=<n> -->`; both must match exactly,
+# and one routed `pr_branch` (`<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=<n>
+# route=pr_branch ...`, a must-fix blocker held on the PR, #12533) is skipped.
+# An unblock follow-up (marker or legacy first line) takes precedence.
+# Prints `<number>\t<unblock|review_findings>`, or nothing when none matched;
+# the number also goes to followup_existing.txt and the kind to
+# followup_existing_kind.txt.
 unblock_followup_existing()
 {
-	local list_file="${RUNTIME_DIR}/followup_issues.json" found list_rc=0
+	local list_file="${RUNTIME_DIR}/followup_issues.json" found list_rc=0 found_number="" found_kind=""
+	rm -f "${RUNTIME_DIR}/followup_existing_kind.txt" 2>/dev/null || true
 	gh api -X GET --paginate "repos/${REPOSITORY}/issues" -F state=open -F creator="${UNBLOCK_LOGIN}" -F per_page=100 \
-		--jq '.[] | {number, state, author: (.user.login // ""), body: (.body // ""), pull_request: (.pull_request != null)} | @json' 2>/dev/null \
+		--jq '.[] | {number, state, author: (.user.login // ""), title: (.title // ""), body: (.body // ""), pull_request: (.pull_request != null)} | @json' 2>/dev/null \
 		| head -n 2001 | jq -s '.' > "${list_file}" 2>/dev/null || list_rc=1
 	if jq -e 'type == "array" and length > 2000' "${list_file}" >/dev/null 2>&1; then
 		return 2
@@ -2522,23 +2546,41 @@ unblock_followup_existing()
 	if [ "${list_rc}" -ne 0 ] || ! jq -e 'type == "array"' "${list_file}" >/dev/null 2>&1; then
 		return 1
 	fi
-	if ! found="$(jq -r --arg login "${UNBLOCK_LOGIN}" --arg item "${ITEM}" '
+	if ! found="$(jq -r --arg login "${UNBLOCK_LOGIN}" --arg item "${ITEM}" --arg kind "${ITEM_KIND:-}" '
 		("<!-- ai:unblock-followup:v1 item=" + $item + " -->") as $marker
 		| ("Accepted with this follow-up by the unblock judge (#" + $item + ").") as $legacy
+		| ("Review findings the autofix editor cannot reach - PR #" + $item) as $review_title
+		| ("<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=" + $item + " -->") as $review_marker
+		| ("<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=" + $item + " route=pr_branch ") as $review_pr_branch
 		| [.[] | select(type == "object")
 			| select(.pull_request == false and .state == "open" and .author == $login)
 			| select((.number | type) == "number")
 			| ((.body // "") | if type == "string" then . else "" end | split("\n") | map(rtrimstr("\r"))) as $lines
-			| select(($lines | index([$marker])) != null or ($lines[0] // "") == $legacy)
-			| .number]
-		| min // empty' "${list_file}" 2>/dev/null)"; then
+			| {number, title: ((.title // "") | if type == "string" then . else "" end), lines: $lines}] as $own
+		| ([$own[] | select((.lines | index([$marker])) != null or (.lines[0] // "") == $legacy) | .number] | min) as $unblock
+		| (if $kind == "pr" then
+			([$own[] | select(.title == $review_title)
+				| select((.lines | index([$review_marker])) != null)
+				| select(any(.lines[]; startswith($review_pr_branch)) | not)
+				| .number] | min)
+		else null end) as $review
+		| if $unblock != null then "\($unblock)\tunblock"
+		elif $review != null then "\($review)\treview_findings"
+		else empty end' "${list_file}" 2>/dev/null)"; then
 		return 1
 	fi
-	if [ -n "${found}" ] && ! [[ "${found}" =~ ^[1-9][0-9]*$ ]]; then
-		return 1
+	if [ -n "${found}" ]; then
+		found_number="${found%%$'\t'*}"
+		found_kind="${found#*$'\t'}"
+		if ! [[ "${found_number}" =~ ^[1-9][0-9]*$ ]] || { [ "${found_kind}" != "unblock" ] && [ "${found_kind}" != "review_findings" ]; }; then
+			return 1
+		fi
 	fi
-	printf '%s\n' "${found}" > "${RUNTIME_DIR}/followup_existing.txt" 2>/dev/null || true
-	printf '%s' "${found}"
+	printf '%s\n' "${found_number}" > "${RUNTIME_DIR}/followup_existing.txt" 2>/dev/null || true
+	if [ -n "${found_kind}" ]; then
+		printf '%s\n' "${found_kind}" > "${RUNTIME_DIR}/followup_existing_kind.txt" 2>/dev/null || true
+		printf '%s\t%s' "${found_number}" "${found_kind}"
+	fi
 }
 
 # UNBLOCK_TARGET_REPO_GUARD: where the planned ops sent a guarded verdict's
@@ -2677,12 +2719,32 @@ unblock_run_ops()
 			create_issue)
 				# Issue #11990: reuse an open follow-up of this item instead of
 				# filing another one (UNBLOCK_FOLLOWUP_DEDUPE_ENABLED, default on).
-				local followup_item="" followup_found="" followup_rc=0
+				local followup_item="" followup_found="" followup_rc=0 followup_match="" followup_out=""
 				followup_item="$(jq -r ".ops[${idx}].followup_item // empty" "${ops_file}" 2>/dev/null || true)"
 				if [[ "${followup_item}" =~ ^[1-9][0-9]*$ ]] && [ "${followup_item}" = "${ITEM}" ] \
 					&& [[ "${UNBLOCK_LOGIN:-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] \
 					&& [ "$(printf '%s' "${UNBLOCK_FOLLOWUP_DEDUPE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != "false" ]; then
-					followup_found="$(unblock_followup_existing)" || followup_rc=$?
+					followup_out="$(unblock_followup_existing)" || followup_rc=$?
+					# Issue #12673: `<number>\t<unblock|review_findings>`.
+					followup_found="${followup_out%%$'\t'*}"
+					followup_match="unblock"
+					[ "${followup_out#*$'\t'}" = "review_findings" ] && followup_match="review_findings"
+					if [ "${followup_rc}" -eq 0 ] && [ "${followup_match}" = "review_findings" ] && [[ "${followup_found}" =~ ^[1-9][0-9]*$ ]]; then
+						# The PR's open review-findings follow-up takes the instructions.
+						if gh api "repos/${REPOSITORY}/issues/${followup_found}/comments" \
+							-f body="The unblock judge accepted #${ITEM} with a follow-up; these instructions are added to this open review-findings follow-up of the same pull request instead of filing another one.
+
+$(jq -r ".ops[${idx}].body" "${ops_file}")" >/dev/null 2>&1; then
+							# Nothing was created: no UNBLOCK_CREATED_ISSUES_FILE record.
+							created="${followup_found}"
+							unblock_log "item=${ITEM} op=create_issue outcome=followup_merged_into_existing existing=${followup_found}"
+						else
+							# No fallback create: that would file the duplicate this avoids.
+							ops_failed="true"
+							unblock_log "item=${ITEM} op=create_issue outcome=dedupe_comment_failed existing=${followup_found} match=review_findings"
+						fi
+						continue
+					fi
 					if [ "${followup_rc}" -eq 0 ]; then
 						if [[ "${followup_found}" =~ ^[1-9][0-9]*$ ]]; then
 							if gh api "repos/${REPOSITORY}/issues/${followup_found}/comments" \
