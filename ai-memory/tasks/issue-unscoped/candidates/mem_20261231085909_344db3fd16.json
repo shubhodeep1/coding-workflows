@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR description's acceptance table lists tests/test_workflow_gh_retry_fallback_contract.py as a done-check, marked \"unmet\"; status stays \"not run\" until a gate runs it.\n  expected_change_site: CI or pre-push verification of tests/test_workflow_gh_retry_fallback_contract.py (no code change needed)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The PR body marks the target \"unmet\", the pre-push gate reports baseline_names_unreadable, and no successful run of the test is shown. The diff only adds persist-credentials keys and a changelog fragment, so the failure is likely inherited from the merge-base (merge-base also failing with AssertionError per anthropic_claude-opus-5_5). All three rate it NIT (confidence 3, 2 and 5).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP (severity=NIT, confidence=3)\n  Requirement: The approved plan's acceptance table lists tests/test_workflow_gh_retry_fallback_contract.py as a done-check, and it is marked \"unmet\". The issue's Verification section also asks to \"run existing tests that pin these workflows\".\n  Expected change site: The pre-push or CI run of tests/test_workflow_gh_retry_fallback_contract.py. No code change is needed.\n  Evidence of absence: The PR body marks this target \"unmet\", and the pre-push gate lists it as baseline_names_unreadable, with the merge-base also failing (AssertionError). This PR did not break it. Its checks near lines 192-207 only test that strings such as \"path: .codex-workflow-src\", \"path: .codex-workflow-src-main\" and 'src=\".codex-workflow-src/scripts/gh_helpers.sh\"' appear in the file. Adding one persist-credentials line to each checkout cannot remove any of those strings. The CI run on the PR head still needs to confirm it.\n- All other checklist categories: NONE. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP (severity=NIT, confidence=2)\n  Requirement: The PR description's acceptance table lists `tests/test_workflow_gh_retry_fallback_contract.py` as unmet.\n  Expected change site: CI or pre-push verification of `tests/test_workflow_gh_retry_fallback_contract.py`.\n  Evidence of absence: This is not a gap in the diff. The pre-push gate reports `baseline_names_unreadable` for the test. The description says that status stays \"not run\" until a gate runs it. The diff changes only `persist-credentials` keys and a changelog fragment, none of which touch the gh_retry fallback logic.\n- All other checklist categories: NONE. The reviewer states the diff covers every step the plan scoped (ten `.codex-workflow-src` checkouts now set `persist-credentials: false`). Omitting `cs_investigate.yml` and `tg_group_pool.yml` is not a gap. `.codex-workflow-src-main` snapshots are deferred per the changelog. No tests or `wc -c` were run. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP (severity=NIT, confidence=5)\n  Requirement: The PR description's acceptance table lists `tests/test_workflow_gh_retry_fallback_contract.py` as unmet and says its status stays \"not run\" until a gate runs it.\n  Expected change site: CI or pre-push acceptance verification for `tests/test_workflow_gh_retry_fallback_contract.py`.\n  Evidence of absence: The acceptance table still marks the test unmet. The reported pre-push result is `baseline_names_unreadable`, and no successful run of this test is shown.\n- All other checklist categories: NONE. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "410968832a49cf99c7339cc88d191c8acf4136a830a67fa79666a8e3bbc8fedc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12717,
+    "run_id": "52932347572",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52932347572",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231085909_344db3fd16",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12717,
+    "run_id": "52932347572"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T08:59:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
