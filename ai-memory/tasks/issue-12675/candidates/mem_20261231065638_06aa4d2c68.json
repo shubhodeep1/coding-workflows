@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: I checked `scripts/issue_pr_audit.py`, and fix-plan steps 1\u20132 are already built. `RECENT_TITLE_RE` (around lines 288\u2013291) reads the optional `|heal=<fp12>[.<group12>]` suffix. `next_recent_titles` (around line 1058) writes it. `waste_signals` (around lines 1368\u20131372) compares a kept heal peer by its heal identity, so the remaining gap is step 3. The plain-title branch (around lines 1385\u20131397) still flags an issue together with the PR that implements it, as with #11508 and #11509. GITHUB FACTS show #11509's head is `ai/scheduled-review-jobs-do-runner`, not `ai/issue-11508`, so the exemption must also read the body link (`Refs #11508`), not only the head ref. Option A reuses the trusted-author check that the re-issue exemption (`_reissue_source_numbers`, around lines 1266\u20131280) already applies. That matches how every other body-derived exemption in this file works and keeps #12600's documented fallback for old rows. Option B would reverse that fallback for rows that age out within 7 days anyway. Option C would let an untrusted PR body drop a flag, which breaks the file's trust model.\n\nThe planner should build A with these limits:\n- **Pair shape:** the exemption applies only to an issue\u2013PR pair, one side an issue and the other a PR. It does not apply to two PRs or two issues.\n- **What counts as a link:** the PR's body links the issue's number with `Refs`, `Closes`, `Fixes` or `Resolves #<n>` (case-insensitive), or the PR's head ref is exactly `ai/issue-<n>`.\n- **Trust check:** body links count only when the PR's author is trusted under `is_trusted_author`.\n- **Private repositories:** nothing from a PR body is read when the repository is redacted, following the existing D7 rule.\n- **State peers:** they have no body or head ref, so they are never exempted.\n- **API calls:** use only body, head ref and `peer_head_refs` data that is already collected. No new API call (\u00a714).\n- **Tests** in `tests/test_issue_pr_audit.py`:\n  - an issue plus a trusted `Refs`-linked PR with the same title is not flagged;\n  - an issue plus an `ai/issue-<n>`-headed PR is not flagged;\n  - the same pair is still flagged when the PR's author is untrusted;\n  - two PRs with the same title are still flagged;\n  - the existing #12600 heal-identity tests and the old 3-field row test still pass.",
+  "fingerprint": "8e8d2b4cef8f0a9bc2526e4880387d746739bca6fbb7b08d3d8808488128f4d2",
+  "lineage": {
+    "issue_number": 12675,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52918905969",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52918905969",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12675"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261231065638_06aa4d2c68",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12675,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52918905969"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12675",
+  "timestamps": {
+    "created_at": "2026-12-31T06:56:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
