@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Nearly all merged PRs add a `changelog.d/<issue-or-wfopt-date>-<slug>.md` file. Those that change contractual behavior also add an `agents.d/` fragment, not a direct edit to agents.md. Plans should list both fragment paths in the scope or files_touched so scope checks pass.",
+  "fingerprint": "2832afd0a1f967d90d704433fb77843315761255acc13554c70b69f901c0c55b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52913384511",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52913384511",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12597",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12631",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12633",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12635",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12637",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12612",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12632",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12634",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12636",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12638"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261231061018_ea6bea5562",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Every implementation PR in this repo ships a changelog fragment in changelog.d/, and a behavior change often adds an agents.d/<issue>-<slug>.md fragment as well.",
+  "timestamps": {
+    "created_at": "2026-12-31T06:10:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
