@@ -5,13 +5,24 @@
   "entry_id": "processed_command_12697_8248225756_approved",
   "issue_number": 12697,
   "metadata": {
+    "branch": "ai/issue-12697",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-31-env-gap-run-jobs-cache.md",
+      "tests/test_runner_scaler_bootstrap.py",
+      "tools/runner_scaler/env_gap_check.py"
+    ],
+    "issue_number": 12697,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12697",
+    "pr_number": 12712,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12712",
+    "run_attempt": "1",
+    "run_id": "52927528192",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52927528192"
   },
   "run_attempt": 1,
   "run_id": "52927528192",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-31T08:07:00Z",
+  "status": "completed",
+  "timestamp": "2026-12-31T08:15:00Z",
   "workflow": "implement"
 }
