@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12682,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12682\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12688\",\"pr_number\":12688,\"branch\":\"ai/issue-12682\",\"run_id\":\"52922398552\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52922398552\",\"changed_files\":[\"agents.d/12682-plan-autopilot-own-maintenance-skip.md\",\"changelog.d/12682-plan-autopilot-own-maintenance-skip.md\",\"prompts/_templates/mode-plan-audit.txt\",\"prompts/mode-plan-audit.txt\",\"scripts/plan_autopilot.py\",\"tests/test_plan_audit_prompt_contract.py\",\"tests/test_plan_autopilot.py\"]}",
+  "fingerprint": "16e1b04dadc9fc0dc1d9d6c4fda0464ba07ee7811ac79a1a8159fc46e15f6e03",
+  "lineage": {
+    "issue_number": 12682,
+    "parent_ids": [],
+    "pr_number": 12688,
+    "run_id": "52922398552",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52922398552",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12688"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261231072835_8cca2bca9a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12682,
+    "level": "run",
+    "pr_number": 12688,
+    "run_id": "52922398552"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12682: https://github.com/shubhodeep1/coding-workflows/pull/12688",
+  "timestamps": {
+    "created_at": "2026-12-31T07:28:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
