@@ -274,20 +274,36 @@ follow_crash_skip()
 	echo "${line}"
 }
 
+# Why the last follow_crash_cycle_state call failed (issue #12691, log only):
+# FOLLOW_STATE_DETAIL is one fixed token (comments_filter|extract_failed|empty|
+# oversize|schema_invalid; empty on success) and FOLLOW_STATE_BYTES the
+# extracted state's measured size (0 when it was not measured).
+FOLLOW_STATE_DETAIL=""
+FOLLOW_STATE_BYTES=0
+
 # follow_crash_cycle_state <comments-file> <login> <state-out>: the V2 state
 # chain from the login's own comments (8 MiB cap). Returns 1 when it is
-# missing or invalid; prints nothing.
+# missing or invalid; prints nothing. Sets FOLLOW_STATE_DETAIL and
+# FOLLOW_STATE_BYTES (see above) for the callers' skip lines.
 follow_crash_cycle_state()
 {
 	local comments="$1" login="$2" state="$3" state_bytes
-	jq -c --arg login "${login}" '[.[]? | select((.user.login // "") == $login)]' "${comments}" > "${state}.comments" 2>/dev/null || return 1
+	FOLLOW_STATE_DETAIL=""
+	FOLLOW_STATE_BYTES=0
+	jq -c --arg login "${login}" '[.[]? | select((.user.login // "") == $login)]' "${comments}" > "${state}.comments" 2>/dev/null \
+		|| { FOLLOW_STATE_DETAIL=comments_filter; return 1; }
 	PYTHONDONTWRITEBYTECODE=1 python3 "${FOLLOW_SCRIPT_DIR}/orchestrate_state_v2.py" extract \
-		--comments-json "${state}.comments" > "${state}" 2>/dev/null || return 1
+		--comments-json "${state}.comments" > "${state}" 2>/dev/null || { FOLLOW_STATE_DETAIL=extract_failed; return 1; }
 	state_bytes="$(wc -c < "${state}" 2>/dev/null | tr -d ' \n' || true)"
-	[[ "${state_bytes}" =~ ^[0-9]+$ ]] && [ "${state_bytes}" -gt 0 ] && [ "${state_bytes}" -le $((8 * 1024 * 1024)) ] || return 1
+	# A size that cannot be read is unusable like an empty state.
+	[[ "${state_bytes}" =~ ^[0-9]+$ ]] || { FOLLOW_STATE_DETAIL=empty; return 1; }
+	FOLLOW_STATE_BYTES="${state_bytes}"
+	[ "${state_bytes}" -gt 0 ] || { FOLLOW_STATE_DETAIL=empty; return 1; }
+	[ "${state_bytes}" -le $((8 * 1024 * 1024)) ] || { FOLLOW_STATE_DETAIL=oversize; return 1; }
 	jq -e 'type == "object" and (.schema_version == "orchestrate_state.v1") and (.status | type == "string")
 		and (.waves | type == "array") and (.current_wave | type == "number") and (.total_waves | type == "number")
-		and (.issue_number_map | type == "object") and (.pending_issue_defs | type == "object")' "${state}" >/dev/null 2>&1
+		and (.issue_number_map | type == "object") and (.pending_issue_defs | type == "object")' "${state}" >/dev/null 2>&1 \
+		|| { FOLLOW_STATE_DETAIL=schema_invalid; return 1; }
 }
 
 # follow_crash_cycle_gates <comments-file> <state-file> <tracking>: the gates
@@ -713,7 +729,7 @@ follow_infra_crash_check()
 	# The cycle's state: the V2 chain from the token's own comments (8 MiB cap).
 	local state="${FOLLOW_TMP}/state.json"
 	if ! follow_crash_cycle_state "${comments}" "${login}" "${state}"; then
-		follow_crash_skip state_unavailable "tracking_issue=${tracking}" "candidate=${candidate}"
+		follow_crash_skip state_unavailable "tracking_issue=${tracking}" "candidate=${candidate}" "detail=${FOLLOW_STATE_DETAIL:-unknown}" "state_bytes=${FOLLOW_STATE_BYTES:-0}" "stage=initial"
 		return 0
 	fi
 
@@ -871,7 +887,7 @@ follow_infra_crash_check()
 		return 0
 	fi
 	if ! follow_crash_cycle_state "${recheck}" "${login}" "${recheck_state}"; then
-		follow_crash_skip state_unavailable "tracking_issue=${tracking}" "candidate=${candidate}"
+		follow_crash_skip state_unavailable "tracking_issue=${tracking}" "candidate=${candidate}" "detail=${FOLLOW_STATE_DETAIL:-unknown}" "state_bytes=${FOLLOW_STATE_BYTES:-0}" "stage=recheck"
 		return 0
 	fi
 	follow_crash_cycle_gates "${recheck}" "${recheck_state}" "${tracking}" || return 0
