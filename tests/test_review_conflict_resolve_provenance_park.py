@@ -155,13 +155,28 @@ def test_park_without_pr_number_skips_the_comment(tmp_path):
 def _run_combined_gate(
 	tmp: Path, status: str, reverify_rc: int = 0, reverify_count: int = 1,
 	extra: dict[str, str] | None = None, reverify_extra: str = "", first_skipped: str = "",
+	result_json: object = None,
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
 	env = _env(tmp, extra)
 	repo, _head, _base = _merging_repo(tmp, env)
 	runtime = Path(env["RUNTIME_DIR"])
 	combined = runtime / "combined.tsv"
 	combined.write_text("f.txt\t1\t2\t1\t" + json.dumps(["glue"]) + "\n", encoding="utf-8")
+	# Issue #12670: the gate's newest result.json (dict -> JSON, str -> raw
+	# text, "missing"/"symlink" special cases); None leaves the global unset.
+	result_line = ""
+	if result_json is not None:
+		result_path = runtime / "gate_result.json"
+		if result_json == "symlink":
+			target = runtime / "real_result.json"
+			target.write_text(json.dumps(_budget_result()), encoding="utf-8")
+			os.symlink(target, result_path)
+		elif result_json != "missing":
+			text = result_json if isinstance(result_json, str) else json.dumps(result_json)
+			result_path.write_text(text, encoding="utf-8")
+		result_line = f"_resolver_prepush_gate_result_file='{result_path}'\n"
 	program = (
+		result_line +
 		f"RESOLVER_PROVENANCE_COMBINED_FILE='{combined}'\n"
 		f"RESOLVER_PROVENANCE_REJECTED_FILE='{runtime / 'rejected.tsv'}'\n"
 		f"RESOLVER_COMBINED_COMMIT_MSG_FILE='{runtime / 'msg.txt'}'\n"
@@ -174,6 +189,7 @@ def _run_combined_gate(
 		+ _function("_resolver_provenance_park")
 		+ _function("_resolver_combined_commit_message")
 		+ _function("_resolver_terminal_combined_prov_reason")
+		+ _function("_resolver_combined_gate_budget_only")
 		+ _function("_resolver_combined_resolution_gate")
 		+ "_resolver_combined_resolution_gate\n"
 		+ 'echo "READY=${_resolver_combined_commit_msg_ready}"\n'
@@ -246,6 +262,27 @@ def test_combined_head_with_an_unchecked_recheck_parks(tmp_path, reverify_extra)
 	assert proc.returncode == 1
 	assert "reason=reverify_failed" in proc.stdout and "reverify_strict" not in proc.stdout
 	assert f"AUTOFIX_FAILURE_REASON={REASON}" in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
+
+
+def _budget_result(**overrides: object) -> dict:
+	"""A budget-only prepush_test_gate.v1 result: two test timeouts, one pass."""
+	result: dict = {
+		"schema": "prepush_test_gate.v1",
+		"status": "unverified",
+		"ran": ["ruff", "tests/test_a.py", "tests/test_b.py", "tests/test_c.py"],
+		"failures": [],
+		"inherited": [],
+		"unverified": [
+			{"item": "tests/test_b.py", "reason": "timeout"},
+			{"item": "tests/test_c.py", "reason": "timeout"},
+		],
+		"selected": 3,
+		"not_run": 2,
+		"elapsed_secs": 900.0,
+		"timeout_direct": [],
+	}
+	result.update(overrides)
+	return result
 
 
 DIGEST_A = "a" * 64 + "\n"
@@ -549,3 +586,163 @@ def test_prior_line_is_logged_before_the_retry_or_park_branch():
 	assert error_at < prior_at < branch_at
 	# The reason is allow-listed before it reaches the log.
 	assert '[[ "${GATE_FINGERPRINT_CAP_REASON:-}" =~ ^[a-z][a-z0-9_]{0,80}$ ]]' in gate[error_at:prior_at]
+
+
+# ---------------------------------------------------------------------------
+# Budget-only unverified gate (issue #12670)
+# ---------------------------------------------------------------------------
+
+BUDGET_ACCEPTED = "RESOLVER_PROVENANCE_COMBINED outcome=accepted regions=1 new_lines=1 reason=prepush_budget_only selected=3 not_run=2"
+
+
+def test_combined_budget_only_unverified_gate_is_accepted(tmp_path):
+	proc, env = _run_combined_gate(tmp_path, "unverified", result_json=_budget_result())
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert "READY=true" in proc.stdout
+	assert "VERIFY_CALLED recheck=1" in proc.stdout
+	assert proc.stdout.splitlines().count(BUDGET_ACCEPTED) == 1
+	assert "prepush_unverified" not in proc.stdout
+	assert "AUTOFIX_FAILURE_REASON" not in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
+	assert not Path(env["FAKE_GH_LOG"]).exists()
+	assert "RESOLVER_PROVENANCE_PARK" not in proc.stdout
+	assert (Path(env["RUNTIME_DIR"]) / "msg.txt").exists()
+
+
+def test_combined_budget_only_strict_recheck_logs_accepted_after_strict(tmp_path):
+	proc, env = _run_combined_gate(tmp_path, "unverified", reverify_count=0, result_json=_budget_result())
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	lines = proc.stdout.splitlines()
+	strict = lines.index("RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=1 new_lines=1 reason=reverify_strict")
+	assert lines[strict + 1] == BUDGET_ACCEPTED
+	assert "READY=false" in proc.stdout
+	assert "AUTOFIX_FAILURE_REASON" not in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
+
+
+def test_combined_budget_only_failed_recheck_still_parks(tmp_path):
+	proc, env = _run_combined_gate(tmp_path, "unverified", reverify_rc=1, result_json=_budget_result())
+	assert proc.returncode == 1
+	assert "reason=reverify_failed" in proc.stdout and "prepush_budget_only" not in proc.stdout
+	assert f"AUTOFIX_FAILURE_REASON={REASON}" in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
+
+
+def _with_unverified(*extra: dict) -> list[dict]:
+	return [{"item": "tests/test_b.py", "reason": "timeout"}, *extra]
+
+
+_REJECTED_RESULTS = {
+	"timeout_direct": _budget_result(
+		unverified=_with_unverified({"item": "tests/test_c.py", "reason": "timeout_direct"}),
+		timeout_direct=["tests/test_c.py"],
+	),
+	"timeout_direct_list_only": _budget_result(timeout_direct=["tests/test_c.py"]),
+	"container_rc_137": {
+		"schema": "prepush_test_gate.v1", "status": "unverified", "ran": [], "failures": [], "inherited": [],
+		"unverified": [{"item": "gate", "reason": "container_rc_137"}], "selected": 0, "not_run": 0,
+	},
+	"baseline_names_unreadable": _budget_result(
+		unverified=_with_unverified({"item": "tests/test_c.py", "reason": "baseline_names_unreadable"}),
+	),
+	"hard_end_reached": _budget_result(unverified=_with_unverified({"item": "tests/test_c.py", "reason": "hard_end_reached"})),
+	"no_test_command": _budget_result(unverified=_with_unverified({"item": "tests/test_c.py", "reason": "no_test_command"})),
+	"no_test_passed": _budget_result(ran=[]),
+	"only_static_passed": _budget_result(ran=["ruff", "generate-check", "tests/test_b.py"]),
+	"generate_check_timed_out": _budget_result(unverified=_with_unverified({"item": "generate-check", "reason": "timeout"})),
+	"ruff_timed_out": _budget_result(unverified=_with_unverified({"item": "ruff", "reason": "timeout"})),
+	"missing_timeout_direct_key": {k: v for k, v in _budget_result().items() if k != "timeout_direct"},
+	"wrong_schema": _budget_result(schema="other.v1"),
+	"status_mismatch": _budget_result(status="pass"),
+	"empty_unverified": _budget_result(unverified=[]),
+	"failure_listed": _budget_result(failures=[{"test": "tests/test_a.py"}]),
+	"missing_file": "missing",
+	"symlink": "symlink",
+	"invalid_json": "{not json",
+	"not_a_dict": "[]",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_REJECTED_RESULTS))
+def test_combined_budget_only_rejections_keep_unverified_path(tmp_path, name):
+	proc, env = _run_combined_gate(tmp_path, "unverified", result_json=_REJECTED_RESULTS[name])
+	assert proc.returncode == 1
+	assert "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=1 new_lines=1 reason=prepush_unverified" in proc.stdout
+	assert "prepush_budget_only" not in proc.stdout
+	assert "VERIFY_CALLED" not in proc.stdout
+	github_env = Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
+	assert "AUTOFIX_FAILURE_REASON=conflict_resolver_combined_unverified" in github_env
+	assert REASON not in github_env
+
+
+def test_combined_budget_only_caused_failure_parks_as_prepush_fail(tmp_path):
+	result = _budget_result(status="fail", failures=[{"test": "tests/test_a.py"}])
+	proc, env = _run_combined_gate(tmp_path, "fail", result_json=result)
+	assert proc.returncode == 1
+	assert "reason=prepush_fail" in proc.stdout and "prepush_budget_only" not in proc.stdout
+	assert f"AUTOFIX_FAILURE_REASON={REASON}" in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
+
+
+def test_combined_budget_only_unknown_status_skips_classifier(tmp_path):
+	proc, _env_used = _run_combined_gate(tmp_path, "bogus", result_json=_budget_result())
+	assert proc.returncode == 1
+	assert "reason=prepush_unverified" in proc.stdout and "prepush_budget_only" not in proc.stdout
+
+
+@pytest.mark.parametrize("value", ["false", "FALSE", " False "])
+def test_combined_budget_only_switch_off_keeps_todays_path(tmp_path, value):
+	proc, env = _run_combined_gate(
+		tmp_path, "unverified", extra={"RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED": value}, result_json=_budget_result(),
+	)
+	assert proc.returncode == 1
+	assert "reason=prepush_unverified" in proc.stdout and "prepush_budget_only" not in proc.stdout
+	assert "::warning::" not in proc.stdout
+	assert "AUTOFIX_FAILURE_REASON=conflict_resolver_combined_unverified" in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
+
+
+def test_combined_budget_only_invalid_switch_warns_and_stays_on(tmp_path):
+	sentinel = "::error::sentinel_12670"
+	proc, _env_used = _run_combined_gate(
+		tmp_path, "unverified", extra={"RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED": sentinel}, result_json=_budget_result(),
+	)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert "::warning::RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED is neither true nor false; budget-only acceptance stays on." in proc.stdout
+	assert "sentinel_12670" not in proc.stdout
+	assert BUDGET_ACCEPTED in proc.stdout
+
+
+def test_combined_budget_only_counts_are_sanitised(tmp_path):
+	proc, _env_used = _run_combined_gate(tmp_path, "unverified", result_json=_budget_result(selected="9; x", not_run=-1))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert "reason=prepush_budget_only selected=unknown not_run=unknown" in proc.stdout
+
+
+def _hook_summary_check_ids() -> set[str]:
+	import ast  # noqa: PLC0415
+
+	hook = REPO_ROOT / "workflow-templates" / ".claude" / "hooks" / "prepush_affected_tests.py"
+	tree = ast.parse(hook.read_text(encoding="utf-8"))
+	constants: dict[str, str] = {}
+	ids = None
+	for node in tree.body:
+		if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+			name = node.targets[0].id
+			if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+				constants[name] = node.value.value
+			elif name == "SUMMARY_CHECK_IDS":
+				ids = node.value
+	assert isinstance(ids, (ast.Tuple, ast.List)), "SUMMARY_CHECK_IDS not found"
+	out = set()
+	for element in ids.elts:
+		if isinstance(element, ast.Constant):
+			out.add(element.value)
+		else:
+			assert isinstance(element, ast.Name) and element.id in constants, ast.dump(element)
+			out.add(constants[element.id])
+	return out
+
+
+def test_budget_exempt_ids_match_hook_summary_checks():
+	helper = _function("_resolver_combined_gate_budget_only")
+	match = re.search(r"^BUDGET_EXEMPT_IDS = frozenset\((\(.*?\))\)$", helper, re.M)
+	assert match, "BUDGET_EXEMPT_IDS not found"
+	import ast  # noqa: PLC0415
+
+	assert set(ast.literal_eval(match.group(1))) == _hook_summary_check_ids()
