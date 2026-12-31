@@ -1,6 +1,0 @@
-<!-- changelog: changed -->
-- **A clean, unchanged PR is no longer reviewed again after every merge to `main`.** The clean same-head skip (#8952) wanted the same review-support SHA as the clean marker, and in coding-workflows that SHA is the tip of `main`, so almost every merge paid for another full review of a head that had not changed (40 runs of 13 to 61 minutes in one day; #12143 and #12119 three times each). Now, when the marker differs only in its support SHA, the gate compares the two support commits once and keeps the skip when no changed file belongs to the review code (the review workflow, `prompts/`, the staged support files and every script except the few that act only after the verdict). Every other reason to review again still applies, and any doubt (failed compare, 300 or more files, diverged or rolled-back support, `support=none`) still runs the review. The skip lines then end with `support_compare=<same_code|changed|error>`.
-
-The gate also reads the PR up to two more times, 5 seconds apart, when GitHub first answers `mergeable=null` right after the base moved, instead of treating that like a merge conflict. It logs `AUTOFIX_GATE_MERGEABLE_RETRY`.
-
-What this means for operators: nothing to set. `AUTOFIX_SKIP_CLEAN_SAME_HEAD=false` still turns the whole skip off.

@@ -1,4 +1,0 @@
-<!-- changelog: fixed -->
-- **Multi-line text no longer goes through `printf ... | grep -q` or `printf ... | head` in the pipeline's checks.** When `grep -q` or `head` stops reading before `printf` has written everything, `printf` gets SIGPIPE. Under `set -o pipefail` that can turn a match into "no match", for example a 404 read as `branch_lookup_failed`, or stop the script with exit 141. This happened in the final CI of PR #12295 (run 52174383176). 41 such reads in the scripts and workflows that #12309 covers now use here-strings (`grep -Eq ... <<<"$x"`, `head -n 1 <<<"$x"`) and give the same result every time. `tests/test_no_multiline_pipe_into_grep_q.py` now counts the remaining lines in `EARLY_EXIT_BASELINE`, by file. These are one-line text, or files outside this change. A new line fails the test, and the counts can only go down.
-
-Refs #12291. Refs #12307. Refs #12309.

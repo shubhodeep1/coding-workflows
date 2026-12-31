@@ -1,4 +1,0 @@
-<!-- changelog: fixed -->
-- **The release gate's review wait can read job logs again.** The runners' `gh` refuses a raw job log, because it carries ANSI colour codes, unless the call passes `--allow-escape-sequences`. Three reads in `scripts/stable_e2e_step_wait_review.sh` left it out: the bait-coverage read, the live log of the review job and the live log size. A refused read counts as an empty log, so the coverage check, the editor-noop and reviewer-count shortcuts and the log-size activity signal did nothing and the wait fell back to status polling. All three now pass the flag, and a new contract test, `tests/test_gh_job_log_escape_flag_contract.py`, fails any `gh` job-log read in `scripts/` or `.github/workflows/` that leaves it out.
-
-What this means for operators: nothing to change; no new setting, job or API call.

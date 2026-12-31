@@ -1,3 +1,0 @@
-<!-- agents: section="Workflow architecture" -->
-- **A capped full CI run always waits `CI_CAP_HOLD_MIN_SECONDS` first.** `_ci_cap_hold` (`tools/runner_scaler/runner_scaler/reconcile.py`) holds a final or integration run without cap room for 600 s from its oldest queued job even when GitHub-hosted runners look idle. After that the conditions of the longer hold (`CI_CAP_HOLD_SECONDS`) decide.
-- **`ci_rerouted reason=do_api_error` needs `DO_LIST_FAILURES_BEFORE_ALERT` (3) failed droplet lists in a row** for a CI run not yet admitted (`_ci_on_list_failure`). A run past `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES` still moves on the first failure.

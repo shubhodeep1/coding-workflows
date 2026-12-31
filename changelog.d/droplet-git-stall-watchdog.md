@@ -1,2 +1,0 @@
-<!-- changelog: fixed -->
-- **Droplets end a git download that hangs.** On 27 and 28 December a CI checkout and a security audit checkout hung for their full 60 minutes; the second one ran with the raised `http.lowSpeedLimit` of #12301. What they waited on is not known. Each droplet now watches its job's git downloads and ends one after 16 minutes in which git used no CPU and the download passed almost nothing on to git, so `actions/checkout` retries. It reports what the download was waiting on. Takes effect when the runner scaler is redeployed.

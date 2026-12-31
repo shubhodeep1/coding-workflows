@@ -1,2 +1,0 @@
-<!-- changelog: fixed -->
-- **The runner scaler replaces slow-starting droplets in the fallback region.** The replacement for a droplet that has not registered after 4 minutes used to be created in the same region, where the hosts were usually still overloaded. In one hour on 29 December about half of the main region's 331 droplets took longer than 4 minutes and 8 never registered within 14. Takes effect when the runner scaler is redeployed.

@@ -1,2 +1,0 @@
-<!-- changelog: changed -->
-- **More tests for the audit signal on pull requests merged while `ai:acceptance-unmet` was set.** The daily issue/PR audit already reports these merges with the `merged_acceptance_unmet` signal from #12464, and #12466 adds no second signal for them. New tests in `tests/test_issue_pr_audit.py` check three things: the signal fires exactly once per merge, it uses the labels at close (so relabelling after the merge neither adds nor hides it), and it never fires `failure_label_at_close`. The label stays advisory: no merge path changes. Refs #12466

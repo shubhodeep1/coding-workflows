@@ -1,4 +1,0 @@
-<!-- changelog: added -->
-- **The merge queue controller now logs what it would do for each approved pull request (shadow mode).** On every merge-train release pass, one `MERGE_CONTROLLER` line names the decision for each open pull request that is approved at its current head and targets the default branch: wait, hold, merge, sync the base, or dispatch a review or final CI run, with the reason. A `MERGE_CONTROLLER_COMPARE` line sets it next to what the existing queue did.
-
-Nothing is changed: the controller only reads and logs, and keeps a small record of its own under `refs/merge-controller/<base>`. `MERGE_CONTROLLER_MODE` is `shadow` in coding-workflows and `off` in every other repository; set it to `off` to stop it. `MERGE_CONTROLLER_MAX_ATTEMPTS`, `MERGE_CONTROLLER_STALL_HOURS` and `MERGE_CONTROLLER_STUCK_RUN_HOURS` tune the attempt limit, the stall hold and when an unfinished run stops counting as running.
