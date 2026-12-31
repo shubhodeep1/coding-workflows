@@ -613,6 +613,7 @@ jobs:
           ref: ${{ env.SCRIPT_REF }}
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Checkout workflow support source fallback
@@ -623,6 +624,7 @@ jobs:
           ref: main
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Ensure workflow support source checkout
@@ -649,6 +651,7 @@ jobs:
           ref: main
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src-main
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Stage workflow support files
