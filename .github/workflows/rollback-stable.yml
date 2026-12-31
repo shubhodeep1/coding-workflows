@@ -53,10 +53,16 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
+      # Issue #12640: never `fetch-depth: 0` here. It fetches every branch and
+      # tag (thousands of branches, among them the large ai-memory branch) and
+      # took 253-472 s per checkout. A depth above 0 fetches only the requested
+      # ref, and 1000000 is that ref's whole history (not shallow).
       - name: Checkout repository
         uses: actions/checkout@v7
+        timeout-minutes: 5
         with:
-          fetch-depth: 0
+          fetch-depth: 1000000
+          fetch-tags: true
           # The tag pushes use GH_PAT, like the release job's tag step.
           token: ${{ secrets.GH_PAT || github.token }}
 

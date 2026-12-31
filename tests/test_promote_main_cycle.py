@@ -4537,3 +4537,125 @@ def test_promote_workflow_wires_the_infra_retry_run_flag() -> None:
 	assert ("          PROMOTE_CYCLE_INFRA_RETRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true"
 		" && inputs.cycle_retry_reason == 'infra') && 'true' || 'false' }}\n") in text
 	assert 'git fetch --no-tags origin "${TARGET_SHA_INPUT}" >/dev/null 2>&1 || true' in text
+
+
+# Issue #12640: the promote job checks out only `stable` (depth 1000000,
+# fetch-tags) and fetches only refs/heads/main; the steps after the checkout
+# must still validate, fast-forward and resolve the version in that clone,
+# also for a target_sha that lives only on a scratch branch.
+PROMOTE_REQUESTED_REF_STEPS = (
+	"Fetch latest main",
+	"Validate stable is fast-forwardable to main",
+	"Fast-forward stable to main",
+	"Resolve version (compute next minor if not provided)",
+)
+
+
+def _promote_requested_ref_env(**extra: str) -> dict[str, str]:
+	env = {key: value for key, value in os.environ.items() if key not in {"BASH_ENV", "ENV"} and not key.startswith("BASH_FUNC_")}
+	env.update({
+		"GIT_CONFIG_GLOBAL": os.devnull,
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "t",
+		"GIT_AUTHOR_EMAIL": "t@example.invalid",
+		"GIT_COMMITTER_NAME": "t",
+		"GIT_COMMITTER_EMAIL": "t@example.invalid",
+		"GIT_TERMINAL_PROMPT": "0",
+	})
+	env.update(extra)
+	return env
+
+
+def _promote_requested_ref_scenario(root: Path, use_scratch_target: bool) -> None:
+	import yaml
+
+	steps = {
+		step.get("name"): step
+		for step in yaml.safe_load(PROMOTE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["promote"]["steps"]
+	}
+	bodies = {name: steps[name]["run"] for name in PROMOTE_REQUESTED_REF_STEPS}
+	for name, body in bodies.items():
+		assert "${{" not in body, f"{name}: the body must take inputs through env only"
+	env = _promote_requested_ref_env()
+
+	def git(cwd: Path, *args: str) -> str:
+		return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+	src = root / "src"
+	src.mkdir()
+	git(src, "-c", "init.defaultBranch=main", "init", "-q")
+	(src / "f.txt").write_text("a\n", encoding="utf-8")
+	git(src, "add", "-A")
+	git(src, "commit", "-q", "-m", "a")
+	git(src, "tag", "-a", "v1.4.0", "-m", "v1.4.0")
+	git(src, "branch", "stable")
+	for content in ("b", "c"):
+		(src / "f.txt").write_text(f"{content}\n", encoding="utf-8")
+		git(src, "commit", "-q", "-am", content)
+	main_tip = git(src, "rev-parse", "HEAD")
+	main_parent = git(src, "rev-parse", "HEAD^")
+	# A merge of two main commits that lives only on a scratch branch.
+	scratch = git(src, "commit-tree", f"{main_tip}^{{tree}}", "-p", main_tip, "-p", main_parent, "-m", "scratch merge")
+	git(src, "branch", "promote-stable-merge-x-y", scratch)
+	# An unrelated branch whose tag the collision check must still see.
+	git(src, "checkout", "-q", "--orphan", "ai-memory")
+	(src / "memory.txt").write_text("memory\n", encoding="utf-8")
+	git(src, "add", "-A")
+	git(src, "commit", "-q", "-m", "unrelated")
+	git(src, "tag", "-a", "v1.5.0", "-m", "elsewhere")
+	git(src, "checkout", "-q", "main")
+	bare = root / "remote.git"
+	subprocess.run(["git", "clone", "-q", "--bare", str(src), str(bare)], check=True, capture_output=True, env=env)
+	git(bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+	remote_url = bare.resolve().as_uri()
+
+	# What actions/checkout does with ref: stable, fetch-depth: 1000000,
+	# fetch-tags: true.
+	clone = root / "clone"
+	clone.mkdir()
+	git(clone, "-c", "init.defaultBranch=main", "init", "-q")
+	git(clone, "remote", "add", "origin", remote_url)
+	git(clone, "fetch", "-q", "--depth=1000000", "origin", "+refs/heads/stable:refs/remotes/origin/stable")
+	git(clone, "checkout", "-q", "-B", "stable", "refs/remotes/origin/stable")
+
+	target = scratch if use_scratch_target else main_tip
+	step_env = {
+		"TARGET_SHA_INPUT": scratch if use_scratch_target else "",
+		"PROMOTE_STABLE_PUSH_TRANSIENT_RETRY_ENABLED": "true",
+		"STABLE_PUSH_DEPLOY_KEY": "",
+		"STABLE_PUSH_REPOSITORY": "owner/repo",
+		"INPUT_VERSION": "",
+		"RUNNER_TEMP": str(root),
+	}
+	outputs: dict[str, str] = {}
+	for name in PROMOTE_REQUESTED_REF_STEPS:
+		output_file = root / f"output-{len(outputs)}"
+		output_file.write_text("", encoding="utf-8")
+		body_file = root / "step.sh"
+		body_file.write_text(bodies[name], encoding="utf-8")
+		proc = subprocess.run(
+			["bash", "-e", str(body_file)], cwd=clone, capture_output=True, text=True,
+			env=_promote_requested_ref_env(**step_env, GITHUB_OUTPUT=str(output_file)),
+		)
+		assert proc.returncode == 0, f"{name}:\n{proc.stdout}\n{proc.stderr}"
+		outputs[name] = output_file.read_text(encoding="utf-8")
+		if name == "Fetch latest main":
+			assert git(clone, "branch", "-r").split() == ["origin/main", "origin/stable"], "only main is fetched"
+		if name == "Fast-forward stable to main" and use_scratch_target:
+			assert f"Pinned promotion target {scratch} is a clean merge" in proc.stdout, proc.stdout
+		if name.startswith("Resolve version"):
+			assert "Tag v1.5.0 already exists" in proc.stdout, proc.stdout
+
+	assert "moved=true" in outputs["Fast-forward stable to main"]
+	assert f"sha={target}" in outputs["Fast-forward stable to main"]
+	assert git(bare, "rev-parse", "refs/heads/stable") == target
+	assert "version=v1.6.0" in outputs["Resolve version (compute next minor if not provided)"]
+	remote_branches = git(clone, "branch", "-r").split()
+	assert "origin/ai-memory" not in remote_branches and "origin/promote-stable-merge-x-y" not in remote_branches
+	assert git(clone, "rev-parse", "--is-shallow-repository") == "false"
+
+
+def test_promote_job_steps_run_in_a_requested_ref_only_clone() -> None:
+	for use_scratch_target in (False, True):
+		with tempfile.TemporaryDirectory() as tmp:
+			_promote_requested_ref_scenario(Path(tmp), use_scratch_target)
