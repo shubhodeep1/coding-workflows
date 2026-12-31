@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/memory_maintenance.yml:162-169 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  PROBLEM: The `timeout-minutes: 3` cap on the \"Resolve Claude credential\" step (id claude_pool) can be shorter than the worst case of scripts/claude_pool_token.sh. That script makes an OIDC call (line 238, `--max-time 30`), then a broker call (line 269, `--max-time 30`), then probes each account in turn (lines 341-359), each for up to the 120s `probe_timeout` default (line 55) plus `--kill-after=10s`. One hung probe can get the step killed before `order` and the `available`/`reason` outputs are written.\n  WHY: The step is continue-on-error, so \"Resolve MEMORY_LEARNINGS engine\" (lines 175-200) sees empty POOL_AVAILABLE/POOL_REASON, keeps engine=claude and prints `AI_ENGINE_SELECTED ... engine=claude`. `claude_run` then falls through to no_credential/75, so the run silently uses OpenRouter while the log line says claude. Every reviewer who flagged this rated it NIT, mapped here to low. minimax_minimax-m3 judged the finding technically valid but a deliberate, tested trade-off (`test_pool_steps_are_capped_inside_the_job_budget`). z-ai_glm-5_3-flash notes that raising the cap to 4 fails that test's headroom assertion unless the test is relaxed or `CLAUDE_POOL_PROBE_TIMEOUT_SECS` is bounded through the step's `env:`.\n- scripts/memory_maintenance_extract_learnings.py:494-500 | severity=low | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The diagnostics in `main()` print only the generic \"model_extraction_failed\" and never the specific `claude_refused`/`claude_failed` reason, because `claude_cause` is `None` for a `ModelExtractionFailure` raised directly without `from exc`.\n  WHY: The reviewer rated this NIT, mapped here to low. The reviewer says it hides the root cause in logs. anthropic_claude-sonnet-5_5, minimax_minimax-m3 and z-ai_glm-5_3-flash each disputed it as incorrect: `run_extraction()` (lines 456-466) re-raises `ModelExtractionFailure(\"model extraction failed\") from exc`, so `__cause__` is set, and test_refused_or_failed_run_exits_12 asserts that the reason is printed.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/memory_maintenance.yml:lines 162-169, step \"Resolve Claude credential\" (id claude_pool), `timeout-minutes: 3`, added by the last autofix run | severity=NIT | confidence=3\n  PROBLEM: The 3-minute cap can be shorter than the step's real worst case: the OIDC call (line 238, `--max-time 30`) and broker call (line 269, `--max-time 30`) run one after the other, then accounts are probed one at a time (loop at lines 341-359), each up to `probe_timeout` 120 (line 55). `order`, the tier files and the `available`/`reason` outputs are written only after every probe finishes (lines 363 onward). No other caller caps this step (workflow-log-analysis.yml line 582, check_failure_triage.yml line 483, review_autofix.yml line 2455).\n  WHY: Because the step is continue-on-error, the engine step (lines 175-200) sees empty outputs and keeps engine=claude. `claude_run` finds no `order` file, the account list comes back empty (lines 600-613), and it returns 75, which sends the run to OpenRouter while the log says claude. Extraction still fails open. Suggested fix: `timeout-minutes: 4`, or `env: CLAUDE_POOL_PROBE_TIMEOUT_SECS: '45'`. The reviewer also filed this as a hardening suggestion (HARDENING_RISK_SCORE: 1, 1-2 lines changed). (2 related items)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/memory_maintenance_extract_learnings.py:494-500 | severity=NIT | confidence=4\n  PROBLEM: The diagnostics logic in `main()` fails to print the specific failure reason for `ModelExtractionFailure` instances raised directly without `from exc`.\n  WHY: When `request_extracted_learnings_claude()` raises `ModelExtractionFailure(CLAUDE_REFUSED_REASON)` or `ModelExtractionFailure(CLAUDE_FAILED_REASON)`, `claude_cause` is `None`, the `str(claude_cause) in (...)` check fails, and only the generic \"model_extraction_failed\" is printed, which hides the root cause.\n- .github/workflows/memory_maintenance.yml:162-169 | severity=NIT | confidence=3\n  PROBLEM: The \"Resolve Claude credential\" step is capped at `timeout-minutes: 3`, which is likely too short for the worst case: sequential OIDC and broker calls plus several account probes at up to 120s each.\n  WHY: On timeout the continue-on-error step fails silently. \"Resolve MEMORY_LEARNINGS engine\" (lines 175-200) sees empty pool outputs, defaults to claude and logs `AI_ENGINE_SELECTED` with `engine=claude`, but `claude_run` later falls back to no_credential and OpenRouter.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/memory_maintenance.yml:lines 162-169, step \"Resolve Claude credential\", `timeout-minutes: 3` | severity=NIT | confidence=3\n  PROBLEM: The 3-minute cap is shorter than the step's demonstrated worst case: the OIDC curl `--max-time 30` (line 238), the broker curl `--max-time 30` (line 269), then sequential account probes (lines 341-359), each up to `probe_timeout` (default 120 s, line 55) plus `--kill-after=10s` (line 350). One hung probe passes 180 s, and the step is killed before `order` and the `available`/`reason` outputs are written.\n  WHY: The engine step (lines 175-200) sees an empty `POOL_REASON` that does not match `oidc_unavailable|broker_not_configured`, keeps claude and prints `AI_ENGINE_SELECTED ... engine=claude`. `claude_run` then goes to no_credential, exits 75 and falls back to OpenRouter, a silent degradation that also misleads log analysis. The fix touches two files: `test_pool_steps_are_capped_inside_the_job_budget` (tests/test_memory_learnings_claude_engine.py) requires job timeout \u2212 capped \u2265 4, so raising the cap to 4 fails it unless the test's headroom is relaxed or `CLAUDE_POOL_PROBE_TIMEOUT_SECS` is bounded through the step's `env:`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "eb88558488a0cefba8caf70716f10955018abbc402092e0da608915172261d26",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10542,
+    "run_id": "46883908141",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46883908141",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202125817_8267585048",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10542,
+    "run_id": "46883908141"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T12:58:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

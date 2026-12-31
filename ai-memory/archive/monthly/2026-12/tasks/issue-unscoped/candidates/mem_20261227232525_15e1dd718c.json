@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_rb_judge.sh:3287-3291 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `rb_judge_red_check_run_cancelled`, the branch `if [ \"${rcc_status}\" != \"in_progress\" ] && [ \"${rcc_age}\" -gt \"${RB_JUDGE_RED_CHECK_RUN_CANCELLED_WAIT_MINUTES}\" ]` expires a newer attempt (attempt 2 or later) that is queued or not yet started once its run-level `updated_at` is more than 60 minutes old. It prints `check=expired` and sends the PR to today's red-check repair path.\n  WHY: The issue says to wait whenever \"a newer attempt is queued or running\" and limits the 60-minute bound to a run that \"is still cancelled, with no newer attempt, more than 60 minutes after it completed\". The account's Actions queue is known to jam (487 queued runs on 2026-11-15), so a re-run can sit queued for over an hour. When that happens, the judge spends the head's only final-CI repair or hands the PR to a person, which is the outcome issue #12299 forbids. Reviewers disagreed on severity: opus rated it NIT with confidence 3, luna MAJOR with confidence 5, and glm MAJOR with confidence 4; the highest is used. Opus notes a mitigation: the code is reached only when no blocking check-run is pending. Sonnet looked at this behaviour and judged it an intentional fail-safe, not a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"At most two extra GitHub reads, only on this path.\"\n  expected_change_site: `scripts/review_rb_judge.sh`, at the classifier call in `rb_judge_red_check_run_cancelled`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The call at `scripts/review_rb_judge.sh:3300-3302` does not limit the classifier's reads. `scripts/ci_cancelled_rerun.py:1322-1328, 1354-1359` shows that classification can make up to two jobs GETs and up to ten annotation GETs, on top of the new run GET.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_rb_judge.sh:rb_judge_red_check_run_cancelled, `if [ \"${rcc_status}\" != \"in_progress\" ] && [ \"${rcc_age}\" -gt \"${RB_JUDGE_RED_CHECK_RUN_CANCELLED_WAIT_MINUTES}\" ]` branch | severity=NIT | confidence=3\n  PROBLEM: The 60-minute limit is applied to a newer attempt (attempt 2 or later) that has not started yet, meaning any status other than `in_progress` (`queued`, `pending`, `waiting`, `requested`). Plan steps 2 and 3 say such an attempt should wait without an expiry.\n  WHY: The age comes from `updated_at`, which for a queued re-run is roughly when it was requested. Under runner starvation the judge falls back to today's path, spends the only `ai:final-ci-repair-request` or hands the PR over, and dispatches a review on a head where nothing failed. Mitigation: the code is reached only when no blocking check-run is pending. Suggested fix: drop the expiry for a newer attempt that is not running, or apply it only to statuses that can never run, and update `test_newer_attempt_never_started_is_bounded` to match.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_rb_judge.sh:3287-3290 | severity=MAJOR | confidence=5\n  PROBLEM: A queued attempt 2 or later expires when its run-level `updated_at` is more than 60 minutes old, which sends it to the normal red-check repair path.\n  WHY: The issue limits the 60-minute cutoff to a cancelled run with no newer attempt, and a queued newer attempt must wait whatever its age. As written, the branch can spend the head's repair cap or hand the PR over.\n- TASK_GAP\n  Requirement: \"At most two extra GitHub reads, only on this path.\"\n  Expected change site: `scripts/review_rb_judge.sh`, at the classifier call in `rb_judge_red_check_run_cancelled`.\n  Evidence of absence: The call at `scripts/review_rb_judge.sh:3300-3302` does not limit the classifier's reads. `scripts/ci_cancelled_rerun.py:1322-1328, 1354-1359` shows that classification can make up to two jobs GETs and up to ten annotation GETs, on top of the new run GET.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_rb_judge.sh:rb_judge_red_check_run_cancelled, lines 3287-3291 | severity=MAJOR | confidence=4\n  PROBLEM: The `!= \"in_progress\"` expired branch expires a queued newer attempt based on its run-level `updated_at` age. The issue requires an unconditional wait while \"a newer attempt is queued or running\", and a queued run does not advance `updated_at`. The branch is locked in by `test_newer_attempt_never_started_is_bounded`.\n  WHY: In the #12173 replay state, the routing at review_rb_judge.sh:6318 fires (`PR_CHECKS_LAST_PENDING=0`; see pr_checks_lib.sh:411). If attempt 2 stays `queued` for more than an hour, the judge prints `check=expired` and spends the only final-CI repair or hands the PR over. Suggested fix: drop the expiry for `queued`, or exclude `queued` from the condition.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "90bad1f70e81dc098bcb2a19a4a1707f7362551b75f3952bb235b5b66f1ef86c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12303,
+    "run_id": "52183567115",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52183567115",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227232525_15e1dd718c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12303,
+    "run_id": "52183567115"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T23:25:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

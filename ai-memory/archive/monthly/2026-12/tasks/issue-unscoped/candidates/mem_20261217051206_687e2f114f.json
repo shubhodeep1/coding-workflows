@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR description's acceptance table lists `tests/test_implement_post_codex_recovery.py` as an unmet test target.\n  expected_change_site: `tests/test_implement_post_codex_recovery.py` or the related commit-helper behavior covered by that test\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR diff does not update this test or otherwise show it passing; the PR description records it as unmet and reports an inherited failure on the merge base. (Severity stated by the reviewer: NIT. Anthropic_claude-opus-5_5 reviewed the same row and judged it not a gap, since the failure also shows on the merge-base and the issue asks for no change to that file.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: The PR description's acceptance table lists `tests/test_implement_post_codex_recovery.py` as an unmet test target.\n  Expected change site: `tests/test_implement_post_codex_recovery.py` or the related commit-helper behavior covered by that test.\n  Evidence of absence: The PR diff does not update this test or otherwise show it passing; the PR description records it as unmet and reports an inherited failure on the merge base. The acceptance target therefore remains unmet.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4cae17c52eac47126d54dd3b69bb92ebd606eb1a4b56af8f7e182aee715a3b00",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11407,
+    "run_id": "49980190321",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49980190321",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217051206_687e2f114f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11407,
+    "run_id": "49980190321"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-17T05:12:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_actions.py:1157-1169 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: `_descope_followup_ops` applies `_one_line` (300-character `MAX_COMMAND_TEXT` cut) to the ledger-validated `dropped_scope` (up to 1200 characters), so the cut can split an issue reference such as `#10585` into `#10` and drop the tail. The descope reason on line 1169 has the same cut.\n  WHY: The filed follow-up loses the dropped child issue numbers it exists to record, and a cut reference cross-links an unrelated issue. Reviewers rated this MAJOR; it is mapped to high, and no reviewer disagreed on severity.\n- scripts/unblock_actions.py:1854-1858,2030-2033 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: For a project descope with mixed routing, the follow-up `create_issue` op is placed before the `_mixed_heal_ops` heal_report/hold_request ops. `unblock_run_ops` in scripts/unblock_judge.sh (lines 1893-1908, 1976-1983) sets `ops_failed` on a failed create and skips later ops.\n  WHY: A failed best-effort follow-up skips the harness heal report with `reason=earlier_op_failed`, which suppresses a repair path that worked before this PR. Reviewers rated this MAJOR; it is mapped to high, and no reviewer disagreed on severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/unblock_actions.py:1158 (`_descope_followup_ops`; `_one_line` at 369-370; `MAX_COMMAND_TEXT` at 276; reason at 1169) | severity=MAJOR | confidence=4\n  PROBLEM: The 300-character cut of the 1200-character `dropped_scope` can split an issue reference and drop the tail.\n  WHY: The follow-up loses the dropped child issue numbers, and a cut reference links an unrelated issue (`#10`). Using `\" \".join(raw_scope.split())` is a 1-line fix.\n- scripts/unblock_actions.py:1854-1858,2030-2032 (with scripts/unblock_judge.sh:1893-1908, 1981) | severity=MAJOR | confidence=5\n  PROBLEM: The follow-up `create_issue` is ordered before the mixed heal ops.\n  WHY: A failed create sets `ops_failed` and skips the heal report and hold request. The follow-up should be appended after the mixed heal block.\n- HARDENING_SUGGESTIONS: (2 items) use `\" \".join(raw_scope.split())` at line 1158; set `descope_followup` in the descope branch and add `ops += descope_followup` after the mixed heal block.\n- HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- scripts/unblock_actions.py:1157-1167 (`_one_line` 369-370; `MAX_COMMAND_TEXT` 276) | severity=MAJOR | confidence=5\n  PROBLEM: The planner applies a 300-character limit to a `dropped_scope` the ledger preserves up to 1200 characters.\n  WHY: A reference such as #10585 cut at character 298 becomes #10, which links the wrong child and loses the rest of the scope.\n- scripts/unblock_actions.py:1854-1858,2030-2033 (with scripts/unblock_judge.sh:1893-1908, 1976-1983) | severity=MAJOR | confidence=5\n  PROBLEM: The follow-up issue is inserted between the fix-up request and the harness heal report.\n  WHY: A failed follow-up create skips the heal report with `reason=earlier_op_failed`, so the harness repair is never dispatched.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_actions.py:1158 (`_one_line` 369-370; `MAX_COMMAND_TEXT` 276; ledger at scripts/unblock_ledger.py:256, 1262-1274) | severity=MAJOR | confidence=5\n  PROBLEM: `_one_line` hard-truncates `dropped_scope` at 300 characters, while the ledger accepts up to 1200.\n  WHY: A long multi-child scope loses its tail, and a cut inside an issue reference cross-links an unrelated issue.\n- scripts/unblock_actions.py:1854-1858,2030-2032 (with scripts/unblock_judge.sh:1893-1908, 1976-1982) | severity=MAJOR | confidence=5\n  PROBLEM: For a mixed-route descope, the op order is fix-up comment, follow-up `create_issue`, then `heal_report`.\n  WHY: A failed create sets `ops_failed` and suppresses the heal report that existed before this PR. Moving the follow-up after `_mixed_heal_ops` removes the new failure point.\n- HARDENING_SUGGESTIONS: (1 item) replace `_one_line(raw_scope)` at line 1158 with `\" \".join(raw_scope.split())[:1200]`.\n- HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9585e804a0501dd089c129951b4da27c5da7d124765d88a1e9be834ad9068599",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10778,
+    "run_id": "47680055816",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47680055816",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206180614_7584ea3122",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10778,
+    "run_id": "47680055816"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-06T18:06:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Update the comments and the tests that pin these values\" (issue #11868, Proposed change item 2)\n  expected_change_site: agents.d/11868-ci-droplet-matrix-max-parallel.md fragment under section \"Workflow architecture\" (correcting the #10927 bullet at agents.md:3092 and the sentence near agents.md:2954)\n  confidence=[4]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: agents.md line 3092 still reads \"both literal\" for orchestrate-poll `max-parallel: 3` and tests-sandbox-python `max-parallel: 2`, agents.md line 2954 still has the old cap text, the PR diff adds no agents.d fragment and does not touch agents.md, and ci.yml lines 2499 and 5954 are now droplet-arm expressions (5/3) with hosted fallbacks (3/2). README.md:337 CI_SELF_HOSTED_ENABLED row is also stale (flagged by z-ai_glm-5_3-flash; outside plan grant). Severity NIT; documentation drift only.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP (severity=NIT, confidence=3)\n  Requirement: \"Update the comments and the tests that pin these values\" (issue #11868, Proposed change item 2)\n  Expected change site: agents.d/11868-ci-droplet-matrix-max-parallel.md under \"Workflow architecture\"\n  Evidence of absence: agents.md line 3092 still reads \"both literal\"; agents.md line 2954 also matches the old `max-parallel: 2` cap text; no agents.d fragment in the diff.\n- Hardening (risk score 1): tests/test_runner_scaler_reconcile.py test_matrix_limits_match_ci_yml new elif branch (lines 1941-1945) checks only the hosted-fallback suffix, so a droplet arm below the hosted limit would still pass; suggested fix is to parse the droplet value and assert it is not lower than the hosted limit (3 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP (severity=NIT, confidence=3)\n  Requirement: \"Update the comments and the tests that pin these values\" (issue #11868, Proposed change item 2)\n  Expected change site: agents.d/11868-ci-droplet-matrix-max-parallel.md under \"Workflow architecture\" (\u00a725)\n  Evidence of absence: the diff touches only ci.yml, three test files and a changelog fragment; no agents.d fragment. The agents.md text near line 2954 and the #10927 bullet are reported stale (not re-read by this reviewer).\n- Hardening (risk score 1): tests/test_runner_scaler_reconcile.py test_matrix_limits_match_ci_yml new `elif found[name].startswith(\"${{\")` branch checks only the hosted fallback suffix; suggested fix is to parse the droplet arm and assert it is at least `limit` (3 lines).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP (severity=NIT, confidence=3)\n  Requirement: \"Update the comments and the tests that pin these values.\"\n  Expected change site: An agents.d/ fragment targeting \"Workflow architecture\"\n  Evidence of absence: agents.md lines 2954 and 3092 still describe the orchestrate-poll cap of 3 and tests-sandbox-python cap of 2 as literal; the PR adds no agents.d fragment.\n- Hardening: NONE (risk score 0)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP (severity=NIT, confidence=4)\n  Requirement: \"Update the comments and the tests that pin these values (`tests/test_ci_job_split_contract.py`, `tests/test_ci_poll_test_sharding.py`).\" (issue #11868, Proposed change item 2)\n  Expected change site: agents.d/11868-ci-droplet-matrix-max-parallel.md targeting the Workflow architecture section, correcting agents.md:3092 (\"both literal\"); also agents.md:2954 and README.md:337 are stale (README outside plan grant).\n  Evidence of absence: no agents.d fragment in the diff (only ci.yml, changelog fragment and three test files); agents.md:3092 still contains \"both literal\".\n- Hardening (risk score 1): tests/test_runner_scaler_reconcile.py test_matrix_limits_match_ci_yml lines 1941-1945 pins only the hosted fallback suffix; suggested fix is to extract the droplet value with `re.search(r\"&& '(\\d+)'\\)\", found[name])` and assert `int(match.group(1)) >= limit` (3 lines). tests/test_ci_job_split_contract.py:365-377 already pins the exact value.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2c58de7bc58273907b5edf8ad8b2921015012ddf4472eab845d6e10ea2ba1500",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11875,
+    "run_id": "51463288601",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51463288601",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223234219_628b36dc1c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11875,
+    "run_id": "51463288601"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T23:42:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

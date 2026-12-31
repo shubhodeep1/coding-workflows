@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/10594-stall-judge-final-ci-evidence.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment says \"with the switch off, a failed listing, no final-CI workflow or an unknown head SHA, diagnostics and key are byte-for-byte unchanged\", but in `invoke_stall_judge` (scripts/orchestrate_poll_process.sh) `linked_pr.labels` is added to diagnostics under the guard `if [ \"${_sj_live_outcome}\" = \"ok\" ]` (line 27518), and that guard checks neither `_OPP_STALL_MERGE_FINAL_CI_WORKFLOW` nor `head_sha`. In the no-final-CI-workflow and unknown-head-SHA cases, diagnostics therefore still gain `linked_pr.labels`; only `final_ci` and the cache key stay unchanged.\n  WHY: The defect is in the documentation only. The code meets the issue's D2 promise (byte-for-byte unchanged only with the switch off or a failed listing), and the code comment at lines 27516-27517 and test_stall_judge_final_ci_switch_off_and_listing_failure_unchanged correctly cover only those two cases. The contractual fragment misdescribes the diagnostics payload. All four reviewers rated this SEVERITY: NIT, which is mapped to low here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/10594-stall-judge-final-ci-evidence.md:Line 2, the sentence \"with the switch off, a failed listing, no final-CI workflow or an unknown head SHA, diagnostics and key are byte-for-byte unchanged\" | severity=NIT | confidence=4\n  PROBLEM: The contract does not match the code in two cases. The `linked_pr.labels` addition in invoke_stall_judge sits under `if [ \"${_sj_live_outcome}\" = \"ok\" ]`, and that guard checks neither `_OPP_STALL_MERGE_FINAL_CI_WORKFLOW` nor `head_sha`. The `_sj_live_outcome=\"ok\"` assignment (line 27288) runs before the final-CI gate, so with no REVIEW_FINAL_CI_WORKFLOW or an empty head SHA the diagnostics still gain `linked_pr.labels`.\n  WHY: The code matches the issue's D2. The doc fragment is wrong. Suggested fix: describe only the switch-off and failed-listing cases as byte-for-byte unchanged, and add that in the other two cases only `final_ci` and the key stay unchanged.\n- Notes (no finding): all seven Approach items, seven tests, README row, changelog.d entry and agents.d fragment are present. The head_sha guard, the helper relocation and the harness `local` declarations are correct. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- agents.d/10594-stall-judge-final-ci-evidence.md:line 2 | severity=NIT | confidence=4\n  PROBLEM: The fragment incorrectly claims diagnostics and key are byte-for-byte unchanged when no final-CI workflow is configured or the head SHA is unknown.\n  WHY: scripts/orchestrate_poll_process.sh (lines 27518-27537) adds linked_pr.labels to diagnostics whenever the branch listing succeeds, whether or not a final-CI workflow is configured.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- agents.d/10594-stall-judge-final-ci-evidence.md:line 2, the phrase \"with the switch off, a failed listing, no final-CI workflow or an unknown head SHA, diagnostics and key are byte-for-byte unchanged\" | severity=NIT | confidence=4\n  PROBLEM: The fragment overstates what stays unchanged in the no-final-CI-workflow and unknown-head-SHA cases. `linked_pr.labels` is added under `if [ \"${_sj_live_outcome}\" = \"ok\" ]` (around line 27518), which checks neither `_OPP_STALL_MERGE_FINAL_CI_WORKFLOW` nor `head_sha`.\n  WHY: Readers will see an extra `linked_pr.labels` field in those cases. The implementation matches the issue's D2 promise; only the documentation is overstated.\n- Notes (no finding): the following checked out correct:\n  - scripts/orchestrate_poll_process.sh:27300: the head_sha guard.\n  - scripts/orchestrate_poll_process.sh:24530-24542: the helper reorder.\n  - tests/test_orchestrate_stall_active_runs_cache.py:110,158: the `local` declarations.\n  \n  Task completeness: all items are present.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/10594-stall-judge-final-ci-evidence.md:line 2, sentence introduced/extended by the last run: \"with the switch off, a failed listing, no final-CI workflow or an unknown head SHA, diagnostics and key are byte-for-byte unchanged\" | severity=NIT | confidence=5\n  PROBLEM: The claim is wrong for the no-final-CI-workflow and unknown-head-SHA cases. `invoke_stall_judge` adds `linked_pr.labels` under `if [ \"${_sj_live_outcome}\" = \"ok\" ]` (line 27518), which checks neither `_OPP_STALL_MERGE_FINAL_CI_WORKFLOW` nor `head_sha`, so the diagnostics still gain `linked_pr.labels` (line 27533-27535). The code comment at lines 27516-27517 and `tests/test_orchestrate_poll_process.py::test_stall_judge_final_ci_switch_off_and_listing_failure_unchanged` correctly cover only the switch-off and failed-listing cases.\n  WHY: The defect is in the documentation only, with no runtime failure, and the D2 promise is still met. Suggested fix: reword to \"with the switch off or a failed listing, diagnostics and key are byte-for-byte unchanged; with no final-CI workflow or an unknown head SHA, `final_ci` and the key stay unchanged but `linked_pr.labels` is still added.\"\n- Notes (no finding): the comment-block move, the head_sha guard and the test-harness `local` declarations check out correct. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "29131d624667e84f94df2d5d5a8fe18bc35bcdc2a87467388c9eef22b6118165",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10595,
+    "run_id": "47130520653",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47130520653",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203150441_55b1102e26",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10595,
+    "run_id": "47130520653"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T15:04:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

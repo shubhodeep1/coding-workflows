@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\nQ2: A\n\nRATIONALE:\nQ1: Today the `validate` job limit is 180 minutes (`.github/workflows/validate.yml` line 125). The `Run validation process` step defaults its deadline to 150 minutes and caps it at 155 (lines 1399 and 1430-1435), with a 165-minute step backstop (line 1386). Run 50688777613 needed the full 180-minute job to reach a verdict. Earlier runs of the same repo took up to 145 minutes, so the suite is still growing. A 270-minute limit leaves a step deadline of about 230-240 minutes, which covers 180 minutes with about 30% headroom and stays well under the 360-minute hosted maximum. Option C keeps a hung run on a runner for up to 5 hours. Option D adds a new `workflow_call` input that consumer wrappers would have to carry, with no evidence that any consumer needs it.\nQ2: The acceptance criteria cover only the derived deadline, the raised job limit, the duration records and the 80% warning. Which phases are slow is not known until the duration records from item 4 exist. The issue also asks for this to land with or before the #11538 `stable` release; #11538 merged into `main` on 2026-12-20, and `stable` (v1.48.2) does not include it yet. So the smallest change ships now, and the runtime cuts (item 3) wait for evidence. No new jobs are added.\n\nEXECUTION PLAN (required for any non-letter decision):\n(Both decisions are letters, so no execution plan is required. The binding constraints for the planner are below.)\nQ1 (binding constraints for option B):\n  - Set the `validate` job `timeout-minutes` to 270.\n  - Derive the step deadline from the job limit minus one fixed reserve. Keep that reserve as a single named constant, covering the setup steps before the step, the 240-second TERM grace and the reporting steps after it.\n  - Recompute the `Run validation process` step backstop (`timeout-minutes`, line 1386) from the same numbers, so the always() steps still run inside the job.\n  - Replace the fixed 155 cap on `VALIDATION_STEP_DEADLINE_MINUTES` with the derived maximum. Keep the variable name and the lower bound of 30. An invalid value falls back to the derived default, not to 150.\n  - Add a test that fails when the deadline plus the reserve is above the job `timeout-minutes`, or when the step backstop is above the job limit.\n  - Keep the #11538 behaviour: on a timeout, `VALIDATION_DEADLINE outcome=step_timeout` is logged with the breadcrumb phase.\n  - Check the size of `validate.yml` with `wc -c` against the 480,000-byte guard.\nQ2 (binding constraints for option A):\n  - Scope is items 1, 2 and 4 only.\n  - Write each phase's duration and each repo check's duration to the validation status file and the run summary. The repo check durations come from `scripts/run_validation_repo_checks.sh`; the phase durations come from the breadcrumbs in `scripts/validate_process.sh`.\n  - Emit a warning when elapsed time passes 80% of the step deadline.\n  - Repo checks stay sequential, each with its 600-second cap. No parallel runs or matrix shards, and no new jobs.\n  - The planner and implementer do not open the follow-up issue for runtime cuts. Record in the PR body that this work is deferred until the duration records name the slow phases.\n  - Add tests for the derived deadline, the duration records and the 80% warning.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\n- None.",
+  "fingerprint": "bca131330ea945e462a190fd2bab18a5c464e2896a2a18229ea789daf4c58ad8",
+  "lineage": {
+    "issue_number": 11628,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50752013584",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50752013584",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11628"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261221074704_579964261e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11628,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50752013584"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11628",
+  "timestamps": {
+    "created_at": "2026-12-21T07:47:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

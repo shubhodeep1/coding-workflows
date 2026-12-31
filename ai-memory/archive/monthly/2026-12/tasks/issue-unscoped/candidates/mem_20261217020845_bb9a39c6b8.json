@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/env_gap_check.py:155-161, 340-344 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, anthropic_claude-opus-5_5]\n  PROBLEM: When every in-window run's jobs listing fails, `jobs_found` stays 0, so the scan looks like a quiet hour. It is classified `partial` and exits 0 with no Telegram alert, although nothing in that repository was checked.\n  WHY: The failure is visible only through the `::warning::` annotation. Severity disagreement: luna rated it NIT. Opus-5_5 recorded it as a hardening suggestion with a risk score of 2. The highest severity used here is low.\n- tests/test_runner_scaler_bootstrap.py:415-491 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: No test pins the failed, partial, error and clean classification gate at tools/runner_scaler/env_gap_check.py:340-344. Merge resolution b33f48f already dropped its quiet-hour clause once.\n  WHY: A later merge resolution or autofix edit could flip the gate without CI catching it. Severity disagreement: glm rated it NIT. Opus-5_5 recorded it only as advisory hardening suggestion 2.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Resolve the conflicts\" in the forward-merge PR. The description names docs/INVENTORY.md as a conflicting file.\n  expected_change_site: docs/INVENTORY.md\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: docs/INVENTORY.md has no hunk in the PR diff or the last-run diff and is absent from the PR changed-files list. Disputed by anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash. They found no conflict markers and found lines 103-104 containing both workflow entries once each, in sorted order, so the file is resolved and matches main.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nHARDENING_SUGGESTIONS (advisory):\n- tools/runner_scaler/env_gap_check.py recent_droplet_jobs() lines 151-161 and main() lines 340-343: If every in-window run's jobs listing fails, the repository looks like a quiet hour. The run reports `outcome=partial`, exits 0 and sends no alert. Suggested fix: count `runs_tried` and `runs_unread`, and raise `OSError` when all of them failed (about 5 lines).\n- tests/test_runner_scaler_bootstrap.py, near the existing env_gap_check tests: Add a table-driven assertion over main()'s outcome for four cases. They are a quiet hour with one per-run listing error, a repository whose run listing failed, nothing listed, and found-but-unreadable logs (about 10 lines).\nHARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/env_gap_check.py:recent_droplet_jobs() lines 155-161; main() lines 340-344 | severity=NIT | confidence=4\n  PROBLEM: The new per-run catch for http.client.HTTPException records the error and skips that run. The failure classification then treats the resulting empty job list as a quiet hour.\n  WHY: If every recent run's jobs listing raises an HTTPException, the scan is classified `partial` and returns 0. The workflow alerts only for rc=2 or a workflow failure, so markers in the unread runs are skipped without an alert.\n- TASK_GAP:\n  Requirement: \"Resolve the conflicts\" in the forward-merge PR. The description identifies docs/INVENTORY.md as a conflicting file.\n  Expected change site: docs/INVENTORY.md\n  Evidence of absence: docs/INVENTORY.md has no hunk in the PR diff or last-run diff and is absent from the PR changed-files list, so the PR does not carry a conflict-resolution change for the named file.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\nHARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_runner_scaler_bootstrap.py:415-491 | severity=NIT | confidence=4\n  PROBLEM: The failure-classification gate at tools/runner_scaler/env_gap_check.py:340-343 has no regression test. The existing tests cover marker parsing and the workflow contract only, and merge resolution b33f48f already dropped the quiet-hour clause once.\n  WHY: The gate is correct today, but a later merge resolution or autofix edit could flip it, for example by turning quiet-hour partial runs into exit-1 pages, without CI catching it.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1841436572ba28302759475bf51547eec3f246bf901fbee7af296659d7fbca83",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11388,
+    "run_id": "49954800471",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49954800471",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217020845_bb9a39c6b8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11388,
+    "run_id": "49954800471"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-17T02:08:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

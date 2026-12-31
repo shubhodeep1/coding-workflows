@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5783-5786 | severity=major | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `lint` check-run on head cde70b23e632bb96af0c4431378e03958e815a8b (run 52639201961, job 162902148918) failed with \"CI jobs that did not succeed\" because all ten prerequisite jobs are `cancelled` and `tests-sync-quick` is `skipped`, not because of a test or lint failure.\n  WHY: The aggregator treats cancelled dependencies as failures, so the required check is red until CI is re-run on the current head. No hunk in the PR diff causes it. Severity disagreement: opus and sonnet said NIT, glm said MAJOR. The highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:5785 | severity=NIT | confidence=4\n  PROBLEM: The `lint` check-run on head cde70b23e632bb96af0c4431378e03958e815a8b (run 52639201961, job 162902148918) is red. All ten dependent jobs are `cancelled` and tests-sync-quick is `skipped`. The cause is not in this PR's diff.\n  WHY: The aggregator treats a cancelled dependency as a failure, so the PR cannot reach ai:ready-to-merge until CI re-runs on the head.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml (`lint` job, run 52639201961) | severity=NIT | confidence=4\n  PROBLEM: The `lint` check failed with \"CI jobs that did not succeed\". The ten prerequisite jobs are `cancelled` and `tests-sync-quick` is `skipped`.\n  WHY: The gate aggregates cancelled upstream jobs, most likely superseded by a newer run. No hunk in the last-run diff maps to it, and re-running CI on the current head resolves it.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:5783-5786 | severity=MAJOR | confidence=4\n  PROBLEM: The `lint` check-run on head cde70b23e632bb96af0c4431378e03958e815a8b (run 52639201961, job 162902148918) failed with `CI jobs that did not succeed: static-checks, tests-hooks-and-orchestrator, tests-heal-plan-and-validation, tests-promote-stall-and-review, tests-release-and-log-analysis, orchestrate-poll, tests-system-python, tests-sandbox-python, tests-main-delta, tests-main-delta-shards`. Every one of those jobs reports `cancelled`, not a test or lint failure.\n  WHY: The fail-closed aggregation treats cancelled prerequisites as failures, so the red required check blocks merge until a plain re-run of CI on the current head.\n- TASK_GAP (reported as NIT, confidence 5; the reviewer states no gap exists):\n  Requirement: PR description states this is the squash merge of orchestrator project #12507 applying analysis recommendations from workflow-optimization-2026-12-29.md (R1 memory read-clone timeout, R2 closed-PR clean exit, R3 Semble `cause=` parity, R4 collector `runner_setup_failed`), with validation cycle 1 outcome success.\n  Expected change site: scripts/ai_memory_lib.py, scripts/review_autofix_step_checkout_pr_head_branch.sh, scripts/targeted_file_context.py, scripts/collect_workflow_logs.py, plus changelog.d/ and agents.d/ fragments.\n  Evidence of absence: None. Every deliverable is present in the PR diff.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "94032d7057355b6e4b36f66fba2f7076750297ce7e1fd781780f56a59076ae47",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12528,
+    "run_id": "52639202338",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52639202338",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230000539_0543c0e0bc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12528,
+    "run_id": "52639202338"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T00:05:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

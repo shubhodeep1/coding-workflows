@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/implement.yml:2641-2653 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The 3600 s GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS cap bounds each rate-limit wait and not the total read, and gh_api_retry keeps its default 5 attempts (scripts/gh_helpers.sh:3313, 3339, 3403-3409), so one call can sleep up to four times, about 4 hours.\n  WHY: This exceeds the job's 180-minute timeout (implement.yml:170), so the job is cancelled before the step's own error path or break runs, and it contradicts the documented \"at most one hour\" bound. Severity is MAJOR in all three reports (mapped to high). Confidence ranges from 3 to 4. anthropic_claude-sonnet-5_5 reviewed the same concern and chose not to report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/implement.yml:2641-2653 (\"Fetch issue comments\" step; helper scripts/gh_helpers.sh lines 3313, 3339, 3403-3409) | severity=MAJOR | confidence=3\n  PROBLEM: The 3600 s cap is checked against each wait, not the total. With the default 5 attempts, the helper can sleep up to four times, each just under 3600 s, which is about 4 hours in one call. The step has no timeout-minutes, and the job has timeout-minutes: 180 (implement.yml:170).\n  WHY: If the shared GH_PAT quota runs out again after each reset, the job is cancelled at 180 minutes. The step's \"::error::Unable to read issue comments\" output and its break never run. This contradicts the changelog's \"at most one hour\" claim and the test sizing in test_implement_fetch_issue_comments_wait_cap_is_scoped_to_the_call. The suggested fix is GH_RETRY_MAX_ATTEMPTS=2 on the same inline prefix.\n- HARDENING_SUGGESTIONS: .github/workflows/implement.yml line 2645 \u2014 prefix the call with GH_RETRY_MAX_ATTEMPTS=2 and optionally add timeout-minutes: 70 to the step (1-2 lines).\n- HARDENING_RISK_SCORE: 3\n- TASK COMPLETENESS / INTENT GAPS: NONE. The Unit tests leg timeout (AD-1) is deferred and Phase 3b (AD-2) is treated as transient. Both are documented.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- Note: The reviewer examined the per-wait cap concern (scripts/gh_helpers.sh:3403, 3409; implement.yml:170) and chose not to report it. Its reasons: a second wait needs the quota to run out again right after a reset, the job timeout bounds the wait, and an earlier round recorded it as not blocking.\n- HARDENING_SUGGESTIONS: none\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/implement.yml:2641-2645 (with scripts/gh_helpers.sh lines 3313, 3339, 3403-3409) | severity=MAJOR | confidence=4\n  PROBLEM: The 3,600-second limit applies to each rate-limit wait, not to the total comments read. gh_api_retry defaults to five attempts and may sleep after each of the first four.\n  WHY: If the shared quota runs out again after a reset, the call can accumulate up to four waits of nearly one hour. The job has a 180-minute timeout, so it can hold a runner for hours and be terminated before the call finishes.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/implement.yml:2641-2645 (read at 2645; with scripts/gh_helpers.sh:3313, 3403-3409 and implement.yml:170) | severity=MAJOR | confidence=4\n  PROBLEM: GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS=3600 bounds each wait, not the total read. The helper allows 5 attempts (gh_helpers.sh:3313) and sleeps the wait on each attempt where _wait <= _max_wait and _attempt < _max (gh_helpers.sh:3409). That is up to 4 sleeps, roughly 4 hours in one call.\n  WHY: The changelog fragment (changelog.d/11812-implement-comments-rate-limit-wait.md line 7) and the workflow comment (implement.yml:2636-2637) claim a wait of up to one hour. The test sizes the job limit at cap/60 + 60 = 120 minutes (tests/test_workflow_gh_retry_fallback_contract.py, test_implement_fetch_issue_comments_wait_cap_is_scoped_to_the_call). A 4-hour sequence exceeds the 180-minute timeout at implement.yml:170, so the job is killed mid-wait and the step never reaches its ::error:: path or the break at implement.yml:2651-2653.\n- HARDENING_SUGGESTIONS: implement.yml line 2645 \u2014 pass GH_RETRY_MAX_ATTEMPTS=2 alongside GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS on this call. Update the changelog fragment's parenthetical about attempt exhaustion in the same edit. The test's calls == [1] expectation does not need to change (\u226410 lines total).\n- HARDENING_RISK_SCORE: 3\n- TASK COMPLETENESS / INTENT GAPS: NONE. The Unit-tests-leg deferral is explicit in the PR description, and the acceptance tests are present (tests/test_workflow_gh_retry_fallback_contract.py:845-920).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "47720e792f1b3cd247e45fe7b5bc6a580e535a1c6c07df48da50f30cbd6f48db",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11831,
+    "run_id": "51438274434",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51438274434",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223212249_ce075a6f04",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11831,
+    "run_id": "51438274434"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T21:22:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

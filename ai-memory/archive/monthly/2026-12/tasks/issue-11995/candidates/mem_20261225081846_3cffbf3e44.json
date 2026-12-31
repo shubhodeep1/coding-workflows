@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11995,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11995\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12003\",\"pr_number\":12003,\"branch\":\"ai/issue-11995\",\"run_id\":\"51747282044\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51747282044\",\"changed_files\":[\"README.md\",\"changelog.d/poller-links-running-builds.md\",\"extracted/poller_stall.sh\",\"scripts/orchestrate_poll_process.sh\",\"scripts/pipeline_watchdog.py\",\"scripts/workflow_failure_heal.py\",\"tests/test_codex_stall_guard_poller.py\",\"tests/test_pipeline_watchdog.py\",\"tests/test_poll_issue_run_linkage.py\",\"tests/test_workflow_failure_heal.py\"]}",
+  "fingerprint": "f0b3250c40776570326b6cda40f0dd270422e55a2e99d182ab3b04216f8fc33b",
+  "lineage": {
+    "issue_number": 11995,
+    "parent_ids": [],
+    "pr_number": 12003,
+    "run_id": "51747282044",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51747282044",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12003"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261225081846_3cffbf3e44",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11995,
+    "level": "run",
+    "pr_number": 12003,
+    "run_id": "51747282044"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11995: https://github.com/shubhodeep1/coding-workflows/pull/12003",
+  "timestamps": {
+    "created_at": "2026-12-25T08:18:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

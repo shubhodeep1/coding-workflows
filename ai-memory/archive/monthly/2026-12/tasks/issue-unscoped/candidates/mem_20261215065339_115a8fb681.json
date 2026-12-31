@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/operator_step_issue.py:995-1013 | severity=major | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: _named_repo_slugs skips any candidate whose text fullmatches AUTO_MERGE_FILE_PATH_RE (lines 995-997, skip at 1011-1012). That drops real other-repository references such as `vercel/next.js`, `acme/widget.js` and `acme/other/README.md`, so they are never counted as named repositories.\n  WHY: The fail-closed check in _observable_condition (lines 1110-1114) never sees the foreign repository. _check_credentials and _check_allow_auto_merge then prove the step against this repository alone, the daily tick marks it met, and _close_tracker_when_done can close the tracker over undone cross-repository work (the pr-9725/#10041 failure shape).\n- README.md:3703 | severity=blocker | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The OPERATOR_STEP_DAILY_TICK_ENABLED row has the example span `scripts/x.sh:12`. tests/inventory_parity.py (EXAMPLE_PREFIX_RE, lines 52-55) exempts only the span right after \"such as\", so this span is read as a tracked-surface reference to a file that does not exist.\n  WHY: The required `quick / static-checks` job fails on head 4660773 with \"FAIL: README.md:3703: unexpected tracked-surface reference scripts/x.sh\" (tests/inventory_parity.py line 242), which blocks the merge gate.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/operator_step_issue.py:1006-1013 (_named_repo_slugs; skip at line 1011; AUTO_MERGE_FILE_PATH_RE at 995-997; guard at 1110-1114) | severity=MAJOR | confidence=3\n  PROBLEM: The file-path exclusion decides from text alone, so `vercel/next.js`, `mrdoob/three.js` and `OWNER/REPO/<path>.<ext>` references (such as `acme/other/README.md`) are skipped and never added to `slugs`.\n  WHY: The fail-closed check never sees the foreign repository, the credentials / allow_auto_merge steps are ticked from this repository's state, and the tracker can close over undone cross-repository work. Suggested fix: skip only when the first segment is a dot-directory or a top-level entry that exists in `repo_dir`.\n- README.md:3703 | severity=BLOCKER | confidence=5\n  PROBLEM: `scripts/x.sh:12` is taken as a tracked-surface reference by tests/inventory_parity.py (EXAMPLE_PREFIX_RE, lines 52-55) because only the first span has the \"such as\" prefix.\n  WHY: `quick / static-checks` fails on head 4660773 with \"FAIL: README.md:3703: unexpected tracked-surface reference scripts/x.sh\" (tests/inventory_parity.py line 242). Fix options: give each example its own \"e.g.\" prefix, put all three in one span, or use a non-`scripts/` example. agents.d/9725-operator-step-tick-human-steps.md needs no change.\n- HARDENING_SUGGESTIONS: scripts/operator_step_issue.py _named_repo_slugs line 1005. The lookbehind in AUTO_MERGE_BARE_SLUG_RE rejects a token after `//`, so a non-github URL such as `https://gitlab.com/acme/other` gives no slug. Suggested fix: add `bare_text = re.sub(r\"\\b[A-Za-z][A-Za-z0-9+.-]*://\", \" \", bare_text)` plus one `unrecognised` test row (about 2 lines plus 2 test lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/operator_step_issue.py:995-1013 (exclusion at 1011-1012; used by _observable_condition at 1110-1114) | severity=MAJOR | confidence=4\n  PROBLEM: _named_repo_slugs drops any candidate resembling a file path with a known extension, including valid references such as acme/widget.js and acme/other/file.py.\n  WHY: A credential or auto-merge step naming another repository is treated as naming none, so it can be ticked from this repository's evidence alone and the tracker can close over undone work.\n- README.md:3703 (tests/inventory_parity.py:123-135, 151-165) | severity=BLOCKER | confidence=5\n  PROBLEM: `scripts/x.sh:12` is detected as a tracked-surface reference, but that path does not exist.\n  WHY: The parity checker exempts only a span immediately preceded by \"such as\", and the quick/static-checks run fails with `README.md:3703: unexpected tracked-surface reference scripts/x.sh`.\n- HARDENING_SUGGESTIONS: scripts/operator_step_issue.py AUTO_MERGE_URL_SLUG_RE and _named_repo_slugs, lines 984-1005. Repository URLs on hosts other than github.com are not recognised, so such a step can pass the repository-scope check. Suggested fix: fail closed on an unrecognised URL host, or extract the repository path from other hosts (2-5 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/operator_step_issue.py:995-1013 (AUTO_MERGE_FILE_PATH_RE at 995-997, exclusion at 1011-1012; consumed at 1106-1120; _check_allow_auto_merge line 1148, _check_credentials line 1161) | severity=MAJOR | confidence=4\n  PROBLEM: The file-path exclusion makes the repository-scope guard fail open for any slug whose path ends in a known extension, such as `acme/widget.js` or `acme/other/main/x.py`.\n  WHY: The daily `tick --observable` marks a cross-repository human step as met from this repository's own setting or runs, and _close_tracker_when_done closes the tracker over work nobody did (the pr-9725/#10041 shape).\n- README.md:3703 (tests/inventory_parity.py EXAMPLE_PREFIX_RE lines 52-55, parse_secondary_document lines 151-166) | severity=BLOCKER | confidence=5\n  PROBLEM: `scripts/x.sh:12` is extracted as a tracked Scripts-section reference although no such file exists. The exemption covers only the first span, and `tools/x/app.yaml` is not checked because `tools` is not a tracked section.\n  WHY: The required `quick / static-checks` job fails on head 4660773139cb64a5183667c8ca0c24401104c937 with \"FAIL: README.md:3703: unexpected tracked-surface reference scripts/x.sh\", which blocks the merge gate.\n- HARDENING_SUGGESTIONS: scripts/operator_step_issue.py `_named_repo_slugs` line 1005. The lookbehind `(?<![\\w./:-])` rejects a token preceded by `/` or `.`, so a non-github URL such as `https://gitlab.com/acme/other` gives no slug. Suggested fix: after the URL strip, add `bare_text = re.sub(r\"[A-Za-z][A-Za-z0-9+.-]*://[^\\\\s]+\", \" \", bare_text)` plus one test row (about 2 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0900a470125b130b4895ea568216753897be8ff0114697a954e4a686f90ee7df",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11306,
+    "run_id": "49475990808",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49475990808",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215065339_115a8fb681",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11306,
+    "run_id": "49475990808"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T06:53:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The code works as the question describes. In `.github/workflows/update_workflows.yml`, `update-wrappers` (line 54) already publishes job outputs (line 70: `delivery`, `pr_action`, `pr_number`, `pushed_sha`, `verified`, `base`). `verify` (lines 2565-2578) reads them through `needs.update-wrappers.outputs.*`. The step \"Publish verify result and enable auto-merge\" (line 2989) is the only place that turns on auto-merge in the default `auto/update-workflows-*` mode (`gh pr merge --auto`, line 3024). So the tests should run in `update-wrappers`, and their result should reach `verify` as one new output. That needs no new job (\u00a726). It keeps consumer code out of `verify`, which holds the merge token. The issue asks that a failure \"leave the sync PR open\", not that the PR be blocked from a manual merge. So `verify` keeps posting its status as today, which rules out B. Option C would leave the default mode, the one that merged tele-funtoken-msg-scoring#7057, unprotected. Because the issue says \"before auto-merge is armed\", the `ai-sync/stable` path should follow the same rule. In that mode `update-wrappers` turns on auto-merge itself (`gh pr merge ... --auto`, line 1584), so it skips that call on a new failure.\nQ2: Direct-push mode is the opt-in fallback, chosen with `update_via_pull_request: false` and `UPDATER_PR_DELIVERY_ENABLED=false` (lines 1502-1507). The issue's whole remedy is to hold a PR open, and this mode has no PR to hold. Running consumer tests there would add risk (B) or stall syncs (C), which breaks the issue's rule that the check must not hold up syncs. The smallest safe choice is one skip line with a reason, then the push as today.\n\nEXECUTION PLAN (required for any non-letter decision):\nImplementation notes for the letter picks (binding for the planner):\nQ1:\n  steps:\n    - In `update-wrappers`, call `scripts/sync_consumer_wrapper_tests.sh` after the sync commit exists and before the PR is opened or refreshed (default mode) or before auto-merge is turned on (`ai-sync/stable` mode, line 1584).\n    - The script picks the `tests/test_*.py` files that name a changed wrapper. It runs them on the head and on the base commit in a container with no network and with no `GH_PAT`, `GITHUB_TOKEN` or other secret in its environment, under a time limit of a few minutes. It reports one of `wrapper_tests=pass|new_failure|skipped` and lists the newly failing test ids.\n    - Add one new output to `update-wrappers` (unique name, for example `wrapper_tests_outcome`, plus a failing-test list if needed). Pass it into `verify` through `env:`.\n    - In `verify`'s \"Publish verify result and enable auto-merge\" step, a `new_failure` result keeps the `ai-update-workflows/verify` status exactly as it is computed today but skips `gh pr merge --auto`. It posts one PR comment naming the failing tests and sends one WARNING Telegram alert, both deduplicated by a marker that holds the head SHA.\n    - In `ai-sync/stable` mode, `update-wrappers` skips its own `gh pr merge --auto` and posts the same comment and alert there.\n    - If the tests cannot start (no Python or a missing dependency), the script logs a reason, reports `skipped`, and the sync continues as today. Any fault in the script itself also ends as `skipped`, not as a held sync.\n    - Keep the logic in the script so `update_workflows.yml` stays under the 480,000-byte guard. Lock the issue's five test scenarios in `tests/test_sync_consumer_wrapper_tests.py`.\n  reversibility: Deleting the new output read in `verify` brings back today's auto-merge behaviour. The added files can be removed in one revert.\nQ2:\n  steps:\n    - In direct-push mode, do not call the test script. Log one stable line, for example `SYNC_CONSUMER_WRAPPER_TESTS outcome=skipped reason=direct_push`, and push as today.\n  reversibility: A later change can add pre-push testing to this mode without touching the PR-mode logic.",
+  "fingerprint": "17384fec06095d2cba3e7b82f19341dd10089fd6d05dcfd0bfbe5c6be03704b7",
+  "lineage": {
+    "issue_number": 12089,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51899881174",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51899881174",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12089"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261226050515_83f013a2bb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12089,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51899881174"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12089",
+  "timestamps": {
+    "created_at": "2026-12-26T05:05:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

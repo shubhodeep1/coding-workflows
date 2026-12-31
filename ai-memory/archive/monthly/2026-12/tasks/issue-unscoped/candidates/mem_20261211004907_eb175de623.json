@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/stable_e2e_step_wait_plan.sh:188-195 and .github/workflows/test-and-mark-stable.yml:1161-1169 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The new label-read failure flags do not activate the early deadline check, because both polling loops still gate that branch on RATE_LIMIT_BACKOFF. The label read runs in command substitution, so changes to RATE_LIMIT_BACKOFF inside gh_api_safe never reach the caller shell.\n  WHY: After a failed label read the loop makes more retrying API reads before its deadline check, which delays the named deadline failure. Severity is MAJOR from luna. opus-5_5 and glm-5_3-flash examined the same guard and judged it pre-existing, bounded and not a demonstrable failure, so they did not report it. The related scripts/comprehensive_test_and_release_gh_api.sh lines 127-146 were also cited.\n- .github/workflows/test-and-mark-stable.yml:1161-1169 | severity=low | confidence=1\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: CLARIFY_LATEST_RUN_LOOKED_UP and CLARIFY_LATEST_RUN_ID are reset only at lines 1226-1227, after the rate-limit `continue` branch at lines 1166-1169. If that branch became reachable, a deadline exit there would reuse the previous poll's run ID.\n  WHY: This is a hardening suggestion (HARDENING_RISK_SCORE 1), and the branch is dead today. The suggested fix is one line: add CLARIFY_LATEST_RUN_LOOKED_UP=0 next to CLARIFY_LABELS_READ_FAILED=0. The reviewers gave no severity or confidence, so low and 1 are assigned here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Split the job's longest steps into parallel legs (a small matrix, keeping the job id and every step name) or move them, unchanged, to the gate job with the most headroom. Do not raise `timeout-minutes`.\"\n  expected_change_site: the `e2e-smoke-test` job in .github/workflows/test-and-mark-stable.yml (a strategy/matrix, or moved steps)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR diff and the last run's diff add no matrix to `e2e-smoke-test` and move no Phase 1, 2, 3b, 4 or 6 step to another job, so the phases remain serial. The PR instead closes the Phase 2 inactivity bypass and adds clarify, plan and implement wait deadlines. Severity disagrees: luna says MAJOR (confidence 5), while opus-5_5 and glm-5_3-flash say NIT (confidence 2) because the approved plan substituted this remedy and `timeout-minutes` is not raised.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/test-and-mark-stable.yml:1161 (with lines 1137-1138 and 1226-1227) | hardening suggestion, no severity stated | HARDENING_RISK_SCORE: 1\n  PROBLEM: CLARIFY_LATEST_RUN_LOOKED_UP and CLARIFY_LATEST_RUN_ID are reset only after the rate-limit `continue` branch. If that branch became reachable, the deadline exit would reuse the previous poll's run ID.\n  WHY: This contradicts the comment at line 1135, \"A run this poll already looked up is reused.\" The branch is dead today because RATE_LIMIT_BACKOFF stays 0 in the step shell. The suggested fix is to add CLARIFY_LATEST_RUN_LOOKED_UP=0 next to CLARIFY_LABELS_READ_FAILED=0 at the top of each poll.\n- TASK_GAP:\n  Requirement: \"Split the job's longest steps into parallel legs (a small matrix, keeping the job id and every step name) or move them, unchanged, to the gate job with the most headroom. Do not raise `timeout-minutes`.\"\n  Expected change site: the `e2e-smoke-test` job in .github/workflows/test-and-mark-stable.yml\n  Evidence of absence: No matrix is added and no Phase 1, 2, 3b, 4 or 6 step is moved. The approved plan records the substitute remedy, which closes the Phase 2 inactivity bypass and adds the deadlines. The waits run in sequence on one test issue.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/stable_e2e_step_wait_plan.sh and .github/workflows/test-and-mark-stable.yml (plan wait lines 188\u2013195 and 257\u2013259; clarify wait lines 1161\u20131168 and 1255\u20131258; scripts/comprehensive_test_and_release_gh_api.sh lines 127\u2013146) | severity=MAJOR | confidence=5\n  PROBLEM: The new label-read failure flags do not activate the early deadline check. Both polling loops still gate that branch on RATE_LIMIT_BACKOFF, but the label read runs in command substitution, so gh_api_safe's changes to RATE_LIMIT_BACKOFF do not reach the caller shell.\n  WHY: During a rate limit, the additional reads retry and sleep before the deadline helper runs, which can delay the named deadline failure substantially.\n- TASK_GAP:\n  Requirement: \"Split the job's longest steps into parallel legs (a small matrix, keeping the job id and every step name) or move them, unchanged, to the gate job with the most headroom. Do not raise `timeout-minutes`.\"\n  Expected change site: `.github/workflows/test-and-mark-stable.yml`, the `e2e-smoke-test` job.\n  Evidence of absence: The PR adds wait deadlines and a Phase 2 inactivity check but adds no parallel legs and moves no long-running steps. The phases remain serial in `e2e-smoke-test`.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:1227 (with lines 1166-1169 and 1137) | hardening suggestion, no severity stated | HARDENING_RISK_SCORE: 1\n  PROBLEM: The reuse flag is reset only after the early `continue` branch. If that branch became reachable, a deadline exit from it would read the previous poll's CLARIFY_LATEST_RUN_LOOKED_UP and CLARIFY_LATEST_RUN_ID.\n  WHY: The branch is unreachable today (verified in scripts/comprehensive_test_and_release_gh_api.sh:114-146), and a stale but real run ID in a diagnostic URL is harmless. The suggested fix is to add CLARIFY_LATEST_RUN_LOOKED_UP=0 next to CLARIFY_LABELS_READ_FAILED=0 at line ~1161.\n- TASK_GAP:\n  Requirement: \"Split the job's longest steps into parallel legs (a small matrix, keeping the job id and every step name) or move them, unchanged, to the gate job with the most headroom. Do not raise `timeout-minutes`.\"\n  Expected change site: `.github/workflows/test-and-mark-stable.yml`, `e2e-smoke-test` job (a strategy/matrix, or moving the long phase steps to another gate job)\n  Evidence of absence: The PR diff and the last run diff add no matrix and move no step, so the phase steps remain serial. The approved plan superseded this remedy and `timeout-minutes` is not raised, so it is listed for traceability only.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9761d0c88936910263c8b98f25a9cc12f60d33158b0e22e51b1807c4f831a759",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11090,
+    "run_id": "48676054135",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48676054135",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211004907_eb175de623",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11090,
+    "run_id": "48676054135"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T00:49:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

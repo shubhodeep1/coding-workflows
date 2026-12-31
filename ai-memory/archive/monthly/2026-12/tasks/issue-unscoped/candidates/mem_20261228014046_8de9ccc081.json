@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:2206-2209 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The poll-job header comment (line 2206) still says \"Since #11763 group 2 runs heal part 2 and group 0 runs heal part 3\", but after #12288 only part 2 remains in orchestrate-poll, so it contradicts the #12288 paragraph just below it.\n  WHY: The comment has no runtime effect, but it could mislead a later budget-watch triage. Both reviewers rated it NIT.\n- .github/workflows/ci.yml:2452-2463 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment block above the \"(moved part 2)\" step still says \"parts 2 and 3\", \"Both steps reuse the kept step's body\" (line 2458) and \"Their env: sets only\" (line 2462), but the poll job now holds only one heal step.\n  WHY: The comment has no runtime effect, but it could make a later rebalance miscount the poll job's heal load. Both reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:2206, 2458, 2462 | severity=low (NIT) | confidence=5\n  PROBLEM: These comments still describe two heal steps in `orchestrate-poll`, but after #12288 only part 2 remains there. The poll-job header at line 2206 also contradicts the #12288 paragraph just below it.\n  WHY: It has no runtime effect, since these are comments only. They could mislead a later budget-watch triage.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:2206-2209 | severity=low (NIT) | confidence=5\n  PROBLEM: The poll job header comment still says \"Since #11763 group 2 runs heal part 2 and group 0 runs heal part 3\", which is false after this PR because group 0 pins no step.\n  WHY: It has no runtime effect. It misleads triage and contradicts the #12288 paragraph the PR inserted just below it. The reviewer called it a repeat finding from rounds 1 and 3.\n- .github/workflows/ci.yml:2452-2463 | severity=low (NIT) | confidence=5\n  PROBLEM: The block still says \"parts 2 and 3\", \"Both steps reuse the kept step's body\" and \"Their env: sets only CI_HEAL_PART\", but the poll job now holds exactly one heal step, \"(moved part 2)\".\n  WHY: It has no runtime effect. A later rebalance reading it could miscount the poll job's heal load. The reviewer called it a repeat finding from rounds 1 and 3.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a292ecb1bbafa6d69a6b2eeb5a7a347a2793ccc091b892797d4e4eefb4340414",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12308,
+    "run_id": "52201518997",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52201518997",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228014046_8de9ccc081",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12308,
+    "run_id": "52201518997"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T01:40:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

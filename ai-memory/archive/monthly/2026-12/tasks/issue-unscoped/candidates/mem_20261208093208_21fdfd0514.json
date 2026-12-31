@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/stage_workflow_support.sh:968 and 623-625 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The documentation says the consumer's renderer is kept when the support ref lacks one, but `copy_from_ref_or_local` falls back to `SUPPORT_MAIN_ROOT` when it contains the renderer and replaces the consumer copy. The local `reason=not_on_ref` path is reached only when neither source provides a renderer.\n  WHY: A consumer pinned to a ref without the renderer but with a renderer on main has its committed renderer replaced, contrary to the documented fallback behavior (source severity NIT, mapped to low). Also cited: agents.d/10878-consumer-renderer-follows-templates.md:2; changelog.d/10878-consumer-renderer-follows-templates.md:4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/stage_workflow_support.sh:968 and 623-625 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The documentation says the consumer's renderer is kept when the support ref lacks one, but `copy_from_ref_or_local` falls back to `SUPPORT_MAIN_ROOT` when it contains the renderer and replaces the consumer copy. The local `reason=not_on_ref` path is reached only when neither source provides a renderer.\n  WHY: A consumer pinned to a ref without the renderer but with a renderer on main has its committed renderer replaced, contrary to the documented fallback behavior. Align the code or documentation with the intended fallback.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1fdee6fbbbef5044473c9a97720eb5c8ddabb9aa6295a63c74511c89c0a16be1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10883,
+    "run_id": "48022379528",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48022379528",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208093208_21fdfd0514",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10883,
+    "run_id": "48022379528"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T09:32:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

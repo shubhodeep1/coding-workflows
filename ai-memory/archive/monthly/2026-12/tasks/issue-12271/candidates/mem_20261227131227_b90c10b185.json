@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: In `unverified` mode, the entry is written by `operator_step_issue.py upsert`, and its `gh` calls ignore `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS`. How should that write wait for the rate-limit reset?\nChoices:\nA) Change only `scripts/activation_verify.sh`, in `unverified` mode. If the upsert fails because of the rate limit, read when the limit resets, wait until then (at most `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS`), and run the same upsert once more. `files_touched` stays as listed, and other callers of `operator_step_issue.py` are unchanged. (RECOMMENDED)\nB) Add a rate-limit wait to `_gh()` in `scripts/operator_step_issue.py` that honours `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS` (when unset, it gives up at once as today). This adds that file and its tests to `files_touched` and changes the behaviour for all its callers once the variable is set.\nC) Before the upsert in `unverified` mode, check the `rate_limit` endpoint (this check does not use up the allowance). If the core allowance is used up and resets within `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS`, wait for the reset, then make a single upsert attempt. The upsert is not retried after a failure.",
+  "fingerprint": "6fa47a11207b7777fb2f823cbc89b21bc0bf7ccd85c577749938db4ae13eb504",
+  "lineage": {
+    "issue_number": 12271,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52113224356",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52113224356",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261227131227_b90c10b185",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12271,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52113224356"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12271 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-27T13:12:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

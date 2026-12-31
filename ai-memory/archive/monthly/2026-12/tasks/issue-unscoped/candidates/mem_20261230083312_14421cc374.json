@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit_act.py:fetch_delivered, inner isolate(): \"results = [read(half) for half in halves]; if not any(results): if not found: raise ipa.ApiError(\"gh_api_failed status=split_failed\"); return\" | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: If the first batch holds two unresolvable evidence numbers that land in different halves (for example 7 and 40 in batch 1..50), both halves fail while found is still empty, so isolate raises split_failed and the outer except returns None. The second batch (51..100) is never read.\n  WHY: Model-written evidence URLs make two bad numbers in one batch a realistic input, and when that happens the whole delivered check falls back to outcome=failed and every candidate is filed as before, including plans a merged PR already delivered; it stays fail-open (reviewer rated it NIT, mapped to low).\n- scripts/issue_pr_audit_act.py:fetch_delivered: the \"if not read(batch): isolate(batch)\" loop together with read() \u2192 transport.graphql(); ipa.GhTransport._run (scripts/issue_pr_audit.py:543-563, timeout=120, retries=3, and TimeoutExpired always retried); .github/workflows/workflow-log-analysis.yml:682 \"timeout-minutes: 10\" on step \"File issue and PR audit fix issues\" | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: A failed first read now always triggers isolate(), which makes two more reads. ApiError gives status=unknown for both TimeoutExpired and NOT_FOUND, so the code cannot tell a hang from a bad number, and a hanging GraphQL endpoint makes the check take about 18 minutes instead of about 6.\n  WHY: The step's cap is 10 minutes and fetch_delivered runs before ensure_label and any create, so the step is killed with nothing filed and act-issues.json never written; the documented fail-open becomes fail-closed for that run (reviewer rated it NIT, mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/issue_pr_audit_act.py:fetch_delivered, inner isolate(): \"results = [read(half) for half in halves]; if not any(results): if not found: raise ipa.ApiError(\"gh_api_failed status=split_failed\"); return\" | severity=NIT | confidence=3\n  PROBLEM: When both halves fail, the split stops on the assumption that this means a transport error. Two unresolvable numbers in different halves of the first batch (for example 7 and 40 in 1..50) also make both halves fail, and with found still empty isolate raises split_failed. The outer except returns None, and batch 51..100 is never read.\n  WHY: Model-written evidence URLs make this a realistic input. The whole delivered check falls back to outcome=failed, and plans already delivered by a merged PR are filed again, which is the failure ISSUE 001 of the previous round set out to fix. It stays fail-open. Suggested fix: when found is empty and both halves failed, keep isolating each half while queries < DELIVERED_QUERY_MAX_READS, or go on to the next outer batch instead of raising.\n- scripts/issue_pr_audit_act.py:fetch_delivered: the \"if not read(batch): isolate(batch)\" loop together with read() \u2192 transport.graphql(); ipa.GhTransport._run (scripts/issue_pr_audit.py:543-563, timeout=120, retries=3, and TimeoutExpired always retried); .github/workflows/workflow-log-analysis.yml:682 \"timeout-minutes: 10\" on step \"File issue and PR audit fix issues\" | severity=NIT | confidence=3\n  PROBLEM: A hanging read costs about 6 minutes (3 \u00d7 120 s plus 6 s of backoff). A failed first read now always triggers isolate(), which adds two more reads, and ApiError gives status=unknown for both timeout and NOT_FOUND. Under a hanging endpoint the check therefore takes about 18 minutes.\n  WHY: This exceeds the step's 10-minute cap before ensure_label or any create runs. Nothing is filed, act-issues.json is never written, and \"Hold and resume audited items\" cannot resolve AUD-### causes that day, so the fail-open becomes fail-closed. Suggested fix: record time.monotonic() at the start and have read() return False after about 120 s, or skip isolate() when the failed read was slow.\n- HARDENING: scripts/issue_pr_audit_act.py fetch_delivered, read(): split reads have no wall-clock bound, so retried 120 s timeouts in GhTransport._run can exceed the 10-minute step cap before any filing. Suggested fix: record `deadline = time.monotonic() + 150` before the loop, and in read() `if queries >= DELIVERED_QUERY_MAX_READS or (queries and time.monotonic() > deadline): return False` (import time). Estimated lines changed: 4. HARDENING_RISK_SCORE: 2.\n- TASK COMPLETENESS: NONE. All deliverables are present with tests: the `delivered` outcome (the issue suggested `superseded`), `pr=<n>` on the op=file_issue log line, delivered plans counted toward complete_reports, one aliased GraphQL read per batch, fail-open, the batching contract in the docstring, and tests for the four scenarios.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- Notes: The reviewer traced read and isolate in `fetch_delivered` and found no defects. It checked a single bad number (13 reads, within DELIVERED_QUERY_MAX_READS of 16), an isolated failing number, a single-number batch (outcome=failed, queries=1), a malformed payload (ValueError caught, fail-open), the read cap, and both halves failing (raises only when no earlier read answered). The docs match the code, the `OUTCOMES` order is preserved with `delivered` appended, and no workflow YAML is touched. TASK COMPLETENESS: NONE; `delivered` versus `superseded` is a naming choice. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "b8bb03a467c78f65e23526dcbdb75e65d6e42089a543798075ab198bb7c8de94",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12610,
+    "run_id": "52709716181",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52709716181",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230083312_14421cc374",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12610,
+    "run_id": "52709716181"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-30T08:33:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

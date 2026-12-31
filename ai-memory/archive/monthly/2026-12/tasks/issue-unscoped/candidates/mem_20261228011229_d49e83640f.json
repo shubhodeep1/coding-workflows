@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2607-2616 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: An overdue droplet-less run blocked only by `deferred_room` while runners are unknown is rerouted with reason `ci_cap` rather than the `queue_timeout` the comment says it would get, and the test at tests/test_runner_scaler_reconcile.py:1850 pins that reason.\n  WHY: `_ci_reroute` records `ci_cap` reroutes in `ci_cap_reroutes` (1947-1950), so the run's hosted attempt 2 may move back to droplets via `cap_rerouted` (2181, 2428-2429). The reviewers rated it NIT (severity disagreement is only in the labels, and opus-5_5 considered it not a defect and did not report it as a finding).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2607-2616 | severity=NIT | confidence=2\n  PROBLEM: An overdue droplet-less run blocked only by `deferred_room` while runners are unknown falls through to `reason = \"ci_cap\"` instead of `queue_timeout`. The test at tests/test_runner_scaler_reconcile.py:1850 pins `ci_cap`.\n  WHY: `_ci_reroute` records `ci_cap` reroutes, so the run may later move back to droplets as attempt 2. The reviewer said it does not fail at runtime, because `ci_cap` is a fair label and the move back is guarded.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2607-2616 | severity=NIT | confidence=4\n  PROBLEM: A run blocked only by `deferred_room` is rerouted with reason `ci_cap` once overdue, though the comment says it falls back as it would via `queue_timeout`.\n  WHY: The `ci_cap` reason records the run in `ci_cap_reroutes` (1947-1950). Its hosted attempt 2 can then qualify to move back to droplets (2428-2429), a path reserved for runs rerouted because the CI cap was full. The test at tests/test_runner_scaler_reconcile.py:1850 locks in this reason.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2608-2616 | severity=NIT | confidence=3\n  PROBLEM: An overdue droplet-less run that fails `ci_cap` only because of `deferred_room` is rerouted with `reason = \"ci_cap\"` instead of the `queue_timeout` the comment at 2611-2612 says it would have received. The test at tests/test_runner_scaler_reconcile.py:1850 pins the `ci_cap` reason.\n  WHY: `_ci_reroute` records only `ci_cap` reroutes (reconcile.py:1947-1948), which makes the run's hosted attempt 2 eligible to move back onto droplets via `cap_rerouted` (reconcile.py:2181 and 2428). A `queue_timeout` reroute would leave the run hosted permanently. The reviewer rated the severity low, and returning to droplets is not a cap violation.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1d37631a8f30403053e7437930cafdd5bb36915b388c7fbcf40706886bc26177",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12305,
+    "run_id": "52197473078",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52197473078",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228011229_d49e83640f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12305,
+    "run_id": "52197473078"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T01:12:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

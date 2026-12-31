@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which filters should this change cover?\nChoices:\nA: The editor workspace (`scripts/review_untrusted_workspace.py` lines 247 and 807) and the implement workspace (`scripts/codex_isolated_workspace.py` `readonly_allowed()` line 311, plus its copy at `scripts/implement_step_run_codex_implementation.sh` line 333). Leave `scripts/run_workspace_hook.sh` hidden as it is. Note: `readonly_allowed()` also drives the security-pass audit (line 659), so that pass would start inspecting tracked templates as well. (RECOMMENDED)\nB: Everything in A, plus `scripts/run_workspace_hook.sh` lines 162/346. That also means relaxing its rule that hides every dotfile except `.github`, but only for the three template names.\nC: Only the two files the issue lists (`review_untrusted_workspace.py` and `run_workspace_hook.sh`). Note: this does not fix the implement block seen in fun-token-multi-chain#1169.\nQ2: In the implement workspace, which tracked templates may be written back?\nChoices:\nA: Only a tracked template whose exact path is in the issue's `files_touched` scope. This follows the existing #10863 `.npmrc` write-back precedent in `codex_isolated_workspace.py`. Any tracked template stays visible (read-only). (RECOMMENDED)\nB: Any tracked `.env.example` / `.env.sample` / `.env.template` anywhere in the repo, with no scope check.\nQ3: What should happen when a tracked template already contains a secret-shaped value before any edit?\nChoices:\nA: Keep it hidden from the workspace, the same as today's `.env*` behaviour (fail closed), and log the refusal. (RECOMMENDED)\nB: Show it read-only and check only the content being written.",
+  "fingerprint": "0c17331f5ab3a0a5a3c5c8d018579aac4c5f5e0d69e322064fc570cf88d107ab",
+  "lineage": {
+    "issue_number": 11542,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50495310385",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50495310385",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261219142034_d974c9c012",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11542,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50495310385"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11542 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-19T14:20:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cWith the switch `false`, behaviour is exactly today's: forward-merge PRs get full AI review.\u201d\n  expected_change_site: `scripts/review_autofix_step_evaluate_gate.sh`, switch-off handling and the subsequent docs-only / small-diff skip.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `gate_forward_merge_fast_path` returns when the switch is false at lines 1552-1555, before setting `gate_forward_merge_rejected` at line 1562. The normal size-check path still runs at line 1682, while its forward-merge suppression requires that flag to be true at lines 2182-2190. Thus, a forward-merge PR qualifying for the docs-only or small-diff skip can still bypass AI review with the switch off. `tests/test_pr_base_freshness_gate.py:1285` asserts the flag remains unset in that case; it does not verify the required full-review behavior. (Reviewer severity: MAJOR. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each said they did not re-raise this gap. Their reason: the issue says \"With the switch `false`, behaviour is exactly today's\", and the docs-only / small-diff skip already applies to every PR today.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cWith the switch `false`, behaviour is exactly today's: forward-merge PRs get full AI review.\u201d\n  Expected change site: `scripts/review_autofix_step_evaluate_gate.sh`, switch-off handling and the subsequent docs-only / small-diff skip.\n  Evidence of absence: `gate_forward_merge_fast_path` returns when the switch is false at lines 1552-1555, before setting `gate_forward_merge_rejected` at line 1562. The normal size-check path still runs at line 1682, while its forward-merge suppression requires that flag to be true at lines 2182-2190. Thus, a forward-merge PR qualifying for the docs-only or small-diff skip can still bypass AI review with the switch off. `tests/test_pr_base_freshness_gate.py:1285` asserts the flag remains unset in that case; it does not verify the required full-review behavior.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "795dd50a47cdf16732c80ed373d82333d099c0922d8ff488b8f899052127a5fd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11605,
+    "run_id": "50693660876",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50693660876",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220233143_fc27f1a15d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11605,
+    "run_id": "50693660876"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-20T23:31:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

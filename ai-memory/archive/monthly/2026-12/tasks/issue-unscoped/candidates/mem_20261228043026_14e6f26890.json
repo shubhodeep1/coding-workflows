@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/update_workflows.yml:2805-2818 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `verify_git_retry` retries every failure that does not match its exclusion regex, and `VERIFY_MISSING_REF_RE` (line 2805) matches only `returned error: 40[13]`, so a permanent HTTP 400 response is retried at the gate on line 2818.\n  WHY: Retrying a 400 adds 5 s and 15 s waits and runs the command three times, up to 20 s per call and 60 s across the 3 calls in `verify`, although the issue says \"Retry transport failures only\"; the job still fails closed with the same reason token. Both reviewers rated this NIT, which has no matching severity value here, so it is mapped to low.\n- .github/workflows/workflow_integrity.yml:468-478 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `integrity_git_retry` (line 478) uses the same exclusion approach, and `INTEGRITY_MISSING_REF_RE` (line 468) does not match HTTP 400, so a permanent 400 response is retried.\n  WHY: This adds up to 20 s per call and 40 s across the 2 calls in the integrity step before the same unchanged rejection, which the issue's transport-only retry rule excluded. Both reviewers rated this NIT, which has no matching severity value here, so it is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/update_workflows.yml; .github/workflows/workflow_integrity.yml:`verify_git_retry`, line 2818; `integrity_git_retry`, line 478 | severity=NIT | confidence=4\n  PROBLEM: Both helpers retry failures unless stderr matches their exclusion regex. An HTTP 400 error does not match either regex.\n  WHY: A permanent HTTP 400 response is retried after 5 and 15 seconds, although the issue requires retrying transport failures only. The original failure reason is kept, but the needless retries add up to 20 seconds per affected call.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/update_workflows.yml:line 2805 (VERIFY_MISSING_REF_RE) with the retry gate at line 2818; same pattern in .github/workflows/workflow_integrity.yml line 468 with the gate at line 478 | severity=NIT | confidence=4\n  PROBLEM: The deny-list regex covers missing refs and 401/403 auth failures but not other permanent client errors. A permanent HTTP 400 (\"fatal: unable to access ... The requested URL returned error: 400\") does not match `returned error: 40[13]`, so it is retried twice, with 5 s and 15 s waits, before failing with the existing reason.\n  WHY: A server that always answers 400 makes every affected call wait 5 s and 15 s and run the command three times before the final, unchanged rejection. The issue excluded this behaviour, though the job still fails closed. The extra wait is at most 3 x 20 s = 60 s in `verify` and 2 x 20 s = 40 s in the integrity step, within the issue's 60-second budget.\n- HARDENING: VERIFY_MISSING_REF_RE (line 2805) and INTEGRITY_MISSING_REF_RE (line 468) | HARDENING_RISK_SCORE: 1\n  PROBLEM: Permanent HTTP 4xx client errors other than 401/403 (e.g. 400, 404) are retried although they can never succeed on a later attempt.\n  WHY: Suggested minimal fix: change `returned error: 40[13]` to `returned error: 4[0-9][0-9]` in both regexes (one line per file, about 2 lines in total).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4684a4c3df02a7ab7d7e220d56f598dc497e15485557156514607569d4ddbc2d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12337,
+    "run_id": "52222529946",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52222529946",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228043026_14e6f26890",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12337,
+    "run_id": "52222529946"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T04:30:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

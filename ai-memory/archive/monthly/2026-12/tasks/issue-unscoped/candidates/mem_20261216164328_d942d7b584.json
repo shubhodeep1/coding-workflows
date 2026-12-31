@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:7767-7799 | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The new G5 rule in `_merge_lease_skips_effective` drops a soft skip entry that is not a candidate. It keeps the entry only for a hold label (7767), or when the head-gate is not `success` / `ci/final` is not `success` (7794-7799). It never checks for a `[skip ai]` title, and the `_merge_lease_queue_first` row jq (6785-6789) filters only drafts, so a `[skip ai]`-titled waiter whose entry was dropped ranks first in update mode.\n  WHY: The tick refuses such PRs (`MERGE_LEASE_INELIGIBLE_REASON=skip_ai`, `_merge_lease_pr_eligible` 7288-7291), and the state is reachable through a `revoked_skip_ai` soft entry (scripts/review_merge_train.sh:2355, scripts/pr_checks_lib.sh:5104). Update-mode waiters then log `outcome=wait reason=queued_behind blocker=<skip-ai PR>` while the tick passes that PR over. This is the same parked-PR starvation that #11342 fixes for hold labels. Severity was reported as MAJOR. openai_gpt-6-luna raised the same root cause as a task gap. anthropic_claude-opus-5_5 looked at this and did not raise it, saying this PR did not introduce it, `revoked_skip_ai` is treated as hard, and plan step 2 covers only hold and final CI.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Once a skip entry is dropped by `_merge_lease_skips_effective`, the PR may block others only if the tick could grant it.\"\n  expected_change_site: `scripts/pr_checks_lib.sh`, `_merge_lease_skips_effective` and `_merge_lease_queue_first` (lines 7795-7800 and 6748-6754).\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR checks hold labels, and conditionally `ci/final`, before dropping a soft skip, but does not check the waiter title for `[skip ai]`. The queue projection at lines 6785-6789 leaves out the title and filters only drafts. The tick rejects `[skip ai]` at `scripts/pr_checks_lib.sh:7288-7290`, so a skip-held waiter stays labeled and passed over while it can stay first in the update queue and block other waiters. The source gave severity MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Once a skip entry is dropped by `_merge_lease_skips_effective`, the PR may block others only if the tick could grant it.\"\n  Expected change site: `scripts/pr_checks_lib.sh`, `_merge_lease_skips_effective` and `_merge_lease_queue_first` (lines 7795-7800 and 6748-6754).\n  Evidence of absence: Before dropping a soft skip, the PR checks hold labels and conditionally `ci/final`, but not the waiter title for `[skip ai]`. The queue projection at lines 6785-6789 leaves out the title and filters only drafts. The tick rejects `[skip ai]` at `scripts/pr_checks_lib.sh:7288-7290`. A successful head-gate can clear the soft skip in the update path while the tick still cannot grant the PR, so the PR can stay first in the update queue and block other waiters.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pr_checks_lib.sh: `_merge_lease_skips_effective` drop block at lines 7767 and 7794-7799; `_merge_lease_queue_first` row jq at lines 6785-6789; tick refusal at `_merge_lease_pr_eligible` lines 7288-7291 | severity=MAJOR | confidence=4\n  PROBLEM: G5 drops a soft skip entry that is not a candidate when the head-gate shows `success` by the trusted login (7794) and, with the ready-grant switches on, `ci/final` is `success` (7796-7799). The only other keep rule is the hold label (7767), and the `[skip ai]` title is never checked. The ranker jq filters only drafts (6785), so a `[skip ai]` waiter with a dropped entry ranks first. The state is reachable through a `revoked_skip_ai` soft entry (scripts/review_merge_train.sh:2355, scripts/pr_checks_lib.sh:5104).\n  WHY: Update-mode waiters log `outcome=wait reason=queued_behind blocker=<skip-ai PR>` while the tick passes that PR over with `reason=skip_ai`. This is the same parked-PR starvation that #11342 fixes for hold labels. The fix needs no extra API call because the title is already in `eff_pulls` (7749-7760).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7151b66c7b385fc3bf271cc9135364f41440e6035fc28c88f7e3fd2ab1186889",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11396,
+    "run_id": "49843548144",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49843548144",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216164328_d942d7b584",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11396,
+    "run_id": "49843548144"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-16T16:43:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cUse one REST read per flagged issue.\u201d\n  expected_change_site: `scripts/orchestrate_poll_process.sh`, `_unrouted_pending_issue_run`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The helper calls `gh api` once per page in its loop at lines 985-1002, allowing up to three REST reads for one flagged issue. The added tests explicitly expect two reads for a second-page match and three at the page cap. (SEVERITY: NIT.)\n- requirement: \u201cOptional switch. Add `RECLARIFY_UNROUTED_PENDING_RUN_CHECK` (default `true`; `false` restores today's behaviour).\u201d\n  expected_change_site: `.github/workflows/orchestrate_poll.yml`, reusable `poll` job environment, alongside the shell check in `scripts/orchestrate_poll_process.sh`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The shell reads the variable at `scripts/orchestrate_poll_process.sh:1012`, but neither the workflow-level environment nor `jobs.poll.env` maps a repository variable or workflow input to it. The reusable workflow declares no corresponding input, and the changelog states that setting a repository variable has no effect. As a result, the deployed workflow always uses the default and does not expose the requested rollback switch. (SEVERITY: NIT.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cUse one REST read per flagged issue.\u201d\n  Expected change site: `scripts/orchestrate_poll_process.sh`, `_unrouted_pending_issue_run`.\n  Evidence of absence: The helper calls `gh api` once per page in its loop at lines 985-1002, allowing up to three REST reads for one flagged issue. The added tests explicitly expect two reads for a second-page match and three at the page cap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \u201cOptional switch. Add `RECLARIFY_UNROUTED_PENDING_RUN_CHECK` (default `true`; `false` restores today's behaviour).\u201d\n  Expected change site: `.github/workflows/orchestrate_poll.yml`, reusable `poll` job environment, alongside the shell check in `scripts/orchestrate_poll_process.sh`.\n  Evidence of absence: The shell reads the variable at `scripts/orchestrate_poll_process.sh:1012`, but neither the workflow-level environment nor `jobs.poll.env` maps a repository variable or workflow input to it. The reusable workflow declares no corresponding input, and the changelog states that setting a repository variable has no effect. As a result, the deployed workflow always uses the default and does not expose the requested rollback switch.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "47f50433a3a7d3dee9d2f694e5196b4d97f6b857f97d540cd9c6cda4cda9f0c3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11044,
+    "run_id": "48492500187",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48492500187",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210080903_3eb234a679",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11044,
+    "run_id": "48492500187"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T08:09:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

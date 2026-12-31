@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/review-panel-luna-return.md:14 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The paragraph says it replaces \"the earlier notes\" for the astra and Sol seats, but scripts/assemble_changelog.py line 154 (`return sorted(found, key=lambda path: path.name)`) folds fragments by filename, so this note comes before the Sol and Astra notes it supersedes, and changelog.d/review-panel-sol-cost-cut.md line 13 still gives the outdated Sol pin steps.\n  WHY: An operator reading the release notes in order can follow the outdated Sol steps. The pin falls outside the panel, so the tier fails open to the full panel (scripts/review_run_reviewers.sh:1983\u20132005). `REVIEWER_CHATGPT_REPLACES=openai/gpt-6.2-sol` forces the ChatGPT slot off (scripts/review_autofix_step_resolve_ai_engine.sh lines 69\u201372, 77). All three reviewers rated this NIT, which is mapped here to low. The fix is to name the superseded entries by headline.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/review-panel-luna-return.md:14 | severity=NIT | confidence=3\n  PROBLEM: The paragraph points to \"the earlier notes\" without naming them. Fragments fold in filename order (scripts/assemble_changelog.py line 154), so this correction comes before review-panel-opus-seat.md, review-panel-sol-cost-cut.md and review-panel-trim-astra.md, and changelog.d/review-panel-sol-cost-cut.md line 13 still gives the outdated Sol pin steps.\n  WHY: An operator who follows the outdated Sol steps ends up with a pin outside the panel, which fails open to the full panel. `REVIEWER_CHATGPT_REPLACES=openai/gpt-6.2-sol` makes scripts/review_autofix_step_resolve_ai_engine.sh lines 72 and 77 log `panel=replaces_not_in_panel` and force the slot off. The fix is to name the superseded entries by headline.\n- HARDENING: changelog.d/review-panel-luna-return.md line 14, first sentence. Name the superseded entries by headline instead of \"the earlier notes\" (about 1 line changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- changelog.d/review-panel-luna-return.md:14 | severity=NIT | confidence=4\n  PROBLEM: The note refers to \"earlier notes\", but the assembler sorts by filename (scripts/assemble_changelog.py:134\u2013154), so the Sol and Astra entries appear after the Luna entry, and the Sol entry (changelog.d/review-panel-sol-cost-cut.md:13) still tells operators to replace Luna pins with Sol.\n  WHY: Following the Sol entry sets a pin outside the released roster, so the tier resolver runs the full panel (scripts/review_run_reviewers.sh:1983\u20132005). Using Sol as REVIEWER_CHATGPT_REPLACES also disables that slot (scripts/review_autofix_step_resolve_ai_engine.sh:69\u201372).\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/review-panel-luna-return.md:14 | severity=NIT | confidence=4\n  PROBLEM: The paragraph calls the Sol and Astra seat notes \"earlier notes\", but scripts/assemble_changelog.py folds fragments sorted by filename (line 154: `return sorted(found, key=lambda path: path.name)`), so review-panel-luna-return.md folds BEFORE review-panel-sol-cost-cut.md and the Astra note. The word \"earlier\" describes the reverse of the assembled order. The substantive instruction (\"Do not change a pin to `openai/gpt-6.2-sol`\") is correct, and changelog.d/review-panel-sol-cost-cut.md line 13 still tells operators to change Luna or astra pins to `openai/gpt-6.2-sol`.\n  WHY: No runtime failure. The assembled release notes could briefly misdirect an operator reading in order, which is the failure mode the paragraph was added to prevent. This is a doc-accuracy defect, and the fix is a one-word edit or naming the fragment filenames.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "081f4eaf002bb3310a4514c6681776ddc037ecec50a9abfb15f05597154251cf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10882,
+    "run_id": "47951955213",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47951955213",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208003322_17293f4a1b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10882,
+    "run_id": "47951955213"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T00:33:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

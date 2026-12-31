@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_apply_fixes.sh:1421-1424 | severity=high | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The character filter in safe_summary() keeps `&`, so HTML entities (e.g. `&commat;user`, `&num;1234`) survive and may be decoded by the renderer into mentions or autolinks.\n  WHY: Severities differ across reviewers (NIT, hardening-only, MAJOR); the highest is used (MAJOR mapped to high). Fix: drop `&` from the filter in safe_summary only.\n- external check-run copilot-pull-request-reviewer (run 46566151236, job 142365490280):log tail | severity=low | confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: Copilot's prompt builder rejected the repository instruction files for size (`custom_instructions_too_large`, HTTP 422), so the check produces no review result.\n  WHY: The PR touches neither file, so it cannot fix this. Earlier rounds recorded it as unfixable from this PR (NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_apply_fixes.sh:~1421 (safe_summary character filter) | hardening suggestion | HARDENING_RISK_SCORE=1\n  PROBLEM: The filter keeps `&`, so an entity such as `&commat;name` could be decoded by the renderer. Whether GitHub treats the result as a mention is unverified.\n  WHY: Suggested fix: drop `&` from the filter in safe_summary() only (1 line).\n- external check-run copilot-pull-request-reviewer (run 46566151236, job 142365490280):log tail | severity=NIT | confidence=1\n  PROBLEM: Copilot's prompt builder rejected AGENTS.md and CLAUDE.md for size (`custom_instructions_too_large`, HTTP 422) before creating a review request.\n  WHY: The check produces no review result. The PR touches neither file, and earlier rounds recorded it as unfixable from this PR.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_apply_fixes.sh:1422 | severity=NIT | confidence=3\n  PROBLEM: The safe_summary character filter `[^A-Za-z0-9 ._/&:,()+-]` allows `&`.\n  WHY: Named HTML entities (e.g. `&commat;`) could be decoded by the markdown renderer to trigger autolinks or bypass the filter. Hardening: remove `&` from the regex (HARDENING_RISK_SCORE=1).\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/review_apply_fixes.sh:~1410-1446 (safe_summary in the review_unreachable_followup_sync heredoc) | hardening suggestion | HARDENING_RISK_SCORE=2\n  PROBLEM: safe() and safe_summary() let `&` through, so a no-semicolon named entity such as `&commat` could still render as a mention in the editor-summary comment.\n  WHY: Suggested fix: drop `&` from the safe_summary allowed set only and keep safe() as-is (~2 lines). The reviewer also noted that the copilot-pull-request-reviewer 422 is environmental and out of scope.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_apply_fixes.sh:1424 | severity=MAJOR | confidence=3\n  PROBLEM: The safe_summary filter retains `&`, so HTML character references (e.g. `&num;1234`, `&commat;user`, `&#35;1234`) survive sanitization. They are written to review_no_change_site_notes.tsv, rendered into review_unreachable_summary.md at line 1442 and posted in the PR comment.\n  WHY: GitHub decodes character references before autolinking, so the \"no link is autolinked\" contract is bypassed and the comment can show live issue links or mentions. Hardening: change the class to `[^A-Za-z0-9 ._/:,()+-]` in safe_summary only and add a `&#35;1234` test row (HARDENING_RISK_SCORE=2).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "397cde8cf7f66d46fd63bfed591b1aab84b3eaa4ace736c2efba7f0c8a81a42c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10441,
+    "run_id": "46566138969",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46566138969",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201034925_10398e6a29",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10441,
+    "run_id": "46566138969"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T03:49:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

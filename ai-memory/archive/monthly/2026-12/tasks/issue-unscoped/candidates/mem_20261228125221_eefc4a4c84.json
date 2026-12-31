@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:447-450 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The post-listing reset sets `silent` to 0, so a helper that survives SIGTERM is listed again after 2 quick passes instead of 16, and each listing sends a `boot_report`.\n  WHY: A surviving silent helper causes about 8 times as many reports as intended, against the \"not reported every pass\" comment. Severity: two reviewers called it a NIT and the others gave a hardening suggestion with no severity, so I used low.\n- tests/test_runner_scaler_bootstrap.py:973-974 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The watcher test only checks that the ss capture comes before `stalled_git_fetches`. It does not assert `timeout 20` or the trailing `|| true` on the capture line.\n  WHY: Removing either one would still pass the test, so the errexit and hang protection is not pinned. All four reviewers gave this as a hardening suggestion with no severity. The low severity and confidence=3 are my own entries, not stated in the sources.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_runner_scaler_bootstrap.py:974 (HARDENING)\n  PROBLEM: The `watch.index(\"ss -tnpi > /tmp/git-stall.ss\")` assertion would still pass if `timeout 20` or the trailing `|| true` were removed from runner-boot.sh line 478.\n  WHY: That would bring back the round-1 defect: a hung ss blocks the watch, or a failed capture ends it under errexit.\n- tools/runner_scaler/bootstrap/runner-boot.sh:450 (HARDENING)\n  PROBLEM: A silent helper that survives SIGTERM restarts its counts at 0 and is listed again 2 passes later, not 16.\n  WHY: Each listing runs `boot_report runner_exited git_stall` (line 491). That is about 8 times as many reports per surviving helper as before this PR, against the \"reported once\" intent in the comment at line 370.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh: reset after a listing in `stalled_git_fetches` (HARDENING)\n  PROBLEM: A silent helper that outlives SIGTERM would be listed again every 2 passes, because `silent` restarts at 0 and the quick limit is 2.\n  WHY: Each listing costs one `boot_report` POST. The reviewer did not confirm that a real helper survives SIGTERM, so this is advisory only.\n- tests/test_runner_scaler_bootstrap.py: `test_the_git_stall_watch_runs_during_the_job_and_stops_with_it` (HARDENING)\n  PROBLEM: The `watch.index` assertion would still pass if `timeout 20` or the trailing `|| true` were removed from the capture line.\n  WHY: The errexit protection added in the last run is therefore not pinned.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:447-450 (SIGTERM and report calls at 489-491) | severity=NIT | confidence=4\n  PROBLEM: After a quick-trigger report, the state resets `silent` to 0. If the helper survives SIGTERM, the two-pass quick threshold is reached again and the helper is reported again.\n  WHY: The watch loop repeats every 60 seconds, so a surviving silent helper causes another `boot_report` roughly every two minutes instead of being reported once as the function comment describes.\n- tests/test_runner_scaler_bootstrap.py:973-974 (HARDENING)\n  PROBLEM: The watcher test does not assert the 20-second timeout or the failure-tolerant fallback.\n  WHY: It only checks that the socket capture precedes the stall check.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:450 | severity=NIT | confidence=4\n  PROBLEM: The post-listing reset sets `silent: 0`, so a fetch helper that survives SIGTERM and stays silent is re-listed every 2 passes on the quick path instead of every 16 on the long path.\n  WHY: A wedged helper that ignores SIGTERM keeps the watch posting a report and writing /tmp/git-stall.log every ~2 minutes instead of every ~16, adding avoidable network and log volume in the stuck-job scenario this watch exists for.\n- tests/test_runner_scaler_bootstrap.py:974 (HARDENING)\n  PROBLEM: The assertion only pins the substring `ss -tnpi > /tmp/git-stall.ss`. Deleting `timeout 20` or the trailing `|| true` from runner-boot.sh line 478 would still pass.\n  WHY: The round-1 errexit and hang fixes are not locked in by the contract test.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2c42fbdfba65e6d7727537a66f6598c0426db85e67ecba8a6ae9bb5bb5f2944d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12400,
+    "run_id": "52296445348",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 2,
+    "run_id": "52296445348",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228125221_eefc4a4c84",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12400,
+    "run_id": "52296445348"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T12:52:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/wfopt-2026-12-14-failure-step-duration.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog says `job_duration_seconds` and `step_duration_seconds` are added to every `failure_point` that names a job. Cancelled runs go through `_extract_cancelled_point` (scripts/collect_workflow_logs.py:1575-1594), which is unchanged and returns `job_name` with no duration keys.\n  WHY: Anyone who trusts the changelog will expect duration keys on cancelled-run rows and not find them. The reviewers rated this NIT, and none reported a runtime failure.\n- scripts/collect_workflow_logs.py:1240-1242 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_step_duration_seconds` runs `int()` on the span before the `< 0` check, so a negative sub-second span such as -0.8 s returns 0 instead of None.\n  WHY: This contradicts the helper's docstring. The reviewers rated it NIT, and severity and confidence differ by reviewer (sonnet and glm-5_3-flash gave confidence 3, luna gave 5). GitHub timestamps are whole-second, so it is latent in practice. Confidence is the maximum across reviewers. opus-5_5 raised the same issue only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/wfopt-2026-12-14-failure-step-duration.md:2 | severity=NIT | confidence=5\n  PROBLEM: The changelog claims durations are added to every `failure_point` that names a job. Only `extract_failure_point` (scripts/collect_workflow_logs.py:1529-1572) adds them, and `_extract_cancelled_point` (scripts/collect_workflow_logs.py:1575-1594) does not.\n  WHY: Nothing breaks at runtime. A reader of the changelog would expect duration keys on cancelled rows and find them missing.\n- HARDENING (not a defect): scripts/collect_workflow_logs.py `_step_duration_seconds` truncates with `int()` before the negative check, so -0.8 s returns 0. Suggested fix: check `delta < 0` first, then `int(delta)`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py:1240-1242 | severity=NIT | confidence=3\n  PROBLEM: `int()` truncates the span before the negativity check, so a span between -1 and 0 seconds returns 0.\n  WHY: This only happens with sub-second timestamps where completed is before started. GitHub uses whole-second timestamps, so no real caller triggers it.\n- changelog.d/wfopt-2026-12-14-failure-step-duration.md:2 | severity=NIT | confidence=4\n  PROBLEM: The changelog overstates the change. `_extract_cancelled_point` (scripts/collect_workflow_logs.py:1575-1594) is unchanged and returns `job_name` with no duration keys. `compute_run_metrics` uses it at line 1725.\n  WHY: There is no runtime failure. The wording should be narrowed to `extract_failure_point`.\n- HARDENING_RISK_SCORE: 1 (same fix as above)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:1240-1242 | severity=NIT | confidence=5\n  PROBLEM: The code converts the span to an integer before checking whether it is negative, so a span of -0.8 s becomes 0.\n  WHY: The helper returns 0 instead of None for a negative span, which breaks the documented contract.\n- changelog.d/wfopt-2026-12-14-failure-step-duration.md:2 | severity=NIT | confidence=5\n  PROBLEM: The changelog says duration fields are added to every `failure_point` that names a job. Cancelled runs use `_extract_cancelled_point`, which returns a job name without those fields.\n  WHY: A cancelled run's row can name a job and still omit both duration fields the changelog describes.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/wfopt-2026-12-14-failure-step-duration.md:2 (and scripts/collect_workflow_logs.py:1575-1594, :1724-1727) | severity=NIT | confidence=5\n  PROBLEM: The fragment says the duration keys are added to every `failure_point` that names a job, but cancelled runs go through `_extract_cancelled_point` (scripts/collect_workflow_logs.py:1575-1594), which returns `job_name` with no duration keys. A cancelled run with no attribution falls back to `extract_failure_point` (:1726-1727) and does carry them.\n  WHY: The documented output shape is wrong for cancelled rows and inconsistent among them.\n- scripts/collect_workflow_logs.py:1240-1242 | severity=NIT | confidence=3\n  PROBLEM: The span is truncated to int before the negativity check, so a fractional negative span such as -0.8 s becomes 0. This contradicts the docstring at lines 1224-1226.\n  WHY: `datetime.fromisoformat` via `_parse_iso8601` (:297-309) accepts fractional-second strings, so the path is reachable. It is latent because the GitHub jobs payload uses whole-second timestamps.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "de46dc7d088dc3b30f9314aa3b019f009287fa5fbb7d456052e4dfa15de08302",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11564,
+    "run_id": "50573275707",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50573275707",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220032548_9f81735b2b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11564,
+    "run_id": "50573275707"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T03:25:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

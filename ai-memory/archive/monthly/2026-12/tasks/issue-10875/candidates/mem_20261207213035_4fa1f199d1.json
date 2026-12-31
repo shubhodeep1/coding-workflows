@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10875,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10875\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10879\",\"pr_number\":10879,\"branch\":\"ai/issue-10875\",\"run_id\":\"47915255694\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47915255694\",\"changed_files\":[\"agents.d/10875-validation-consumer-renderer.md\",\"changelog.d/10875-validation-consumer-renderer.md\",\"scripts/stage_workflow_support.sh\",\"tests/test_validate_workflow_validate_bootstrap.py\"]}",
+  "fingerprint": "28759a374fee852d6bc4213a69a1c47b47ed96fe7f6d3f73bc373d6264b29c78",
+  "lineage": {
+    "issue_number": 10875,
+    "parent_ids": [],
+    "pr_number": 10879,
+    "run_id": "47915255694",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47915255694",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10879"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261207213035_4fa1f199d1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10875,
+    "level": "run",
+    "pr_number": 10879,
+    "run_id": "47915255694"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10875: https://github.com/shubhodeep1/coding-workflows/pull/10879",
+  "timestamps": {
+    "created_at": "2026-12-07T21:30:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cUpdate the matching sentence in \u2026 changelog.d/11787-green-pr-lease-wait.md.\u201d\n  expected_change_site: The #11787 changelog entry, now in CHANGELOG.md (CHANGELOG.md:8313)\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The requested fragment no longer exists, and CHANGELOG.md:8313 still says the judge workflow does not forward MERGE_LEASE_HOLD_LABELS and that labels outside the ai: namespace keep the hold. The new changelog.d/11861 fragment documents the fix separately but does not update that sentence. (Reviewer severity: NIT. Other reviewers, anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash, considered this gap and did not report it, because the fragment was folded into released history.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \u201cUpdate the matching sentence in \u2026 changelog.d/11787-green-pr-lease-wait.md.\u201d\n  Expected change site: The #11787 changelog entry, now in CHANGELOG.md.\n  Evidence of absence: The requested fragment no longer exists, and CHANGELOG.md:8313 still says the judge workflow does not forward MERGE_LEASE_HOLD_LABELS and that labels outside the ai: namespace keep the hold. The new changelog.d/11861 fragment documents the fix separately but does not update that sentence.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dab54f6048472c1b7ba1c158692f7d3fcb714c2a278b90861868e8e0307d8598",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12159,
+    "run_id": "51977772767",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51977772767",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226170206_7817fb0616",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12159,
+    "run_id": "51977772767"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T17:02:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

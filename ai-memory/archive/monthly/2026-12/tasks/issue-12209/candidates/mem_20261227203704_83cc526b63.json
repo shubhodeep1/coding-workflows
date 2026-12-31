@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12209,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12209\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12297\",\"pr_number\":12297,\"branch\":\"ai/issue-12209\",\"run_id\":\"52155734290\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52155734290\",\"changed_files\":[\".github/workflows/orchestrate_poll.yml\",\"README.md\",\"agents.d/security-pass-shared-fix.md\",\"changelog.d/security-pass-shared-fix.md\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_orchestrate_poll_process.py\",\"tests/test_orchestrate_poll_workflow_contract.py\",\"tests/test_security_pass_shared_fix.py\"]}",
+  "fingerprint": "7b191156aa93b06f66513f96d0a5c5f33e58bf9c68ef07c8fd512ae5fcc40a5d",
+  "lineage": {
+    "issue_number": 12209,
+    "parent_ids": [],
+    "pr_number": 12297,
+    "run_id": "52155734290",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52155734290",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12297"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261227203704_83cc526b63",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12209,
+    "level": "run",
+    "pr_number": 12297,
+    "run_id": "52155734290"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12209: https://github.com/shubhodeep1/coding-workflows/pull/12297",
+  "timestamps": {
+    "created_at": "2026-12-27T20:37:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

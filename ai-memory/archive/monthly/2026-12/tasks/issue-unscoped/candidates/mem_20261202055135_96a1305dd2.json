@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_workflow_checkout_integration_ref_audit.py:18-93 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The new reusable workflow .github/workflows/workflow_failure_heal_non_retryable_backfill.yml contains `uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0` (line 56), but the PR does not add it to `REQUIRED_RESOLVER_WORKFLOWS` (lines 18-24) or `ALLOWLIST_EXCEPTIONS` (lines 28-71), and `_checkout_workflow_files()` (lines 78-84) picks it up.\n  WHY: `test_checkout_workflows_are_all_classified` (lines 87-93) fails with \"Unclassified actions/checkout workflows: ['workflow_failure_heal_non_retryable_backfill.yml']\", which turns final CI red and blocks the merge. The pre-push gate missed it because it reported the test as \"Unverified: timeout\". All four reviewers rated this BLOCKER, mapped here to critical. The suggested fix is one `ALLOWLIST_EXCEPTIONS` entry with a rationale.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_workflow_checkout_integration_ref_audit.py:18-24, 28-71, 78-84, 87-93 | severity=BLOCKER | confidence=5\n  PROBLEM: The new `.github/workflows/workflow_failure_heal_non_retryable_backfill.yml` (step \"Check out trusted non-retryable backfill support\": `uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0`) is in neither `ALLOWLIST_EXCEPTIONS` (lines 28-71) nor `REQUIRED_RESOLVER_WORKFLOWS` (lines 18-24). A grep of tests/ finds the workflow name in five files, and the audit test is not one of them.\n  WHY: `missing = sorted(checkout_files - classified)` returns ['workflow_failure_heal_non_retryable_backfill.yml'], so `test_checkout_workflows_are_all_classified` fails, final CI goes red and the merge is blocked. The pre-push gate reported the test as \"Unverified: timeout\". The fix is one `ALLOWLIST_EXCEPTIONS` entry, which the `tests/**` grant covers.\n- Implicit-execution: NONE. The runs-on pin to `ubuntu-26.04` matches `PINNED_RUNNER_LABEL` in tests/test_runner_image_pin_contract.py:46. The file stays in `UNROUTED_REUSABLE`. The `id-token: write` grant and GH_PAT use are unchanged.\n- Task completeness: NONE. Every deliverable in issue #10476 is present. Flipping `WORKFLOW_HEAL_REQUIRE_REPORT_AUTH` is out of scope.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_workflow_checkout_integration_ref_audit.py:ALLOWLIST_EXCEPTIONS / test_checkout_workflows_are_all_classified | severity=BLOCKER | confidence=5\n  PROBLEM: The new workflow .github/workflows/workflow_failure_heal_non_retryable_backfill.yml uses actions/checkout but is missing from the ALLOWLIST_EXCEPTIONS list.\n  WHY: test_checkout_workflows_are_all_classified fails with \"Unclassified actions/checkout workflows: ['workflow_failure_heal_non_retryable_backfill.yml']\", so CI cannot pass and the merge is blocked.\n- Task completeness: NONE.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_workflow_checkout_integration_ref_audit.py:28-71, 87-93 (triggered by .github/workflows/workflow_failure_heal_non_retryable_backfill.yml:56) | severity=BLOCKER | confidence=5\n  PROBLEM: The new reusable workflow contains `uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0` at line 56, but the PR adds it to neither REQUIRED_RESOLVER_WORKFLOWS (lines 18-24) nor ALLOWLIST_EXCEPTIONS (lines 28-71). `_checkout_workflow_files()` at lines 78-84 picks it up, and the test at line 92 then fails. CI runs the test through `tests/test_ci_poll_test_sharding.py` lines 3285 and 3318.\n  WHY: The pytest classification assertion fails, final CI goes red and the merge is blocked. The pre-push gate listed the test as \"Unverified: timeout\". The fix is one ALLOWLIST_EXCEPTIONS entry placed next to the `\"workflow_failure_heal.yml\"` and `\"workflow-failure-heal-intake.yml\"` entries (lines 64-65).\n- Task completeness: NONE.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_workflow_checkout_integration_ref_audit.py:28-71, 87-93 (trigger .github/workflows/workflow_failure_heal_non_retryable_backfill.yml line 56) | severity=BLOCKER | confidence=5\n  PROBLEM: The new reusable workflow `workflow_failure_heal_non_retryable_backfill.yml` contains `uses: actions/checkout@` (line 56). `_checkout_workflow_files()` (tests/test_workflow_checkout_integration_ref_audit.py:78-84) classifies it, but it is in neither `REQUIRED_RESOLVER_WORKFLOWS` (lines 18-24) nor `ALLOWLIST_EXCEPTIONS` (lines 28-71). The reviewer confirmed by grep that the workflow name appears nowhere in the test file.\n  WHY: `test_checkout_workflows_are_all_classified` fails with `Unclassified actions/checkout workflows: ['workflow_failure_heal_non_retryable_backfill.yml']`, which turns final CI red and blocks the merge. The fix is one `ALLOWLIST_EXCEPTIONS` entry with a rationale, plus a test-registry/wiring check if `test_ci_wires_every_test_file.py` requires it.\n- Implicit-execution: NONE. The runs-on pin `ubuntu-26.04` at .github/workflows/workflow_failure_heal_non_retryable_backfill.yml:32 matches `workflow_failure_heal.yml`. `tests/test_pipeline_runs_on_switch.py:29` adds the file to `UNROUTED_REUSABLE`, and the comment correction at tests/test_pipeline_runs_on_switch.py:26-28 is accurate.\n- Task completeness: NONE. All issue #10476 deliverables are present in the full PR diff.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a0ba6338a533050887dc822ef48971e1ba0838dd72706a53a187e79d634554f5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10491,
+    "run_id": "46814056228",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46814056228",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202055135_96a1305dd2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10491,
+    "run_id": "46814056228"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T05:51:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

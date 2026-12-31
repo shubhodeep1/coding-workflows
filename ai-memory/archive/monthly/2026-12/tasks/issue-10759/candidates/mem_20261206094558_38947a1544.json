@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Plan for issue #10759: update the smoke canary file\n\nPlanning ref: `main` at `5c46bbff29f75ab40d4e6654265bb9d79ffc58e2`. The integration branch mismatch line reads `unknown`, not `true`, so the mismatch block does not apply.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_review_autofix_smoke_editor_override.py\nACCEPTANCE: post-merge none: this only changes a smoke canary text file, so no post-merge workflow depends on its content.\n\n## Functions or modules to implement\nNone. This is a content-only edit. Replace the whole contents of `tests/e2e_smoke_canary.txt` with exactly these three lines, each ending in a newline:\n```\nstatus: ok\nrun_id: alt-47631300199\nupdated-by: ai-pipeline\n```\nThe file currently holds `status: ok` and `decompose-run: 41445772297`. The second line is removed and the two new lines are added.\n\n## Data structures affected\nNone.\n\n## API or interface changes\nNone. Several tests mention the file by path (for example `tests/test_review_autofix_smoke_editor_override.py` and `tests/test_workflow_failure_heal.py`). They are expected to check the path, not the contents.\n\n## Decisions\n### D1 \u2014 Replace the whole file\n- Chosen: overwrite the file with exactly the three lines the issue gives.\n- Alternatives considered: keep the `decompose-run` line and append the new ones.\n- Why: the issue asks for \"exactly\" these three lines.\n\n### D2 \u2014 End with a newline\n- Chosen: end the file with a single trailing newline.\n- Alternatives considered: no newline after the last line.\n- Why: it is the POSIX text file convention, and the existing file follows it.\n\n## Security considerations\nNo trust boundary, secret, endpoint or money surface is touched. The new content is a static, non-sensitive string.\n\n## Potential risks or edge cases\n- A test that checked the exact old contents would fail. This plan assumes none does, because those tests appear to use only the path. If CI fails on the canary contents, update that test.\n- Only this one file may change, so the PR must contain no other edits.\n\n## Testing considerations\nNormal CI run. No new tests, because the issue limits the change to this one file.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: the issue fully specifies a single-file content change, so the plan changes only that file to the exact text requested, with no wider scope.\n\n## Pre-execution self-check\nThe plan changes only the allowed file, the target content is unambiguous, and nothing needs an outside input.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this only changes a smoke canary text file, so no post-merge workflow depends on its content.\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_review_autofix_smoke_editor_override.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "54c4865cf57cfbd2ca9aa7431abec902a60cc2ad513976d64e4baa4a8d969385",
+  "lineage": {
+    "issue_number": 10759,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47633678057",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47633678057",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10759"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261206094558_38947a1544",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10759,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47633678057"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10759",
+  "timestamps": {
+    "created_at": "2026-12-06T09:45:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "> **Q1: Part B.1 (classify a job cancelled at its `timeout-minutes` as `job_timeout`) is already on `main` through #11869, which reads the check-run annotation. What should this issue do for B.1?**\n>\n> Choices:\n> - **A** \u2014 Count B.1 as done and keep the annotation-based classifier unchanged. Only add the B.2 per-test time limit and any retry change chosen in Q2. (RECOMMENDED)\n> - **B** \u2014 Also add the duration check the issue describes (job ran at least its `timeout-minutes`, taken from the jobs listing already read). Use it only as a fallback when no annotation was found, so a gate that today ends `cause=other` or `unknown` can still become `job_timeout`.\n>\n> Reply: `Q1: A`\n> **Q2: Today a `job_timeout` gate cancel is retried only after `main` has a new code change, and the retry uses the shared `PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX` budget. The Acceptance asks for a same-day retry outside that budget. Which behaviour should a gate cancelled by a hung or timed-out job get?**\n>\n> Choices:\n> - **A** \u2014 Move `job_timeout` to the new `PROMOTE_CYCLE_INFRA_RETRY_MAX` budget. Retry the same day whether or not `main` moved. Keep the existing `gate_timeout` marker step name, and change only how the poller treats it. (RECOMMENDED)\n> - **B** \u2014 Keep the current `job_timeout` behaviour (retry only after `main` moves, shared budget). Only Part C's `cause=infra` gets the separate same-day budget, and the Acceptance line about hung jobs is dropped.\n> - **C** \u2014 Retry `job_timeout` the same day without waiting for `main` to move, but keep it on the shared `PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX` budget.\n>\n> **Note:** once B.2's per-test time limit is in, a hung test fails the `validate-scripts` job instead of being cancelled, so it becomes `smoke_gate_failed`, not `job_timeout`. With any choice, a test that hangs only sometimes would then fall under the normal failed-gate rule (retry after `main` moves) unless planning also treats a per-test timeout as retryable.\n>\n> Reply: `Q2: A`\n> **Q3: Part C.1 puts infra detection in the `Verify all phases passed` step of `e2e-smoke-test`. But the Evidence \u00a73 helper-run cancel happened in the separate `orphan-workflows-test` job, which fails the gate directly through the `validate` job's `needs` check. Which jobs should report `cause=infra`?**\n>\n> Choices:\n> - **A** \u2014 Every gate job that dispatches and watches helper runs or reads GitHub through the API with retries (`e2e-smoke-test` and `orphan-workflows-test`, plus the other `*-test` dispatch jobs that use the same watch helper). Each writes the same infra log line, and the cycle reads it from the failed job found by `gate_failure_location`. The job still fails, so a release can never go out on an infra verdict. (RECOMMENDED)\n> - **B** \u2014 Only the `Verify all phases passed` step in `e2e-smoke-test`, as written. A cancelled helper run in `orphan-workflows-test` or another job stays a normal `smoke_gate_failed`.\n>\n> Reply: `Q3: A`",
+  "fingerprint": "861244cb4586734816862b6a25ba923450ffb13f844ee2bebde490af4e2d0d38",
+  "lineage": {
+    "issue_number": 11977,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51717812868",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51717812868",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261225033932_909755115c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11977,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51717812868"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11977 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-25T03:39:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

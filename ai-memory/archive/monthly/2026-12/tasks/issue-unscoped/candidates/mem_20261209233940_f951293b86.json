@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/forward_merge_lease_check.sh:101-109 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In forward_merge_lease_decide, the `MERGE_LEASE_ENABLED` switch-off branch runs only when `_merge_lease_enabled` is defined, so with `MERGE_LEASE_ENABLED=false` and pr_checks_lib.sh unavailable the next elif reports `outcome=read_failed` instead of `disabled`.\n  WHY: The forward merge still fails open to a direct push, but the contractual FORWARD_MERGE_LEASE_CHECK log value contradicts README.md:293, agents.d/11027-forward-merge-lease-check.md and changelog.d/11027-forward-merge-lease-check.md, which can mislead triage; both reviewers rated it NIT (mapped to low here), and z-ai_glm-5_3-flash notes that a real repo checkout never triggers it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Log one line per run: FORWARD_MERGE_LEASE_CHECK outcome=\u2026\"\n  expected_change_site: The lease-check step in `.github/workflows/forward-merge-stable-to-main.yml` and its logging path in `scripts/forward_merge_lease_check.sh`\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The lease-check step is gated by `if: steps.check.outputs.ahead != '0'` at `.github/workflows/forward-merge-stable-to-main.yml:141`. When `ahead=0`, the step is skipped and no `FORWARD_MERGE_LEASE_CHECK` line is emitted.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding; HARDENING_RISK_SCORE: 1): scripts/forward_merge_lease_check.sh, forward_merge_lease_decide, the `elif declare -F _merge_lease_enabled ...` branch\n  PROBLEM: When the lease library is missing, `MERGE_LEASE_ENABLED=false` is not honoured and the step logs read_failed, while README.md, agents.d/11027-forward-merge-lease-check.md and changelog.d/11027-forward-merge-lease-check.md all promise outcome=disabled.\n  WHY: The reviewer dropped the pass-1 NIT from z-ai_glm-5_3-flash as a theoretical mismatch between the docs and the log, not a runtime defect. Suggested fix (about 4 lines): when `_merge_lease_enabled` is undefined, run the same lowercase case test on `${MERGE_LEASE_ENABLED:-true}` locally before the library-availability branch.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/forward_merge_lease_check.sh:forward_merge_lease_decide, lines 101-109 | severity=NIT | confidence=4\n  PROBLEM: The `MERGE_LEASE_ENABLED` check only runs when `_merge_lease_enabled` is defined. If `pr_checks_lib.sh` is unavailable while `MERGE_LEASE_ENABLED=false`, the helper is undefined, so execution reaches the missing-library branch and reports `read_failed` instead of `disabled`.\n  WHY: Forwarding still fails open, but the log and warning misclassify an explicitly disabled lease check as a lease-library failure, contrary to the documented outcome.\n- TASK_GAP | severity=NIT | confidence=4\n  Requirement: \"Log one line per run: FORWARD_MERGE_LEASE_CHECK outcome=\u2026\"\n  Expected change site: The lease-check step in `.github/workflows/forward-merge-stable-to-main.yml` and its logging path in `scripts/forward_merge_lease_check.sh`.\n  Evidence of absence: The lease-check step is gated by `if: steps.check.outputs.ahead != '0'` at `.github/workflows/forward-merge-stable-to-main.yml:141`. When `ahead=0`, the step is skipped and no `FORWARD_MERGE_LEASE_CHECK` line is emitted.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/forward_merge_lease_check.sh:forward_merge_lease_decide, elif chain at lines ~101-108 (`elif declare -F _merge_lease_enabled >/dev/null 2>&1 && ! _merge_lease_enabled; then ... elif ! declare -F _merge_lease_read ...`) | severity=NIT | confidence=3\n  PROBLEM: When `MERGE_LEASE_ENABLED=false` AND the lease library is not sourced (pr_checks_lib.sh absent, so `declare -F _merge_lease_enabled` is false), the switch-off branch is skipped and the next elif sets `outcome=read_failed`, while README.md:293, agents.d/11027-forward-merge-lease-check.md and changelog.d/11027-forward-merge-lease-check.md all state unconditionally that \"MERGE_LEASE_ENABLED=false also gives outcome=disabled\".\n  WHY: There is no runtime failure, because both paths fail open to a direct push. Only the contractual FORWARD_MERGE_LEASE_CHECK log value contradicts the documented contract, which can mislead log-analysis triage of the rollback path. The trigger needs a checkout without pr_checks_lib.sh, which does not occur in a real repo checkout, so this is a defensive-path doc/log-contract mismatch only.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b5aafe89e0c49f753aad94b840a77aaef483f8303766a44ac691c1617203d791",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11029,
+    "run_id": "48425876807",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48425876807",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209233940_f951293b86",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11029,
+    "run_id": "48425876807"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T23:39:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:507 (bake(); main() lines 672-674; install_security_updates() lines 229-238) | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The bake-time `unattended-upgrade -v` runs on the bake droplet, where `hold_background_updates` is never called (it runs only in main()'s `baked=false` branch), so the needrestart list-only guard is never written there.\n  WHY: Needrestart's default auto-restart mode can restart `cloud-init-main.service` and kill the bake mid-run, so the bake can time out and block security updates; the reviewer rated it MAJOR (mapped to high). Opus-5_5 and sonnet-5_5 reported no such issue and said `hold_background_updates` runs before `bake` at line 674, so the reviewers disagree.\n- tests/test_runner_scaler_bootstrap.py:1131-1134 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: No committed test locks the ActiveState-based wait loop at runner-boot.sh line 235; test_bake_installs_security_updates_and_fails_without_them has only presence/ordering string assertions.\n  WHY: A future revert to an exit-code-based `systemctl is-active` check, the failure shape this PR already fixed once, would pass the whole bootstrap suite. The reviewer rated it NIT (mapped to low).\n- tools/runner_scaler/bootstrap/runner-boot.sh:235 (install_security_updates) | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: This is a hardening suggestion, not a defect. If the 600-second `timeout` wait for `apt-daily-upgrade.service` expires, `|| true` hides it and nothing is logged.\n  WHY: The following `security_updates_failed` would show only the unattended-upgrade lock error. Replacing `|| true` with `|| console \"outcome=retry step=apt_daily_upgrade_wait reason=timeout\"` keeps the fail-open behaviour and records the cause. The source gave no severity or confidence, so low and 3 are placeholders; the reviewer's HARDENING_RISK_SCORE is 1.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:235 (install_security_updates) | hardening suggestion only, HARDENING_RISK_SCORE: 1\n  PROBLEM: A timeout of the 600-second wait for `apt-daily-upgrade.service` is not logged.\n  WHY: The later `security_updates_failed` shows only the lock error. The suggested fix is `|| console \"outcome=retry step=apt_daily_upgrade_wait reason=timeout\"` in place of `|| true`.\n- All other categories: NONE. The reviewer checked the last autofix change at line 235 and found it correct. `systemctl show -p ActiveState` handles the oneshot `activating` state, the loop is valid POSIX `sh`, and `timeout 600 ... || true` keeps the wait from failing the bake. `hold_background_updates` at line 674 runs before `bake` at line 684, and the tests' `install_security_updates()` and `bake()` markers are unmoved. All PR deliverables are present, so no task gaps.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:507 (bake(); main() lines 672-674; install_security_updates() lines 229-238) | severity=MAJOR | confidence=4\n  PROBLEM: The bake droplet skips `hold_background_updates` (it runs only in the `baked=false` branch), so `/etc/needrestart/conf.d/99-runner.conf` is never written there and needrestart stays in default auto-restart mode during `unattended-upgrade -v`.\n  WHY: A needrestart restart of `cloud-init-main.service` can kill the bake mid-run, causing `bake_timeout` and repeated failures that block security updates from reaching the fleet.\n- tests/test_runner_scaler_bootstrap.py:1131-1134 | severity=NIT | confidence=4\n  PROBLEM: The ActiveState-based wait loop at runner-boot.sh line 235 has no committed test, only presence/ordering string assertions.\n  WHY: Any future revert to an exit-code-based check would go undetected.\n- HARDENING_SUGGESTIONS: in bake(), before line 507, call `hold_background_updates || true` (or `|| fail_boot background_updates_not_held`) before install_security_updates (1-2 lines). HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "247ad6ec4c84155431dc14e2b9ec30e1c0b634f082f3d770d7177cb3058267f3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12005,
+    "run_id": "51762705149",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51762705149",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225094337_8a5de60a8a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12005,
+    "run_id": "51762705149"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-25T09:43:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

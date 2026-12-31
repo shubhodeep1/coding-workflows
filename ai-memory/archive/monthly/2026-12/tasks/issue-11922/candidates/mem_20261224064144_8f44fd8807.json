@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The main fix is already on main. What should this issue deliver?\nChoices:\nA. Nothing more: close the issue as already fixed by AUD-004 / #10722, with no code change. (RECOMMENDED)\nB. Also treat an issue as delivered when a merged PR cross-references it (`CrossReferencedEvent` with `source.state == MERGED`). This adds `state`/`merged` to the PR part of the timeline GraphQL queries, keeps the `ai:merged` check, and adds a test.\nC. Only switch the `ai:merged` check from current labels to `labels_at_close(...)`, so a label added after close doesn't count. This adds a test.\nD. Both B and C.",
+  "fingerprint": "09beeaf1ab0969a52ebc016539a158886bc19520b93f8591c07fb5b34fba49ee",
+  "lineage": {
+    "issue_number": 11922,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51528294482",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51528294482",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261224064144_8f44fd8807",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11922,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51528294482"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11922 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-24T06:41:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

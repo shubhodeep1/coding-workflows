@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: The sweep already lists dispatched `internal-review.yml` runs in `review_sweep_round_counts` (`scripts/review_sweep_round_cap.sh` lines 317-319, which keeps `id, event, conclusion, created_at`). Add `status` and `run_attempt` to that same projection; this reads one existing call and adds no new listing. Use it to find the newest repair run created after the failed final CI. Get that failed run's time from the existing `review_sweep_final_ci_state` call (workflow line 1016), not a new one. The extra calls are one jobs GET and a few annotation GETs. They happen only for an approved head whose final CI is `failure` and whose newest repair run ended `cancelled` or `failure`. Reuse `runner_loss_message` and the job and annotation helpers that `classify_review_runner_lost` uses in `scripts/ci_cancelled_rerun.py` (lines 165-176 and 294), and put a \u00a714 comment above the calls. Option B would also retry real repair failures. Option C would miss the #10702 runner loss, which the issue was opened to fix.\nQ2: Since #10660, a memory kill no longer ends the run. Finding it would need a job-log download for each candidate, which the \"no new per-PR call\" constraint argues against. The #10702 case was a runner shutdown (exit 143), and the shutdown and runner-loss annotations already catch it. So drop `failure_class=memory_limit` and count only the annotation signals. Option C would treat any failure as infrastructure, as Q1:B does, so it is not chosen either.\nQ3: Keep the sweep path that \u00a718.E names. Count every repair-run attempt with `run_attempt > 1` for a head against `SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES` for that head. `review-runner-lost` (#10458) re-runs failed jobs in place, so those attempts land on the same run ids. Keep skipping while any attempt is in flight, using `snapshot_active_review_runs` or the new `status` field. This stops the two tools from both acting on one head and keeps the total retries bounded. Option C leaves no shared bound. Option B leaves the sweep unchanged, which goes against the issue's entry point.",
+  "fingerprint": "360f5fdef32f031421b69f01b7689e66a93cba481c3eb6e2f997f7931e1ef685",
+  "lineage": {
+    "issue_number": 10712,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47530895665",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47530895665",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10712"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261205143628_257bb66046",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10712,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47530895665"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10712",
+  "timestamps": {
+    "created_at": "2026-12-05T14:36:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

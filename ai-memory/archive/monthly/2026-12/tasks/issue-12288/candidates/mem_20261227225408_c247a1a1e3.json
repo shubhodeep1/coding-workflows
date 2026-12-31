@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12288,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12288\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12308\",\"pr_number\":12308,\"branch\":\"ai/issue-12288\",\"run_id\":\"52179812358\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52179812358\",\"changed_files\":[\".github/workflows/ci.yml\",\"changelog.d/12288-heal-part-three-to-heal-job.md\",\"tests/test_ci_poll_test_sharding.py\"]}",
+  "fingerprint": "ad6d47741cacf5db9c50cab14c374b03fe21b78160dd0c54dba113afde7eea9c",
+  "lineage": {
+    "issue_number": 12288,
+    "parent_ids": [],
+    "pr_number": 12308,
+    "run_id": "52179812358",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52179812358",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12308"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261227225408_c247a1a1e3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12288,
+    "level": "run",
+    "pr_number": 12308,
+    "run_id": "52179812358"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12288: https://github.com/shubhodeep1/coding-workflows/pull/12308",
+  "timestamps": {
+    "created_at": "2026-12-27T22:54:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Clarification required\n\nClarification is needed before this issue can be planned. The issue relies on a merge capability that the code doesn't have.\n\n**Planning ref:** `c4a4cd87dd0c6e64a2f2a7da7b18c7c9efac1f9c` on `main`. The integration-branch mismatch line reads `unknown`, not `true`.\n\n**Conflicts between the issue and the code**\n\n1. **The unblock judge cannot merge.** Plan step 2 says the judge \"can merge, send it back, or hold it for a person\". Its verdicts are listed in `VERDICTS` in `scripts/unblock_ledger.py` (around line 253): `retry_budget`, `auto_answer`, `descope`, `override_guard`, `reissue`, `accept_with_followup`, `operator_step`, `wait`, `cancelled`, `base_delivered` and `close`. None of them merges a PR. Nothing in `scripts/unblock_actions.py` or `scripts/unblock_judge.sh` calls the merge endpoint either. The nearest path, `own_pr_hold_handback`, only removes `ai:needs-human` so the normal merge path takes the PR back.\n2. **Every merge path runs the #11281 gate.** The poller's stall-recovery judge (`prompts/mode-judge-stall-recovery.txt`) offers `attempt_merge`. That runs through `_standalone_attempt_merge_required_checks` (`scripts/orchestrate_poll_process.sh` around line 3929), which calls `_pr_wait_for_required_checks` in `scripts/pr_checks_lib.sh`. That check refuses with `reason=failing_check` (around line 2897), the same refusal PR #1187 got. Plan step 4 says not to change that gate, so any judge \"merge\" would need a new merge path outside it.\n3. **A judge merge needs files outside `files_touched`.** At minimum: `scripts/unblock_ledger.py`, `scripts/unblock_actions.py`, `scripts/unblock_judge.sh`, `prompts/mode-judge-unblock.txt` and their tests. The PR can be routed to the judge (an `ai:blocked` label plus a trusted evidence comment, which the unblock scan picks up). But the judge's current verdicts could only wait, file an operator step or hold the PR, so its only possible decision would be a person hold.\n4. **The #12279 rule is not on this ref.** Searching the poller for `12279` finds nothing, and no open PR in the evidence pack mentions it. \"Next to the rule #12279 adds\" only says where the code goes, so it doesn't block anything.\n\n> **Q1: How should a PR whose only failing optional checks also fail on the base tip reach a decision, given that no judge can merge it today without changing the #11281 gate?**\n>\n> Choices:\n> - **A** \u2014 Reduce to what fits the listed files: the poller detects the case (passed review at the current head, no pending check, only optional checks failing, and every one of them also failing on the base tip, read once per poll and repository). Once per head it posts one trusted evidence comment: the check names, both run links, the PR's changed files and the merge rule from plan step 3. It then sets the normal person hold (`ai:needs-human`) and sends a Telegram alert, so a person decides. It logs `STALL_BASE_RED_CHECK`, sits behind `STALL_BASE_RED_CHECK_JUDGE_ENABLED` (default `true`), and leaves the #11281 gate, labels and log keys unchanged. Nothing merges automatically. Only the four listed files plus a changelog fragment change. (RECOMMENDED)\n> - **B** \u2014 Widen scope: add a new unblock-judge verdict (for example `merge_base_red`), offered only for a PR the poller routes with a trusted marker bound to its head. Its executor merges at that head through the merge endpoint, after re-reading the head, the PR's failing checks and the base checks. It is refused for a security check the PR may have worsened, and the #11281 gate stays as it is for every other path. This adds `scripts/unblock_ledger.py`, `scripts/unblock_actions.py`, `scripts/unblock_judge.sh`, `prompts/mode-judge-unblock.txt` and their tests to the scope. The estimate is likely over 60 minutes, so it may need splitting into sub-issues.\n> - **C** \u2014 Route the PR to the existing unblock judge unchanged (`ai:blocked` plus the evidence comment). It can only answer `wait`, `operator_step` or a person hold, so a person still merges by hand. This costs one model call per head on top of option A, with no automatic merge.\n>\n> Reply: `Q1: A`\n\nAnswering Q1 is required before the plan can be written. Option A is a scope reduction, which needs your confirmation. Option B goes beyond the issue's `files_touched` list and the \"existing unblock judge\" premise.\n\n**Assumptions:** none were made for any plan content; the plan waits on Q1.\n\n**Missing context:** whether the owner wants automatic merging in this case at all (option B), or only a prompt person decision (options A and C).\n\nPLAN_SELF_CHECK: BLOCKER: the unblock judge has no merge verdict and every merge path runs the unchanged #11281 gate; Q1 must pick the decision mechanism\nSTATUS: NOT_CLEAR\nReply with:\n/answer",
+  "fingerprint": "732891e00e11bf959baa56436da019f1f92e77b9044b6a78ccb317e35c026f53",
+  "lineage": {
+    "issue_number": 12284,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52136047655",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52136047655",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12284"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261227162340_14478596a0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12284,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52136047655"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Plan requested re-clarification for issue #12284",
+  "timestamps": {
+    "created_at": "2026-12-27T16:23:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: The fix belongs in `workflow-templates/.claude/hooks/prepush_affected_tests.py` and `scripts/prepush_test_gate_run.sh`, and this issue's scope marker does not cover either file. The marker allows only `.github/workflows/internal-review.yml`, `.github/workflows/review_autofix.yml`, `scripts/label_helpers.sh`, `scripts/review_conflict_resolve.sh`, `tests/**` and `changelog.d/*.md`. Implement refuses any edit outside that scope (`scripts/implement_heal_preflight.sh refuse out_of_heal_scope`, `scripts/files_touched_scope_guard.py` `run_heal_plan_scope_gate` / `path_out_of_heal_scope`), so option B cannot fix the overrun. Current main still has the bug: `prepush_affected_tests.py:1316` sets `deadline = start + timeout_minutes * 60`, `:1356` sets `baseline_deadline = max(deadline, time.monotonic() + BASELINE_MIN_SECS)`, and `prepush_test_gate_run.sh:428` sets `wall=$(( timeout_minutes * 60 + 120 ))`. C is wrong because the diagnosis shows the failure happens every time on this head. Changing the timeout or the `pass` rule inside the allowed scope is ruled out by the issue's own fix constraints. So A is the only honest choice. The planner should close this issue as not planned and add no file changes. The planner and implementer cannot re-file the issue themselves, so they must not try. If the not-planned close helper (`scripts/plan_superseded_merged_pr.py not-planned`) refuses because option A's text contains a work verb (\"Re-file the fix\"), the blocked plan comment is the expected fallback. That comment brings an operator in to re-file the work as a normal issue.\nQ2: A matches the fix constraints: do not raise `PREPUSH_TEST_GATE_TIMEOUT_MINUTES`, do not add retries, do not drop tests, and keep both the `pass` requirement (`review_conflict_resolve.sh:4122`) and the unverified-park rule. \"Fixed\" means the module always writes a real `result.json` inside the wrapper's wall, with units that ran out of time reported as `timeout`. B conflicts with those constraints. This answer will not be implemented under this issue. It is the binding definition of \"fixed\" for the re-filed issue.\nQ3: A keeps the change minimal (\u00a79). The diagnosis treats tmp and disk pressure as a separate, contributing cause, and this run's logs do not show it directly. Raising the tmpfs size (`prepush_test_gate_run.sh:436`, `size=512m`) is a separate decision about container resources, so it should get its own issue. This answer also guides only the re-filed issue's scope.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. All decisions are letter picks.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\nNone.",
+  "fingerprint": "b6667238648ddbb3bf5a5715d2767901aeae35175959ae50a270b729fdc78dfa",
+  "lineage": {
+    "issue_number": 11633,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50780346469",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50780346469",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11633"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261221103616_0b702ba49d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11633,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50780346469"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11633",
+  "timestamps": {
+    "created_at": "2026-12-21T10:36:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

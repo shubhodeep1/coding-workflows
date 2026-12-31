@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:3627-3631 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above \"Orchestrate poll implementation-failed regression fast-fail\" says \"The system-Python shards still run the whole module on every run.\" That is now false. The step-level `if:` on \"System-Python test shard\" (line 2958) skips the shard in a held delta run whose `delta_owner_jobs` names only `orchestrate-poll`.\n  WHY: Nothing fails at runtime, but a maintainer would assume system-Python coverage that a poll-only delta run lacks. All four reviewers rated it NIT, which is mapped to low. The reviewers' confidence ranged from 3 to 5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:3627-3631 | severity=NIT | confidence=4\n  PROBLEM: The comment \"The system-Python shards still run the whole module on every run\" is stale after the shard-step `if:` at line 2958. In a poll-only held delta run the shard is skipped.\n  WHY: Nothing fails at runtime, but a maintainer could assume coverage that no longer exists. The neighbouring #11659 comments at lines 2819-2834 and 2952-2957 describe the new behaviour correctly. The suggested fix is a one-clause qualifier naming the #11659 exception.\n- (Hardening suggestion, same item) .github/workflows/ci.yml lines 3630-3631: add one clause naming the #11659 poll-only delta exception. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:3627-3631 | severity=NIT | confidence=3\n  PROBLEM: \"The system-Python shards still run the whole module on every run\" is no longer true after the `if:` added to \"System-Python test shard\" (about line 2958). The note at lines 3627-3628 that the step \"is skipped when either fails\" also assumes the shard always runs.\n  WHY: Nothing fails at runtime, but the comment misleads readers about poll-module coverage in a poll-only delta run. The suggested fix is a one-line qualifier (\"except in a held delta run owned only by orchestrate-poll, #11659\"). HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:3631 | severity=NIT | confidence=5\n  PROBLEM: The comment \"The system-Python shards still run the whole module on every run\" conflicts with the new shard-step condition at line 2958. That condition skips the shard in a held delta run where `delta_owner_jobs` names `orchestrate-poll` but not `tests-system-python`.\n  WHY: There is no execution failure, but the comment misstates which tests run in that path and can mislead future CI maintenance.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:3627-3631 | severity=NIT | confidence=4\n  PROBLEM: The final sentence \"The system-Python shards still run the whole module on every run\" is false now that the shard step at line 2958 is skipped in a poll-only held delta run. The adjacent sentence at lines 3627-3628 (\"it is skipped when either fails\") also reads as if the shard always precedes this step.\n  WHY: There is no runtime failure, but the stale comment misleads future rebalancing work. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2e1a36c2a2ba5f476286853b5f9a7d08f1bd6db4ae2543ee6c97033bf39c2337",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12128,
+    "run_id": "51938541846",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51938541846",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226121352_46062750dc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12128,
+    "run_id": "51938541846"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T12:13:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

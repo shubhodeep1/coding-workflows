@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/orchestrate_poll.yml:869 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `run:` body of the \"Stage workflow support files\" step in job `poll` contains `${{ }}` and is 18,058 characters long, which is at or above the 18,000-character guard. The guard is `test_interpolated_run_bodies_below_expression_guard` at tests/test_workflow_file_size_limit.py:92. It fails tests-system-python shards 0 and 7 in runs 48371334646 and 48427003366, and that fails the `lint` aggregate and Final CI on head 814bb1ba.\n  WHY: Both reviewers rated this MAJOR, mapped here to high; they agree on severity. The assertion fails on every run, so the PR can never pass its required checks. The file is outside this PR's diff and its `files_touched` grant. The failure comes from the integration base orchestrator/project-10892 (0a5d1455). The fix is to move the `${{ }}` values into the step's `env:` or move the body into `scripts/`, and it has to land on the integration branch, not in this PR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cIn a manual `opencode-live-smoke.yml` run, a reviewer `webfetch` of an allowlisted host succeeds, or the log shows the skip reason.\u201d\n  expected_change_site: Manual run result for `.github/workflows/opencode-live-smoke.yml`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR context records no manual smoke result, so the plan\u2019s required check of OpenCode proxy support is unverified. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash said this run has to be dispatched by hand and is evidence for the done-check, not a code deliverable.\n- requirement: \u201cAlso run the existing review sandbox and reviewer tests,\u201d with tests passing as a completion condition.\n  expected_change_site: `tests/test_review_sandbox_claude_roles.py` execution result.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR acceptance table marks this test as unmet. The reported run could not complete its Docker-dependent check because Docker was unavailable. Reviewer severity: NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/orchestrate_poll.yml:line 869, job `poll`, step \"Stage workflow support files\" (its `run:` body contains `${{ }}`); the guard is tests/test_workflow_file_size_limit.py:92 `test_interpolated_run_bodies_below_expression_guard` | severity=MAJOR | confidence=5\n  PROBLEM: The final CI run on head 814bb1ba fails. tests-system-python shards 0 and 7 fail in both run 48371334646 and run 48427003366 with \"run: bodies containing ${{ }} at or above the 18,000-character guard ... step=Stage workflow support files length=18,058\". The `lint` aggregate fails as a result.\n  WHY: The guard assertion fails on every run, so the PR cannot pass its required checks. The file is untouched by this PR's diff and is outside `files_touched`. The failure comes from the integration base orchestrator/project-10892 (0a5d1455). The fix (move the `${{ }}` values into `env:` or move the body into scripts/) has to land on the integration branch.\n- TASK COMPLETENESS / INTENT GAPS: NONE. Reported context, not gaps:\n  - The scripts/review_run_reviewers.sh \"forward the enable decision\" item is delivered as a fail-closed skip (`reason=unsandboxed_host_run`), recorded as an accepted residual.\n  - The manual opencode-live-smoke.yml run has to be dispatched by hand.\n  - The `engine: \"claude\"` tag at scripts/web_egress_launch.sh:170 is outside files_touched and is documented in the agents.d fragment as a known limitation.\n- All other categories: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cIn a manual `opencode-live-smoke.yml` run, a reviewer `webfetch` of an allowlisted host succeeds, or the log shows the skip reason.\u201d\n  Expected change site: Manual run result for `.github/workflows/opencode-live-smoke.yml`.\n  Evidence of absence: The PR context records no manual smoke result. This leaves the plan\u2019s required check of OpenCode proxy support unverified.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \u201cAlso run the existing review sandbox and reviewer tests,\u201d with tests passing as a completion condition.\n  Expected change site: `tests/test_review_sandbox_claude_roles.py` execution result.\n  Evidence of absence: The PR acceptance table marks this test as unmet; the reported run could not complete its Docker-dependent check because Docker was unavailable.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- All other categories: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/orchestrate_poll.yml:job `poll`, step \"Stage workflow support files\" (line 869, the `run:` body that follows); guarded by tests/test_workflow_file_size_limit.py:92 (`test_interpolated_run_bodies_below_expression_guard`) | severity=MAJOR | confidence=5\n  PROBLEM: The step's `run:` body contains `${{ }}` and is 18,058 characters long, at or above the 18,000-character guard. GitHub rejects such a body at 21,000 characters. The guard fails tests-system-python shards 0 and 7 every time (runs 48371334646 and 48427003366), which turns the `lint` aggregate red and fails Final CI on head 814bb1ba.\n  WHY: The assertion at tests/test_workflow_file_size_limit.py:92 fails on every run, so the PR can never show green final CI. The file is outside PR CHANGED FILES and the `files_touched` grant, and the integration base `orchestrator/project-10892` (0a5d1455) fails the same way at merge-base. The fix (move the `${{ }}` values into `env:` or move the body into `scripts/`) must land on the integration branch, and the editor should not attempt it inside this PR.\n- TASK COMPLETENESS / INTENT GAPS: NONE. The reviewer states that all Issue #11019 deliverables are present. It treats the review_run_reviewers.sh fail-closed deferral, the manual `opencode-live-smoke.yml` evidence, and the `engine: \"claude\"` mis-tag at scripts/web_egress_launch.sh:170 as accepted or documented, and does not raise them again.\n- All other categories: NONE.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "19f348dadbfb24b9a2ca9a27b4a7173dd32222db68d5417909e28baaf40d0993",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11023,
+    "run_id": "48471790147",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48471790147",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210050532_e7dbde0c4f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11023,
+    "run_id": "48471790147"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T05:05:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

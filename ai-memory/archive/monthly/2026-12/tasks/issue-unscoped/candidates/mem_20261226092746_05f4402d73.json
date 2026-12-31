@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:53413-53416 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The tree-entry check in `_noop_cap_review_support_sha` returns unresolved without printing anything. It covers a missing `ai-review.yml` on the default branch, a symlinked entry, a directory or submodule entry, and an unreadable oid. The other two new unresolved paths (:53399 and :53403) each print a reason.\n  WHY: Nothing fails at runtime, but callers log only `support=unresolved`, which looks the same as an unrendered `@stable` pin or an unknown branch, so the refused-symlink and missing-file cases from issue #11715 cannot be told apart in poll logs. The source severity was NIT, mapped to low here. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and openai_gpt-6-luna raised the same point only as hardening suggestions, not as findings.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION 1: scripts/orchestrate_poll_process.sh, `_noop_cap_review_support_sha`, lines 53413-53416 (the tree-entry check that ends in `return 0`)\n  PROBLEM: This is the only new failure path that prints nothing: missing file, refused symlink, directory, submodule. The callers log only `support=unresolved`, which looks the same as an unrendered `@stable` pin.\n  WHY: The refused-symlink and missing-file cases from issue #11715 cannot be told apart in poll logs. Behaviour stays fail-safe.\n  Suggested fix: before the `return 0`, echo \"Review-support SHA: default branch ai-review.yml is not a regular file (reason=default_file_unreadable branch=${_ncs_branch} mode=${_ncs_mode:-none}); fingerprint-cap support check unresolved.\" Estimated lines changed: 1.\n- HARDENING_SUGGESTION 2: tests/test_orchestrate_poll_noop_suspicious_recovery.py, `test_support_resolver_symlink_entry_is_unresolved` and `test_support_resolver_missing_on_default_branch_is_unresolved`\n  PROBLEM: Both tests assert only `STATE=unresolved`.\n  WHY: An earlier failure, such as an unknown branch or a ref that does not resolve, would also make them pass, so they do not prove that the mode check refused the file.\n  Suggested fix: assert that \"default branch unknown\" and \"default_ref_unavailable\" are absent from stdout, or assert \"reason=default_file_unreadable\" if suggestion 1 is applied. Estimated lines changed: 2.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/orchestrate_poll_process.sh, `_noop_cap_review_support_sha`, the tree-entry check that ends in `return 0` (lines 53413-53416)\n  PROBLEM: A missing file, symlink, directory or submodule on the default branch returns with no log line. The other two new failure paths each print a reason.\n  WHY: Callers log only `support=unresolved`, which looks the same as an unrendered `@stable` pin.\n  Suggested fix: before that `return 0`, add `echo \"Review-support SHA: default branch ai-review.yml is not a regular file (reason=default_file_unreadable branch=${_ncs_branch} mode=${_ncs_mode:-none}); fingerprint-cap support check unresolved.\"`. Estimated lines changed: 1.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/orchestrate_poll_process.sh, Lines 53413-53415\n  PROBLEM: A missing or non-regular workflow file on the default branch returns unresolved without logging why, unlike the unknown-branch and unavailable-ref paths.\n  Suggested fix: print a short diagnostic before returning that names the default file as unreadable and keeps the unresolved state. Estimated lines changed: 1.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:53413-53416 \u2014 `if [ \"${_ncs_type}\" != \"blob\" ] || { [ \"${_ncs_mode}\" != \"100644\" ] && [ \"${_ncs_mode}\" != \"100755\" ]; } || ! [[ \"${_ncs_oid}\" =~ ^[0-9a-f]{40,64}$ ]]; then return 0; fi` | severity=NIT | confidence=4\n  PROBLEM: This unresolved exit returns with no diagnostic line. It covers a missing `ai-review.yml` on the default branch, a symlinked entry, a directory or submodule entry, and an unreadable oid. The other two new unresolved paths (:53399 and :53403) each print a reason.\n  WHY: Nothing fails at runtime. Callers see `support=unresolved`, which in poll logs looks the same as an unrendered `@stable` pin or an unknown branch, so the refused-symlink and missing-file cases from issue #11715 cannot be told apart when diagnosing a consumer poll.\n- HARDENING_SUGGESTION: scripts/orchestrate_poll_process.sh, lines 53413-53416 (the silent `return 0` of the tree-entry check in `_noop_cap_review_support_sha`)\n  Suggested fix: before the `return 0`, echo `echo \"Review-support SHA: default branch ai-review.yml is not a readable regular file (reason=default_file_unreadable branch=${_ncs_branch} mode=${_ncs_mode:-none} type=${_ncs_type:-none}); fingerprint-cap support check unresolved.\"`. It adds no new contract prefix and changes no state. Estimated lines changed: 1.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "955c854549e1498585beace19f433f3c7e3ee3a58f92541511a3ad30942bce89",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12134,
+    "run_id": "51919891699",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51919891699",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226092746_05f4402d73",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12134,
+    "run_id": "51919891699"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T09:27:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

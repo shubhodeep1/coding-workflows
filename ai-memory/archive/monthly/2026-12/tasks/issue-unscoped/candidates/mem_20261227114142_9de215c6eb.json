@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/security_audit.sh:956-962 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: If the early tracker move (`security_audit_open_successor_tracker \"${TRACKER_NUMBER}\" near_limit \"${tracker_comment_count}\" warning`) fails to create the successor, the audit still emits an `::error::` annotation. The create goes through `gh_retry gh issue create` (helper create at scripts/security_audit.sh:837-846), and `gh_retry` always writes `::error::gh command failed after ${max_attempts} attempts: ...` at scripts/gh_helpers.sh:3592. This happens even though the helper's own annotation was downgraded to `::warning::` and the run exits 0.\n  WHY: Every reviewer marked this as NIT (mapped to low here). Because `gh issue create` is a non-idempotent POST, `gh_retry` makes exactly one attempt (max_attempts=1), so each failed early move leaves exactly one `::error::` line on a green run, and log analysis that counts error annotations counts it. The new test assertion `\"::error::security-audit: could not open a successor tracker\" not in proc.stderr` (tests/test_security_audit_workflow_contract.py:5438) checks only the helper's own prefix, so it cannot catch this. The control flow is correct: `TRACKER_NUMBER` is kept and the run passes.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/security_audit.sh:956 | severity=NIT | confidence=4\n  PROBLEM: Line 956 calls `security_audit_open_successor_tracker \"${TRACKER_NUMBER}\" near_limit \"${tracker_comment_count}\" warning`. Inside that helper, `successor_url=\"$(gh_retry gh issue create ...)\"` fails, and `gh_retry` then writes `echo \"::error::gh command failed after ${max_attempts} attempts: ...\" >&2` (scripts/gh_helpers.sh:3592). A failed early move therefore still leaves one `::error::` annotation, although the script only warns at line 961 and the audit exits 0.\n  WHY: The new assertion `\"::error::security-audit: could not open a successor tracker\" not in proc.stderr` checks only the helper's prefix. The `fail_create_once` case passes even though its stderr contains `::error::gh command failed after 1 attempts: gh issue create ...`. The problem is cosmetic; control flow is correct. Suggested fixes: on the early path, call the create without `gh_retry`, or add a comment saying the error line is expected there. Either way, the test assertion should match the choice.\n- HARDENING: scripts/security_audit.sh line 961 warning (\"early tracker move failed; keeping #...\"). The warning leaves out the comment count that triggered the move. Suggested fix: add ` comments=${tracker_comment_count}` (1 line). HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS: NONE. The reviewer found all four issue deliverables in the diff and saw no deletion of old audit comments.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/security_audit.sh:early-move block (`security_audit_open_successor_tracker \"${TRACKER_NUMBER}\" near_limit \"${tracker_comment_count}\" warning`); scripts/gh_helpers.sh:3592 (also 3683) | severity=NIT | confidence=3\n  PROBLEM: `gh_retry` still writes `::error::gh command failed after N attempts: gh issue create ...` when the create fails, so a passing audit carries one `::error::` annotation even though the helper's own annotation is now `::warning::`.\n  WHY: The new assertion `\"::error::security-audit: could not open a successor tracker\" not in proc.stderr` matches only the helper's prefix, so the test cannot see this. Only a failed early create reaches the path. The effect is log noise only: the `::warning::` and the \"check for a stray successor tracker\" hint still appear.\n- HARDENING: scripts/security_audit.sh early-move failure `::warning::` line. The warning does not give the kept tracker's comment count. Suggested fix: append `comments=${tracker_comment_count}` (1 line). HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS: NONE. The reviewer found every linked-issue deliverable in the diff.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/security_audit.sh:841-846; the early-rotation call at 956-961 | severity=NIT | confidence=5\n  PROBLEM: A failed successor creation still emits an `::error::` annotation from `gh_retry`, even though this path downgrades the helper's annotation to `::warning::` and continues the audit.\n  WHY: `gh_retry` always emits `::error::gh command failed after ...` on final failure at `scripts/gh_helpers.sh:3592`. The audit can exit successfully while its logs still contain an error annotation, which undercuts the last run's change to make this failure warning-only.\n- TASK COMPLETENESS: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/security_audit.sh:956 (failure branch 958-962); scripts/gh_helpers.sh:3592; tests/test_security_audit_workflow_contract.py:5438 | severity=NIT | confidence=4\n  PROBLEM: The last run meant to keep `::error::` off a passing audit when the early move fails (helper comment at scripts/security_audit.sh:811-813), but the goal is not met. The helper creates the successor through `gh_retry gh issue create` (scripts/security_audit.sh:837-841). Because the POST is non-idempotent, `gh_retry` uses `max_attempts=1` (scripts/gh_helpers.sh:3498-3500) and always writes `::error::gh command failed after ${max_attempts} attempts: ...` (scripts/gh_helpers.sh:3592) when the create fails.\n  WHY: On a tracker at or above `SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS` whose successor create fails, the audit exits 0 and still posts the report to the kept tracker, yet the log carries an `::error::` annotation that error-counting log analysis treats as a failed run. The assertion at tests/test_security_audit_workflow_contract.py:5438 cannot see the line, so the test locks in the blind spot. Verified end to end: the mock exits 1 on create (tests/test_security_audit_workflow_contract.py:114-117), then the helper and caller warn and continue (scripts/security_audit.sh:956-962).\n- HARDENING: scripts/security_audit.sh line 961 early tracker move failed warning. The warning omits the comment count that triggered the move. Suggested fix: append `comments=${tracker_comment_count}` (1 line). HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS: NONE. The reviewer found every deliverable of issue #12249 in the diff (scripts/security_audit.sh:616-620, 937-964, 3966-4020, 822-833; tests; README and changelog fragments).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "84eb8f2c808c1c0071a1ba83c388cd7d38cac53ba3a096978a4220b4de178f0a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12254,
+    "run_id": "52100905747",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52100905747",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227114142_9de215c6eb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12254,
+    "run_id": "52100905747"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T11:41:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

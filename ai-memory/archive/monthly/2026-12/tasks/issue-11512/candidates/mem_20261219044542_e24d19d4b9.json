@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1) The current read only returns runs on the named branch. How should the judge see which branches the workflow actually runs on?\nChoices:\nA) Keep the existing branch-filtered read unchanged. Only when it finds no completed run on the named branch, make one more read of the workflow's newest runs with no branch filter. Reuse its result within a judge run, record why the existing reads were not enough (\u00a714 audit), and use it to decide whether the branch is wrong. This costs one extra call, and only for holds whose condition is still unmet. (RECOMMENDED)\nB) Remove the branch filter from the existing read and filter by branch in the script, so there is still one call. Risk: on a busy workflow, runs on other branches can fill the 20-run page and push out a qualifying run on the named branch, so a correct hold may wrongly stay unmet.\nC) Keep the single branch-filtered read and add no branch check. Treat \"no run on the named branch for N days\" as `impossible`. This does not show which branch is correct, so correcting the branch is not possible (incompatible with Q2:A and Q2:C).\nQ2) When the recent runs show none on the named branch, what should the judge do?\nChoices:\nA) If the runs are on exactly one other branch, rewrite the hold's ref to that branch and log `UNBLOCK_HOLD_BRANCH_CORRECTED item=<n> file=<f> from=<b> to=<b>`. If they are on several branches or none, reject the hold through the existing `impossible`/`cannot_be_met` path so the judge decides again, and log it with a separate stable prefix. (RECOMMENDED)\nB) Always reject through the existing `impossible`/`cannot_be_met` path and never rewrite the branch, so the judge decides again from scratch.\nC) Correct only when exactly one other branch appears. Otherwise leave the hold as it is until it expires at `UNBLOCK_JUDGE_WAIT_MAX_DAYS`.\nQ3) When should the branch check run?\nChoices:\nA) Both when the hold is recorded, before the `ai:unblock-wait` marker is posted, and on each later check. A wrong marker is never posted. This costs one read per new `workflow_run` hold, which are rare. (RECOMMENDED)\nB) Only when the hold is checked in `scripts/unblock_judge.sh`. A wrong hold is still posted but gets fixed on the next judge run after `UNBLOCK_JUDGE_RETRY_HOURS`. `scripts/unblock_ledger.py` keeps accepting any plain branch name.",
+  "fingerprint": "232d0d7933f276c78c79cd5454751b2813a7f106f64a586e2a088ff03b6e71cb",
+  "lineage": {
+    "issue_number": 11512,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50444580533",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50444580533",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261219044542_e24d19d4b9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11512,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50444580533"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11512 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-19T04:45:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_check_failure_triage_workflow_security.py:N/A | severity=high | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  PROBLEM: Regression or unverified failure in the `tests/test_check_failure_triage_workflow_security.py` suite, which the gate reported as failing on this change.\n  WHY: Severity disagreement: gemini rated it MAJOR with confidence 4, and glm rated it NIT with confidence 2. Gemini attributes it to contention from the moved suites. glm says the baseline timed out, so causation is unverified and the diff does not touch the file. The highest severity is used.\n- tests/test_ci_poll_test_sharding.py:1086 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  PROBLEM: The method name `test_step_runs_once_in_poll_group_zero` is stale and misleading, because the test now checks the moved Merge-train step on `tests-system-python` leg 31.\n  WHY: The name confuses maintainers, but the docstring explains it and renaming would break naming immutability. Sonnet and glm recommended no change, and gemini rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_ci_poll_test_sharding.py:~1086 | severity=NIT | confidence=1\n  PROBLEM: `MergeTrainStepContractTest.test_step_runs_once_in_poll_group_zero` has a stale name, and the `MERGE_TRAIN_POLL_GROUP = 2` constant is no longer used by its assertion.\n  WHY: It does not fail at runtime, because the test asserts leg 31 correctly. Renaming would break naming immutability, so no change is recommended.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_check_failure_triage_workflow_security.py:N/A | severity=MAJOR | confidence=4\n  PROBLEM: Regression in the `tests/test_check_failure_triage_workflow_security.py` test suite.\n  WHY: Moving heavy suites into the same CI legs (tests-system-python legs 18, 21, 30, 31) likely causes resource contention or timeouts in the triage security suite.\n- tests/test_ci_poll_test_sharding.py:1086 | severity=NIT | confidence=4\n  PROBLEM: The method name `test_step_runs_once_in_poll_group_zero` is misleading.\n  WHY: The test now checks the moved Merge-train step in `tests-system-python` leg 31, which confuses future maintainers.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_check_failure_triage_workflow_security.py:whole file | severity=NIT | confidence=2\n  PROBLEM: The pre-push gate reports 4 tests in this file as failed on this change, marked \"Unverified (baseline_timeout)\" because the merge-base baseline timed out, so causation is undetermined.\n  WHY: The file only references ci.yml as workflow_path string fixtures (lines 1980-2664), and this PR does not touch it. The same gate sandbox had 42 inherited failures, and the one failed check-run ended with runner shutdown exit 143. The reviewer suggests running the file once on the PR head to clear the item.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f895a4e0ea840bae1ad215652200bf05e9acaf4e8750352d6f6bbcee4a437d93",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10591,
+    "run_id": "47079292960",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47079292960",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203102149_23fdc3e3d0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10591,
+    "run_id": "47079292960"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T10:21:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

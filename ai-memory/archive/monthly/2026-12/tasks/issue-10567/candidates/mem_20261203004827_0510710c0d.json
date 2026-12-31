@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10567,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10567\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10572\",\"pr_number\":10572,\"branch\":\"ai/issue-10567\",\"run_id\":\"46988179418\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46988179418\",\"changed_files\":[\".github/workflows/orchestrate_poll.yml\",\"README.md\",\"agents.d/10567-poll-pat-budget.md\",\"changelog.d/10567-poll-pat-budget.md\",\"scripts/gh_call_counter/gh\",\"scripts/gh_call_counter/gh-call-counter-summary\",\"scripts/gh_helpers.sh\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_gh_call_counter.py\",\"tests/test_gh_retry_stdout_isolation.py\",\"tests/test_orchestrate_poll_process.py\",\"tests/test_orchestrate_poll_workflow_contract.py\",\"tests/test_poll_pat_budget.py\",\"tests/test_review_dispatch_default_branch.py\",\"tests/test_review_runner_lost_rerun.py\"]}",
+  "fingerprint": "926eeaf48bc47acd24b2b3a7ef1427038c6c9d19cf08dce20cf42812c6357015",
+  "lineage": {
+    "issue_number": 10567,
+    "parent_ids": [],
+    "pr_number": 10572,
+    "run_id": "46988179418",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46988179418",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10572"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261203004827_0510710c0d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10567,
+    "level": "run",
+    "pr_number": 10572,
+    "run_id": "46988179418"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10567: https://github.com/shubhodeep1/coding-workflows/pull/10572",
+  "timestamps": {
+    "created_at": "2026-12-03T00:48:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11331,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11331\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11395\",\"pr_number\":11395,\"branch\":\"ai/issue-11331\",\"run_id\":\"49790618480\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/49790618480\",\"changed_files\":[\"agents.d/11331-merge-on-grant-requeue.md\",\"changelog.d/11331-merge-on-grant-requeue.md\",\"scripts/orchestrate_poll_process.sh\",\"scripts/review_merge_train.sh\",\"tests/test_merge_lease.py\",\"tests/test_merge_lease_merge_on_grant.py\",\"tests/test_merge_lease_ready_grant.py\",\"tests/test_review_merge_train.py\",\"tests/test_stall_recovery_attempt_merge_requeue.py\"]}",
+  "fingerprint": "85eb47d0c54298bc95ff5a7ca2c18d216a82c8f4f08e585b74aa315685a15896",
+  "lineage": {
+    "issue_number": 11331,
+    "parent_ids": [],
+    "pr_number": 11395,
+    "run_id": "49790618480",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49790618480",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11395"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261216130714_870193a0fe",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11331,
+    "level": "run",
+    "pr_number": 11395,
+    "run_id": "49790618480"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11331: https://github.com/shubhodeep1/coding-workflows/pull/11395",
+  "timestamps": {
+    "created_at": "2026-12-16T13:07:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

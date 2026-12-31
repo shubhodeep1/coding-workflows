@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/dispatch_and_watch_workflow_run.sh:496-532,677 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: alt_rw_predecessor_queue filters predecessors by created time (line 509) but does not cap the credited interval end (alt_rw_pred_start) at the earliest candidate's creation, so queue time inside the candidate's own wait is counted twice in ALT_RW_PRED_SECS and at line 677.\n  WHY: The double credit can turn a real timeout (queued_late/held) into runner_wait and cancel the release gate, which loosens the check; all three reviewers rated it MAJOR (mapped to high), and the fix is to clamp alt_rw_pred_start to alt_rw_pred_before after line 525.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/dispatch_and_watch_workflow_run.sh:496-499,509,525-532,677 | severity=MAJOR | confidence=4\n  PROBLEM: alt_rw_predecessor_queue credits a predecessor interval from alt_rw_pred_from to its first step start with no cap at alt_rw_pred_before, so a predecessor created before the candidate but started after it is credited for time inside the candidate's own wait.\n  WHY: Line 677 counts the same wall-clock time twice, which can turn a real timeout into runner_wait and cancel the release gate, lowering the check. Fix: clamp alt_rw_pred_start to alt_rw_pred_before after line 525, fix the comment at 496-497, and add a test for a predecessor created before the candidate that starts after it.\n- HARDENING_SUGGESTIONS: clamp alt_rw_pred_start (about 3 lines changed). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/dispatch_and_watch_workflow_run.sh:509,522-532,675-678 | severity=MAJOR | confidence=4\n  PROBLEM: The cutoff excludes predecessors created after the earliest candidate but does not cap a qualifying predecessor's queue interval at the candidate's creation time.\n  WHY: The overlap inflates ALT_RW_PRED_SECS, so the line 677 check can classify a candidate as runner_wait and cancel the release gate.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/dispatch_and_watch_workflow_run.sh:509,522-529,496-498,677 | severity=MAJOR | confidence=3\n  PROBLEM: The guard filters predecessors by created_at <= $before but never clamps the credited interval end (alt_rw_pred_start); for example, a predecessor created at T-1000 whose first step started at T+400 credits 1400 s, of which 400 s postdates the candidate.\n  WHY: In a deep runner-queue backlog this over-credits ALT_RW_PRED_SECS and can flip queued_late into runner_wait, cancelling the gate run. No existing test covers a predecessor step start after $before. Fix: clamp after the line 525 guard and add a test.\n- HARDENING_SUGGESTIONS: clamp alt_rw_pred_start (about 2 script lines and 5 test lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "079ea6a77ba5a75af2747ce1ecc6be384b83688915617ad57c28a5bb7dcb92f8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10983,
+    "run_id": "48228588984",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48228588984",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209061125_b1f97a3fc8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10983,
+    "run_id": "48228588984"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T06:11:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:210-227,666-669 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: hold_background_updates runs only from main() (line 668) after runner-boot.sh starts, so the apt timer and needrestart hold is applied too late to stop cloud-init being killed before the script runs.\n  WHY: Fresh-install fallback boots and the bake boot itself are still exposed to the incident, so droplets can fail to register. Severity is MAJOR from both reviewers. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 rejected the finding as out of scope, because boots from the new baked image carry the masks.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Repo convention lists each new RUNNER_BOOT failure reason (`background_updates_not_held`, `security_updates_failed`) under \"Stable log prefixes (contractual)\".\n  expected_change_site: new agents.d/11969-<slug>.md fragment extending the RUNNER_SCALER droplets bullet in \"Stable log prefixes (contractual)\" (not a direct agents.md edit)\n  confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: the PR changes only README.md, changelog.d/11969-runner-image-no-boot-updates.md, tests/test_runner_scaler_bootstrap.py and tools/runner_scaler/bootstrap/runner-boot.sh, and no agents.d/ fragment is included. Both reviewers rated this a NIT, and neither found a parser that depends on these reason values.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP: Requirement: Repo convention (`agents.md` \"Stable log prefixes (contractual)\") lists each new `RUNNER_BOOT` failure reason; the PR adds `background_updates_not_held` and `security_updates_failed`.\n  Expected change site: new `agents.d/11969-*.md` fragment under the \"Stable log prefixes (contractual)\" marker, extending the `RUNNER_SCALER` droplets entry.\n  Evidence of absence: the PR's changed files are README.md, the changelog fragment, the bootstrap test and `runner-boot.sh`. No `agents.d/` fragment is among them.\n  SEVERITY: NIT | ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:666-669 | severity=MAJOR | confidence=5\n  PROBLEM: The update hold is applied too late to prevent the reported boot failure.\n  WHY: cloud-init was killed before it reached `runner-boot.sh`, so `hold_background_updates` never runs on that path. The bake enters through the same `main()` path.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:210-227 (called from main() line 668) | severity=MAJOR | confidence=4\n  PROBLEM: The fix is applied too late on every fresh-install boot, because the hold runs inside main() and runner-boot.sh is the whole cloud-init user data.\n  WHY: On bake boots from the stock image and on stale or missing-fingerprint fallback boots, apt-daily-upgrade and needrestart can kill cloud-init before the script runs. Boots from the new baked image are protected.\n- TASK_GAP: New RUNNER_BOOT failure reasons are not registered in the contractual log-prefix documentation.\n  Requirement: The PR adds `fail_boot background_updates_not_held` (runner-boot.sh:668) and `fail_boot security_updates_failed` (runner-boot.sh:501). Repo convention documents each new boot failure reason under \"Stable log prefixes (contractual)\" via an `agents.d/` fragment.\n  Expected change site: new `agents.d/11969-<slug>.md` fragment appending the two reasons to the `RUNNER_SCALER` droplets bullet.\n  Evidence of absence: the PR changes only README.md, changelog.d/11969-runner-image-no-boot-updates.md, tests/test_runner_scaler_bootstrap.py and runner-boot.sh. No agents.d/ fragment is in the diff.\n  SEVERITY: NIT | ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f464a15b17c35c85d6faf9fe87caf117b568a229adfea2ed19916644ec5ff2ef",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12005,
+    "run_id": "51757276445",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51757276445",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225090154_372bb23561",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12005,
+    "run_id": "51757276445"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T09:01:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

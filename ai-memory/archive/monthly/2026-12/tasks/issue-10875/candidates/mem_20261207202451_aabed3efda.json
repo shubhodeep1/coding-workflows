@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Where should the planner get the change PR #10855 made to `40_repo_checks.sh.j2` (and any other files it lists in files_touched), given that neither the issue nor the repo describes it?\nChoices:\nA) The planner reads PR #10855's diff (head `9dea4fe679a5c26d97c77d0299e43ba4ec08a6e5`) and its linked issue from GitHub, then ports that change onto current main (RECOMMENDED)\nB) I will paste the intended change (or PR #10855's linked issue number and its acceptance criteria) in the `/answer`\nC) PR #10855's change is already on main through #10860 (#10859) and/or #10869 (#10864); close this re-issue as not planned with no code change\n**Note:** with C, Q2 does not apply.\nQ2: If PR #10855's change conflicts with behaviour that landed after it on main, which behaviour wins? Main now trims spaces and tabs around `SKIP_TESTS_JSON`/`SKIP_TESTS` entries (#10859). It also hands plain `CUSTOM_TESTS`/`SKIP_TESTS` values to the decoder in an env var instead of splicing them into JSON (#10864), and `tests/test_validation_streaming_output.py` tests both.\nChoices:\nA) Keep current main's #10859/#10864 behaviour and its tests unchanged; port only the parts of PR #10855 that are compatible (RECOMMENDED)\nB) PR #10855's behaviour wins wherever they conflict; update the #10859/#10864 tests and changelog fragments to match\nC) Stop with BLOCKED on any real conflict, so an operator decides",
+  "fingerprint": "7dda6d2958a7912b3afdea5b04f10b21dec7c66833bc356634726c62943fe418",
+  "lineage": {
+    "issue_number": 10875,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47909550401",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47909550401",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261207202451_aabed3efda",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10875,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47909550401"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10875 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-07T20:24:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

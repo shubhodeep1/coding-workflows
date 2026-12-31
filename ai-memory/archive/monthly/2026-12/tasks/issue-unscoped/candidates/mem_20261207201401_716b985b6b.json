@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_prepare.sh:125-136 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol]\n  PROBLEM: Conflict preparation deletes a restored ledger that is untracked but not ignored, because the git check-ignore guard rejects it before git clean -ffdx.\n  WHY: The review-blocked judge then sees no recorded hold and falls through to the ordinary merge gate even when the ledger recorded an unresolved security finding (scripts/review_rb_judge.sh:90-105). Severity is taken from the source's MAJOR rating. The anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash reviewers did not raise it. They treat it as a deliberate, previously accepted trade-off.\n- scripts/review_autofix_step_merge_topology_gate.sh:55-67,146-175 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: A kept, non-ignored ledger override stays in the tree during the merge probe, and the stash loop does not move it. If the base branch newly tracks that path and the PR head does not, git refuses the merge and the clean merge is misrouted as a conflict (detect script behaves the same).\n  WHY: README.md:1247-1264 documents tracked ledger overrides as supported. Severity disagreement: openai_gpt-6_2-sol said MAJOR with confidence 5, z-ai_glm-5_3-flash said NIT with confidence 2. The highest is used. anthropic_claude-opus-5_5 judged the case unreachable given the per-PR default filename.\n- scripts/review_autofix_step_merge_topology_gate.sh:55-67 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol]\n  PROBLEM: Normalisation strips a leading ./ but leaves interior /./ components in the root-anchored exclude. The detect and prepare scripts share the same normalisation.\n  WHY: For a non-ignored override such as .ai/./review_issue_ledger.txt, the exclude does not match the restored file, so the first git clean -ffdx deletes the ledger. Severity is taken from the source's MAJOR rating. The other two reviewers listed the same issue only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nHardening suggestions (not findings):\n- Gitignore metacharacters (*, ?, [, \\) in the override are passed unescaped to git clean -e. Files: scripts/review_autofix_step_merge_topology_gate.sh line 60, the detect script around line 60, and scripts/review_conflict_prepare.sh line 130. Suggested fix: add the metacharacters to the case skip alternatives.\n- Interior /./ segments in the override are not stripped. Files: gate lines 56-58, the matching lines in the detect script, and review_conflict_prepare.sh lines 127-129. Suggested fix: add a loop that collapses /./.\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- scripts/review_conflict_prepare.sh:125-136 | severity=MAJOR | confidence=5\n  PROBLEM: Conflict preparation deletes a restored ledger that is untracked but not ignored.\n  WHY: On an exhausted round that reaches conflict preparation, git check-ignore rejects the non-ignored ledger and cleanup deletes it. The review-blocked judge then treats the missing file as no recorded hold (scripts/review_rb_judge.sh:90-105).\n- scripts/review_autofix_step_merge_topology_gate.sh:55-67,146-175 | severity=MAJOR | confidence=5\n  PROBLEM: The cleanup exclusion leaves the restored ledger in the tree being merged, and the stash loop does not move a ledger override outside the fixed support directories.\n  WHY: If the base branch newly tracks the configured ledger path and the PR head does not, git refuses to overwrite the untracked copy. The detect step then sets MERGE_CONFLICT=true (scripts/review_autofix_step_detect_merge_conflicts.sh:155-207, 281-329).\n- scripts/review_autofix_step_merge_topology_gate.sh:55-67 | severity=MAJOR | confidence=5\n  PROBLEM: Normalisation leaves interior /./ components in the root-anchored exclude. The detect and prepare scripts use the same normalisation.\n  WHY: For an override spelled .ai/./review_issue_ledger.txt the exclude does not match the restored file, so the first git clean -ffdx deletes the ledger.\nHARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_merge_topology_gate.sh:61-62,146-160 (same pattern in scripts/review_autofix_step_detect_merge_conflicts.sh lines 62 and 29-36) | severity=NIT | confidence=2\n  PROBLEM: A non-gitignored REVIEW_LEDGER_PATH override stays in the worktree through the merge probe. If the base branch newly tracks that path and the PR head does not, git merge refuses and a clean merge is misrouted to the conflict resolver, whose prepare clean keeps the file the same way.\n  WHY: The compound precondition is narrow, and before this PR the file was simply deleted. The reviewer calls it a trade-off of the fix's design, not a regression.\nHardening suggestions (not findings):\n- Gitignore metacharacters in the override act as wildcards in git clean -e. Files: gate, detect (lines 59-62) and prepare (line 130). Suggested fix: add the metacharacters to the case skip alternatives.\n- Interior /./ components survive normalisation. This mirrors the repo's normalize_rel_path shim (review_commit_changes.sh:907). Suggested fix: add a collapse loop after the // collapse.\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "65f1b02b74f8d3cb47bd0e53839f1bebd03bbfed0b061d83b33b580a3f1d8c69",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10870,
+    "run_id": "47904892176",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47904892176",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207201401_716b985b6b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10870,
+    "run_id": "47904892176"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T20:14:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

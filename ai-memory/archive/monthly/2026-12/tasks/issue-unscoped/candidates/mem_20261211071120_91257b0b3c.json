@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_lib.py:4902-4904 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: `_PLAN_LATE_COMMAND_RE` uses `re.IGNORECASE`, so the classifier treats uppercase commands such as `/ANSWER` as pipeline commands, even though `.github/workflows/plan.yml:52` is said to accept `/answer` with a case-sensitive `startsWith`.\n  WHY: The source gave severity MAJOR, mapped here to high; per openai_gpt-6-luna, an owner's `/ANSWER` design comment posted after the snapshot is left out of the late-comment check, does not trigger a replan, and is also left out by the implement backstop, so the stale plan can still be auto-approved. The finding is disputed: anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash rejected it because GitHub Actions `startsWith()` is case-insensitive, and glm also cited plan.yml's case-insensitive `/answer` handling at plan.yml:1168, 1344, 1837, 1938 and 1973.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_lib.py:4902-4904 | severity=MAJOR | confidence=4\n  PROBLEM: `_PLAN_LATE_COMMAND_RE` uses `re.IGNORECASE`; `.github/workflows/plan.yml:52` accepts `/answer` with case-sensitive `startsWith`. The classifier treats uppercase commands such as `/ANSWER` as pipeline commands, even though the plan workflow does not recognize them.\n  WHY: An owner's `/ANSWER` design comment posted after the snapshot is excluded from the late-comment check. It does not trigger a replan, so the stale plan can still be auto-approved; the implement backstop also excludes it.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "88d34aaec8fbb6c0b5545c1d4f6668eccc5be91304e037f30a7aba5c8f0b0acb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11022,
+    "run_id": "48730065962",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48730065962",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211071120_91257b0b3c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11022,
+    "run_id": "48730065962"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T07:11:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

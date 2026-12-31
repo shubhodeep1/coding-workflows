@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The existing template/live parity test passes, so both copies are edited identically.\" (Issue #10643, Tests section)\n  expected_change_site: byte-identical text between `.claude/commands/verify-activation.md` and `workflow-templates/.claude/commands/verify-activation.md`, paired with `tests/test_claude_template_live_parity.py`\n  confidence=5\n  flagged_by: [minimax_minimax-m3, openai_gpt-6-luna]\n  EVIDENCE: The PR's own Acceptance table marks `tests/test_claude_template_live_parity.py` as `unmet`, and the test appears in the inherited failures list, The template copy of `verify-activation.md` at `workflow-templates/.claude/commands/verify-activation.md:22` leads Step 1 with \"Then resolve `THIS_REPO` now, the way Step 2 describes (the `owner/repo` the command runs in), and read the project's activation log if one exists...\", while the live copy at `.claude/commands/verify-activation.md:22` starts Step 1 with \"Then read the project's activation log if one exists, located the way `/deploy-activate`'s Activation Log rules locate it...\", The two copies use different step numbering (live: Steps 1-8, Step 7 is Fix and Step 8 is Report; template: Steps 1-9, Step 8 is Fix and Step 9 is Report) and different scope tables, so the PR adds new divergent content, The new tests in `tests/test_deploy_activate_command.py` only check that substrings appear in each copy separately, so they pass whatever the parity state (reviewers disagree on severity: minimax_minimax-m3=MAJOR, openai_gpt-6-luna=NIT; anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash explicitly rejected this gap)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: \"The existing template/live parity test passes, so both copies are edited identically.\" (Issue #10643, Tests section)\n  Expected change site: byte-identical text between `.claude/commands/verify-activation.md` and `workflow-templates/.claude/commands/verify-activation.md`, paired with `tests/test_claude_template_live_parity.py`\n  Evidence of absence: The PR's Acceptance table marks `tests/test_claude_template_live_parity.py` as `unmet`, and the test is in the inherited failures list. `workflow-templates/.claude/commands/verify-activation.md:22` starts Step 1 with \"Then resolve `THIS_REPO` now, the way Step 2 describes (the `owner/repo` the command runs in), and read the project's activation log if one exists...\". `.claude/commands/verify-activation.md:22` starts Step 1 with \"Then read the project's activation log if one exists, located the way `/deploy-activate`'s Activation Log rules locate it...\". The step numbering differs (live: 1-8; template: 1-9) and so do the scope tables, so the PR adds new divergent content. The tests in `tests/test_deploy_activate_command.py` only check that substrings appear in each copy separately.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"The existing template/live parity test passes, so both copies are edited identically.\"\n  Expected change site: `.claude/commands/verify-activation.md` and `workflow-templates/.claude/commands/verify-activation.md`, with `tests/test_claude_template_live_parity.py` passing.\n  Evidence of absence: The template's Step 1 adds \"Then resolve `THIS_REPO` now, the way Step 2 describes...\" but the live copy does not. The PR acceptance table marks the parity test unmet.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b71a557d2c6a083b3c3ce883f9bb6dbb994025f8517adc134406bd61d94ce34e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10651,
+    "run_id": "47289699478",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47289699478",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204080656_0c7416e864",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10651,
+    "run_id": "47289699478"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T08:06:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

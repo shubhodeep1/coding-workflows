@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should this failure be handled?\nChoices:\n- A: Treat it as transient and environmental (broker rate limit) and make no code change. The plan only records the diagnosis.\n- B: In the implement step, treat exit 76 (`AI_ENGINE_FALLBACK_REFUSED`) as a final failure: no second attempt and no \"stuck in exploration\" message. The failure report names the real refusal reason (for example `no_credential` after `broker_unavailable_429`). This mirrors how `scripts/review_conflict_resolve.sh` (lines 6106\u20136115) already handles exit 76. (RECOMMENDED)\n- C: Classify a broker that answers 429/5xx after all its retries as a capacity reason, so implement goes through the existing capacity wait (exit 80, `ai:awaiting-approval` restored, `/approved` re-posted automatically later) instead of failing. **Note:** this changes pool-wide capacity behaviour. The capacity tracker would pause every core role whenever the broker rate-limits, so it carries more risk than B.\n- B+C: Both: a broker 429/5xx defers through the capacity wait, and any other exit 76 is reported as a final failure with the correct reason.\nQ2: The heal scope marker only allows `.github/workflows/implement.yml`, `.github/workflows/internal-implement.yml`, `tests/**` and `changelog.d/*.md`, but the logic involved is in `scripts/`. Can the change touch the scripts?\nChoices:\n- A: Yes. Widen the scope to `scripts/implement_step_run_codex_implementation.sh`, plus `scripts/ai_engine.sh` / `scripts/claude_pool_token.sh` if C is chosen in Q1, with matching contract tests under `tests/`. (RECOMMENDED)\n- B: No. Keep the current scope and change only the workflow YAML and tests. **Note:** this does not work with Q1:B, Q1:C or Q1:B+C, because that logic is not in the YAML. Choosing this together with any of them will send the issue back for re-clarification.\n- C: Not applicable: choose this only if Q1:A was chosen (no code change).",
+  "fingerprint": "7b7f152711054a9849530e2115d7d46552c4b38566cd4d17711b82961cbc8d11",
+  "lineage": {
+    "issue_number": 12087,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51899019472",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51899019472",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226045457_73ae1194e5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12087,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51899019472"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12087 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T04:54:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

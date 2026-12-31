@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- N/A (external GitHub check run; no repository file):`review / codex-agent`, run https://github.com/shubhodeep1/coding-workflows/actions/runs/46649889928/job/142666158993 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The check failed with exit code 143 after the runner received a shutdown signal.\n  WHY: This attempt did not produce a completed review result, and the supplied log blames runner shutdown, not the changed code. The source severity was NIT, shown here as the lowest allowed level, low.\n- N/A (external GitHub check run; no repository file):`copilot-pull-request-reviewer`, run https://github.com/shubhodeep1/coding-workflows/actions/runs/46649916608/job/142651034287 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The check failed because the review prompt exceeded the custom-instruction size limit (`custom_instructions_too_large`, HTTP 422).\n  WHY: The reviewer could not create a review request, and the supplied log blames custom instructions from the base branch, not the changed code. The source severity was NIT, shown here as the lowest allowed level, low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- N/A (external GitHub check run; no repository file):`review / codex-agent`, run https://github.com/shubhodeep1/coding-workflows/actions/runs/46649889928/job/142666158993 | severity=NIT | confidence=5\n  PROBLEM: The check failed with exit code 143 after the runner received a shutdown signal.\n  WHY: This attempt did not produce a completed review result. The supplied log attributes the failure to runner shutdown, not to the changed code.\n- N/A (external GitHub check run; no repository file):`copilot-pull-request-reviewer`, run https://github.com/shubhodeep1/coding-workflows/actions/runs/46649916608/job/142651034287 | severity=NIT | confidence=5\n  PROBLEM: The check failed because the review prompt exceeded the custom-instruction size limit (`custom_instructions_too_large`, HTTP 422).\n  WHY: The reviewer could not create a review request. The supplied log attributes the failure to custom instructions from the base branch, not to the changed code.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "cbe60acbf2d94a2a5dc67735f607ff058f227ccd837eac65b78e2e1744283692",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10434,
+    "run_id": "46722002790",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46722002790",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201220327_5b9ea5fc3d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10434,
+    "run_id": "46722002790"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T22:03:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

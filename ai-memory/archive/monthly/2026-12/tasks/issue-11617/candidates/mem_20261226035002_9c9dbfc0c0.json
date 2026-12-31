@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11617,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11617\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12079\",\"pr_number\":12079,\"branch\":\"ai/issue-11617\",\"run_id\":\"51890353435\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51890353435\",\"changed_files\":[\"README.md\",\"changelog.d/11617-runner-scaler-app-variables-permission.md\",\"tests/test_runner_scaler_readme_permissions.py\"]}",
+  "fingerprint": "5323f7e69e87cc7bf5e349714dec1898952c60b0001751fac2d8aa6e363de54c",
+  "lineage": {
+    "issue_number": 11617,
+    "parent_ids": [],
+    "pr_number": 12079,
+    "run_id": "51890353435",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51890353435",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12079"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226035002_9c9dbfc0c0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11617,
+    "level": "run",
+    "pr_number": 12079,
+    "run_id": "51890353435"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11617: https://github.com/shubhodeep1/coding-workflows/pull/12079",
+  "timestamps": {
+    "created_at": "2026-12-26T03:50:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

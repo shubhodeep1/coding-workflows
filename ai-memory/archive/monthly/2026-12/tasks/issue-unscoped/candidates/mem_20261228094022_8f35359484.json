@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/12284-base-red-check-person-hold.md:4-9 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The documented comment count, \"1 (2 when a marker rewrite fails)\" in changelog line 9 and the line 4 parenthetical, has the same wording at README.md:663 and leaves out the failed-delete rollback path. In scripts/orchestrate_poll_process.sh:58575-58581 (`run_stall_base_red_check_pass`), a failed single-attempt DELETE of the claim falls back to a PATCH. That PATCH rewrites the claim to \"could not be delivered; the pipeline will retry\" without a marker and sets rolled_back=true. The next tick then finds no held=[012] marker and posts a fresh evidence comment, and this can repeat on every retry.\n  WHY: The code itself works; only the documentation is wrong. Operators get a bound that is too low and a wrong cause for the extra comment. All four reviewers rated it NIT, which is mapped to low here; there was no disagreement on severity. Suggested fix: name the failed rollback delete in the changelog line 4, the changelog line 9 table row and README.md:663, about 2-3 lines.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/12284-base-red-check-person-hold.md:Line 9, \"| Comments per pull request head | 1 (2 when a marker rewrite fails) |\", and line 4; README.md line 663 | severity=NIT | confidence=4\n  PROBLEM: The comment count leaves out the failed-delete rollback path in scripts/orchestrate_poll_process.sh, run_stall_base_red_check_pass, around lines 58566-58581. When the DELETE fails, the PATCH writes a body with no marker (line 58579) and sets rolled_back=\"true\". The next tick finds no held=[012] marker and posts a new evidence comment.\n  WHY: The code is correct but the documentation is wrong. Each failing retry adds another comment, so \"2 when a marker rewrite fails\" gives too low a bound and names the wrong cause. The reviewer also gave this as a hardening suggestion (HARDENING_RISK_SCORE: 1) with suggested wording \"1 (one more when a failed delivery's delete fails, or when the held=0 marker rewrite fails)\", about 2-3 lines.\n  Task gaps: NONE. Skipped as gaps: the unblock-judge hand-off, which the approved Q1 person-hold scope replaced, and the unrun tests/test_merge_lease.py, already accepted-residual (iss_7da82323aab3a5f6).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/12284-base-red-check-person-hold.md (also README.md, the `STALL_BASE_RED_CHECK_JUDGE_ENABLED` row):changelog line 4 and the table row \"Comments per pull request head | 1 (2 when a marker rewrite fails)\" | severity=NIT | confidence=4\n  PROBLEM: The wording names only the marker-rewrite cause and misses the rollback path in scripts/orchestrate_poll_process.sh `run_stall_base_red_check_pass`. There, the single-attempt `GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api ... -X DELETE` fails, and the PATCH fallback leaves a claim with no marker and sets `rolled_back=true`. The next tick then posts a fresh evidence comment.\n  WHY: Only the documentation is affected. An operator would not expect the leftover \"could not be delivered\" comment. The reviewer also gave this as a hardening suggestion (HARDENING_RISK_SCORE: 1): add \"or a failed rollback delete\" to the changelog line, the table row and the README row, about 3 lines.\n  Trust boundary: NONE. `STALL_BASE_RED_CHECK_JUDGE_ENABLED` defaults to `true` in both the script and .github/workflows/orchestrate_poll.yml, and the pass never merges.\n  Task gaps: NONE. The approved Q1 scope replaced the unblock-judge hand-off, and tests/test_merge_lease.py is accepted-residual for CI to settle.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/12284-base-red-check-person-hold.md:4,9; README.md:663; scripts/orchestrate_poll_process.sh:58575-58580 | severity=NIT | confidence=4\n  PROBLEM: The docs say one comment per PR head, or two only when a marker rewrite fails. But when delivery fails and the claim delete also fails, the fallback PATCH removes the marker. A later poll then posts another evidence comment, and this can repeat on later polls.\n  WHY: The documented comment count and retry condition leave out this rollback path, so operators get an incorrect bound.\n  Task gaps: NONE. Hardening suggestions: NONE (HARDENING_RISK_SCORE: 0).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/12284-base-red-check-person-hold.md:line 4 and line 9 (\"| Comments per pull request head | 1 (2 when a marker rewrite fails) |\"); same wording in README.md:663 | severity=NIT | confidence=4\n  PROBLEM: The documented comment count misses the failed-DELETE rollback path at scripts/orchestrate_poll_process.sh:58575-58581. The fallback PATCH at scripts/orchestrate_poll_process.sh:58578-58579 rewrites the claim with no `ai:base-red-check` marker, so the next tick posts a fresh evidence comment. This leaves one stale \"could not be delivered\" comment per failed rollback, plus the new evidence comment.\n  WHY: This is not a code failure. The docs undercount the comments and give the wrong cause for the second one. The reviewer also gave this as a hardening suggestion (HARDENING_RISK_SCORE: 1) to change the table row to \"1 (2 when a marker rewrite fails, plus one per undelivered hand-off whose claim delete fails)\", about 2-3 lines.\n  Task gaps: NONE. The approved Q1 answer A scope replaced the unblock-judge hand-off; the never-merge guarantee is tested in tests/test_stall_base_red_check_judge.py::test_block_never_calls_a_merge_endpoint. The unrun tests/test_merge_lease.py is accepted-residual (iss_7da82323aab3a5f6).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b9ef3f0ce814b8ebf1dd197078d74ad4b83e38da34ea8fa3c2ff08ed09a95f78",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12363,
+    "run_id": "52264978553",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52264978553",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228094022_8f35359484",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12363,
+    "run_id": "52264978553"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T09:40:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

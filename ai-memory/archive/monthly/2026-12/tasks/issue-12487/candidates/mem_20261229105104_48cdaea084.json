@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nI've written the plan below. I didn't edit any files.\n\n## Planning ref\n- HEAD: `64d63316329f8cdc37967b549a1b9413cdbed9b1` (branch `main`). The integration branch mismatch line reads `unknown`, so it is not `true` and nothing is blocked.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check test\nACCEPTANCE: post-merge none: this only replaces the content of a data fixture, and no workflow runs it after merge\n\n## Functions or modules to implement\n- None. Replace the whole content of `tests/e2e_smoke_canary.txt` with exactly these three lines, each ending in a newline (LF):\n  ```\n  status: ok\n  run_id: alt-52500381495\n  updated-by: ai-pipeline\n  ```\n- The file currently holds `status: ok` and `decompose-run: 41445772297`. The `decompose-run` line is removed.\n\n## Data structures affected\n- Only the plain-text canary fixture.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Final newline\n- Chosen: end each of the three lines with LF, including the last one, and use no CRLF.\n- Alternatives considered: leave out the newline after the last line.\n- Why: this matches the POSIX text-file convention and the existing file, and the issue's code block does not ask for anything else.\n\n## Security considerations\n- No trust boundaries, endpoints or secrets are involved. The new content is plain literal text with no executable content.\n\n## Potential risks or edge cases\n- `tests/test_e2e_editor_smoke_canary.py` checks a canary byte for byte, but it reads the copy fetched from the PR branch (through `E2E_CANARY_FILE`) and the separate spec file. Without those environment variables the test is skipped, so changing this file in the repository does not affect regular CI.\n- Several smoke and contract tests mention the canary's file name. Changing its content should not break them because they refer to the name, not the content. The implementer should run the canary test file locally to confirm.\n\n## Testing considerations\n- Run `python -m pytest tests/test_e2e_editor_smoke_canary.py -q` and expect it to skip or pass.\n- Run `git diff --stat` and expect it to show only `tests/e2e_smoke_canary.txt`.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies the change: replace the content of the one existing file with no other changes. No helpers, patterns or new code apply. Following \u00a76 priorities, the complete change and the shortest change are the same thing here.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-29T10:45:35Z newest=2026-12-29T10:43:00Z -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "7524707fd503f93224a22627dd8da56baf2a8fbc2f9006ce108ba44a90b83cba",
+  "lineage": {
+    "issue_number": 12487,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52503459243",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52503459243",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12487"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261229105104_48cdaea084",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12487,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52503459243"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #12487",
+  "timestamps": {
+    "created_at": "2026-12-29T10:51:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

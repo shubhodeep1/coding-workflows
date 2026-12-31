@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:16011-16021 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `_check_integration_ci_red`, when the state save for a new red head fails, the guard clears the hold (`icr_hold=\"none\"`). The `icr_hold_text` selection then takes the `elif [ \"${icr_action}\" != \"skipped\" ]` branch, so the one-time tracking comment and the WARNING alert say \"the hold window is off or has expired\". The real cause is the failed state write this tick: `INTEGRATION_CI_RED_HOLD_MAX_HOURS` is still at its default and the window started this tick.\n  WHY: Operators get the wrong diagnosis and check the hold-hours setting or expiry instead of the failed state write. The behaviour is correct: no hold is applied and a `::warning::` is logged, so the defect is in the text only. All reviewers rated it SEVERITY: NIT, mapped here to low. Reviewers disagree on the test: opus, luna and glm say `test_integration_ci_red_unsaved_new_head_window_holds_nothing` (tests/test_orchestrate_poll_process.py:36763-36773) asserts and locks in the misleading text; sonnet says it only asserts the \"A repair is in flight for this head\" prefix and would still pass if the wording were fixed.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:_check_integration_ci_red, lines 16011-16014 (the new-head save guard `if [ \"${icr_new_head}\" = \"true\" ] && [ \"${icr_persisted:-}\" = \"false\" ] && [ \"${icr_hold}\" = \"active\" ]; then icr_hold=\"none\" ...`) and line 16021 (`elif [ \"${icr_action}\" != \"skipped\" ]; then icr_hold_text=\"A repair is in flight for this head; stall recovery is not held (the hold window is off or has expired).\"`) | severity=NIT | confidence=4\n  PROBLEM: For a `repair_dispatched` or `already_dispatched` head whose save failed, the tracking comment and WARNING alert say the hold window \"is off or has expired\". The real cause is the failed state save this tick; `INTEGRATION_CI_RED_HOLD_MAX_HOURS` is still at its default and the window started this tick. The new test `test_integration_ci_red_unsaved_new_head_window_holds_nothing` asserts this text and locks the wrong reason in.\n  WHY: Operators check the hold-hours variable instead of the failed state write. The behaviour is correct (no hold, `::warning::` logged); only the operator-facing text is wrong.\n- HARDENING: scripts/orchestrate_poll_process.sh, _check_integration_ci_red, the `icr_hold_text` selection (lines 16018-16024). Add a branch before the existing `elif` for `[ \"${icr_persisted:-}\" = \"false\" ] && [ \"${icr_action}\" != \"skipped\" ]` with save-failure wording, and update the substring the test asserts (about 3 lines; HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/orchestrate_poll_process.sh:`_check_integration_ci_red`, around line 16021 (`elif [ \"${icr_action}\" != \"skipped\" ]; then icr_hold_text=\"A repair is in flight for this head; stall recovery is not held (the hold window is off or has expired).\"`, following the new-head save guard that sets `icr_hold=\"none\"` when `icr_persisted` is `false`) | severity=NIT | confidence=3\n  PROBLEM: After a failed state save on a new red head, the guard clears the hold, but the comment and alert say the hold window \"is off or has expired\". The real cause is the failed state write; `INTEGRATION_CI_RED_HOLD_MAX_HOURS` is at its default and the window began this tick. The test `test_integration_ci_red_unsaved_new_head_window_holds_nothing` only checks the \"A repair is in flight for this head\" text, so it would still pass if the wording were fixed.\n  WHY: The comment and alert are sent once per head, so the wrong explanation reaches the operator and is never corrected. The behaviour is correct (no hold, `::warning::` logged).\n- HARDENING: scripts/orchestrate_poll_process.sh, `icr_hold_text` selection in `_check_integration_ci_red`. Add a branch before the `elif` for `icr_persisted` false and `icr_action` not `skipped` with save-failure wording; the test stays valid (about 2 lines; HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:16011-16021 | severity=NIT | confidence=5\n  PROBLEM: When saving state for a new red head fails, the code clears the active hold, but the comment and alert say the hold is off or expired; in fact the hold was not applied because the state save failed.\n  WHY: Operators get the wrong cause and may investigate the hold setting or expiry instead of the logged state-write failure. The test at tests/test_orchestrate_poll_process.py:36763-36773 exercises this path and asserts the misleading text.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:16018-16021 (icr_hold_text selection), interacting with the new-head save guard at 16011-16015; the wording is locked in by test_integration_ci_red_unsaved_new_head_window_holds_nothing in tests/test_orchestrate_poll_process.py (\"A repair is in flight for this head\" assertion) | severity=NIT | confidence=4\n  PROBLEM: When the new-head state save fails (jq/mv write or post_state_comment), the guard sets icr_hold=\"none\" while icr_action is repair_dispatched. The comment and WARNING alert then take the `elif [ \"${icr_action}\" != \"skipped\" ]` branch and say \"the hold window is off or has expired\". The real cause is the failed state write; the window started this tick with INTEGRATION_CI_RED_HOLD_MAX_HOURS at its default 12.\n  WHY: The operator gets a false diagnosis and checks hold-hours and expiry instead of the failed state write that the adjacent ::warning:: lines name. The behaviour is correct, so the defect is text-only.\n- HARDENING: scripts/orchestrate_poll_process.sh, icr_hold_text selection, lines 16018-16021. Add a branch before the `elif` for `[ \"${icr_new_head}\" = \"true\" ] && [ \"${icr_persisted:-}\" = \"false\" ]` with save-failure wording, and update the assertion in test_integration_ci_red_unsaved_new_head_window_holds_nothing (about 3 lines; HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b6b681fd0d7db085d6a549c8da5e0dec101b7cae7439240cd908cf9c2ca3be1b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11752,
+    "run_id": "51205684402",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51205684402",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223003312_00f7c92f5f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11752,
+    "run_id": "51205684402"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T00:33:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

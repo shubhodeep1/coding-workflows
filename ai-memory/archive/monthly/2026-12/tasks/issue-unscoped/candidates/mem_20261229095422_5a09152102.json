@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/run_plan_codex.sh:816 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: In `plan_scope_in_scope_retry`, the path re-check `[[ \"${in_scope_line}\" != *..* ]]` rejects `..` anywhere in the path, but the router's `clean()` (scripts/plan_scope_block_route.sh:152) rejects `..` only as a whole path segment, so a router-approved path such as `src/foo..bar.py` is silently dropped, which contradicts the comment \"so no router-approved path is dropped here\".\n  WHY: If every checked path is dropped, `in_scope_paths` is empty, the retry logs `outcome=failed` and the issue takes the old ai:blocked path with no re-plan; if only some are dropped, the follow-up prompt leaves them out and can give `still_blocked`. The failure is safe because the first output is kept. All three reviewers rated it NIT (mapped to low); suggested fix is `[[ \"/${in_scope_line}/\" != */../* ]]` or rewording the comment.\n- scripts/run_plan_codex.sh:854-856 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The retry rejects any `(RECOMMENDED)` text within 20 lines of a Q-ID line, while `parse_plan` (.github/workflows/plan.yml:2732-2735) only treats a matching recommended-option line in that window as a structured clarification block.\n  WHY: A clear retry plan with a Q-ID line and an unrelated `(RECOMMENDED)` mention in the next 20 lines passes `parse_plan`'s check but is rejected here as `still_blocked`, so the original blocked output stays in use. The source rated it NIT (mapped to low). anthropic_claude-opus-5_5 saw the same stricter check but listed it as a verification note, not a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/run_plan_codex.sh:plan_scope_in_scope_retry (no line number stated) | severity=NIT | confidence=5\n  PROBLEM: The path loop checks `[[ \"${in_scope_line}\" != *..* ]]`, compared with clean() in scripts/plan_scope_block_route.sh line 152: `any(part in (\"\", \".\", \"..\") for part in path.split(\"/\"))`. clean() refuses `..` only as a whole segment, so router-accepted paths such as `src/foo..bar.py` or `docs/a..b.md` are dropped silently. This contradicts the new comment (\"so no router-approved path is dropped here\") and the `agents.d` text.\n  WHY: If all paths are dropped, `in_scope_paths` is empty, the function logs `outcome=failed` without re-running the planner, and the issue takes the old ai:blocked path. If some are dropped, the prompt lists fewer files and the planner can block again (`still_blocked`). The failure is safe because the first output is kept. Fix: `[[ \"/${in_scope_line}/\" != */../* && \"/${in_scope_line}/\" != */./* ]]`, about 1\u20132 lines.\n- HARDENING: scripts/run_plan_codex.sh, plan_scope_in_scope_retry path re-check loop. Test whole segments with `[[ \"/${in_scope_line}/\" != */../* ]]`, or reword the comment; 1-2 lines; HARDENING_RISK_SCORE: 1\n- Verification notes (not findings): the reply checks match `parse_plan` (.github/workflows/plan.yml lines 2631\u20132633, 2686 and 2725\u20132738), and the `(RECOMMENDED)` check is noted as stricter. The trigger guard in `plan_scope_paths_retry_round` matches the router's `SCOPE_HINT_RE` (line 122). The bash character class equals clean()'s allowed set. (3 related items)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/run_plan_codex.sh:`plan_scope_in_scope_retry`, the check `[[ \"${in_scope_line}\" != *..* ]]` and the comment \"so no router-approved path is dropped here\" | severity=NIT | confidence=5\n  PROBLEM: The router's `clean()` (scripts/plan_scope_block_route.sh:152) rejects `..` only as a whole path segment, but the bash re-check rejects `..` anywhere, so `src/foo..bar.py` passes the router and is dropped here, which contradicts the comment.\n  WHY: If every path is dropped, `in_scope_paths` is empty, the retry logs `outcome=failed` and the issue takes the old blocked path. If some are dropped, the follow-up prompt omits them. The fall-back is safe and needs an unusual filename. Fix: `[[ \"/${in_scope_line}/\" != */../* ]]`, or change the comment.\n- HARDENING: scripts/run_plan_codex.sh, `plan_scope_in_scope_retry` `*..*` check. Fix: `[[ \"/${in_scope_line}/\" != */../* ]]`; 1 line; HARDENING_RISK_SCORE: 1\n- Trust-boundary and task-completeness notes: NONE. `PLAN_SCOPE_IN_SCOPE_PATHS_FILE` defaults to empty, the router skips symlinks, and the `mktemp` file is removed on every exit. All deliverables from the linked issue are covered. (2 related items)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/run_plan_codex.sh:816 | severity=NIT | confidence=5\n  PROBLEM: The retry path rejects any checked filename containing `..`, while `plan_scope_block_route.sh` accepts it unless `..` is an entire path segment (lines 152-153).\n  WHY: For `src/foo..bar.py`, the router reports `already_in_scope` and writes the checked path, but this check drops it. If it is the only path, the retry logs `outcome=failed` and keeps the original blocked output instead of re-planning.\n- scripts/run_plan_codex.sh:854-856; comparison: .github/workflows/plan.yml:2732-2735 | severity=NIT | confidence=4\n  PROBLEM: The retry rejects any `(RECOMMENDED)` text within 20 lines of a Q-ID line, while `parse_plan` only treats a matching recommended-option line in that window as a structured clarification block.\n  WHY: A clear retry plan with a Q-ID line and an unrelated `(RECOMMENDED)` mention in the next 20 lines passes `parse_plan` but is rejected here as `still_blocked`, so the original blocked output remains in use.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "34a751736eda44d90e68ce7359eaf4c103185399a312d529858fe95be48161c4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12483,
+    "run_id": "52491456121",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52491456121",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229095422_5a09152102",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12483,
+    "run_id": "52491456121"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T09:54:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

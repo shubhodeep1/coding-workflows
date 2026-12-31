@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_budget_watch.py:818-824 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: closed_after_measurement treats every closed issue with state_reason == \"completed\" as a merged fix. issue_pr_status.yml also closes issues with no --reason after an unmerged PR close, and labels them ai:closed. Those issues therefore match the filter.\n  WHY: An urgent finding is suppressed as action=stale_measurement although no fix merged. It stays hidden until a newer gate run completes. The reviewers rated it MAJOR; the \"high\" here maps that rating.\n- scripts/ci_budget_watch.py:166,824 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: STALE_MEASUREMENT_GRACE_SECONDS = 900 stops holding any run created up to 15 minutes before the issue closed, including runs created before the fix merged.\n  WHY: A stale run in that window still files a duplicate issue and re-triggers the incident class. Severity disagreement: opus-5_5 and sonnet-5_5 rated it NIT (sonnet-5_5 called it an accepted trade-off), while luna and glm-5_3-flash rated it MAJOR. The highest rating is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ci_budget_watch.py:819 (closed_after_measurement; used in main() at lines 1214-1220) | severity=MAJOR | confidence=4\n  PROBLEM: state_reason == \"completed\" is treated as a merged fix. issue_pr_status.yml lines 788-809 and 893-902 close the issue after an unmerged PR close with no --reason, and label it ai:closed (line 25). The close is recorded as \"completed\".\n  WHY: An abandoned-PR issue suppresses the urgent finding as action=stale_measurement and no issue is opened. The same latest gate run is re-measured on every push, so the finding stays hidden until a new gate run completes.\n- scripts/ci_budget_watch.py:166,824 | severity=NIT | confidence=3\n  PROBLEM: The 900-second grace stops holding runs created up to 15 minutes before the close, including runs created before the fix merged.\n  WHY: A run dispatched a few minutes before the merge and measured at 90% or more files a duplicate issue right after the old one closes.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/ci_budget_watch.py: closed_after_measurement filter (`state_reason != \"completed\"`), called from main() in the `if is_urgent:` block | severity=MAJOR | confidence=4\n  PROBLEM: state_reason == \"completed\" is treated as a merged fix. issue_pr_status.yml line 902 closes with no --reason after an unmerged PR, and the label is ai:closed (FINAL_LABEL, line 25).\n  WHY: A job still at 90% is logged action=stale_measurement and no issue is opened, although no fix merged. This can hide a real urgent finding for hours or days.\n- scripts/ci_budget_watch.py: `(when - measured).total_seconds() <= STALE_MEASUREMENT_GRACE_SECONDS`, and the main() urgent path that skips the cooldown | severity=NIT | confidence=2\n  PROBLEM: A run created 0 to 15 minutes before the close is not held, so an issue can still be reopened in that window.\n  WHY: The reviewer treats this as the deliberate trade-off of the last autofix run, which the code, tests and docs state. A stale run created less than 15 minutes before the close can reopen one duplicate, and the reviewer would not change it.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_budget_watch.py:824 (main() at lines 1213-1221) | severity=MAJOR | confidence=5\n  PROBLEM: The 900-second grace skips the stale-measurement hold whenever the issue closed within 15 minutes of the measurement, even if that run predates the fix.\n  WHY: closed_after_measurement() returns None in that interval, and main() treats urgent findings as exempt from the cooldown, so it creates an issue for the stale run. The test at tests/test_ci_budget_watch.py:1303-1304 does not establish the merge time.\n- scripts/ci_budget_watch.py:818-824 (unmerged-close path in .github/workflows/issue_pr_status.yml:788-809, 892-902) | severity=MAJOR | confidence=4\n  PROBLEM: The stale check treats every matching issue with state_reason=\"completed\" as a merged fix, without checking its final label. The workflow also closes issues after an unmerged PR close, labels them ai:closed, and calls gh issue close with no reason.\n  WHY: A completed issue closed after an unmerged PR suppresses an urgent finding as action=stale_measurement although its fix did not merge. The finding stays suppressed until a newer measured run is available.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_budget_watch.py:818 (closed_after_measurement; interaction with .github/workflows/issue_pr_status.yml lines 25, 899-902) | severity=MAJOR | confidence=4\n  PROBLEM: `state_reason == \"completed\"` is treated as proof the fix merged. issue_pr_status.yml closes with `gh issue close` and no --reason on both the merged branch (line 898) and the unmerged branch (lines 899-901). FINAL_LABEL is ai:closed for the unmerged case (line 25).\n  WHY: An issue closed after an abandoned fix PR looks like a merged-fix close, so the finding is suppressed as action=stale_measurement. The same pre-close run stays the latest measured run on every push until a newer run completes, as in incident #11870.\n- scripts/ci_budget_watch.py:824 (STALE_MEASUREMENT_GRACE_SECONDS = 900 at line 166) | severity=MAJOR | confidence=4\n  PROBLEM: The 15-minute grace files the finding whenever the issue closed within 15 minutes of the run's creation, even when the run predates the merge. A run contains the fix only if created after the merge, and the merge is only guaranteed before the close.\n  WHY: The path is run at T, merge at T+3min, close at T+5min, gap 300s <= 900, so closed_after_measurement returns None and the urgent path files the duplicate. The added test case (measured_at 2026-12-23T22:35:00Z) cannot tell a run created after the merge from one created before it.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0809f5444d79d4eefd9c700441c663c805a3965e77ae4fdb7fc090fddac4eb17",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11877,
+    "run_id": "51474503538",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51474503538",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224005530_9a6a8d746b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11877,
+    "run_id": "51474503538"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T00:55:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

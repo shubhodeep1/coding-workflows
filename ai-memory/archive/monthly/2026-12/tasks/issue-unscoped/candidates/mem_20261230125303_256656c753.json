@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: C1 in the source report: append `warnings=` to the unavailable `REVIEWER_FINDINGS` line and store it as `reviewer_findings[].warnings`.\n  expected_change_site: `scripts/review_findings_record.py`, `emit_reviewer_findings_lines`; `scripts/collect_workflow_logs.py`, `REVIEWER_FINDINGS_LINE`\n  confidence=[2]\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: No hunk in this PR touches either site. The PR's `analysis/recommendation-processing-report.md` entry records C1 as `already-implemented`, since the `REVIEW_FINDINGS_RECORD:` outcome line already prints `warnings=`. The previous editor pass also ignored it as a documented decision. Reviewer severity: NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP:\n  Requirement: C1 in the source report: append `warnings=` to the unavailable `REVIEWER_FINDINGS` line and store it as `reviewer_findings[].warnings`.\n  Expected change site: `scripts/review_findings_record.py`, `emit_reviewer_findings_lines`; `scripts/collect_workflow_logs.py`, `REVIEWER_FINDINGS_LINE`.\n  Evidence of absence: No hunk in this PR touches either site. The PR's `analysis/recommendation-processing-report.md` entry records C1 as `already-implemented`: the `REVIEW_FINDINGS_RECORD:` outcome line already prints `warnings=`. This matches the earlier 12-27 P1 decision. The previous editor pass also ignored it as a documented decision. The work would change a contracted log line and the collector schema together. If it is wanted, it belongs in its own issue.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "013331fab034ff686d08cda4b1dd9fb3e562d0fa73376644bfddc8879104dece",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12608,
+    "run_id": "52751494391",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52751494391",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230125303_256656c753",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12608,
+    "run_id": "52751494391"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-30T12:53:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

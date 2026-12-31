@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_final_merge_ref_fresh.sh:CI check runs on head a2f7fa3589301ed96fdf1841cafd6f6aece0430d (run 51698498598) | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Final CI is red because the merge-ref freshness guard stopped tests-system-python shards 26, 28-31 with outcome=stale_workflow_definition reason=base_side_changed (head_blob=59f9ae3d, tested_blob=47b214ab) before any test ran, and lint failed only as the roll-up.\n  WHY: The guard says this is not a defect in the PR and that updating the branch from orchestrator/project-11904 fixes it; no code edit is needed. Reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ci_final_merge_ref_fresh.sh (CI check runs on head a2f7fa3589301ed96fdf1841cafd6f6aece0430d: tests-system-python shards 26, 28, 29, 30, 31 and lint, run 51698498598) | severity=NIT | confidence=5\n  PROBLEM: Final CI is red (53 failed check runs). Every sharded test job stops at the merge-ref freshness guard (outcome=stale_workflow_definition reason=base_side_changed workflow=.github/workflows/ci.yml head_blob=59f9ae3d... tested_blob=47b214ab...) before any test runs. The lint job fails only because its dependencies failed.\n  WHY: None of the four changed files causes this. The guard says the branch needs updating from orchestrator/project-11904, and no code edit is needed.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- CI check-runs on head a2f7fa3589301ed96fdf1841cafd6f6aece0430d (tests-system-python shards 26-31, lint) | severity=NIT | confidence=5\n  PROBLEM: Final CI is red because scripts/ci_final_merge_ref_fresh.sh stopped each job with outcome=stale_workflow_definition reason=base_side_changed (head ci.yml blob 59f9ae3d, tested tree 47b214ab). No test ran, and lint only rolls up the failed needs.\n  WHY: The guard says this is not a defect in the PR and that updating the branch from orchestrator/project-11904 fixes it. No edit to the four changed files affects it.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- CI check-runs on head a2f7fa3589301ed96fdf1841cafd6f6aece0430d (run 51698498598; tests-system-python shards 26, 28-31 and lint roll-up); scripts/ci_final_merge_ref_fresh.sh gate | severity=NIT | confidence=5\n  PROBLEM: The final CI jobs abort at the merge-ref freshness check (outcome=stale_workflow_definition reason=base_side_changed workflow=.github/workflows/ci.yml head_blob=59f9ae3d tested_blob=47b214ab) before any test runs, because the PR head's ci.yml blob is older than the base copy. lint fails only as the aggregate of the failed needs jobs.\n  WHY: The gate's own message says this is not a defect in the PR and that updating the branch from orchestrator/project-11904 fixes it. No edit to this PR's four changed files causes or fixes it.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "db779acbfee2af8935b68e6197f33e3494aea1c4d457a26b1eeba3d1282086c2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11968,
+    "run_id": "51701487046",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "51701487046",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225015510_1712407d31",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11968,
+    "run_id": "51701487046"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T01:55:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

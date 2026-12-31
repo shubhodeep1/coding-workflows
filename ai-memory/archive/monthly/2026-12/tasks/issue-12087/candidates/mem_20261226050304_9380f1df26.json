@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\nQ2: A\n\nRATIONALE:\nQ1: The run's underlying cause was transient: the Claude pool broker returned 429 three times (`CLAUDE_POOL broker_unavailable code=429`), so the engine refused to fall back (`AI_ENGINE_FALLBACK_REFUSED ... reason=no_credential`, exit 76). The code defect is that `scripts/implement_step_run_codex_implementation.sh` has no branch for exit 76. It handles exit 80, the capacity wait, at line 1105. Exit 76 is counted as an empty attempt, gets retried, and ends with the wrong message \"stuck in exploration\" (lines 1461 and 1520). `scripts/review_conflict_resolve.sh` lines 6106\u20136115 already treat exit 76 as a final failure with no retry (issue #10018), so B reuses an existing pattern. C would change capacity behaviour across the whole pool and needs scripts outside this heal's scope, so it is not chosen.\nQ2: The exit-76 handling lives in `scripts/implement_step_run_codex_implementation.sh`, not in the workflow YAML. Q1:B can only be done if the scope is widened to that one script and its contract tests. Because C was not chosen, `scripts/ai_engine.sh` and `scripts/claude_pool_token.sh` stay out of scope.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/implement_step_run_codex_implementation.sh (the exit-80 capacity branch near line 1105; the empty-attempt counter and the abort/diagnostics messages near lines 1461 and 1520)\n    - scripts/review_conflict_resolve.sh lines 6106\u20136115 (the existing final-failure handling for exit 76 to copy)\n    - scripts/ai_engine.sh line 50 (the refusal reason comes from CLAUDE_POOL_REASON or CLAUDE_POOL_REASON_FILE, otherwise `no_credential`)\n    - scripts/claude_pool_token.sh lines 331\u2013332 (`broker_unavailable_<code>` pool reason)\n  steps:\n    - In the attempt loop of scripts/implement_step_run_codex_implementation.sh, next to the existing `cmd_rc -eq 80` branch, add an exit-76 branch. It does not count toward the empty-output streak and does not retry. It emits one new log line, `IMPLEMENT_FALLBACK_REFUSED rc=76 attempt=<n> reason=<refusal reason> pool_reason=<CLAUDE_POOL_REASON or unknown>`.\n    - Before adding the log prefix, check that `IMPLEMENT_FALLBACK_REFUSED` is not already used anywhere in the repo.\n    - Route exit 76 through the step's existing final-failure path, with the same exit status 1, failure comment and diagnostics posting. Set `diag_reason` to a message that names the engine refusal and its reason (for example \"engine fallback refused (reason=no_credential, pool_reason=broker_unavailable_429)\") instead of the \"stuck in exploration\" text.\n    - Leave exit 80, exit 75 and every other exit code exactly as they are.\n    - Add a contract test under tests/ that runs the step with a stubbed engine exiting 76. It asserts one attempt only, the new log line and reason in the output, no \"stuck in exploration\" text, and a non-zero exit. A second assertion checks that exit 80 still takes the capacity-wait path.\n    - Add a changelog.d/*.md entry and an agents.d fragment registering the new log prefix under \"Stable log prefixes (contractual)\" (\u00a725).\n    - State in the plan that this run's root cause was a transient broker 429. The fix corrects the retry and the reported reason; it does not prevent the 429.\n  replaces_acceptance_criterion: none\n  equivalence_argument: Exit 76 is a policy or credential refusal that the next attempt cannot fix, as the conflict resolver's comment for issue #10018 states. Ending on the first attempt with the real reason removes the wasted retry and the misleading diagnosis. No guard is weakened: the run still fails and still escalates.\n  reversibility: The change is one new case branch in one script plus tests. Removing that branch restores the current retry behaviour.\nQ2:\n  strategy: derive_from_repo\n  inputs:\n    - scope: scripts/implement_step_run_codex_implementation.sh, tests/**, changelog.d/*.md, agents.d/<issue>-*.md, plus the existing .github/workflows/implement.yml and .github/workflows/internal-implement.yml\n  steps:\n    - The planner records the widened `files_touched` scope above. Do not touch scripts/ai_engine.sh or scripts/claude_pool_token.sh.\n  replaces_acceptance_criterion: The heal scope marker's path list is widened by one script file.\n  equivalence_argument: The faulty logic exists only in that script. The YAML only calls it, so a fix limited to the YAML cannot address the root cause.\n  reversibility: The scope change is limited to one file and is reverted together with the Q1 change.",
+  "fingerprint": "19b639a5741e2c5edb857d794119d87a4824f201ab49af15e7e18bcf28f08971",
+  "lineage": {
+    "issue_number": 12087,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51899517822",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51899517822",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12087"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261226050304_9380f1df26",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12087,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51899517822"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12087",
+  "timestamps": {
+    "created_at": "2026-12-26T05:03:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

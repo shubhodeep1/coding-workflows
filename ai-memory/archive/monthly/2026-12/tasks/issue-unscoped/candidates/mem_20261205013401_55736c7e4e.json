@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:407,757-761 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: normalize_item truncates the body to BODY_MAX * 2 (6000 chars), so the trailing UNREACHABLE_FOLLOWUP_MARKER (the last line, appended at scripts/review_apply_fixes.sh:1267) is lost for long follow-up bodies and nonactionable_followup does not fire. The z-ai reviewer adds that truncation can also cut a later `CLASSIFICATION: must-fix` line, falsely flagging the issue as all non-actionable.\n  WHY: Large follow-ups go back to being counted as human_issue_clean (false negative), and possibly a false positive. Severity disagreement: anthropic_claude-sonnet-5_5 rated NIT (documented coverage limit, out of scope per the issue); the others rated MAJOR. The highest is used.\n- scripts/issue_pr_audit.py:757-761 | severity=high | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The nonactionable_followup signal accepts the marker from any issue author, with no trusted-author check.\n  WHY: An untrusted author can embed the marker and `CLASSIFICATION: non-actionable` lines to get an issue flagged and waste deep-review slots. Rated MAJOR by google_gemini-3_1-flash-lite. Four reviewers raised the same point as a hardening suggestion with risk score 1-2.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/issue_pr_audit.py:407,757-761 | severity=NIT | confidence=4\n  PROBLEM: The body is cut to 6000 chars in normalize_item (line 407, BODY_MAX=3000 at line 120), so the trailing marker is lost for long follow-ups and the signal is not emitted.\n  WHY: This is a false negative only. The issue confines the edit to waste_signals and requires no new API call, so the reviewer rates it a documented coverage limit.\n- HARDENING_SUGGESTIONS: scripts/issue_pr_audit.py waste_signals lines 757-761: the marker is accepted from any author. Optionally require a trusted author (2-4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/issue_pr_audit.py:757-761 | severity=MAJOR | confidence=4\n  PROBLEM: The new signal relies on the marker in body_text without verifying that the author is trusted.\n  WHY: An untrusted author can trigger the signal and waste deep-review slots.\n- scripts/issue_pr_audit.py:407,757-761 | severity=MAJOR | confidence=5\n  PROBLEM: normalize_item truncates the body to 6000 chars and the marker is appended at the very end of the body.\n  WHY: For large follow-ups the marker is truncated, which causes false negatives.\n- HARDENING_SUGGESTIONS: gate the signal check with is_trusted_author(item) (1-2 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_pr_audit.py:407,758-761 | severity=MAJOR | confidence=5\n  PROBLEM: normalize_item truncates issue bodies to 6000 chars, but the new signal requires finding UNREACHABLE_FOLLOWUP_MARKER in that truncated body.\n  WHY: scripts/review_apply_fixes.sh:1267 appends the marker after all finding blocks, so for bodies over 6000 chars the signal is skipped and the issue can be counted as clean.\n- HARDENING_SUGGESTIONS: scripts/issue_pr_audit.py lines 758-761: any author can copy the marker and add `CLASSIFICATION: non-actionable` lines. Apply the existing trusted-author predicate (2-4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/issue_pr_audit.py:407,756-761 | severity=MAJOR | confidence=5\n  PROBLEM: The marker is the last line of the generated body (scripts/review_apply_fixes.sh:1267), and normalize_item keeps only the first 6000 chars, so the signal never fires for long follow-ups. Truncation can also cut a later `CLASSIFICATION: must-fix` line, which falsely flags a must-fix follow-up as all non-actionable.\n  WHY: waste_signals reads the truncated item[\"body\"], so the marker is missing for long bodies (false negative) and a must-fix follow-up can be mislabelled as non-actionable (false positive).\n- HARDENING_SUGGESTIONS: scripts/issue_pr_audit.py waste_signals lines 756-761: the new signal has no author gate, although the file's convention gates body text on is_trusted_author (lines 841, 1298, 1326). Gate the append on a trusted author and add a test case with an untrusted author (about 5 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dc8cbd697f4f682e04fbb904351f6b4a5b87a5ca9ecb9bc18ddad64f34ca12c3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10691,
+    "run_id": "47456689548",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47456689548",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205013401_55736c7e4e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10691,
+    "run_id": "47456689548"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T01:34:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

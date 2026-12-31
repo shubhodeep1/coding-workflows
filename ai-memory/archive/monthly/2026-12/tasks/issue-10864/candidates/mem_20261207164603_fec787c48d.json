@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10864,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10864\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10869\",\"pr_number\":10869,\"branch\":\"ai/issue-10864\",\"run_id\":\"47868143595\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47868143595\",\"changed_files\":[\"changelog.d/10864-repo-checks-plain-fallback-env.md\",\"tests/test_validation_streaming_output.py\",\"workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2\"]}",
+  "fingerprint": "7171b4fae6beae80977f2f742d296697013081dd7026785e8cce508833247995",
+  "lineage": {
+    "issue_number": 10864,
+    "parent_ids": [],
+    "pr_number": 10869,
+    "run_id": "47868143595",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47868143595",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10869"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261207164603_fec787c48d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10864,
+    "level": "run",
+    "pr_number": 10869,
+    "run_id": "47868143595"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10864: https://github.com/shubhodeep1/coding-workflows/pull/10869",
+  "timestamps": {
+    "created_at": "2026-12-07T16:46:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

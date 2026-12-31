@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11059,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11059\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11061\",\"pr_number\":11061,\"branch\":\"ai/issue-11059\",\"run_id\":\"48537280818\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48537280818\",\"changed_files\":[\".github/workflows/test-and-mark-stable.yml\",\"changelog.d/11059-clarify-negative-wait-deadline.md\",\"tests/test_test_and_mark_stable_clarify_negative_outputs.py\",\"tests/test_test_and_mark_stable_clarify_negative_wait.py\"]}",
+  "fingerprint": "19d2f198480a40498f1051e4152bce8e6a514120b9bf458f71ed640515384938",
+  "lineage": {
+    "issue_number": 11059,
+    "parent_ids": [],
+    "pr_number": 11061,
+    "run_id": "48537280818",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48537280818",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11061"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261210115959_92e7259d26",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11059,
+    "level": "run",
+    "pr_number": 11061,
+    "run_id": "48537280818"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11059: https://github.com/shubhodeep1/coding-workflows/pull/11061",
+  "timestamps": {
+    "created_at": "2026-12-10T11:59:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

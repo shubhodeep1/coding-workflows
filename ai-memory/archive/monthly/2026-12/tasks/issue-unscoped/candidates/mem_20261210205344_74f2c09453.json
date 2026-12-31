@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:553-559 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `review / gate` check failed because the `gh_api_retry repos/shubhodeep1/coding-workflows/branches/main` call in the `resolve_support` step got HTTP 403 (`GH_API_RETRY outcome=gave_up kind=primary bucket=core status=403`) and exited with code 75, so the step stopped before it resolved the support SHA.\n  WHY: The reviewers disagree on severity. openai_gpt-6-luna rated it BLOCKER (mapped here to critical), and anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash rated it NIT. All three say the failure comes from the environment (the API rate limit or token being rejected), not from this PR's diff, which does not touch review_autofix.yml; re-running the gate after the rate limit resets should clear it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/review_autofix.yml:line 555, `support_main_json=\"$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)\"` in the support-ref resolution step of the `review / gate` job | severity=NIT | confidence=2\n  PROBLEM: The `review / gate` check failed on head 4a3d53f7 with `GH_API_RETRY outcome=gave_up kind=primary bucket=core status=403 attempt=1/5 wait_secs=810`, then exit code 75. The core primary rate limit had run out, and the step stopped before it resolved the support SHA.\n  WHY: The shared PAT's core rate limit ran out. No change in this PR causes the failure, and the PR does not touch review_autofix.yml. No code fix belongs in this PR; re-running the gate after the rate limit resets should clear it.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/review_autofix.yml:553-559, `resolve_support` reads `branches/main` and exits unless it can confirm protection. | severity=BLOCKER | confidence=5\n  PROBLEM: The `review / gate` check failed because that GitHub API request returned HTTP 403.\n  WHY: `gh_api_retry` exits with code 75, which stops the step before the support SHA is resolved, so the gate is blocked for this run. The PR diff does not cause this; the code fails closed when it cannot verify the protected branch.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/review_autofix.yml:`resolve_support` step, the `gh_api_retry repos/shubhodeep1/coding-workflows/branches/main` call (gate job, run 48572660654) | severity=NIT | confidence=4\n  PROBLEM: The `review / gate` check failed with exit 75 after `GH_API_RETRY outcome=gave_up kind=primary bucket=core status=403` on the `branches/main` lookup. Under `set -euo pipefail`, the step exits before the support SHA resolves.\n  WHY: This is a secondary-rate-limit or permission denial on the API token, not a code defect. The workflow file is not among the PR's changed files, and re-running after the rate-limit window resets is the remedy.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d207f7968b55a545fd4dcefbf284d9624e9a9f3816073933f3e0f030e120b48c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10989,
+    "run_id": "48642127163",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48642127163",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210205344_74f2c09453",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10989,
+    "run_id": "48642127163"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T20:53:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

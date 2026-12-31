@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_consumer_activation_gates.py:182-197 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new default-off variables CI_QUICK_SELF_HOSTED_ENABLED (.github/workflows/ci.yml:212 and 10 other routed runs-on lines) and REVIEW_AGENT_SELF_HOSTED_ENABLED (.github/workflows/review_autofix.yml:1985) match TRUE_RE (line 33). Neither is classified in .github/ai/consumer_activation_gates.json, so test_every_default_off_switch_is_classified fails.\n  WHY: Final CI fails (the tests-system-python legs, then lint) on every head, so the PR cannot merge. The reviewers rated this BLOCKER, which is mapped here to critical. Follow-up #11586 tracks the fix, but it has to land in this PR.\n- README.md:6042-6043 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The lead paragraph still limits the D15 supersession to \"ci.yml's read-only test jobs only\", but the section now also routes codex-agent in review_autofix.yml. That job holds secrets and write tokens.\n  WHY: This is a documentation-only inconsistency that could mislead an operator. The reviewer rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: agents.d/ci-quick-review-agent-droplets.md says \"Classify both in `.github/ai/consumer_activation_gates.json` `not_consumer_opt_in` as `source_repo_only`.\"\n  expected_change_site: .github/ai/consumer_activation_gates.json, `not_consumer_opt_in` entries for CI_QUICK_SELF_HOSTED_ENABLED and REVIEW_AGENT_SELF_HOSTED_ENABLED, each with a reason starting \"source_repo_only:\"\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: The file is not among the PR's changed files, and no hunk in the PR diff or last-run diff touches it. The deferral to #11586 is an editor-sandbox limit, not a deferral by the task. The classification test tests/test_consumer_activation_gates.py:182-197 requires it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_consumer_activation_gates.py:182-197 (also line 33; triggered by .github/workflows/ci.yml:212 and .github/workflows/review_autofix.yml:1985) | severity=BLOCKER | confidence=4\n  PROBLEM: CI_QUICK_SELF_HOSTED_ENABLED and REVIEW_AGENT_SELF_HOSTED_ENABLED are unclassified in .github/ai/consumer_activation_gates.json, so the assertion at lines 194-197 fails.\n  WHY: Final CI fails on every head (8f9f3e51, cb10d384), and the last autofix run touched only README.md and docs/scripts-pending-removal.md. The fix is two not_consumer_opt_in entries with a \"source_repo_only:\" reason prefix.\n- README.md:6042-6043 | severity=NIT | confidence=3\n  PROBLEM: The lead sentence still limits the D15 supersession to \"ci.yml's read-only test jobs only\", but codex-agent is now routed too.\n  WHY: Documentation only. Suggested fix: \"for `ci.yml`'s read-only test jobs and, behind REVIEW_AGENT_SELF_HOSTED_ENABLED, the review agent\".\n- TASK_GAP: agents.d/ci-quick-review-agent-droplets.md line 2 | confidence=4 | severity=BLOCKER\n  Requirement: \"Classify both in `.github/ai/consumer_activation_gates.json` `not_consumer_opt_in` as `source_repo_only`.\"\n  Expected change site: .github/ai/consumer_activation_gates.json, two not_consumer_opt_in entries with reasons starting \"source_repo_only:\"\n  Evidence of absence: The file is not in the PR's changed files, and neither the PR diff nor the last-run diff has a hunk for it.\n- HARDENING: README.md, Rollback bullet (around line 6091). The bullet names only CI_SELF_HOSTED_ENABLED. Suggested fix: add \"Unset REVIEW_AGENT_SELF_HOSTED_ENABLED to send new review agents to ubuntu-latest.\" HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_consumer_activation_gates.py:33, 182-197 (triggered by review_autofix.yml ~line 1985 and ci.yml ~line 212) | severity=BLOCKER | confidence=4\n  PROBLEM: TRUE_RE matches both new variables, and neither is in not_consumer_opt_in because the PR does not touch .github/ai/consumer_activation_gates.json.\n  WHY: The assertion fails in the tests-system-python legs and then in lint, so the PR cannot pass final CI or merge. #11586 tracks the fix, and the last-run diff did not touch the file.\n- TASK_GAP: agents.d/ci-quick-review-agent-droplets.md | confidence=4 | severity=BLOCKER\n  Requirement: \"Classify both in `.github/ai/consumer_activation_gates.json` `not_consumer_opt_in` as `source_repo_only`.\"\n  Expected change site: not_consumer_opt_in array of .github/ai/consumer_activation_gates.json, with CI_QUICK_SELF_HOSTED_ENABLED and REVIEW_AGENT_SELF_HOSTED_ENABLED entries.\n  Evidence of absence: None of the 10 PR changed files is that JSON file, and no hunk adds either name there.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/ai/consumer_activation_gates.json (variables used at .github/workflows/ci.yml:212 and .github/workflows/review_autofix.yml:1985; enforced by tests/test_consumer_activation_gates.py:182-197) | severity=BLOCKER | confidence=5\n  PROBLEM: CI_QUICK_SELF_HOSTED_ENABLED and REVIEW_AGENT_SELF_HOSTED_ENABLED are unclassified.\n  WHY: The contract test requires each variable compared with 'true' to be classified in gates or not_consumer_opt_in. Neither is in the registry, so the test fails and blocks CI.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:212 (and 579, 1366, 1676, 1844, 2347, 2829, 5876, 5951, 6040, 6169); .github/workflows/review_autofix.yml:1985 | severity=BLOCKER | confidence=5\n  PROBLEM: CI_QUICK_SELF_HOSTED_ENABLED and REVIEW_AGENT_SELF_HOSTED_ENABLED match TRUE_RE (tests/test_consumer_activation_gates.py:33) but are absent from .github/ai/consumer_activation_gates.json, so test_every_default_off_switch_is_classified (tests/test_consumer_activation_gates.py:185-196) fails.\n  WHY: Final CI (the tests-system-python legs, then lint) stays red on every head, including b39b7e3. Follow-up #11586 tracks the edit but has not merged.\n- TASK_GAP: agents.d/ci-quick-review-agent-droplets.md:2 | confidence=5 | severity=BLOCKER\n  Requirement: \"Classify both in `.github/ai/consumer_activation_gates.json` `not_consumer_opt_in` as `source_repo_only`.\"\n  Expected change site: .github/ai/consumer_activation_gates.json, not_consumer_opt_in entries with source_repo_only: reasons, mirroring the existing CI_SELF_HOSTED_ENABLED entry.\n  Evidence of absence: The file is not among the PR's changed files (10 files, none under .github/ai/), no diff hunk touches it, and it does not exist in this checkout.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2a733fd2804405caa844b4958502d5f0fd98a90a30720e2da132202ff74e4c54",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11582,
+    "run_id": "50713838033",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50713838033",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221023855_21217c7f1f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11582,
+    "run_id": "50713838033"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T02:38:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

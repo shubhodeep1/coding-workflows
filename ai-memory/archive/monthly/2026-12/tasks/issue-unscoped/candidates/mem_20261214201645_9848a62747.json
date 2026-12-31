@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/stage_support_for_phase.sh:133-156 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The plan-phase stager lists leave out `plan_base_ci_gate.sh`, and `PLAN_BASE_CI_GATE_STAGED` is set only in the legacy loop at `plan.yml:826-842`. The default unified staging path (`plan.yml:690-704`, with `SUPPORT_SCRIPTS_UNIFIED_ENABLED` defaulting to true) therefore never sets the flag. Because of this, the auto-approve guards at `plan.yml:4377-4380` and `plan.yml:4416` are skipped without any warning.\n  WHY: Both reviewers rated this MAJOR, recorded here as high. Auto-approval can post `/approved` while the base CI is red or the WIP cap is exceeded, which makes this approval control fail open. z-ai_glm-5_3-flash adds that the guards hardcode `scripts/plan_base_ci_gate.sh` (plan.yml:4378) instead of using `${SUPPORT_SCRIPTS_DIR:-scripts}`, and that tests/test_plan_base_ci_gate.py covers only the legacy loop. z-ai_glm-5_3-flash says the defect existed before this PR. anthropic_claude-opus-5_5 deliberately did not report it, saying it is already on main, outside the scope of #11001, and already filed as the follow-up `plan-red-base-hold-disabled-on-unified-staging-path`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/stage_support_for_phase.sh; .github/workflows/plan.yml:`scripts/stage_support_for_phase.sh:151-155`; `plan.yml:690-700`, `plan.yml:826-842`, `plan.yml:4377-4380`, `plan.yml:4416` | severity=MAJOR | confidence=5\n  PROBLEM: The default unified staging path leaves the red-base approval hold and the pipeline WIP cap disabled without any warning. `plan_base_ci_gate.sh` is not in the plan support bundle, and `PLAN_BASE_CI_GATE_STAGED` is set only in the legacy loop.\n  WHY: `SUPPORT_SCRIPTS_UNIFIED_ENABLED` defaults to `true`, so the helper is never staged and the flag stays unset. Both guards are then skipped, so auto-approval can post `/approved` while the base CI is red or the WIP cap is exceeded.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/stage_support_for_phase.sh:133-156 (corroborated by .github/workflows/plan.yml:690-704, plan.yml:826-842, plan.yml:4377-4379 and 4416) | severity=MAJOR | confidence=5\n  PROBLEM: The plan-phase stager lists never include `plan_base_ci_gate.sh`. `PLAN_BASE_CI_GATE_STAGED` is written only in the legacy branch (plan.yml:834/842), and the default unified path never runs that branch. The guards also hardcode `scripts/plan_base_ci_gate.sh` (plan.yml:4378), so a staged bundle copy would not be found either. The red-base approval hold and the WIP cap are skipped without any warning, a fail-open control (A04:2021).\n  WHY: A plan can be auto-approved while the default branch's CI is red or the WIP cap is exceeded, and tests/test_plan_base_ci_gate.py covers only the legacy loop. The reviewer notes this is the same defect as the cycle-4 security-pass finding `plan-red-base-hold-disabled-on-unified-staging-path` and that it existed before this PR. It also notes the last run edited the same staging lists, where a fix of about 10 lines belongs.\n- HARDENING_SUGGESTION .github/workflows/plan.yml:4377-4379 and 4416 | HARDENING_RISK_SCORE: 4\n  PROBLEM: The guards source the checkout copy `scripts/plan_base_ci_gate.sh` instead of `${SUPPORT_SCRIPTS_DIR:-scripts}/plan_base_ci_gate.sh`.\n  WHY: Suggested fix, about 8 lines:\n  - In the unified branch, set `PLAN_BASE_CI_GATE_STAGED` based on whether a bundle copy exists that is not a symlink.\n  - Add `plan_base_ci_gate.sh` to the plan stager's optional list.\n  - Point both guards at the SUPPORT_SCRIPTS_DIR path and keep the `-f`/`! -L` checks.\n  - Emit a `::warning::` and an `AI_PHASE_GATE_V1` skip line when the flag is missing while `RED_BASE_APPROVAL_HOLD_ENABLED=true`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a3d64e443415837bfaf914382e7de4e3dabd6f1c81ccd69fef4d6c0c4a35bfea",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11004,
+    "run_id": "49379609485",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49379609485",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214201645_9848a62747",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11004,
+    "run_id": "49379609485"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T20:16:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

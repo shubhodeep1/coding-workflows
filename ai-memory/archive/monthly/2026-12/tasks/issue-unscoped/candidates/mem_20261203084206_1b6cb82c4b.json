@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical (in _load_stamp, drop the `index and` guard from the owner check)\n  expected_change_site: .claude/hooks/prepush_affected_tests.py, `_load_stamp` (around lines 1260-1287)\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR diff modifies only workflow-templates/.claude/hooks/prepush_affected_tests.py, .claude/hooks/prepush_affected_tests.py:1270 still reads `for index, path in enumerate(stamp_candidate_paths(toplevel, head)):` and line 1277 still reads `if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():`. Severity disagreement: sonnet rated NIT (confidence 2, a pipeline limit tracked in follow-up #10590 and resolved by the post-merge sync), the other two rated MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\nTASK_GAP:\nRequirement: Edit `.claude/hooks/prepush_affected_tests.py` and `workflow-templates/.claude/hooks/prepush_affected_tests.py` together so they stay byte-identical.\nExpected change site: `.claude/hooks/prepush_affected_tests.py`, in `_load_stamp`.\nEvidence of absence: The PR diff touches only the `workflow-templates` copy. The live copy is unreachable from this PR and is tracked in follow-up #10590; the post-merge sync copies the template over the live file.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\nTASK_GAP:\nRequirement: \"In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical\"\nExpected change site: .claude/hooks/prepush_affected_tests.py\nEvidence of absence: The PR diff modifies workflow-templates/.claude/hooks/prepush_affected_tests.py but does not modify .claude/hooks/prepush_affected_tests.py, resulting in a divergence between the template and the live copy.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\nTASK_GAP:\nRequirement: \"In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical: in _load_stamp, change 'if index and hasattr(os, \\\"getuid\\\") and info.st_uid != os.getuid():' to 'if hasattr(os, \\\"getuid\\\") and info.st_uid != os.getuid():'\" (issue #10554).\nExpected change site: .claude/hooks/prepush_affected_tests.py, `_load_stamp` (around lines 1260-1287).\nEvidence of absence: The PR diff and LAST RUN DIFF modify only workflow-templates/.claude/hooks/prepush_affected_tests.py. .claude/hooks/prepush_affected_tests.py:1270 still reads `for index, path in enumerate(stamp_candidate_paths(toplevel, head)):` and line 1277 still reads `if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():`; the two copies are no longer identical (template 1900 lines vs live 1898). Mitigating: the autofix editor ledger records this path as unreachable in the editor workspace and tracked in follow-up #10590, with `sync-claude-live-copies.yml` regenerating the live copy from the template after merge.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "70e530ab7b969eb9c7cb2dd9612fcfee98da2da583dd886d0398682d16ab5db6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10575,
+    "run_id": "47063824508",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47063824508",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203084206_1b6cb82c4b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10575,
+    "run_id": "47063824508"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T08:42:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12158-review-gate-overflow.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The older #12158 fragment has not been folded yet and still says `deterministic-skip-merge` keeps its hosted runner (\"waits on the merge lease for an unmeasured time\"). The new fragment agents.d/12158-skip-merge-overflow.md:2 says it \"replaces\" that note, but the PR leaves the old text unchanged.\n  WHY: Both fragments target `<!-- agents: section=\"Workflow architecture\" -->`, so after the next fold agents.md will say two opposite things about this job's runner. Nothing fails at runtime: this is documentation drift, and \u00a725 allows editing an unfolded fragment. All three reviewers rated it NIT, mapped here to low; none disagreed on severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/12158-review-gate-overflow.md:line 2, \"The other short jobs keep their runner: ... `fingerprint-cap-block` feeds workflow failure heal (repair path), and `deterministic-skip-merge` waits on the merge lease for an unmeasured time; `codex-agent` keeps its own routing.\" | severity=NIT | confidence=4\n  PROBLEM: The unfolded old fragment still lists `deterministic-skip-merge` among the jobs that keep their runner. agents.d/12158-skip-merge-overflow.md line 2 says \"This replaces the #12158 note that it 'waits on the merge lease for an unmeasured time'\", but the old note was not changed. Both fragments use `<!-- agents: section=\"Workflow architecture\" -->`.\n  WHY: Nothing breaks at runtime, but after the fold agents.md will contradict itself about this job's runner. Suggested fix (1 line): remove the clause or replace it with \"`deterministic-skip-merge` overflows too since #12206\". HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/12158-review-gate-overflow.md:line 2, \"...and `deterministic-skip-merge` waits on the merge lease for an unmeasured time; `codex-agent` keeps its own routing.\" | severity=NIT | confidence=4\n  PROBLEM: The unfolded fragment still lists `deterministic-skip-merge` as keeping a hosted runner. The new fragment agents.d/12158-skip-merge-overflow.md says it \"replaces\" that note, but the old text was not edited. Both fragments target the \"Workflow architecture\" section.\n  WHY: Nothing fails at runtime, but the folded agents.md will make two contradictory statements about this job's runner. Suggested fix (1 line): delete the clause or replace it with \"see #12206\". HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/12158-review-gate-overflow.md:line 2 \u2014 \"The other short jobs keep their runner: ... and `deterministic-skip-merge` waits on the merge lease for an unmeasured time\" | severity=NIT | confidence=4\n  PROBLEM: The older #12158 fragment is still unfolded; the reviewer verified the text is present verbatim at agents.d/12158-review-gate-overflow.md:2. It still lists `deterministic-skip-merge` as keeping its hosted runner. agents.d/12158-skip-merge-overflow.md:2 says \"This replaces the #12158 note\", but the PR touched neither fragment. Both start with `<!-- agents: section=\"Workflow architecture\" -->`.\n  WHY: There is no runtime failure. It is documentation drift: the folded agents.md will contradict itself about which jobs overflow. Suggested fix: drop the clause at line 2, or append \"(overflows as of #12206, see agents.d/12158-skip-merge-overflow.md)\".\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2cdb323f73ecd09ab02ee8c7527725170292024879ae0ba28b98eb772249d0ca",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12298,
+    "run_id": "52174361950",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52174361950",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227214725_a1668b827b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12298,
+    "run_id": "52174361950"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T21:47:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

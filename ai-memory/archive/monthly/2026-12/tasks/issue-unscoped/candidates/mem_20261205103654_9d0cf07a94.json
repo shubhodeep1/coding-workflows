@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:3502 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3]\n  PROBLEM: README.md:3502 says the live smoke generates OpenRouter configuration for \"all three reviewer models\", but `.github/workflows/opencode-live-smoke.yml:93-98` skips every `anthropic/*` slot, so only two models are covered.\n  WHY: An operator would believe the smoke gate exercises the Sonnet slot, and the README contradicts itself at line 3643 (\"Two of the three reviewer slots run on OpenRouter\"). All three reviewers rated it NIT, which is mapped to low.\n- probably_unnecessary_but_read_if_stuck.md:553 | severity=low | confidence=5\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The operator runbook still says \"5 reviewers + consensus + editor\", but the panel is now three models.\n  WHY: This is the last stale statement of the old panel size, after README.md:316 was corrected. It understates the per-iteration cost the line argues is cheap. The reviewer rated it NIT, which is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:3502 | severity=low | confidence=4\n  PROBLEM: README.md:3502 says \"all three reviewer models\", but `.github/workflows/opencode-live-smoke.yml:93-98` skips every `anthropic/*` slot, so only `z-ai/glm-5.3-flash` and `openai/gpt-6.2-astra` get an OpenRouter smoke entry. The README contradicts itself at line 3643.\n  WHY: Nothing breaks at runtime, but a reader would think the smoke gate exercises the Sonnet slot. The inaccuracy predates the PR (it was already wrong with \"five\"). The reviewer rated it NIT.\n- Hardening suggestion: README.md line 3502 should say \"the OpenRouter-served reviewer models (the `anthropic/*` slot runs on the Claude account pool and is skipped)\" (about 1 line). HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- README.md:3502 | severity=low | confidence=4\n  PROBLEM: The sentence says the live smoke generates role-scoped OpenRouter configuration for \"all three reviewer models\".\n  WHY: `.github/workflows/opencode-live-smoke.yml` skips the `anthropic/*` (Sonnet) model, so only two models get a configuration. The reviewer rated it NIT.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- README.md:3502 | severity=low | confidence=5\n  PROBLEM: The PR changed the sentence from \"all five reviewer models\" to \"all three reviewer models\", but the smoke step \"Exercise configured OpenRouter models\" skips every `anthropic/*` entry (`.github/workflows/opencode-live-smoke.yml:93-98`). Only two entries reach OpenRouter, and README.md:3643 says \"Two of the three reviewer slots run on OpenRouter\".\n  WHY: The smoke gate never touches the Sonnet slot, so a broken Sonnet slot passes the smoke and only fails later in the review pipeline. The reviewer rated it NIT.\n- probados probably_unnecessary_but_read_if_stuck.md:553 | severity=low | confidence=5\n  PROBLEM: The operator runbook still says \"5 reviewers + consensus + editor\", but the panel is three models. README.md:316 was already corrected.\n  WHY: The line is the cost justification for the `check-runs` snapshot, and a reader trusting \"5 reviewers\" would understate the per-iteration cost. The reviewer rated it NIT.\n- Hardening suggestion: in `scripts/review_run_reviewers.sh:6165-6195` (`run_reviewer_pass`, sole-reviewer rescue), derive the safe name once from the slug with `tr '/.:' '___'` instead of hardcoding `status_${pass_prefix}_openai_gpt-6_2-astra.txt` (about 4 lines).\n- Hardening suggestion: in `.github/workflows/opencode-live-smoke.yml:93-98`, count the skipped anthropic entries and emit one `::notice::` after the loop (about 5 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "38e82967588ec67ff8a4c54e8297c0d5bf270f0881c6022ea5f1ce5b8c6aebe1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10708,
+    "run_id": "47508331677",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47508331677",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205103654_9d0cf07a94",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10708,
+    "run_id": "47508331677"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T10:36:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

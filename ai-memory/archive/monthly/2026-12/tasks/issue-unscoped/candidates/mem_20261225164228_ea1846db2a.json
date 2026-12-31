@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/unblock_judge.yml:79-83 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: A failed `gh api` read of branches/main and a successful read showing `.protected != true` both log `reason=main_unprotected`.\n  WHY: A transient API failure is classified as a branch-protection problem, which misdirects triage; this is a diagnostic gap only, since behaviour is unchanged. All reviewers rated it NIT, and confidence ranged from 3 to 4.\n- scripts/collect_workflow_logs.py:1610-1613 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: `_apply_untrusted_origin_exclusion` has two back-to-back `row.pop` loops over near-identical key tuples, one adding `slowest_step` and the other `heal_prompt`, with 11 keys duplicated.\n  WHY: Behaviour is correct today, but the two tuples can drift apart, and a fork-controlled field could then stay on an untrusted row.\n- scripts/analyze_workflow_logs.py:431-454 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: The `slowest_step` passthrough in `_normalized_run_view` checks `job` and `step` only for type, non-emptiness and the 256-character cap, with no character check.\n  WHY: A hand-edited or stale report could carry newlines, `=` or `;` into analysis_context.json and the prompt, unlike `failing_test_case` and `semble_fallback_targets`. Opus raised it only as a hardening suggestion, not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/unblock_judge.yml:79-83 | severity=NIT | confidence=3\n  PROBLEM: A failed `gh api` read and a successful read showing `.protected != true` share the token `reason=main_unprotected`.\n  WHY: A transient API failure is logged as a branch-protection problem. This is a diagnostic gap only, because the exit code and `::error::` text are unchanged. A fix would need `_UNBLOCK_SUPPORT_RESOLVE_TOKENS`, the count of 6 in tests/test_unblock_judge.py, agents.d/wfopt-2026-12-24-unblock-support-resolve.md and the changelog fragment updated.\n- scripts/collect_workflow_logs.py:1610-1613 | severity=NIT | confidence=4\n  PROBLEM: The PR duplicated the whole strip-list tuple in `_apply_untrusted_origin_exclusion` instead of adding `\"slowest_step\"` to the existing one.\n  WHY: Nothing fails today, but the fork-exclusion guarantee now depends on two lists staying in sync. The fix is to add `\"slowest_step\"` to the existing tuple and delete the new loop.\n- Hardening suggestion: scripts/analyze_workflow_logs.py `_normalized_run_view` `slowest_step` branch (about lines 431-454)\n  PROBLEM: `job` and `step` are not checked for printable characters.\n  WHY: Only a hand-edited input report could carry control characters in. The suggested fix is to add `.isprintable()` checks and a newline bad case to the test.\n- TASK COMPLETENESS: none. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/analyze_workflow_logs.py:431-454 | severity=NIT | confidence=3\n  PROBLEM: The `slowest_step` block re-checks cached `job` and `step` only for type and length, not characters.\n  WHY: A tampered `workflow_log_report.json` can carry newlines, `=` or `;` into analysis_context.json and the prompt. This is a small hardening gap, not a live exploit.\n- .github/workflows/unblock_judge.yml:79-83 | severity=NIT | confidence=3\n  PROBLEM: The token `main_unprotected` is printed both when the `gh api` read fails and when `.protected != true`.\n  WHY: A transient API failure is logged as a branch-protection problem, which weakens the new diagnostic. Behaviour is unchanged.\n- scripts/collect_workflow_logs.py:1610-1613 | severity=NIT | confidence=4\n  PROBLEM: Two consecutive `row.pop` loops list the same eleven keys twice.\n  WHY: Behaviour is correct today, but a key added to only one tuple could leave a fork-controlled field on an untrusted row.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/unblock_judge.yml:79-82 | severity=NIT | confidence=4\n  PROBLEM: A failed API read logs `reason=main_unprotected`, the same token used when a successful read confirms `.protected != true`.\n  WHY: A transient API failure is classified as an unprotected branch, which misdirects diagnosis because the protection state was not confirmed.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/analyze_workflow_logs.py:431-454 | severity=NIT | confidence=4\n  PROBLEM: The cached `slowest_step.job` and `step` passthrough validates only type, non-emptiness and the 256-character cap. It does not re-sanitize names the way `failing_test_case` and `semble_fallback_targets` are re-checked.\n  WHY: A tampered cached row can carry newlines, `=` or `;` into analysis_context.json and the Codex prompt.\n- .github/workflows/unblock_judge.yml:79-83 | severity=NIT | confidence=3\n  PROBLEM: A failed or transient `gh api` read and a successful read showing `.protected != true` both emit `reason=main_unprotected`.\n  WHY: A rate-limit or network failure is reported as a branch-protection problem. The fix is a separate `main_read_failed` token, with updates to the tests, the agents.d fragment and the changelog fragment.\n- Hardening suggestion: scripts/collect_workflow_logs.py:1610-1613\n  PROBLEM: The two `row.pop` loops differ only in `slowest_step` and `heal_prompt`.\n  WHY: The tuples can drift. The fix is to add `\"slowest_step\"` to the existing tuple and delete the new loop.\n- Hardening suggestion: scripts/analyze_workflow_logs.py `_normalized_run_view` (about lines 435-454)\n  PROBLEM: Names get no charset validation.\n  WHY: The suggested fix is `re.fullmatch(r\"[^=;\\n]{1,256}\", name)` for both names, plus an extended bad-value list in the test.\n- Hardening suggestion: .github/workflows/unblock_judge.yml `resolve_support` (about lines 79-83)\n  PROBLEM: One reason token covers two failure classes.\n  WHY: Split into `main_read_failed` and `main_unprotected`, and update the tokens, the `== 6` assertions, the agents.d fragment and the changelog fragment.\n- HARDENING_RISK_SCORE: 1 (tuple merge), 1 (charset check), 1 (reason token split)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a89a834f270105de92add6be34836e6678caf0bc4cacbedda0b2f7a68a244742",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11911,
+    "run_id": "51813851756",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51813851756",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225164228_ea1846db2a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11911,
+    "run_id": "51813851756"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T16:42:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

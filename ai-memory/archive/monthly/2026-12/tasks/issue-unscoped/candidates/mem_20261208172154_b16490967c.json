@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/test_and_mark_stable_clarify_negative_wait.sh:62-68 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: Configured runner-wait caps below 1,500 seconds are raised to 1,500 seconds.\n  WHY: The wait step first checks the clarify run at its fixed 1,500-second deadline, so an operator who sets a lower cap cannot enforce it; the job can stay queued past the configured cap, or start before the first check and get the normal started-job budget (source severity MAJOR, mapped to high; anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash reviewed this floor and judged it correct and intended).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/test_and_mark_stable_clarify_negative_wait.sh:62-68 | severity=MAJOR | confidence=4\n  PROBLEM: Configured runner-wait caps below 1,500 seconds are raised to 1,500 seconds.\n  WHY: The wait step first checks the clarify run at its fixed 1,500-second deadline. An operator who sets a lower cap therefore cannot enforce that limit; the job can remain queued past the configured cap, or start before the first check and receive the normal started-job budget.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "485a352e9d5d4d7c27765ecdbd0f502ccb535a699fc81655cc57cbd132549b3b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10938,
+    "run_id": "48101664482",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48101664482",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208172154_b16490967c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10938,
+    "run_id": "48101664482"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T17:21:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11010,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11010\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11013\",\"pr_number\":11013,\"branch\":\"ai/issue-11010\",\"run_id\":\"48299026312\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48299026312\",\"changed_files\":[\"changelog.d/11010-dependency-wait-project-branch.md\",\"scripts/dependency_wait_resume.py\",\"scripts/orchestrate_poll_process.sh\",\"scripts/orphan_fixup_close.py\",\"tests/test_dependency_wait_resume.py\",\"tests/test_orphan_fixup_close.py\"]}",
+  "fingerprint": "055d1edfdfa3b9ac1ec962c79b3e69f47bec480a77bb09f960170929701019d2",
+  "lineage": {
+    "issue_number": 11010,
+    "parent_ids": [],
+    "pr_number": 11013,
+    "run_id": "48299026312",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48299026312",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11013"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261209125451_4c8ac82e56",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11010,
+    "level": "run",
+    "pr_number": 11013,
+    "run_id": "48299026312"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11010: https://github.com/shubhodeep1/coding-workflows/pull/11013",
+  "timestamps": {
+    "created_at": "2026-12-09T12:54:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

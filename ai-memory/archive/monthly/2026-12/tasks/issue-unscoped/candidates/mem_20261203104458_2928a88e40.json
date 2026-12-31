@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #10580 requirement 4 / Acceptance \u2014 \"Measure before and after with the existing logs ... poll job wait, created to started; `QUEUE`-style suite-job wait; time from `ci/final` success to merge for `ai:final-ci-merge-pending` PRs. Put the numbers in the PR body.\" and \"The PR body gives the before/after numbers from requirement 4.\"\n  expected_change_site: PR description (a \"Measurements\" section) \u2014 not a repository file\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description has only Auto-decisions, Pre-push test gate and the Acceptance table with no before/after measurements, AD-1 uses the issue's evidence to pick `16` as the default but does not list the numbers, the issue-summary comment (entry[0]) wrongly says the body gives the before numbers, the missing before numbers are poll waits 1/16/2/6/10/7/46+ minutes, 103 suite jobs queued at 03:21 (oldest 70 minutes), PR #10569's `ci/final` green at 02:12 and still unmerged at 03:22, after numbers should be marked as pending post-merge runs, all repository-file deliverables (requirements 1, 2, 3 and 5, ci.yml cap, comment, contract test, README row, agents fragment, changelog fragment) are present, two prior editor passes (comments 7370275893 and 7371661019) set it aside because no repository edit/sandbox can change the PR body; severity=NIT from all reviewers\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- TASK_GAP:\n  Requirement: Issue #10580, requirement 4: \"Measure before and after with the existing logs ... poll job wait, created to started; `QUEUE`-style suite-job wait; time from `ci/final` success to merge for `ai:final-ci-merge-pending` PRs. Put the numbers in the PR body.\" Acceptance: \"The PR body gives the before/after numbers from requirement 4.\"\n  Expected change site: The PR description, in a Measurements section. This is not a file in the repository.\n  Evidence of absence: PR description has only Auto-decisions, Pre-push test gate and the Acceptance table; AD-1 picks `16` from the issue's evidence but does not list numbers; issue-summary comment (entry[0]) wrongly claims the body gives before numbers; missing numbers: poll waits 1, 16, 2, 6, 10, 7 and 46+ minutes; 103 suite jobs queued at 03:21, oldest 70 minutes; PR #10569's `ci/final` green at 02:12, still unmerged at 03:22; after numbers should be marked as waiting for post-merge runs; requirements 1, 2, 3 and 5, README row, agents fragment and changelog fragment are present; editor passes (comments 7370275893 and 7371661019) set it aside since no repository edit can close it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Verified non-defects: `.github/workflows/ci.yml` line 4395 `max-parallel: ${{ fromJSON(vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}`; line 4379 `fail-fast: false`; line 4403 32-leg matrix; line 4377 `timeout-minutes: 30`; `ci.yml` line 4634 `strategy.job-total` shard split unchanged; `tests/test_ci_main_delta.py:796` and `tests/test_release_validate_scripts_legs.py:181` cover other jobs; agents fragment targets `## Workflow architecture` at `agents.md` line 39. Non-numeric/<1 variable value breaks strategy evaluation only on operator misconfiguration (documented in README). HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n- TASK_GAP:\n  Requirement: Measure before and after with the existing logs, with no new API reads, and put the measurements (poll job wait, created to started; QUEUE-style suite-job wait; time from ci/final success to merge for ai:final-ci-merge-pending PRs) in the PR body. (Issue #10580 Requirement 4 / Acceptance)\n  Expected change site: PR description (Measurements section).\n  Evidence of absence: The PR description has no before/after measurement section; the required evidence numbers are missing.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- TASK_GAP:\n  Requirement: Issue #10580 requirement 4 / Acceptance \u2014 \"Measure before and after with the existing logs ... poll job wait, created to started; `QUEUE`-style suite-job wait; time from `ci/final` success to merge for `ai:final-ci-merge-pending` PRs. Put the numbers in the PR body.\" and \"The PR body gives the before/after numbers from requirement 4.\"\n  Expected change site: PR description (a \"Measurements\" section) \u2014 not a repository file.\n  Evidence of absence: PR description contains only Auto-decisions, the Pre-push test gate and the Acceptance table; AD-1 cites evidence internally but never puts numbers in the body, and marks after numbers as pending post-merge runs; missing before numbers: poll waits 1/16/2/6/10/7/46+ minutes; 103 suite jobs queued at 03:21 (oldest 70 minutes); PR #10569's `ci/final` green at 02:12 and still unmerged at 03:22; every repository-file deliverable is present and passing; prior editor passes (comments 7370275893 and 7371661019) deferred it solely because the PR body is not editable from the sandbox; the issue does not defer requirement 4.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- Verified non-defects: `max-parallel` expression inside `tests-system-python` strategy (ci.yml:4395); contract test (tests/test_ci_job_split_contract.py:279-297) pins the expression and passes (80 check-runs green); variable name unique; `stage-switch` discovery not tripped; file-size guard unaffected. HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e0efd58509b0a5723379e0b69b30567d3722a225ae4527d2258ea169dcb36b88",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10583,
+    "run_id": "47085285000",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47085285000",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203104458_2928a88e40",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10583,
+    "run_id": "47085285000"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T10:44:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

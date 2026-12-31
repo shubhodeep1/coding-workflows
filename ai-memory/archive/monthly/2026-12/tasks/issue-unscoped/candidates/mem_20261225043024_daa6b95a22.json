@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Compare the failure rate after the next daily re-bake\" (PR description AD-1 says the implementation \"gives the per-image failure rate\")\n  expected_change_site: per-image boot aggregation or reporting in tools/runner_scaler/runner_scaler/reconcile.py (_boot_outcome)\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: tools/runner_scaler/runner_scaler/reconcile.py:1093-1108 adds `image` to each boot event but no hunk adds per-image totals, a failure-rate calculation, or automated comparison; severity disagreement: sonnet-5_5 rated NIT (confidence 2, noting AD-2 defers this), luna rated MAJOR (confidence 4, saying AD-2 defers the multi-droplet verify and not this promised rate)\n- requirement: \"read the console of one\" droplet\n  expected_change_site: none in code\n  confidence=[1]\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: decision AD-1 (option A) chose scaler-side diagnostics over keeping a droplet powered on, and no DigitalOcean API returns console output, so this is deferred, not missing (severity NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\n- Requirement: \"Compare the failure rate after the next daily re-bake\" (second to-do of issue #11969).\n  Expected change site: per-image reporting in `tools/runner_scaler/runner_scaler/reconcile.py`.\n  Evidence of absence: `_boot_outcome` adds `image=` to every boot line, so failures and successes can be counted per image from the logs. No hunk totals boots per image or computes a rate. Clarify decision AD-2 (option A) chose to stop at putting the image on every boot line and left the multi-droplet re-bake verify and post-re-bake comparison to a later issue because the post-re-bake data does not exist yet. Deferred, not missing.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- Requirement: \"read the console of one\" droplet.\n  Expected change site: none in code.\n  Evidence of absence: decision AD-1 (option A) chose scaler-side diagnostics over keeping a droplet powered on, and no DigitalOcean API returns console output, so this is deferred, not a gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: PR description AD-1 says the implementation \"gives the per-image failure rate\" without anyone reading logs by hand, supporting the issue's post-re-bake failure-rate comparison.\n  Expected change site: Per-image boot aggregation or reporting in `tools/runner_scaler/runner_scaler/reconcile.py`.\n  Evidence of absence: `_boot_outcome` adds `image` to each individual boot event and logs it (`tools/runner_scaler/runner_scaler/reconcile.py:1093-1108`); the PR adds no per-image totals, failure-rate calculation, or automated comparison. AD-2 defers the multi-droplet verify decision, not this promised rate.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2099779647566b1382da592fc60d8a0b62be6ac5ebdf5e973ca6dc871c45f894",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11973,
+    "run_id": "51722748599",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51722748599",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225043024_daa6b95a22",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11973,
+    "run_id": "51722748599"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T04:30:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

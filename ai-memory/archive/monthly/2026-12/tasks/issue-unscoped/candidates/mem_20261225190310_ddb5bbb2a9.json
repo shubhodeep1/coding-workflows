@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- CHANGELOG.md:7684-7688, 8165-8169 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The entry \"- **DO runner droplets now install the Docker Compose plugin and refuse to start without it.**\" appears twice with identical text.\n  WHY: The release notes list one droplet fix (#11455) as two separate changes, and the fragments that produced the copies are deleted in this PR, so nothing will remove the duplicate later. All four reviewers rated it NIT, which maps to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- CHANGELOG.md:lines 7684-7688 and lines 8165-8169 | severity=NIT | confidence=5\n  PROBLEM: The entry \"- **DO runner droplets now install the Docker Compose plugin and refuse to start without it.**\" appears twice, word for word, and the forward-merge carried stable's folded text with both copies.\n  WHY: Nothing runs the file. The release notes list one droplet fix (#11455) as two changes. The reviewer suggests deleting one block in a follow-up on main after this merge-commit PR lands.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- CHANGELOG.md:lines 7684-7688 and lines 8165-8169 | severity=NIT | confidence=5\n  PROBLEM: The same release-note entry appears twice, at lines 7684 and 8165, and the deleted fragment files mean nothing will remove the duplicate later.\n  WHY: Nothing executes the file. The release notes on main list one droplet fix as two separate changes.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- CHANGELOG.md:Lines 7684-7688 and 8165-8169 | severity=NIT | confidence=5\n  PROBLEM: The \"DO runner droplets now install the Docker Compose plugin and refuse to start without it\" entry appears twice with identical text.\n  WHY: Nothing fails at runtime, but readers see the same release note twice, and both copies are in the checked-in changelog.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- CHANGELOG.md:lines 7684-7688 and lines 8165-8169 | severity=NIT | confidence=5\n  PROBLEM: The entry \"- **DO runner droplets now install the Docker Compose plugin and refuse to start without it.**\" appears twice, byte-identical. The neighbouring #11455 entries each appear once. The fragments that produced both copies are deleted in this PR.\n  WHY: Nothing executes CHANGELOG.md. The release notes list one droplet fix as two changes, and nothing will deduplicate it automatically. The reviewer attributes it to the `CHANGELOG.md merge=union` backstop keeping both sides' copies.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7785de6f0de95e03dac509c97b319db1a32de2203a028de13174fea5830e4f52",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12025,
+    "run_id": "51831459380",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51831459380",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225190310_ddb5bbb2a9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12025,
+    "run_id": "51831459380"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T19:03:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

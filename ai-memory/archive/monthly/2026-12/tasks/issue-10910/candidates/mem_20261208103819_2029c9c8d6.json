@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10910,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10910\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10938\",\"pr_number\":10938,\"branch\":\"ai/issue-10910\",\"run_id\":\"48033611617\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48033611617\",\"changed_files\":[\".github/workflows/test-and-mark-stable.yml\",\"agents.d/10910-clarify-negative-runner-wait.md\",\"changelog.d/10910-clarify-negative-runner-wait.md\",\"scripts/dispatch_and_watch_workflow_run.sh\",\"scripts/test_and_mark_stable_clarify_negative_wait.sh\",\"tests/test_dispatch_and_watch_cancel_on_timeout.py\",\"tests/test_test_and_mark_stable_clarify_negative_outputs.py\",\"tests/test_test_and_mark_stable_clarify_negative_wait.py\",\"tests/test_test_and_mark_stable_gh_rate_limit_routing.py\"]}",
+  "fingerprint": "d11a578d1178d9a0ad647b95fc49b38300893479127019c4fdf0a9169b0b6824",
+  "lineage": {
+    "issue_number": 10910,
+    "parent_ids": [],
+    "pr_number": 10938,
+    "run_id": "48033611617",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48033611617",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10938"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261208103819_2029c9c8d6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10910,
+    "level": "run",
+    "pr_number": 10938,
+    "run_id": "48033611617"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10910: https://github.com/shubhodeep1/coding-workflows/pull/10938",
+  "timestamps": {
+    "created_at": "2026-12-08T10:38:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

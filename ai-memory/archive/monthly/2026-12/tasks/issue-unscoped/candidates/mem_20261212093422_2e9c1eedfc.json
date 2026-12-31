@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cFor an issue-less open PR whose head has ai-review/head-gate=pending, a clean marker and no security-pass marker, and whose newest review run for that head is success and older than REVIEW_DEAD_PR_RETRY_AFTER_MINUTES, dispatch one review per head.\u201d\n  expected_change_site: scripts/orchestrate_poll_process.sh, _issueless_review_retry_decide\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: At lines 47097\u201347101, the retry predicate checks only that the head-gate is PENDING, was posted by the trusted login, and is old enough. It does not establish that the newest review run for the head concluded success. The active-run guard at lines 37377\u201337383 skips active runs, but does not exclude completed failed or cancelled runs; the poller can therefore dispatch when the required successful-run condition is unmet. (Reviewer severity: MAJOR. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash deliberately did not flag this gap again. They say earlier rounds deferred it with a documented stand-in, and that the issue forbids new per-PR reads.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cFor an issue-less open PR whose head has ai-review/head-gate=pending, a clean marker and no security-pass marker, and whose newest review run for that head is success and older than REVIEW_DEAD_PR_RETRY_AFTER_MINUTES, dispatch one review per head.\u201d\n  Expected change site: scripts/orchestrate_poll_process.sh, _issueless_review_retry_decide.\n  Evidence of absence: At lines 47097\u201347101, the retry predicate checks only that the head-gate is PENDING, was posted by the trusted login, and is old enough. It does not establish that the newest review run for the head concluded success. The active-run guard at lines 37377\u201337383 skips active runs, but does not exclude completed failed or cancelled runs; the poller can therefore dispatch when the required successful-run condition is unmet.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c8dc12b5e90189fd8be1f55676ef480e3530dd8d83ac8b60f00b4dba6007639b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11110,
+    "run_id": "48956981175",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48956981175",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212093422_2e9c1eedfc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11110,
+    "run_id": "48956981175"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-12T09:34:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

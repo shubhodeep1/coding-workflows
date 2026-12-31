@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/clarify.yml:2594-2597 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment and changelog.d/10957-clarify-answer-before-clear-note.md:2 say that failing the step would requeue /reclarify and post a second /answer. The poller's newer-trusted-outcome check (scripts/orchestrate_poll_process.sh:773-780) sees the /answer comment and skips the replay, so no second /answer is posted.\n  WHY: The real cost of a failing step is a false clarify failure comment, a clarify_failed heal report and a journal outcome=fail while planning has already started, so the stated reason misleads maintainers. All three reviewers rated it NIT, mapped here to low.\n- scripts/workflow_failure_heal.py:395-401 (consumed at 2236; interacts with .github/workflows/clarify.yml:2601-2604) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: When the best-effort note post fails, a clear run leaves only \"/answer [auto-answered-by-clarify]\". PHASE_SUCCESS_COMMENT_PREFIXES does not recognize that string, so phase_failure_streak does not end the streak at that run.\n  WHY: A later clarify failure counts earlier failures across a successful run, which inflates the streak toward the generation-3 human-escalation cap. Confidence differs: opus-5_5 gave 2 and the other two gave 4. All three rated it NIT, mapped here to low. Opus-5_5 noted that the fix is outside the heal issue's scope.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/clarify.yml:2594-2597 (also changelog.d/10957-clarify-answer-before-clear-note.md line 2) | severity=NIT | confidence=4\n  PROBLEM: The stated reason for making the note best-effort is wrong. The poller (scripts/orchestrate_poll_process.sh:771-780) would find the newer trusted /answer, delete ai:reclarify-requeue and skip the replay, so no second /answer is posted.\n  WHY: The real cost of a failing step is a false clarify failure comment, a clarify_failed heal report and a journal outcome=fail. The comment misleads anyone who later decides whether the `if !` guard can be removed.\n- scripts/workflow_failure_heal.py:395-401 (interacts with .github/workflows/clarify.yml:2601-2604) | severity=NIT | confidence=2\n  PROBLEM: PHASE_SUCCESS_COMMENT_PREFIXES has \"The task appears clear.\" but not \"/answer [auto-answered-by-clarify]\". A clear run whose note post fails leaves no success marker for the streak walk at line 2236.\n  WHY: The streak count can be too high, which moves the lineage toward the generation-3 human-escalation cap sooner. It needs two rare events, and the fix is outside this heal issue's scope.\n- HARDENING_SUGGESTIONS: fix the .github/workflows/clarify.yml comment at lines 2594-2597 and the changelog sentence to name the failure comment and heal report as the cost (about 3 lines). HARDENING_RISK_SCORE: 1\n- Other sections (security, concurrency, performance, index-contract, naming, trust-boundary, task completeness): NONE.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/clarify.yml:2594-2597 (also scripts/orchestrate_poll_process.sh:773-779, changelog.d/10957-clarify-answer-before-clear-note.md:2) | severity=NIT | confidence=4\n  PROBLEM: The comment and changelog say that failing the note would requeue /reclarify and post a second /answer. The poller sees the newer trusted /answer and removes the requeue label without replaying.\n  WHY: The duplicate /answer does not occur. A failed step instead posts the clarify failure comment and can trigger a heal report.\n- .github/workflows/clarify.yml:2601-2604 (also scripts/workflow_failure_heal.py:395-401, 2236-2240) | severity=NIT | confidence=4\n  PROBLEM: When the best-effort note fails, /answer [auto-answered-by-clarify] is the only clear-success comment, and PHASE_SUCCESS_COMMENT_PREFIXES does not recognize it.\n  WHY: A later clarify failure's streak scan skips the /answer and keeps counting earlier failures. This can inflate the failure streak and heal lineage.\n- Other sections: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/workflow_failure_heal.py:395-401 (consumed at line 2236; interaction with .github/workflows/clarify.yml:2601-2604) | severity=NIT | confidence=4\n  PROBLEM: With the note now best-effort, a successful clear run can leave only the \"/answer [auto-answered-by-clarify]\" comment. That string is not in PHASE_SUCCESS_COMMENT_PREFIXES, so the streak walk skips it and an earlier failure streak continues across the successful run.\n  WHY: Example: clarify fails once, a clear run succeeds with only /answer, then clarify fails again. The reported streak is 2 instead of 1, which moves the heal lineage a generation closer to escalation. Before this PR the note always terminated the streak.\n- .github/workflows/clarify.yml:2594-2597 (line 2597) | severity=NIT | confidence=4\n  PROBLEM: The rationale \"failing the step would requeue /reclarify and post a second /answer\" is inaccurate. The poller's check (scripts/orchestrate_poll_process.sh:773-780) sees the newer /answer and skips the replay.\n  WHY: The actual cost is the \"AI clarification workflow failed\" comment, a clarify_failed heal report and a journal outcome=fail. The misleading justification would send a future debugger looking for a duplicate-/answer path that does not exist.\n- HARDENING_SUGGESTIONS: (1) change the .github/workflows/clarify.yml line 2597 comment and the changelog.d/10957-clarify-answer-before-clear-note.md line 2 sentence (3 lines, HARDENING_RISK_SCORE: 1). (2) Add \"/answer [auto-answered-by-clarify]\" to PHASE_SUCCESS_COMMENT_PREFIXES and extend tests/test_workflow_failure_heal.py:7053-7055. This is outside the heal issue's frozen scope and needs a separate tracked change (3 lines, HARDENING_RISK_SCORE: 1).\n- Other sections: NONE.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "cbf2c107f0aca76a2c4c67b51dc8f328352b71ae08ecf662c2b487a85370c401",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10964,
+    "run_id": "48135527312",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48135527312",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208201957_9d94c1ecae",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10964,
+    "run_id": "48135527312"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T20:19:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

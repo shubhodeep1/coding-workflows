@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12205,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12205\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12246\",\"pr_number\":12246,\"branch\":\"ai/issue-12205\",\"run_id\":\"52068439019\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52068439019\",\"changed_files\":[\"README.md\",\"agents.d/12177-mirror-implementer-template-edits.md\",\"changelog.d/12177-mirror-implementer-template-edits.md\",\"scripts/review_autofix_step_post_editor_summary.sh\",\"scripts/review_commit_changes.sh\",\"scripts/sync_claude_live_copies.py\",\"tests/test_claude_live_copy_premerge_hold.py\",\"tests/test_review_claude_twin_parity_guard.py\",\"tests/test_review_editor_sandbox_excluded_escalation.py\"]}",
+  "fingerprint": "07db376762d9cdd2c32d872bef7b14eaf71db726064b6e5a73c86949111062d6",
+  "lineage": {
+    "issue_number": 12205,
+    "parent_ids": [],
+    "pr_number": 12246,
+    "run_id": "52068439019",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52068439019",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12246"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261227071053_419c2e83a0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12205,
+    "level": "run",
+    "pr_number": 12246,
+    "run_id": "52068439019"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12205: https://github.com/shubhodeep1/coding-workflows/pull/12246",
+  "timestamps": {
+    "created_at": "2026-12-27T07:10:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

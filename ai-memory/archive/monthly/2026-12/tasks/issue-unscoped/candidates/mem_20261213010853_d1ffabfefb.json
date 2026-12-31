@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_issueless_review_retry.py:41,727-728 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new test reads `agents.d/11104-clean-head-security-pass-rearm.md` directly with `.exists()` and `.read_text()` instead of the imported `fragment_or_agents_text` helper.\n  WHY: `test_fragment_reads_use_fold_safe_helper` flags the direct read, so CI fails. After the release fold deletes the fragment, the `.exists()` guard silently skips the stale-text check. All three reviewers rated it BLOCKER, which maps to critical here.\n- changelog.d/11104-clean-head-security-pass-rearm.md:19 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The pending changelog fragment still says `orchestrate_poll.yml` does not forward the repository variable, so the variable alone does not stop the poller retry.\n  WHY: The fragment contradicts `changelog.d/11221-poller-clean-head-switch-forward.md` and the corrected README row, so release notes would give operators opposite kill-switch guidance. All three reviewers rated it NIT, which maps to low here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_issueless_review_retry.py:41,727-728 | severity=BLOCKER | confidence=4\n  PROBLEM: The test reads a real agents.d fragment directly instead of through `fragment_or_agents_text`.\n  WHY: The fold-safety guard fails on every run, and the `.exists()` guard silently skips the check after the release fold.\n- changelog.d/11104-clean-head-security-pass-rearm.md:19 | severity=NIT | confidence=4\n  PROBLEM: The unreleased changelog fragment still says the workflow does not forward the repository variable.\n  WHY: It contradicts `changelog.d/11221-poller-clean-head-switch-forward.md`, the README row and the updated agents.d fragment.\n- HARDENING_SUGGESTIONS: replace lines 727-728 of tests/test_orchestrate_issueless_review_retry.py with `assert stale not in fragment_or_agents_text(CLEAN_HEAD_FRAGMENT)`. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_issueless_review_retry.py:727-728 | severity=BLOCKER | confidence=5\n  PROBLEM: The new test reads `agents.d/11104-clean-head-security-pass-rearm.md` directly with `.read_text()` instead of using `fragment_or_agents_text`.\n  WHY: `test_fragment_reads_use_fold_safe_helper` flags the direct read, so CI fails. After the release fold the `exists()` guard skips the assertion.\n- changelog.d/11104-clean-head-security-pass-rearm.md:19 | severity=NIT | confidence=4\n  PROBLEM: The pending changelog fragment still says `orchestrate_poll.yml` does not forward the variable and that setting it alone does not stop the poller retry.\n  WHY: The poller now receives the variable, so release notes assembled from this fragment would give operators incorrect guidance.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_issueless_review_retry.py:41,727-728 | severity=BLOCKER | confidence=5\n  PROBLEM: The new test reads a real agents.d fragment directly via `.exists()` and `.read_text()` instead of `fragment_or_agents_text`, which is already imported at line 33.\n  WHY: tests/test_fragment_reads_survive_release_fold.py::test_fragment_reads_use_fold_safe_helper flags the reference, so CI fails on the PR head. After the release fold, the `.exists()` guard silently skips the stale-text assertion.\n- changelog.d/11104-clean-head-security-pass-rearm.md:19 | severity=NIT | confidence=4\n  PROBLEM: The unreleased changelog fragment still carries the stale \"does not forward the repository variable yet\" sentence. This PR fixed the same sentence in the agents.d fragment and the README row.\n  WHY: It contradicts `changelog.d/11221-poller-clean-head-switch-forward.md` and the corrected README row. The new contract test checks the agents.d fragment and README but not this fragment, so it cannot catch the drift.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "581e58b694ddfcf9faf0626c825abdf1b910fcc91c169177394ad699837901e1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11222,
+    "run_id": "49047231406",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49047231406",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213010853_d1ffabfefb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11222,
+    "run_id": "49047231406"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T01:08:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

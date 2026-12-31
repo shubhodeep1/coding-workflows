@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #12200, Plan step 4: \"List every other job with a limit of 15 minutes or less that calls `gh_retry`, and set the variable where the wait could outlast the job.\"\n  expected_change_site: the `env:` blocks of `release-check` in .github/workflows/auto-release-stable.yml, `lint` in ci.yml, the `heal-report` jobs in clarify.yml, implement.yml, plan.yml and validate.yml, `forward-merge` in forward-merge-stable-to-main.yml, `sync-issue-status` in issue_pr_status.yml, the `source` jobs in mark-stable.yml and test-and-mark-stable.yml, `promote` in promote-main-to-stable.yml, `intake` in validation-improvements-intake.yml, `recovery-candidates` and `heal-verify` in workflow-failure-heal-intake.yml, `deliver-report` in workflow-log-analysis.yml, `report` in workflow_failure_heal.yml\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: Of all the workflows, only .github/workflows/cancel_on_pr_close.yml sets GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS (on the cancel and merge-train steps), and no other workflow file is in the PR diff, The \"list\" half is delivered only in the PR description, The \"set the variable\" half is deferred by the PR's own `ai:partial-delivery:v1` \"Deferred scope\" block, not by the linked issue, Mitigating (opus, sonnet): those files are outside the issue's `files_touched` and each job needs its own exit-75 handling, and earlier rounds accepted this as a declared deferral, All three reviewers rate it SEVERITY: NIT, Confidence differs: opus=3, sonnet=2, luna=5\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Issue #12200, Plan step 4: \"List every other job with a limit of 15 minutes or less that calls `gh_retry`, and set the variable where the wait could outlast the job.\"\n  Expected change site: the `env:` blocks of these jobs: `release-check` in .github/workflows/auto-release-stable.yml, `lint` in ci.yml, the `heal-report` jobs in clarify.yml, implement.yml, plan.yml and validate.yml, `forward-merge` in forward-merge-stable-to-main.yml, `sync-issue-status` in issue_pr_status.yml, the `source` jobs in mark-stable.yml and test-and-mark-stable.yml, `promote` in promote-main-to-stable.yml, `intake` in validation-improvements-intake.yml, `recovery-candidates` and `heal-verify` in workflow-failure-heal-intake.yml, `deliver-report` in workflow-log-analysis.yml, `report` in workflow_failure_heal.yml\n  Evidence of absence: Of all the workflows, only .github/workflows/cancel_on_pr_close.yml sets GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS, on the cancel step and the merge-train step. No other workflow file is in the PR diff. The \"list\" half of the step is delivered, but only in the PR description. The \"set the variable\" half is deferred by the PR's own `ai:partial-delivery:v1` block, not by the issue. Mitigating: those files are outside the issue's `files_touched`, and each job would need its own handling of exit 75. Earlier rounds accepted it as a declared deferral.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: Issue #12200 plan step 4: \"List every other job with a limit of 15 minutes or less that calls gh_retry, and set the variable where the wait could outlast the job.\"\n  Expected change site: the `env:` blocks of the listed jobs in `auto-release-stable.yml`, `ci.yml`, `clarify.yml`, `implement.yml`, `plan.yml`, `validate.yml`, `forward-merge-stable-to-main.yml`, `issue_pr_status.yml`, `mark-stable.yml`, `test-and-mark-stable.yml`, `promote-main-to-stable.yml`, `validation-improvements-intake.yml`, `workflow-failure-heal-intake.yml`, `workflow-log-analysis.yml` and `workflow_failure_heal.yml`.\n  Evidence of absence: the PR changes only `cancel_on_pr_close.yml` among workflows. The PR description's `ai:partial-delivery:v1` \"Deferred scope\" block lists these jobs. It is a declared deferral, outside the issue's `files_touched`, and each job needs its own exit-75 handling. This is not a new gap, and the last run did not change it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: Issue #12200 Plan step 4: \"List every other job with a limit of 15 minutes or less that calls `gh_retry`, and set the variable where the wait could outlast the job.\"\n  Expected change site: The relevant job environment blocks in `auto-release-stable.yml`, `ci.yml`, `clarify.yml`, `implement.yml`, `plan.yml`, `validate.yml`, `forward-merge-stable-to-main.yml`, `issue_pr_status.yml`, `mark-stable.yml`, `test-and-mark-stable.yml`, `promote-main-to-stable.yml`, `validation-improvements-intake.yml`, `workflow-failure-heal-intake.yml`, `workflow-log-analysis.yml`, and `workflow_failure_heal.yml`.\n  Evidence of absence: The full PR diff changes only `cancel_on_pr_close.yml` among workflow files; it adds no review results or variable settings to the other named jobs. The PR description lists these jobs as deferred, but the linked issue's Plan step 4 does not defer this deliverable.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "08ac98eb1707c49f31f7587b33e42110179a2787c9ec556e922808ff204ab463",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12388,
+    "run_id": "52350386259",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52350386259",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228181334_15d94dc59d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12388,
+    "run_id": "52350386259"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T18:13:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

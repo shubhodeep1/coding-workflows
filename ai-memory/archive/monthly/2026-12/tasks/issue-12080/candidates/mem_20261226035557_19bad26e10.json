@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which fix should this issue deliver?\nChoices:\nA. Treat a pool broker that is still unavailable after its retries as a capacity shortage, not `no_credential`. Work then goes through the existing capacity wait (exit 80) and the hourly capacity-resume pass re-dispatches it. This edits `scripts/ai_engine.sh` and needs its scope widened to that file.\nB. Keep refusing the fallback, but have the implement retry loop treat exit 76 as a final engine refusal: stop at once without spending another attempt, and log the real reason instead of \"stuck in exploration\". This edits `scripts/implement_step_run_codex_implementation.sh` and needs its scope widened to that file.\nC. Both A and B, plus contract tests under `tests/**` and a `changelog.d` entry. (RECOMMENDED)\nD. No code change: record it as a transient broker throttle and close the heal issue.\nQ2: If Q1 is A or C, which broker failures should count as capacity?\nChoices:\nA. HTTP 429 only (the broker is throttling).\nB. The same set the broker retry loop already retries: 429, 5xx, and 000 (no response). (RECOMMENDED)\nC. Every `broker_unavailable_*` reason, including codes the loop does not retry.\n**Note:** ignored if Q1 is B or D.\nQ3: If Q1 is A or C, should the new classification apply to every Claude role, or only to IMPLEMENT?\nChoices:\nA. Every role. `ai_engine.sh` is shared, so each caller's existing exit-80 or fail-open path handles it, and core-profile installs, which leave the capacity wait off, fall back to codex. (RECOMMENDED)\nB. Only the IMPLEMENT and IMPLEMENT_REPAIR roles; every other role keeps the exit-76 refusal.\n**Note:** ignored if Q1 is B or D.",
+  "fingerprint": "d16869b4e4b42eccc7a2b9a18eb6fec7a2c9c7f7e3818869195b047fd0a7a1e7",
+  "lineage": {
+    "issue_number": 12080,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51892759166",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51892759166",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226035557_19bad26e10",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12080,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51892759166"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12080 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T03:55:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

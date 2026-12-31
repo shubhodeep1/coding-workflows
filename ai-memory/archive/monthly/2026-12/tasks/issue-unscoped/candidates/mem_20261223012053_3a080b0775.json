@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:1854-1873 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The step comment above \"Promote cycle unit tests (moved part 3)\" (lines 1870-1872) still states a 20-minute limit, a 9-10 minute projection and a 15-minute warning line. This contradicts the new 30-minute timeout at line 1692 and the new job-level comment at lines 1675-1679. Luna also cites lines 1854-1856.\n  WHY: This is documentation drift only, with no runtime failure. Operators would use the wrong limit and warning threshold, because budget-watch now warns at 22m30s (0.75 of 30). All four reviewers rated it NIT, which is mapped to low here. Z-ai also notes the same stale text in changelog.d/11716-poll-offload-leg-10-to-13.md line 3, and Opus calls that fragment acceptable to leave as historical.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:1870-1872 | severity=NIT | confidence=4\n  PROBLEM: The step comment above \"Promote cycle unit tests (moved part 3)\" still states the old 20-minute limit, the 9-10 minute projection and the 15-minute warning line. This contradicts the job-level comment at lines 1675-1679 and the new 30-minute timeout at line 1692.\n  WHY: This is documentation drift only, with no runtime failure. Operators would read the wrong limit and warning threshold, since the new warning line is 22m30s. changelog.d/11716-poll-offload-leg-10-to-13.md line 3 also states the old projection, but it is a historical fragment outside this PR's changed files.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:1870-1872 | severity=NIT | confidence=4\n  PROBLEM: The step comment still says \"This job took 3m52s of its 20 minutes ... it should take about 9-10 minutes, under the 15-minute warning line\". This contradicts the raised 30-minute limit (90 on the droplet route) and the new comment at lines 1675-1679.\n  WHY: This is documentation drift only, with no runtime failure. An operator would use the wrong limit, projection and warning line, since budget-watch now warns at 22m30s.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:1854-1856 and 1870-1873 | severity=NIT | confidence=4\n  PROBLEM: The step comments still describe a 20-minute limit, a 15-minute warning threshold and a 9-10 minute projection. The job timeout is now 30 minutes at line 1692, and budget-watch uses a 0.75 ratio (scripts/ci_budget_watch.py:142), so its warning threshold is 22m30s.\n  WHY: Maintainers following these comments would use an outdated warning threshold and runtime projection when deciding whether to move the step or respond to a budget warning.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:1870-1872 | severity=NIT | confidence=4\n  PROBLEM: The step comment's old projection and warning line are now false. The job's hosted limit is raised to 30 at line 1692, and the new job-level comment at lines 1675-1679 documents runs of 15m10s-19m56s and two cancellations at 20 minutes. The same stale sentence also appears in changelog.d/11716-poll-offload-leg-10-to-13.md line 3.\n  WHY: This is documentation drift only, with no runtime failure. Budget-watch now warns at 22m30s (0.75 of 30), so an operator following the runbook comment would act on the wrong limit and could move the step again based on stale timing data.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "70810e98afe51a1c605ebdbfb21a3940c9d3195763a5d979d23bf81b90589635",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11744,
+    "run_id": "51212819012",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51212819012",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223012053_3a080b0775",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11744,
+    "run_id": "51212819012"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T01:20:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

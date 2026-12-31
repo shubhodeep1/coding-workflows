@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:555-560 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `review / gate` check's protected-main branch lookup got HTTP 403 and `gh_api_retry` gave up with exit code 75, so support-ref resolution failed and the gate is red.\n  WHY: The reviewers disagree on severity, so the highest is used: openai_gpt-6-luna rated it MAJOR (confidence 5) and z-ai_glm-5_3-flash rated it NIT (confidence 4). Both say the PR diff does not cause it: one calls the workflow's fail-closed behaviour consistent with requiring that `main` be protected, the other calls it an environmental rate limit fixed by a re-run or retry backoff. z-ai_glm-5_3-flash named the support-ref resolution step but gave no line numbers.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/review_autofix.yml:555-560 | severity=MAJOR | confidence=5\n  PROBLEM: The current `review / gate` check failed when the protected-main branch lookup returned HTTP 403; `gh_api_retry` exited with code 75.\n  WHY: Support-ref resolution stops, so the review gate cannot proceed. This is not shown to be caused by the PR diff; the workflow's fail-closed behavior is consistent with requiring confirmation that `main` is protected.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/review_autofix.yml (review / gate check run 48572660654):support-ref resolution step; log shows `GH_API_RETRY outcome=gave_up kind=primary bucket=core status=403 attempt=1/5 wait_secs=810 endpoint=repos/shubhodeep1/coding-workflows/branches/main` followed by `exit code 75` | severity=NIT | confidence=4\n  PROBLEM: The gate's protected-main branch lookup received HTTP 403 (secondary rate limit) and `gh_api_retry` gave up, so support-ref resolution failed and the review/gate check is red on head 4a3d53f7.\n  WHY: This is an infrastructure rate-limit condition, not a defect in the last-run diff, which only removed three conflict-marker lines from a test file; it cannot be fixed by editing the PR's changed files, and a re-run or the retry backoff resolves it. It was raised so the editor does not mistake the red gate for a code regression.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3045ef9e843db5d38c3f4695980122a89841614e89e5dd00319a8ef60a35018e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10989,
+    "run_id": "48610424906",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48610424906",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210181142_0df6820dfb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10989,
+    "run_id": "48610424906"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T18:11:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

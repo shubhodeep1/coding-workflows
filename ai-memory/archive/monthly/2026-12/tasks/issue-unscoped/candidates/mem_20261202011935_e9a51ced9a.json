@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #10458 Gap 1: \"No fast path for review-family runs ... nothing does the same for `ai-review.yml` / `internal-review.yml` / `review_autofix.yml` runs.\" The fix should re-run the newest failed review-family run on an open AI PR's current head when it failed only because its runner was lost. Title: \"Re-run review and CI jobs that lose a GitHub-hosted runner, without waiting for the stall ladder\".\n  expected_change_site: `scripts/ci_cancelled_rerun.py` `REVIEW_RUNNER_LOST_WRAPPERS` (line ~1062) and the review_run_pr binding, with matching updates to `agents.d/10458-review-runner-lost-rerun.md`, `changelog.d/10458-review-runner-lost-rerun.md` and the README row for `REVIEW_RUNNER_LOST_RERUN_ENABLED`\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  EVIDENCE: `REVIEW_RUNNER_LOST_WRAPPERS = (\"ai-review.yml\", \"internal-review.yml\")` at `scripts/ci_cancelled_rerun.py:1062` leaves out `review_autofix.yml`, so a direct `review_autofix.yml` dispatch is not covered, while a workflow_call run started by a wrapper is covered. The direct dispatch is the last-resort fallback `_dispatch_review_for_conflicts` in scripts/orchestrate_poll_process.sh around lines 34938-34943, whose comment says it \"has no PR run name\". .github/workflows/review_autofix.yml has only workflow_call (line 4) and workflow_dispatch (line 95) triggers, no run-name and no `pull_request` trigger. These runs never enter the candidate set and wait for the 120-minute `ai:done` stall ladder. The \"Not covered\" comment block at `scripts/ci_cancelled_rerun.py:1054-1060` and the README, agents.d and changelog.d files say `review_autofix.yml` is \"deliberately not listed\". The PR's \"Acceptance\" table has no test for direct-dispatch coverage. Severity: anthropic_claude-sonnet-5_5 says NIT, minimax_minimax-m3 says MAJOR; the highest is MAJOR. anthropic_claude-sonnet-5_5 notes the issue does not defer this (only the autofix editor did), and that covering it safely needs a trusted way to tie a direct dispatch to its PR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: Gap 1 in issue #10458 says there is \"No fast path for review-family runs ... nothing does the same for `ai-review.yml` / `internal-review.yml` / `review_autofix.yml` runs.\" The suggested fix is to re-run the newest failed review-family run on an open AI PR's current head when it failed only because its runner was lost.\n  Expected change site: scripts/ci_cancelled_rerun.py, REVIEW_RUNNER_LOST_WRAPPERS and the review_run_pr binding.\n  Evidence of absence: REVIEW_RUNNER_LOST_WRAPPERS = (\"ai-review.yml\", \"internal-review.yml\") does not include review_autofix.yml. Runs a wrapper starts through workflow_call are covered; a direct review_autofix.yml dispatch is not. That dispatch is the last-resort fallback in scripts/orchestrate_poll_process.sh around lines 34938-34943, and its comment says it \"has no PR run name\". .github/workflows/review_autofix.yml has only workflow_call (line 4) and workflow_dispatch (line 95) triggers and no run-name, so these runs never enter the candidate set and wait for the 120-minute ai:done stall ladder. The issue does not defer this; only the autofix editor did, and it is documented as a residual in the helper comment, README, changelog and agents fragment. Covering it safely needs a trusted way to tie a direct dispatch to its PR, so this is a minor residual gap, not a blocker.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: Issue #10458 Gap 1 explicitly names three \"review-family runs\" (`ai-review.yml`, `internal-review.yml`, `review_autofix.yml`), and the title says \"Re-run review and CI jobs that lose a GitHub-hosted runner, without waiting for the stall ladder\". The PR's `REVIEW_RUNNER_LOST_WRAPPERS` tuple covers only the two wrappers. A direct `review_autofix.yml` dispatch (the poller's `_dispatch_review_for_conflicts` last-resort fallback) has no PR run-name and no `pull_request` trigger, so it does not enter the candidate set and only the 120-minute `ai:done` stall ladder recovers it.\n  Expected change site: `scripts/ci_cancelled_rerun.py` `REVIEW_RUNNER_LOST_WRAPPERS` (line ~1062), with corresponding updates to `agents.d/10458-review-runner-lost-rerun.md`, `changelog.d/10458-review-runner-lost-rerun.md` and the README row for `REVIEW_RUNNER_LOST_RERUN_ENABLED`.\n  Evidence of absence: `REVIEW_RUNNER_LOST_WRAPPERS = (\"ai-review.yml\", \"internal-review.yml\")` at `scripts/ci_cancelled_rerun.py:1062` omits `review_autofix.yml`. The \"Not covered\" comment block at `scripts/ci_cancelled_rerun.py:1054-1060` and the matching prose in README.md, agents.d/10458-review-runner-lost-rerun.md and changelog.d/10458-review-runner-lost-rerun.md say `review_autofix.yml` is \"deliberately not listed\"; direct dispatches fall through to the stall ladder. The PR's \"Acceptance\" table does not list a test for direct-dispatch coverage.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTIONS: NONE\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "36a11d1ea1b77073e6f5f4578f692be2d7823c29e25e846d6a16d315d650d0b1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10460,
+    "run_id": "46781249117",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46781249117",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202011935_e9a51ced9a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10460,
+    "run_id": "46781249117"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T01:19:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

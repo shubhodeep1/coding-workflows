@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11568,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11568\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11577\",\"pr_number\":11577,\"branch\":\"ai/issue-11568\",\"run_id\":\"50584895823\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/50584895823\",\"changed_files\":[\"README.md\",\"agents.d/11568-ci-boot-failure-isolation.md\",\"changelog.d/11568-ci-boot-failure-isolation.md\",\"tests/test_runner_scaler_bootstrap.py\",\"tests/test_runner_scaler_reconcile.py\",\"tools/runner_scaler/bootstrap/rebake_render.py\",\"tools/runner_scaler/bootstrap/runner-boot.sh\",\"tools/runner_scaler/runner_scaler/config.py\",\"tools/runner_scaler/runner_scaler/reconcile.py\"]}",
+  "fingerprint": "2fe500c69f4c4ce77d710e9fe1ba203581a5f9fcc6e10e874ceb3732fad1054d",
+  "lineage": {
+    "issue_number": 11568,
+    "parent_ids": [],
+    "pr_number": 11577,
+    "run_id": "50584895823",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50584895823",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11577"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261220054902_44026c6bf0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11568,
+    "level": "run",
+    "pr_number": 11577,
+    "run_id": "50584895823"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11568: https://github.com/shubhodeep1/coding-workflows/pull/11577",
+  "timestamps": {
+    "created_at": "2026-12-20T05:49:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

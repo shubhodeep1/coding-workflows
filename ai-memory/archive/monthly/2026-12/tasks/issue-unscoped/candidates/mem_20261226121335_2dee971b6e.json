@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/plan.yml:~4461 (consumed at plan.yml:5396, branch at 5415) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: In the \"Auto-approve clear plan\" step, `echo \"auto_approve_hold_reason=owner_approval_required\" >> \"$GITHUB_OUTPUT\"` is hardcoded. When the jq read fails and `OWNER_APPROVAL_HOLD_REASON`/hold reason is `owner_approval_label_unknown`, the Telegram CRITICAL alert still says \"This issue carries ai:owner-approval-required\", although the label was never confirmed.\n  WHY: Only the alert wording is wrong: the hold fails closed and no approval is posted. A jq failure is unlikely because `CURRENT_ISSUE_JSON` was parsed earlier in the step. Both reviewers rated it SEVERITY: NIT, mapped here to low. Confidence differed: sonnet 2, glm 4. Sonnet notes the fix needs a workflow edit, which the previous autofix run did not allow.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"skip labelled issues on every path that posts `/approved`\" (WIP-cap release, stall recovery, judge approval)\n  expected_change_site: `workflow-templates/ai-plan.yml`, job `sign-automated-approval`\n  confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The PR has no hunk in this consumer template, so with `AI_PIPELINE_APPROVER_LOGIN` set it can still post a signed `/approved [auto-approved-by-plan]` on a labelled issue. The file is outside the plan grant's `files_touched`. The gap is documented in `agents.d` and `changelog.d`, and `implement.yml` refuses that comment. Sonnet itself called this \"a documented residual limit, not a defect\" (SEVERITY: NIT). glm and opus rejected it as a documented deferral.\n- requirement: \"check for the automation markers as well as the login\" when deciding whether the owner typed `/approved`\n  expected_change_site: `scripts/orchestrate_lib.py`, `is_owner_typed_approval`\n  confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The function checks `user.type == \"User\"`, `author_association == \"OWNER\"` and the automation markers, but it does not compare `user.login` with an owner login. Sonnet itself said \"I don't count this as a gap\" (SEVERITY: NIT), because `OWNER` association is the owner's identity and the limit is documented in the agents fragment. glm and opus verified and rejected the same cross-pollinated gap, originally raised by openai_gpt-6-luna in pass 1.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Note: HARDENING_RISK_SCORE: 0. Verification notes confirm that the IGNORECASE change to `_OWNER_APPROVAL_COMMAND_RE` keeps the other checks in `is_owner_typed_approval`. They also confirm the implement.yml data shape and env ordering (lines 2647-2650, 2664-2677, 181, 2220, 2699), the moved test in tests/test_plan_auto_approve_safe_state_fetch.py (lines 97-101, 210-215), and the new tests in tests/test_owner_approval_required.py. Opus did not carry forward the pass-1 login-comparison TASK_GAP, the plan.yml alert-wording finding, or the workflow-templates/ai-plan.yml sign-automated-approval gap.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/plan.yml:\"Auto-approve clear plan\" step, `echo \"auto_approve_hold_reason=owner_approval_required\" >> \"$GITHUB_OUTPUT\"` after `OWNER_APPROVAL_HOLD_REASON` is set to `owner_approval_label_unknown` on a jq error | severity=NIT | confidence=2\n  PROBLEM: The output always says `owner_approval_required`, even when the label read failed, so the Telegram step would claim the issue carries the label when that was never confirmed.\n  WHY: Only the alert wording is wrong: the hold fails closed and a jq failure is unlikely. The previous autofix run left it because it needs a workflow edit. A hardening suggestion repeats this: write a distinct value when the label is unconfirmed and have the Telegram branch accept both (about 2 lines, HARDENING_RISK_SCORE: 1).\n- TASK_GAP | severity=NIT | confidence=2\n  Requirement: \"skip labelled issues on every path that posts `/approved`\" (WIP-cap release, stall recovery, judge approval).\n  Expected change site: `workflow-templates/ai-plan.yml`, job `sign-automated-approval`.\n  Evidence of absence: The PR has no hunk in the template, so a signed `/approved [auto-approved-by-plan]` can still be posted on a labelled issue. The file is outside `files_touched`, the gap is documented in agents.d/changelog.d, and implement.yml refuses the comment. Sonnet calls it \"a documented residual limit, not a defect.\"\n- TASK_GAP | severity=NIT | confidence=2\n  Requirement: \"check for the automation markers as well as the login\" when deciding whether the owner typed `/approved`.\n  Expected change site: `scripts/orchestrate_lib.py`, `is_owner_typed_approval`.\n  Evidence of absence: The function does not compare `user.login` with an owner login. `OWNER` association is a reasonable reading of \"login\", and the limit is documented in the agents fragment. Sonnet: \"I don't count this as a gap.\"\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/plan.yml:\"Auto-approve clear plan\" step, `echo \"auto_approve_hold_reason=owner_approval_required\" >> \"$GITHUB_OUTPUT\"` (owner-approval gate block, ~line 4461), consumed by the Telegram step via `PLAN_AUTO_APPROVE_HOLD_REASON` (plan.yml:5396, branch at 5415) | severity=NIT | confidence=4\n  PROBLEM: On the jq-error path (`OWNER_APPROVAL_LABEL_RC` neither 0 nor 1, hold reason `owner_approval_label_unknown`), the step output is hardcoded to `owner_approval_required`, so the Telegram CRITICAL message asserts \"This issue carries ai:owner-approval-required\" when the label was never confirmed.\n  WHY: Any `CURRENT_ISSUE_JSON` jq failure sends a CRITICAL alert that makes a false claim about the issue's labels. The hold itself correctly fails closed.\n- Note: glm verified and rejected the cross-pollinated login-comparison gap. `author_association == \"OWNER\"` is computed by GitHub, and the limit is documented in agents.d/11770-owner-approval-required.md \"What cannot be told apart\". It treated the consumer-template signed-approval gap as a documented deferral. It also verified `_plan_late_load_comment_array` (scripts/orchestrate_lib.py:5038-5052) flattening, the poller tests, the IGNORECASE change and the moved test.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fba55ee191ac981d29f09b61a30c8bdaa0b93808620f669b728236a11ff33693",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12183,
+    "run_id": "51937481031",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51937481031",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226121335_2dee971b6e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12183,
+    "run_id": "51937481031"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T12:13:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

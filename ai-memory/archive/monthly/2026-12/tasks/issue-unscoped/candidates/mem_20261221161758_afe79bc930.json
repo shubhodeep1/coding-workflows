@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/files_touched_scope_guard.py:229-233 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above ORIGIN_PR_REFERENCE_PATTERN says the guard recognises \"the same forms scripts/lint_pr_body_auto_close.py reads\", but that is not true. AUTO_CLOSE_RE (scripts/lint_pr_body_auto_close.py:79-86) has no `/pull/N` branch and accepts only `/issues/N` URLs (line 84). The lint's `(?:\\s*:\\s*|\\s+)` separator matches the colon-without-space form (`Closes:#10`). The guard's `\\s*:?\\s+` does not match that form, and the guard also accepts a URL with no scheme.\n  WHY: Nothing fails at runtime, because the guard's extra forms only add checks or fail closed. The risk is a misleading comment: a maintainer who trusts it may try to keep two regexes \"in sync\" that already differ. All three reviewers rated it NIT, mapped here to low. The sonnet reviewer verified only the `/pull/N` difference.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/files_touched_scope_guard.py:lines 229-233, the comment above ORIGIN_PR_REFERENCE_PATTERN: \"The `owner/repo#N` shorthand and a `/pull/N` URL are recognised too (the same forms scripts/lint_pr_body_auto_close.py reads)\" | severity=NIT | confidence=4\n  PROBLEM: The comment claims both patterns read the same forms, but AUTO_CLOSE_RE in scripts/lint_pr_body_auto_close.py (lines 79-86) accepts `#N`, `owner/repo#N` and only an `/issues/N` URL (line 84), with no `/pull/N` branch. The lint also accepts `keyword:#N` with no space after the colon (`(?:\\s*:\\s*|\\s+)`), while the guard requires whitespace (`\\s*:?\\s+`), and the guard accepts a URL with no scheme.\n  WHY: Nothing fails at runtime, because the guard's extra forms only add checks or fail closed. This is a documentation accuracy issue only: a maintainer may trust the comment and try to keep regexes \"in sync\" that already differ.\n- HARDENING: scripts/files_touched_scope_guard.py, ORIGIN_PR_REFERENCE_PATTERN, first regex fragment `\\s*:?\\s+` | HARDENING_RISK_SCORE: 1\n  PROBLEM: A colon form with no space, such as `Fixes:#10` or `Closes:https://github.com/o/r/issues/10`, does not match, so the reference is skipped instead of walked. scripts/lint_pr_body_auto_close.py treats this form as a closing keyword (line 80, `(?:\\s*:\\s*|\\s+)`). As a result, a pipeline-authored source PR whose only link uses this spelling ends the walk with `ok`, and the linked issue's author is never checked.\n  WHY: This is defense in depth. Today's implement PR bodies use `Closes <url>` with a space, so the gap only matters for hand-written owner-session PRs posted through the pipeline PAT. Suggested fix: change `\\s*:?\\s+` to `(?:\\s*:\\s*|\\s+)` and add a `Fixes:#10` assertion to test case (d), about 2 lines.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/files_touched_scope_guard.py:the comment above ORIGIN_PR_REFERENCE_PATTERN, \"(the same forms scripts/lint_pr_body_auto_close.py reads)\" | severity=NIT | confidence=4\n  PROBLEM: The comment claims the new pattern reads the same forms as the lint script. AUTO_CLOSE_RE in scripts/lint_pr_body_auto_close.py (lines 79-86) reads `owner/repo#N` and `https?://github.com/<repo>/issues/<n>`, but not a `/pull/N` URL, which the new pattern accepts. Of the differences it noted, the reviewer verified only the `/pull/N` one.\n  WHY: Nothing fails at runtime, because the extra `/pull/N` form only adds a check or fails closed. A maintainer reading the comment could expect the two patterns to stay in step.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/files_touched_scope_guard.py:229-231 (comment above ORIGIN_PR_REFERENCE_PATTERN) | severity=NIT | confidence=5\n  PROBLEM: The comment states that the `owner/repo#N` shorthand and the `/pull/N` URL are \"the same forms scripts/lint_pr_body_auto_close.py reads\". AUTO_CLOSE_RE (scripts/lint_pr_body_auto_close.py:79-86) accepts only `https://github.com/owner/repo/issues/N` URLs (line 84), with no `/pull/` branch. In the other direction, the lint's `(?:\\s*:\\s*|\\s+)` matches `Closes:#10`, which the guard's `\\s*:?\\s+` does not.\n  WHY: Nothing fails at runtime: the extra `/pull/` forms only add checks or fail closed, and the missed colon form only skips a walk for an unusual input. The defect is documentation accuracy, since the comment implies the patterns stay in step and they do not.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2bcbf487ef1c02ad760a814614a5b5eadff626306d1fcdff7c33b691a3cfe8ef",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11638,
+    "run_id": "50840823368",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50840823368",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221161758_afe79bc930",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11638,
+    "run_id": "50840823368"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T16:17:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

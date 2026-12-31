@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:2872 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The Park bullet in agents.md still says the step \"sends the CRITICAL Telegram page\", but .github/workflows/clarify.yml:2362 and .github/workflows/plan.yml:2837 now send the park alert at DEBUG.\n  WHY: With the default ALERT_MSG_LEVEL=WARNING the DEBUG message is dropped, so operators reading the doc expect a page that never arrives. Reviewers rated it NIT (mapped to low), and all three agreed.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.md:2872 | severity=NIT | confidence=5\n  PROBLEM: The documented park behavior says \"sends the CRITICAL Telegram page\", but .github/workflows/clarify.yml:2362 and .github/workflows/plan.yml:2837 now send `tg_send_tracked ... \"DEBUG\"`.\n  WHY: With the default ALERT_MSG_LEVEL=WARNING (scripts/tg_helpers.sh:57, 103) the message is filtered out. This is documentation drift, not a runtime failure.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.md:2872 | severity=NIT | confidence=5\n  PROBLEM: The Park bullet says the handler \"sends the CRITICAL Telegram page\", but the clarify and plan workflows now send the park alert at DEBUG.\n  WHY: With the default ALERT_MSG_LEVEL=WARNING, DEBUG alerts are filtered, so operators expect a page that is not sent.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:2872 | severity=NIT | confidence=5\n  PROBLEM: The park bullet says the step \"sends the CRITICAL Telegram page and exits\", but .github/workflows/clarify.yml:2362 and .github/workflows/plan.yml:2837 send the park alert at DEBUG. README.md line 4543 states no level, so agents.md is the only live-doc drift.\n  WHY: This is documentation/behavior drift, not a runtime failure. With the default ALERT_MSG_LEVEL=WARNING the DEBUG message is dropped before Telegram.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4cc5808a676b4e791b967efa7e4883ded05eb466bb2c76c03ad58852ddc7d542",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10929,
+    "run_id": "48023561103",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48023561103",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208093943_87ce24d36b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10929,
+    "run_id": "48023561103"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T09:39:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

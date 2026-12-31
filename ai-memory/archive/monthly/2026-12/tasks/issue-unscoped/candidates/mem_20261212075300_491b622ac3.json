@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_workflow_file_size_limit.py:62-81 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new test_ci_workflow_is_under_contract_test_ceiling imports ci_budget_watch and reads ci.yml. The fixture in test_real_size_guard_failure_output_resolves_to_its_subjects has neither, so main() raises ModuleNotFoundError before test_every_workflow_file_is_below_size_guard runs.\n  WHY: The fixture assertion at line 462 fails, so the PR's CI goes red. Once ci.yml passes 430,000 bytes, the 480,000-byte guard and the run-expression guard are hidden. Reviewers labelled this BLOCKER, which is recorded here as critical.\n- tests/test_workflow_file_size_limit.py:77 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new check fails at 430,000 bytes, but the heal scope only treats workflows at or above 480,000 bytes as oversized. A ci.yml between 430,000 and 480,000 bytes gets no scripts/ci_step_*.sh glob and no docs/INVENTORY.md in its scope.\n  WHY: The frozen heal scope has no allowed path to fix the failure. This is a NIT that only matters if ci.yml grows by about 60 KB. Confidence is 3 from opus and glm, 4 from luna.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_workflow_file_size_limit.py:62-81, 123-126 | severity=BLOCKER | confidence=5\n  PROBLEM: The new ceiling test imports ci_budget_watch. The temp repo built by _init_guard_repo (lines 313-325) has no scripts/ci_budget_watch.py and no ci.yml. main() runs tests in sorted order with no try/except, so it raises ModuleNotFoundError before the size guard runs.\n  WHY: heal.extract_failing_tests() never finds test_every_workflow_file_is_below_size_guard, so the assertion at line 462 always fails and CI goes red. In real CI, once ci.yml is over 430,000 bytes, the 480,000-byte guard and the run-expression guard never run. Suggested fix: move the ceiling check into a separate test file.\n- tests/test_workflow_file_size_limit.py:77 (scripts/workflow_failure_heal.py ~5026-5030) | severity=NIT | confidence=3\n  PROBLEM: Heal scope only covers workflows at or above 480,000 bytes, so a ci.yml between 430,000 and 480,000 bytes that fails the new check gets no ci.yml, no scripts/ci_step_*.sh glob and no docs/INVENTORY.md.\n  WHY: A heal for that failure ends out of scope. This is unlikely soon, and moving the check to its own file also removes it.\n- HARDENING: scripts/ci_install_actionlint.sh:14\n  PROBLEM: An unset ACTIONLINT_CACHE_DIR, ACTIONLINT_VERSION or ACTIONLINT_SHA256 gives a bare \"unbound variable\" or unclear sha256sum error.\n  WHY: Both fail closed, but neither names the missing input. Suggested fix: add `: \"${ACTIONLINT_CACHE_DIR:?}\" \"${ACTIONLINT_VERSION:?}\" \"${ACTIONLINT_SHA256:?}\"` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_workflow_file_size_limit.py:62-77 | severity=BLOCKER | confidence=5\n  PROBLEM: The new test imports ci_budget_watch and reads ci.yml. The minimal fixture copy has neither, and the new test sorts before test_every_workflow_file_is_below_size_guard, so it raises ModuleNotFoundError. The fixture assertion expecting the latter test's name then fails.\n  WHY: tests/test_workflow_failure_heal_scope_tests.py includes this fixture test and ci.yml runs that module, so the change makes the fixture test fail.\n- tests/test_workflow_file_size_limit.py:77; scripts/workflow_failure_heal.py:5017-5022, 5068-5073 | severity=NIT | confidence=4\n  PROBLEM: The new check fails at 430,000 bytes, but workflow-failure-heal treats a workflow as oversized only at 480,000 bytes. Between those thresholds the heal scope omits the script glob and docs/INVENTORY.md.\n  WHY: The frozen heal scope for a 430,000-to-479,999-byte workflow lacks the files needed for the repair.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_workflow_file_size_limit.py:62-81, 123-126 | severity=BLOCKER | confidence=5\n  PROBLEM: The new test is first in sorted order and unconditionally imports ci_budget_watch. test_real_size_guard_failure_output_resolves_to_its_subjects (lines 449-464) copies the file into a fixture repo built by _init_guard_repo (lines 313-324) that has no scripts/ci_budget_watch.py and no ci.yml. The run raises ModuleNotFoundError at line 72 before any guard runs, and heal.extract_failing_tests returns the wrong test name.\n  WHY: The assertion at line 462 fails, so the PR's CI goes red. Once ci.yml reaches 430,000 bytes, the 480,000-byte guard and the run-expression guard are also hidden. Suggested fix: skip or return early when scripts/ci_budget_watch.py or ci.yml is missing, or guard the import.\n- tests/test_workflow_file_size_limit.py:62-81 vs 123-127; scripts/workflow_failure_heal.py HEAL_SCOPE_WORKFLOW_SIZE_GUARD_BYTES | severity=NIT | confidence=3\n  PROBLEM: The ceiling check (430,000) sorts before the 480,000-byte guard and main() stops at the first raising function. If ci.yml is between 430,000 and 480,000 bytes, only the ceiling failure is reported, and the heal scope gets no scripts/ci_*.sh or docs/INVENTORY.md subjects.\n  WHY: This applies only in the 430,000-480,000-byte window. It gives degraded diagnostics and a frozen heal scope that cannot make the fix.\n- HARDENING: scripts/ci_install_actionlint.sh:~9\n  PROBLEM: An unset ACTIONLINT_CACHE_DIR, ACTIONLINT_VERSION or ACTIONLINT_SHA256 gives a bare \"unbound variable\" error, or an unexplained sha256sum -c - failure.\n  WHY: The workflow's env: pins all three, but runs outside the step give no diagnostic. Suggested fix: add `: \"${ACTIONLINT_CACHE_DIR:?...}\"` and the same for the other two (3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "71e7cbaa2e4bc7a712cfa16417f7a5e183dcccf23696df46dbe370c6b3246a4c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11192,
+    "run_id": "48946985650",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48946985650",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212075300_491b622ac3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11192,
+    "run_id": "48946985650"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T07:53:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

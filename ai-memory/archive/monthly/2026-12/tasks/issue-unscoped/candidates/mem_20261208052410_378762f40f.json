@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/alert_inbox_capture.sh:206-210 (also 287-302; scripts/alert_inbox_store.sh:152-155, 233-245) | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol]\n  PROBLEM: The guards check where the workflow runs, not where the alert data came from, so consumer-derived alerts sent from the central heal intake through the capture-enabled Telegram helper can still be committed to the public inbox.\n  WHY: scripts/workflow_failure_heal_intake.sh:5811-5817 sends an ERROR with the consumer repo, issue link and diagnosis excerpt from a coding-workflows job, so capture labels it as coding-workflows and both guards pass. The reviewer rated this MAJOR; mapped to high.\n- agents.d/alert-triage-phase1-inbox-capture.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The \"Workflow architecture\" bullet still describes the pre-guard contract, in which allow-listed consumer records are dispatched and PUT to `ai/alert-inbox`. This PR added the capture-side `not_self` gate and the intake `skipped source_not_self` skip, and only the \"Stable log prefixes\" bullet was updated.\n  WHY: The fragment is folded into agents.md as the contract later agents read, so they could rebuild consumer writes or build on data that no longer exists. Both reviewers rated it NIT; mapped to low.\n- README.md:3437 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6_2-sol]\n  PROBLEM: The new text calls `ALERT_TRIAGE_STABLE_HOTFIX_ENABLED` inert until a private inbox exists, but only the route that starts new hotfixes from fleet alerts is inert.\n  WHY: With triage active, `at_hotfix_scan` still processes pending hotfix records and dispatches the next self-fix or release-gate workflow when the corresponding PR merges (scripts/alert_triage_route.sh:511-531, 573-588; scripts/alert_triage.py:1348-1364, 1404-1447). The reviewer rated this NIT; mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/alert-triage-phase1-inbox-capture.md:2 | severity=low | confidence=4\n  PROBLEM: The \"Workflow architecture\" bullet was not updated for the new contract. Consumer runs now stop in `alert_inbox_capture` with `not_self` (scripts/alert_inbox_capture.sh 206-210). The intake skips with `source_not_self` and no PUT for any `source_repo` other than `STORE_REPO` (scripts/alert_inbox_store.sh 152-155). The bullet still describes allow-listed consumer records being PUT to the branch.\n  WHY: The fragment is folded into agents.md as the contract later agents read, so they could build on consumer data that no longer exists or restore consumer writes and reopen the leak. The reviewer rated it NIT.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- scripts/alert_inbox_capture.sh:206-210, 287-302; scripts/alert_inbox_store.sh:152-155, 233-245 | severity=high | confidence=5\n  PROBLEM: The guards check where the workflow runs, not where the alert data came from, so consumer-derived alerts sent from the central heal intake through the capture-enabled Telegram helper can still be committed to the public inbox.\n  WHY: scripts/workflow_failure_heal_intake.sh:5811-5817 sends an ERROR with the consumer repo, issue link and diagnosis excerpt from a coding-workflows job (.github/workflows/workflow-failure-heal-intake.yml:118-123, 418-431), so both guards pass. The reviewer rated this MAJOR; mapped to high.\n- README.md:3437 | severity=low | confidence=5\n  PROBLEM: The new text calls `ALERT_TRIAGE_STABLE_HOTFIX_ENABLED` inert until a private inbox exists, but only the route that starts new hotfixes from fleet alerts is inert.\n  WHY: With triage active, `at_hotfix_scan` still dispatches the next self-fix or release-gate workflow when the corresponding PR merges (scripts/alert_triage_route.sh:511-531, 573-588; scripts/alert_triage.py:1348-1364, 1404-1447). The reviewer rated this NIT.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/alert-triage-phase1-inbox-capture.md:2 | severity=low | confidence=4\n  PROBLEM: The architecture bullet still describes the pre-guard contract, in which capture always dispatches and the intake writes every allow-listed record. The capture-side `not_self` gate (scripts/alert_inbox_capture.sh:201-210) and the intake `skipped source_not_self` skip (scripts/alert_inbox_store.sh:149-155) were added, but only the \"Stable log prefixes\" block (line 5) was updated.\n  WHY: This is documentation-contract drift, not a runtime failure. Later agents could reintroduce consumer writes or build fleet grouping on inbox data this PR guarantees will never exist, contradicting the \"Inert until consumer alerts have a private inbox\" wording in three README variable rows. The reviewer rated it NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "44a52032abcf2638b5c7198e65f0876e39dee62eb439dae865981864629eb589",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10890,
+    "run_id": "47974186848",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47974186848",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208052410_378762f40f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10890,
+    "run_id": "47974186848"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T05:24:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

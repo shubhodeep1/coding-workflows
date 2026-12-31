@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:195-198 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above `ROOT_MARKERS` still reads \"(ini files, then setup.py). Matched by name only\", but the tuple now also holds `pytest.toml` and `.pytest.toml`, and `tox.ini` and `setup.cfg` count only when they have a pytest section (`MARKER_SECTIONS`), so the comment is out of date.\n  WHY: Nothing fails at runtime; the stale comment misleads readers in lines next to the hunk the last run edited. Both reviewers rated it SEVERITY: NIT, recorded here as low because the format has no NIT level, and neither reviewer disagreed on severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cLimit it to tests/**/test_*.py and the test directories already named in custom_tests\u201d and \u201cRun that list once\u201d using the same pytest options.\n  expected_change_site: workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2, EARLY_PLAN_PY main()\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: At lines 383-388, later pytest entries are added to scope_entries only when their environment, launcher, and kept options match the first pytest entry, and candidate files come only from those entries. Changed test files under a directory named by a later custom_tests pytest entry with different settings are left out of the early check and run only in the full run. tests/test_validation_streaming_output.py:579-595 exercises this omission explicitly. Severity reported as MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:comment above `ROOT_MARKERS` (about lines 195-198) | severity=NIT | confidence=4\n  PROBLEM: The comment still says \"(ini files, then setup.py). Matched by name only\". The tuple now also holds `pytest.toml` and `.pytest.toml`, and `tox.ini` and `setup.cfg` are matched by section through `MARKER_SECTIONS`, so the comment is out of date.\n  WHY: Nothing fails at runtime. This is a documentation inconsistency in lines the last run edited.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \u201cLimit it to tests/**/test_*.py and the test directories already named in custom_tests\u201d and \u201cRun that list once\u201d using the same pytest options.\n  Expected change site: workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2, EARLY_PLAN_PY main().\n  Evidence of absence: At lines 383-388, later pytest entries are added to scope_entries only when their environment, launcher, and kept options match the first pytest entry, and candidate files come only from those entries. Changed test files under a directory named by a later custom_tests pytest entry with different settings are left out of the early check and run only in the full run. The test at tests/test_validation_streaming_output.py:579-595 exercises this omission explicitly for a later entry with a different environment.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:lines 195-197 (comment above ROOT_MARKERS, lines 198-200) | severity=NIT | confidence=4\n  PROBLEM: The last run added \"pytest.toml\" and \".pytest.toml\" to the tuple but left the comment reading \"Files pytest uses to find its config file and rootdir (ini files, then setup.py). Matched by name only...\". MARKER_SECTIONS (line 205) makes tox.ini and setup.cfg count only with a pytest section, so the comment is wrong for three of the eight names. The agents.d fragment was updated in the same commit, but this comment was not.\n  WHY: No runtime failure; the comment misleads future readers about which names are section-aware, in code the last run itself touched.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "30bfd84eee551761f4591488deed29c1a82952eb3260fdba4aecfe8bb0fbb123",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12146,
+    "run_id": "52035958093",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52035958093",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227012654_cba59a642e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12146,
+    "run_id": "52035958093"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T01:26:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:346-350 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The parser records scope_selected_none or scope_inherited (consumed at lines 3543-3549) as the unverified reason when a scoped re-check falls back to unverified. Those tokens say why the re-check was needed, not why it ended unverified, which was insufficient step budget (scripts/review_conflict_resolve.sh:2066-2067).\n  WHY: The run-row token can lead an analyst to the wrong cause, because the step-budget cause is not stored. Reviewers rated this NIT, with confidence from 2 to 5. Sonnet-5_5 said it is a diagnostic limit and not a defect.\n- scripts/collect_workflow_logs.py:3565-3568 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: `_apply_resolver_terminal_from_full_logs` attaches prepush_unverified_reasons to the last resolver_terminal entry whatever its prov_reason is, so reasons from an earlier gate attempt can go stale on a terminal entry that did not park.\n  WHY: This was raised as a hardening suggestion, not a defect. The suggested fix is to attach the reasons only when prov_reason starts with \"prepush_\".\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/collect_workflow_logs.py:3546-3550 | severity=low\n  PROBLEM: This was raised as a hardening suggestion, not a defect. In `_prepush_unverified_reasons_from_full_logs`, the scope re-check fallback is stored as the single token scope_selected_none or scope_inherited. The early-exit path stores the same root cause as step_budget.\n  WHY: The analyzer sees the same root cause as two different values. The suggested fix is to set last_reasons = match.group(1) + \",step_budget\" (3-4 lines).\n- scripts/collect_workflow_logs.py:3565-3568 | severity=low\n  PROBLEM: This was raised as a hardening suggestion, not a defect. `_apply_resolver_terminal_from_full_logs` attaches the reasons to the last resolver_terminal entry whatever its prov_reason is.\n  WHY: Reasons from an earlier gate attempt can stay on a terminal entry that did not park. The suggested fix is to attach only when prov_reason starts with \"prepush_\" (1-2 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py:346-350 | severity=low | confidence=2\n  PROBLEM: A parked run records scope_selected_none or scope_inherited (consumed at about lines 3547-3549) as its unverified reason. Those tokens say why the scoped re-check was triggered, not why it ended unverified, which was insufficient step budget (scripts/review_conflict_resolve.sh:2066-2067).\n  WHY: It does not fail at runtime. The emitted line is the only data the collector has, and a new token would need a shell-side change that this PR does not require. This is a limit of the diagnostic. The reviewer rated it NIT.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:346-350 | severity=low | confidence=5\n  PROBLEM: The parser records scope_selected_none or scope_inherited (consumed at lines 3543-3549) as the unverified reason. Those tokens describe why a scoped re-check was needed, not why it failed.\n  WHY: When the remaining step budget is too small (review_conflict_resolve.sh:2066-2070), the collector reports the scope reason and omits the step-budget cause. The reviewer rated it NIT.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:346-350 | severity=low | confidence=5\n  PROBLEM: For a scoped re-check that falls back to unverified, the parser stores scope_selected_none or scope_inherited as the prepush_unverified_reasons token (consumed at lines 3547-3549). The tokens are assigned at scripts/review_conflict_resolve.sh:2058-2060, before the budget check at line 2066, and the emitter at line 2067 prints them.\n  WHY: The run row shows \"the conflicted paths selected no test\" instead of \"the re-check ran out of step budget\", unlike the step_budget early-exit path. The reviewer rated it NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5b151fcedb07dc0fd7cc60be583de34f5a73337b896c7d7d230bb71b085a2099",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12374,
+    "run_id": "52462103306",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52462103306",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229063043_b83b4dce5b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12374,
+    "run_id": "52462103306"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T06:30:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:1883-1884 | severity=nit | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The comment \"Name and body unchanged; only the group guard is new.\" is stale. The step now sits in `tests-heal-plan-and-validation`, which has no matrix, and it has no `if:` guard, so the sentence contradicts the #10443 paragraph further down.\n  WHY: A later editor could trust the comment and re-add `if: strategy.job-index == 1`. That guard never matches in a job with no matrix, so 44 test modules would be silently skipped. All three reviewers rated it NIT.\n- .github/workflows/ci.yml:1883 | severity=nit | confidence=3\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: In the parenthetical \"(this job has no poll shard step; since #10443 they run after its serial steps)\", \"its\" has an ambiguous antecedent and \"they\" is unnamed.\n  WHY: This is a comment-clarity issue only, with no runtime effect. The parenthetical was added by the last run's diff. z-ai_glm-5_3-flash considered the same antecedent issue resolved.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings)\" into the CI job with the most headroom.\n  expected_change_site: .github/workflows/ci.yml, selection and placement of the steps moved out of orchestrate-poll group 1\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The workflow comments at lines 1928-1936 and the tests at tests/test_ci_poll_test_sharding.py:7139-7149 say the step timings were unreadable. The steps were picked by test and subprocess counts, and no timing evidence shows they were the slowest. The destination headroom is justified by recorded durations (18m08s of 30 for the heal job, 16.1-19.9 minutes for group 0). The reviewers disagreed on severity: anthropic_claude-sonnet-5_5 rated it NIT with confidence 2, and openai_gpt-6-luna rated it MAJOR with confidence 4.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:1883-1884 | severity=NIT | confidence=4\n  PROBLEM: The sentence \"Name and body unchanged; only the group guard is new.\" describes the #9966 move but now sits above a step with no `if:` guard. It contradicts the #10443 paragraph.\n  WHY: A later editor could re-add `if: strategy.job-index == 1` to a job with no matrix, which would skip 44 test modules.\n- TASK_GAP: Requirement: \"Move its slowest steps (see the run's step timings)\" into the CI job with the most headroom.\n  Expected change site: .github/workflows/ci.yml, in the steps moved out of orchestrate-poll group 1.\n  Evidence of absence: The comments and the changelog say the step timings could not be read, so the steps were picked by test and subprocess counts. The destinations are justified by recorded durations (18m08s of 30 for the heal job, 16.1-19.9 minutes for group 0). The explicit constraints are met. Earlier budget moves (#8246, #9018, #9966) were picked the same way.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- .github/workflows/ci.yml:1883-1884 | severity=NIT | confidence=4\n  PROBLEM: \"Name and body unchanged; only the group guard is new\" is stale. It was written for the #9966 move that added the guard, but #10443 dropped the guard.\n  WHY: There is no runtime failure today. A future editor acting on the stale comment could re-introduce `strategy.job-index == 1` on a job without that matrix, which would drop 44 modules from CI silently.\n- .github/workflows/ci.yml:1883 | severity=NIT | confidence=3\n  PROBLEM: In \"(this job has no poll shard step; since #10443 they run after its serial steps)\", \"its\" has an ambiguous antecedent and \"they\" is unnamed.\n  WHY: This is comment clarity only, with no runtime failure. The last run's diff introduced it.\n- TASK COMPLETENESS: The reviewer found no gap. All the issue's constraints are reflected in the PR. The \"(see the run's step timings)\" limitation is disclosed in the workflow comment at `.github/workflows/ci.yml:1928-1935`, in `tests/test_ci_poll_test_sharding.py:7139-7148` and in `changelog.d/10443-poll-group-one-budget-move.md`, so it is disclosed, not a gap.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  Expected change site: `.github/workflows/ci.yml`, selection and placement of steps moved from `orchestrate-poll` group 1.\n  Evidence of absence: The workflow comments at lines 1928-1936 say the step timings were unreadable and the selection was estimated from test and subprocess counts. The comments at `tests/test_ci_poll_test_sharding.py:7139-7149` likewise describe the choices as estimates. The diff therefore does not implement timing-based selection or establish that the destinations had the most headroom.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:1883-1884 | severity=NIT | confidence=5\n  PROBLEM: \"Name and body unchanged; only the group guard is new.\" reads as a claim about the step as it stands now. The step has no `if:` guard, and lines 1934-1935 say \"the group guard is dropped\", so the two statements contradict each other.\n  WHY: There is no direct runtime effect. A later editor trusting the sentence could re-add `if: strategy.job-index == 1` to a matrix-less job, which would skip the step's 44 test modules every run.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c5b9e9276348a7ca4246da174887fc5760b0c357b7e603bd6c7287f76bf7a50a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10447,
+    "run_id": "46621120638",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46621120638",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201111138_cae3ff8933",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10447,
+    "run_id": "46621120638"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T11:11:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

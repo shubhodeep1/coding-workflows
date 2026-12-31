@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:1987-1993 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The \"Heal intake reproduction\" text in agents.md still describes the old contract: `reproduction_test_list` puts `pairs` first, then uncovered `files`, and callers build the list from the `pairs` and `files` of `extract_failing_tests`. The PR makes `extract_failing_tests` return a fourth key, `nodes` (scripts/workflow_failure_heal.py:5214), and makes `reproduction_test_list` emit `nodes` first, then uncovered pairs, then uncovered files (scripts/workflow_failure_heal.py:8301-8313). No `agents.d/` fragment was added to correct it. The same stale wording is in the scripts/heal_reproduce.sh:19 header comment, flagged by opus-5_5 (as context only, outside the plan grant) and glm-5_3-flash.\n  WHY: Nothing fails at runtime, but the documented contract is now wrong, so readers will think class-qualified node IDs never reach heal_reproduce.sh or the final-CI named list. All four reviewers rated it SEVERITY: NIT, mapped here to low, so there is no severity disagreement. Confidence was 4 (opus-5_5, glm-5_3-flash) and 3 (sonnet-5_5, luna); the max is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cACCEPTANCE: test tests/test_workflow_failure_heal_scope_tests.py red-on-base\u201d\n  expected_change_site: tests/test_workflow_failure_heal_scope_tests.py and its acceptance verification\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description's acceptance table marks this red-on-base check \u201cunmet (passes on base)\u201d, so the required red-on-base result has not been shown.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.md:line 1987, \"(`reproduction_test_list`: `pairs` first, then uncovered `files`, strict ID regex, bare names dropped, cap `2 * FAILING_TEST_LIMIT`)\", and line 1993, \"callers write it from the `pairs` and `files` of `extract_failing_tests`\" | severity=NIT | confidence=4\n  PROBLEM: `reproduction_test_list` (scripts/workflow_failure_heal.py lines 8301-8313) now lists `nodes` first, then pairs no node covers, then files nothing covers, and `extract_failing_tests` (line 5214) now returns a fourth key, `nodes`. Both agents.md lines still describe the old order and the old two keys, and no agents.d fragment corrects them. The same stale wording is in scripts/heal_reproduce.sh line 19, which is outside the plan grant and mentioned for context only.\n  WHY: Nothing fails at runtime, but the documented contract is now wrong, so readers will think class-qualified node IDs never reach heal_reproduce.sh or the final-CI named list.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.md:lines ~1987 and ~1993 in the \"Heal intake reproduction\" paragraph | severity=NIT | confidence=3\n  PROBLEM: `reproduction_test_list` now emits `nodes` first, then uncovered pairs, then uncovered files, and `extract_failing_tests` now returns a fourth key, `nodes`. The agents file still describes the old order and the old two-key shape.\n  WHY: Nothing breaks at runtime, but the agents file is the documented contract and now misleads readers about which IDs `heal_reproduce.sh` receives. The fix is an `agents.d/` fragment or a direct correction of the existing sentences, which \u00a725 allows.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.md:1987, 1993 | severity=NIT | confidence=3\n  PROBLEM: The reproduction docs still say `reproduction_test_list` puts `pairs` before uncovered `files` and that callers build the list from `pairs` and `files`, but the PR adds `nodes` and puts them first.\n  WHY: The documented contract no longer matches the list the code emits, so readers troubleshooting a heal will wrongly expect class-qualified node IDs to be absent.\n- TASK_GAP\n  Requirement: \u201cACCEPTANCE: test tests/test_workflow_failure_heal_scope_tests.py red-on-base\u201d\n  Expected change site: tests/test_workflow_failure_heal_scope_tests.py and its acceptance verification\n  Evidence of absence: The PR description\u2019s acceptance table marks this red-on-base check \u201cunmet (passes on base)\u201d; the required red-on-base result has not been demonstrated.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:line 1987 (\"(`reproduction_test_list`: `pairs` first, then uncovered `files`, strict ID regex, bare names dropped, cap `2 * FAILING_TEST_LIMIT`)\") and line 1993 (\"callers write it from the `pairs` and `files` of `extract_failing_tests`\"); same stale phrasing in scripts/heal_reproduce.sh:19 header comment. | severity=NIT | confidence=4\n  PROBLEM: `extract_failing_tests` now returns a fourth key, `nodes` (scripts/workflow_failure_heal.py:5214), and `reproduction_test_list` emits `nodes` first, then uncovered pairs, then uncovered files (scripts/workflow_failure_heal.py:8301-8313). The agents.md contract text and the heal_reproduce.sh header still describe the old two-key, pairs-first shape, and no `agents.d/` fragment was added.\n  WHY: Nothing fails at runtime; this is drift in the documented contract. `heal_repro.v1` consumers and future edits will be built against a stale description. Suggested fix: an `agents.d/11462-heal-subfailed-class-test-ids.md` fragment plus a one-line comment correction in scripts/heal_reproduce.sh:19.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3d8099c8a88208f05a573baa31d93d0bb58fb20a7267435d91640e0b7c815566",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12023,
+    "run_id": "51816330559",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51816330559",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225170223_fcac5e6ae3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12023,
+    "run_id": "51816330559"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T17:02:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

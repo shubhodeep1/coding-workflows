@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_promote_main_cycle.py:289-350,1362-1363,1522,1683,1973 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3]\n  PROBLEM: The PR sets capture_enabled to true in the shipped .github/ai/alert_inbox.json. Each WARNING/ERROR/CRITICAL alert in the promote-cycle tests now makes a second curl call (the alert-inbox dispatch) that lands in tg_posts. `_fm_tg_texts` then raises StopIteration, and the `len(final[\"tg_posts\"]) == 1` assertions get 2.\n  WHY: CI on head b4c85e2 fails in shards 31, 29, 30, 7 and 5. `_run()` pins no off inbox config or SUPPORT_ROOT_DIR, unlike tests/test_tg_helpers_alert_inbox.py. Reviewers called this BLOCKER, which is mapped to critical.\n- other tests that source scripts/tg_helpers.sh with a curl mock and TG_BOT_SECRET (e.g. tests/test_claude_pool_health_alert.py:43, tests/test_claude_pool_daily_usage.py) | severity=high | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: About 55 test files set TG_BOT_SECRET and may break the same way, because they pin no off inbox config.\n  WHY: These files are unconfirmed and the CI log tail is truncated. Any file that counts curl calls or reads `text=` from every curl call with GH_TOKEN set would fail. Reviewer called this MAJOR, which is mapped to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Activation step for project #9394: turn on alert inbox capture.\" The PR's CI must pass with the new shipped config.\n  expected_change_site: tests/test_promote_main_cycle.py `_run` fixture (lines 311-347) and the assertions on final[\"tg_posts\"] (lines 1363, 1383, 1397, 1409, 1522, 1523, 1683, 1703, 1973, 1974)\n  confidence=5\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: The PR diff and last-run diff contain no edit to tests/test_promote_main_cycle.py, CI shards 31, 29, 30, 7 and 5 fail in that file, and the fixture was not updated the way tests/test_tg_helpers_alert_inbox.py was.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_promote_main_cycle.py:289-350 (`_run()`; env setup 311-338, tg_posts 347; consumers `_fm_tg_texts` 1362-1363, assertions at 1522, 1683, 1973) | severity=BLOCKER | confidence=5\n  PROBLEM: With capture_enabled true in the shipped config, each WARNING/ERROR/CRITICAL alert makes a second curl call (the alert-inbox dispatch) that is logged into tg_posts. `_fm_tg_texts` raises StopIteration, and the tests that assert exactly one post get 2.\n  WHY: CI logs on head b4c85e2 match (shards 31, 29, 30, 7, 5). The PR updated tests/test_tg_helpers_alert_inbox.py but not this file. The suggested fix is an explicit off config under a temp SUPPORT_ROOT_DIR, or filtering tg_posts to api.telegram.org calls.\n- other tests that source scripts/tg_helpers.sh with a curl mock and TG_BOT_SECRET (e.g. tests/test_claude_pool_health_alert.py:43, tests/test_claude_pool_daily_usage.py) | severity=MAJOR | confidence=2\n  PROBLEM: About 55 test files set TG_BOT_SECRET and may break the same way because they pin no off inbox config.\n  WHY: These files are unconfirmed and the CI log tail is truncated. The fix for the confirmed test should be checked against them.\n- HARDENING_SUGGESTIONS: tests/test_promote_main_cycle.py `_run()` lines 331-338. SUPPORT_ROOT_DIR is inherited from the ambient environment and no inbox config is pinned. Suggested fix: write an off alert_inbox.json under tmp/\"support\"/\".github\"/\"ai\" and set run_env[\"SUPPORT_ROOT_DIR\"] (about 4 lines). HARDENING_RISK_SCORE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_promote_main_cycle.py:_fm_tg_texts (1363), 1522, 1683, 1973 | severity=BLOCKER | confidence=5\n  PROBLEM: The PR makes alerts issue two curl calls (Telegram plus dispatch) instead of one for WARNING, ERROR and CRITICAL. Tests expecting one call hit StopIteration in `_fm_tg_texts` and `assert 2 == 1`.\n  WHY: CI failures in tests/test_promote_main_cycle.py in shards 31, 29, 30, 7 and 5.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_promote_main_cycle.py:311-347, 1363, 1383, 1397, 1409, 1522, 1683, 1973 | severity=BLOCKER | confidence=5\n  PROBLEM: Flipping capture_enabled to true makes `tg_send_msg` issue a second curl call (the repository_dispatch to scripts/alert_inbox_capture.sh:294) that lands in `final[\"tg_posts\"]`. `_run()` does not set or unset SUPPORT_ROOT_DIR, so the shipped config is read. `_fm_tg_texts` raises StopIteration on the dispatch entry, and the three `len(final[\"tg_posts\"]) == 1` assertions get 2.\n  WHY: CI on head b4c85e2 fails in shards 31, 29, 30, 7 and 5. The fix is to point SUPPORT_ROOT_DIR at an off config outside the checkout, or to write an explicit off alert_inbox.json into the staged scripts dir.\n- TASK_GAP: Requirement: \"Activation step for project #9394: turn on alert inbox capture.\" The PR's CI must pass with the new shipped config.\n  Expected change site: tests/test_promote_main_cycle.py `_run` fixture (lines 311-347) and the final[\"tg_posts\"] assertions (1363, 1383, 1397, 1409, 1522, 1523, 1683, 1703, 1973, 1974).\n  Evidence of absence: The PR and last-run diffs contain no edit to tests/test_promote_main_cycle.py. CI fails in that file on 5 shards, and the fixture was not updated as tests/test_tg_helpers_alert_inbox.py was. | severity=BLOCKER | confidence=5\n- HARDENING_SUGGESTIONS: (none) HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM minimax_minimax-m3 ===",
+  "fingerprint": "17c9109b4d94eb32881a4c9f2a56887a5d0f180afe8f69de74298b57d7e85983",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10482,
+    "run_id": "46729810641",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46729810641",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201230036_f64c4e10e0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10482,
+    "run_id": "46729810641"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T23:00:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

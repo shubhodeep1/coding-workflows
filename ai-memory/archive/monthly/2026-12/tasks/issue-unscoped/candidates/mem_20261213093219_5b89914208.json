@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal.py:11511-11537 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_heal_source_step_bound_ids` binds same-named steps from more than one workflow job, across the caller and callee documents and via the stripped-label pass. It has no single-owner or doc-index check, so a failing step can add scripts it never ran to the frozen heal scope.\n  WHY: This breaks the documented fail-closed contract and widens the edit allowlist, since the bodies reach step_bodies at lines 11660-11661. Severity disagreement: opus-5_5 rated it NIT, glm-5_3-flash rated the cross-document case MAJOR and the stripped-pass case NIT, and luna rated it MAJOR. The highest is used, with MAJOR mapped to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/workflow_failure_heal.py:11532-11536 | severity=NIT | confidence=3\n  PROBLEM: `_heal_source_step_bound_ids` does not check that the bound steps come from a single workflow job. The cross-document case (caller and callee both have an `autofix` job) and the duplicate-display-name case (`tests-1` and `tests-2` both named `Tests`) both bind several jobs. The ambiguity check at line 11535 runs only when nothing was bound.\n  WHY: Scripts from a non-failing job enter the frozen self-repo scope and can take slots in the 4-entry cap. This contradicts the docstring's fail-closed claim. The suggested fix is to return set() when the bound steps come from more than one owner.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/workflow_failure_heal.py:11532-11535 | severity=MAJOR | confidence=4\n  PROBLEM: Job binding does not require a unique owner or constrain matches to the workflow document containing the failed job. The raw-label and stripped-label passes can bind steps from unrelated jobs.\n  WHY: A matching job key in the caller workflow can bind alongside the failed reusable-workflow job, and a stripped label that matches several jobs returns all their step IDs. At lines 11660-11661 each bound step's run body is collected, so its scripts or prompts can enter the heal's editable scope even though the failed step never ran them.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/workflow_failure_heal.py:11511-11518, 11532, 11534, 11655, 11660-11661 | severity=MAJOR | confidence=4\n  PROBLEM: `_heal_source_step_bound_ids` collects owners from every document, but the binding filter checks only the job key and `name:` and never the doc index. A caller-document job with the same key or name and a same-named step also binds.\n  WHY: For example, the caller's `validate` job step \"Run tests\" adds `scripts/run_ci_tests.sh` to the frozen scope, though the failing step never ran it. This contradicts the docstring at 11502-11504 and widens the edit allowlist of a filed heal issue.\n- scripts/workflow_failure_heal.py:11533-11534 | severity=NIT | confidence=3\n  PROBLEM: When the raw-label pass binds nothing, the stripped-label pass binds every owner whose key or `name:` matches the stripped label, with no uniqueness guard. The single-owner check at 11535 runs only when both passes found nothing.\n  WHY: Jobs `tests-1` and `tests-2`, both named `Tests`, both get bound for a failed `review / Tests (unit)`. This contradicts the docstring at 11505-11507, which promises fail-closed behaviour.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d7c31d07ffb0e284c4a13f9840d0835352a9c41442255e0de55260899bcb6628",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11229,
+    "run_id": "49091940410",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49091940410",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213093219_5b89914208",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11229,
+    "run_id": "49091940410"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T09:32:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

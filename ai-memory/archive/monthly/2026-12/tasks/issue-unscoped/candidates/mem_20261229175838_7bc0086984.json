@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1079-1095,1391-1395 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: When the GitHub runner-list read fails (runner is None), a created, never-registered, off droplet is destroyed as `powered_off` instead of `boot_failed`, and the new `_destroy` block then drops its unused `slow_boot` credit and mark.\n  WHY: The slow-boot fallback-region routing hint is lost on a transient read failure, so the replacement goes to the overloaded main region. Capacity is unaffected. All four reviewers rated this NIT, with confidence 2 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1391-1395 (reached from reconcile lines 1079-1089) | severity=NIT | confidence=3\n  PROBLEM: The `_destroy` drop of the `slow_credited` credit on `powered_off` assumes no boot failure. When the runner-list read failed (runner is None), an unregistered off created droplet is classed `powered_off` and loses its unused credit.\n  WHY: The `status == \"off\"` check runs before the `runners is None` guard at line 1094. The next create of that size goes back to the overloaded main region. Capacity is unaffected.\n- HARDENING_SUGGESTIONS: tools/runner_scaler/runner_scaler/reconcile.py, `_track_vanished` after line 1226. `slow_credited` is pruned only in `_credit_slow_boot` (line 1252), so stale names can remain. Fix: add `self.slow_credited &= set(self.created)` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1079-1090 with 1391-1395 | severity=NIT | confidence=2\n  PROBLEM: The \"off\" branch runs before the `runners is None` guard at line 1094. With a failed runner-list read, an unregistered off created droplet goes to `_destroy(..., \"powered_off\")`, and the new block drops its unused `slow_boot` credit and mark.\n  WHY: The replacement is created in the main region instead of the fallback region. Capacity is unaffected. It needs a runner-list failure and a self-check power-off in the same pass. Suggested fix: skip the drop when `name in self.created and name not in self.online_seen` for reason `powered_off`.\n- HARDENING_SUGGESTIONS: `_track_vanished`, after the `created_in` pruning. `slow_credited` is pruned only inside `_credit_slow_boot`. Fix: add `self.slow_credited &= set(self.created)` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1022-1025, 1082-1089, 1391-1395 | severity=NIT | confidence=4\n  PROBLEM: When the runner-list request fails, runners=None. A slow-credited off droplet not seen running is classified `powered_off` before the failed-read check, and the new cleanup drops its fallback credit.\n  WHY: A transient GitHub API error discards the slow-boot fallback hint, so the next create uses the main region. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1082-1089 and 1391-1395 | severity=NIT | confidence=4\n  PROBLEM: The `_destroy` credit drop on `powered_off` also fires for a created, never-registered, off droplet when the runners-list read failed (`runners_by_repo[repo] = None` at lines 1023-1024). The `boot_failed` branch requires `runner is not None`, so the droplet's pending `slow_boot` credit and mark are dropped.\n  WHY: During a slow-boot burst, one transient API failure plus a self-check power-off sends the replacement to the overloaded main region. Capacity is unaffected. Suggested fix: keep the credit when `name in self.created and runner is None`, or move the drop decision out of the reason-string check.\n- HARDENING_SUGGESTIONS: tools/runner_scaler/runner_scaler/reconcile.py, `_track_vanished` near line 1236. `slow_credited` is pruned only in `_credit_slow_boot` (line 1252). Fix: add `self.slow_credited &= set(self.created)` after the `created_in` update (1 line). HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS: NONE. All PR deliverables are present. The \"3 new tests\" in the description is stale, because 5 tests now exist.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d59ac67b90795dcf05d25546ea51349651b1398acb0a45a2c5d4d009edeff674",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12527,
+    "run_id": "52576152358",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52576152358",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229175838_7bc0086984",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12527,
+    "run_id": "52576152358"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T17:58:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

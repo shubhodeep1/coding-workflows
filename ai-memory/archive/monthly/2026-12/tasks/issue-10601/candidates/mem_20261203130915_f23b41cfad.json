@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the repository should this issue change?\nChoices:\nA) One workflow or pipeline phase (clarify, plan, implement, review/autofix, orchestrate, validate, and so on). Please name it in your answer. (RECOMMENDED)\nB) A helper script under `scripts/` or a prompt under `prompts/`. Please name the file.\nC) Documentation only (README.md, docs/, or an agents.d/ fragment).\nD) Something else. Please describe it.\nQ2: What does \"better\" mean for that part?\nChoices:\nA) Fix a specific bug or failure you've seen. Please include a run link, a log excerpt or the steps to reproduce it. (RECOMMENDED)\nB) Make it faster or cheaper: fewer runner jobs, fewer API calls or fewer tokens.\nC) Make it more reliable or easier to observe: retries, log prefixes, alerts.\nD) Make the docs clearer or more complete.\nE) Add a new feature. Please describe the behaviour you expect.\nQ3: How will we know the issue is done?\nChoices:\nA) A concrete check you state in your answer, for example \"run X no longer fails with Y\" or \"the job count per PR drops from N to M\". (RECOMMENDED)\nB) A focused contract test covering the new or fixed behaviour passes in CI.\nC) No measurable check; a reviewer judges the result.",
+  "fingerprint": "a3955028ac703d7b405c5c93e952352565a9a162ad7e50ff9d56e671116ca33b",
+  "lineage": {
+    "issue_number": 10601,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47111546891",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47111546891",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261203130915_f23b41cfad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10601,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47111546891"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10601 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-03T13:09:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

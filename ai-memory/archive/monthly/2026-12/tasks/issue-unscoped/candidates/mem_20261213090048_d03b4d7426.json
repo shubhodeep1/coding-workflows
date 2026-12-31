@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal.py:11524-11527 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_heal_source_step_bound_ids` puts both the raw job-name segment and its matrix-suffix-stripped form into one label set, so two workflow jobs (for example `Tests (unit)` and `Tests`) with same-named steps both bind. Both `run:` bodies are then collected at 11653-11654.\n  WHY: Scripts and prompts the failing job never ran enter the frozen heal scope and use up the 4-entry HEAL_SCOPE_STEP_SCRIPTS_MAX cap, which can displace the failing job's own paths. Severity disagreement: NIT (anthropic_claude-opus-5_5) vs MAJOR (openai_gpt-6-luna, z-ai_glm-5_3-flash); the highest is used and mapped to high.\n- scripts/workflow_failure_heal.py:11519 (compare 11459) | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `with_step` comprehension counts skipped same-named steps, but `_linked_scope_step_name` ignores skipped steps.\n  WHY: A second job with a skipped same-named step makes `len(with_step)` 2, so `chosen` becomes [] and the source-step scope is lost. This fails closed, and the fix is to add `step.get(\"conclusion\") != \"skipped\"` to the predicate.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/workflow_failure_heal.py:11524-11527 | severity=NIT | confidence=3\n  PROBLEM: The raw segment and the stripped segment both go into `labels`, so two workflow jobs can bind and both `run:` bodies are appended at 11653-11654. This bypasses the `chosen = failed[:1]` narrowing at the label level.\n  WHY: Scripts the failing job never ran enter the heal scope and share the 4-entry cap. Suggested fix: match raw labels first and fall back to stripped labels only when the raw labels bind nothing.\n- scripts/workflow_failure_heal.py:11519 (compare 11459) | severity=NIT | confidence=3\n  PROBLEM: `with_step` counts skipped steps, but `_linked_scope_step_name` ignores them.\n  WHY: This fails closed: `chosen` becomes [] and the source-step scope is lost. Fix: add `and step.get(\"conclusion\") != \"skipped\"`.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/workflow_failure_heal.py:11524-11527 (collection at 11653-11654) | severity=MAJOR | confidence=4\n  PROBLEM: The job-binding labels include the raw final segment and the suffix-stripped form, so for `review / Tests (unit)` they match workflow jobs named both `Tests (unit)` and `Tests` that have same-named steps.\n  WHY: Both jobs' `run:` bodies are scanned, so unrelated scripts and prompts widen the heal scope and can displace the failed job's paths within the 4-entry allowance.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/workflow_failure_heal.py:11524-11527 (collection at 11648/11653) | severity=MAJOR | confidence=4\n  PROBLEM: The raw segment was added to `labels` next to the suffix-stripped form. For `review / Tests (unit)` the labels are `{\"Tests (unit)\", \"Tests\"}`, and line 11527 binds the steps of both jobs when both contain a same-named step.\n  WHY: The unrelated job's scripts use up the HEAL_SCOPE_STEP_SCRIPTS_MAX=4 budget and can displace the failing job's own. This is the widening the function was meant to prevent (comment at 11521-11522). The new test `test_source_step_scripts_bind_only_the_first_failed_job` does not cover the case. Fix: bind on the raw segment first and add the stripped form only when the raw binding is empty.\n- scripts/workflow_failure_heal.py:11519 (compare 11458-11463) | severity=NIT | confidence=3\n  PROBLEM: `with_step` counts a job whose same-named step is skipped, but `_linked_scope_step_name` filters skipped steps out before selecting the name.\n  WHY: A second runtime job with a skipped same-named step makes `len(with_step)` 2, so the longest-step fallback yields no job and the source-step scope is silently lost. Fix: add `step.get(\"conclusion\") != \"skipped\"` to the `any(...)` predicate.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "76f0e0b711bc2591e350f9c017a753a6f3311a7f9ad620e166f55849072624a2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11229,
+    "run_id": "49088961565",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49088961565",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213090048_d03b4d7426",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11229,
+    "run_id": "49088961565"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T09:00:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

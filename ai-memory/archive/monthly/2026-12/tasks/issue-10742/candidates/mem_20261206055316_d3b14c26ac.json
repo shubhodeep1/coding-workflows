@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10742,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10742\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10746\",\"pr_number\":10746,\"branch\":\"ai/issue-10742\",\"run_id\":\"47613305282\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47613305282\",\"changed_files\":[\"agents.d/10742-validation-discovery-family-override.md\",\"changelog.d/10742-flask-entry-target-and-repo-checks-seed.md\",\"scripts/render_validation_templates.py\",\"scripts/templates/slot_manifest.schema.json\",\"scripts/validation_discovery_bootstrap.py\",\"scripts/validation_refresh_runner.py\",\"tests/test_render_validation_templates.py\",\"tests/test_validation_discovery_bootstrap.py\"]}",
+  "fingerprint": "bc632d2fe95c1eb117af7f3e1319d7850a83de1c7fa719fea5c2a3e07bed7f33",
+  "lineage": {
+    "issue_number": 10742,
+    "parent_ids": [],
+    "pr_number": 10746,
+    "run_id": "47613305282",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47613305282",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10746"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261206055316_d3b14c26ac",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10742,
+    "level": "run",
+    "pr_number": 10746,
+    "run_id": "47613305282"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10742: https://github.com/shubhodeep1/coding-workflows/pull/10746",
+  "timestamps": {
+    "created_at": "2026-12-06T05:53:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

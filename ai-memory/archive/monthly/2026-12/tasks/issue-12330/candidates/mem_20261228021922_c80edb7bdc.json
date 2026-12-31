@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which cause should this issue fix? Check the end of the \"Phase 6: Simulate review-blocked and verify poller handles it\" step log in gate run 52194351475 before choosing.\nChoices:\nA: The poller run failed to register: the log shows `dispatch did not register a branch-scoped run within 90 seconds` or `Ambiguous ... registration`. Open PR #12328 already replaces that matching, so this issue waits for #12328 to merge and then confirms the next promote cycle's gate passes, with no separate code here. (RECOMMENDED)\nB: Creating the tracking issue failed: a bare `gh: ... HTTP 403/5xx` line with no `Created tracking issue #` line. Wrap the create POST in `scripts/stable_e2e_step_review_blocked_sim.sh` (lines 66-76) so it captures the API error, prints an `::error::` line and checks that `TRACKING_NUMBER` is a positive integer. Add a contract test in `tests/test_test_and_mark_stable_review_blocked_budget.py`.\nC: Posting the state comment failed: the log shows `::error::Failed to post orchestrator state comment`. Extend the retry at lines 141-149 to only the transient error class the log shows (5xx or a secondary rate limit), keep failing fast on auth and validation errors, and add a contract test.\nD: Build nothing; close this issue as not planned. The failure was a one-off transient error, and the next promote cycle's gate passed.\nQ2: The heal-scope marker leaves out `scripts/stable_e2e_step_review_blocked_sim.sh`. How should scope be handled?\nChoices:\nA: Widen this issue's scope to add `scripts/stable_e2e_step_review_blocked_sim.sh`, alongside the paths already listed (`tests/**`, `changelog.d/*.md`, etc.). (RECOMMENDED)\nB: Keep the current scope and limit changes to `scripts/promote_main_cycle.sh`, `.github/workflows/promote-main-to-stable.yml`, `tests/**` and `changelog.d/*.md`.\n**Note:** B conflicts with Q1:B and Q1:C, because both of those need to edit `scripts/stable_e2e_step_review_blocked_sim.sh`. Picking B with either of them will send this back for re-clarification. B fits Q1:A or Q1:D.",
+  "fingerprint": "c6a72ddd4e97a05d66fa2a0cd5dd800a0b5aad9c6a637862fceb82a115131369",
+  "lineage": {
+    "issue_number": 12330,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52207974937",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52207974937",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261228021922_c80edb7bdc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12330,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52207974937"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12330 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-28T02:19:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

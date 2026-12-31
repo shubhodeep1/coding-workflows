@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The suggested fix edits `scripts/unblock_actions.py`, which this heal issue's scope does not allow. How should the fix be delivered?\nChoices:\n- A: Fix it inside the current heal scope. In `scripts/unblock_judge.sh`, where the judge applies a `watchdog-stall` reset to an issue that carries `ai:implementation-failed`, add a `remove_label` for that label. Add regression tests under `tests/**` and a `changelog.d/` fragment. `unblock_actions.py` stays untouched. (RECOMMENDED)\n- B: Close this heal issue as out of scope and file a regular issue (not a heal issue) whose `files_touched` covers `scripts/unblock_actions.py` and `tests/test_unblock_actions.py`. That issue applies the fix exactly as suggested (the `_approve` drop, the `/reclarify` removal and the open-PR route).\n- C: Make no code change here. Record in the plan that the fix needs a scope the heal route cannot grant, and leave the item for a person to file.\nQ2: Open PR #12183 (for #11770) changes `scripts/unblock_actions.py`, `scripts/label_helpers.sh`, `implement.yml` and `orchestrate_poll_process.sh`, and may already clear `ai:implementation-failed` on standalone issues. Should this fix wait for it?\nChoices:\n- A: Go ahead now, independently. Keep the change limited to the `watchdog-stall` reset so that a later merge of #12183 conflicts as little as possible. (RECOMMENDED)\n- B: Wait until #12183 merges, then re-check whether this defect still exists before planning.\n**Note:** if you choose Q1:B, Q2:A means the new issue edits the same `unblock_actions.py` region that #12183 changes, so expect a merge conflict.",
+  "fingerprint": "748b7590915fb773abd86d719c49b200c10f184cebd30539e49b1e3ca52449f4",
+  "lineage": {
+    "issue_number": 12211,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51977425101",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51977425101",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226165112_556e987450",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12211,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51977425101"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12211 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T16:51:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11076,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11076\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12136\",\"pr_number\":12136,\"branch\":\"ai/issue-11076\",\"run_id\":\"51913620237\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51913620237\",\"changed_files\":[\".github/workflows/implement.yml\",\"agents.d/11076-implement-issue-closed-mid-run.md\",\"changelog.d/11076-implement-issue-closed-mid-run.md\",\"tests/test_phase_skip_gate_telemetry_contract.py\"]}",
+  "fingerprint": "a896b3c720880b27c10147e71fd6b3af8b8d60246104324349e7e84ce3bdb408",
+  "lineage": {
+    "issue_number": 11076,
+    "parent_ids": [],
+    "pr_number": 12136,
+    "run_id": "51913620237",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51913620237",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12136"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226081139_269c4edf03",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11076,
+    "level": "run",
+    "pr_number": 12136,
+    "run_id": "51913620237"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11076: https://github.com/shubhodeep1/coding-workflows/pull/12136",
+  "timestamps": {
+    "created_at": "2026-12-26T08:11:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

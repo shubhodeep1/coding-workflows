@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What should happen when the Claude key broker is throttled (429 or 5xx after its 3 tries) and implement has no Claude credential?\nChoices:\nA: Treat a throttled broker as a capacity shortage. Classify `broker_unavailable_429` and `broker_unavailable_5xx` as capacity, so the role gets the existing capacity wait (exit 80) and resumes later instead of failing. Any other `no_credential` reason stays a refusal (exit 76). Changes `scripts/ai_engine.sh` and possibly `scripts/claude_pool_token.sh`. (RECOMMENDED)\nB: Keep the refusal (exit 76), but have the implement retry loop stop at once on a refused `no_credential` attempt. It would report an accurate infrastructure diagnostic and not write `codex_stuck_in_exploration.flag`, following the #11138 `all_accounts_crashed` pattern. Changes `scripts/implement_step_run_codex_implementation.sh`.\nA+B: Both: capacity wait for a throttled broker, plus accurate handling in the implement loop for any remaining `no_credential` refusal. (RECOMMENDED)\nC: Treat it as a transient broker outage and make no code change; the plan only records the diagnosis. **Note:** if you pick C, Q2 doesn't apply.\nQ2: The fix belongs in `scripts/`, which is outside this issue's heal scope (`.github/workflows/implement.yml`, `.github/workflows/internal-implement.yml`, `tests/**`, `changelog.d/*.md`). May the plan go beyond that scope?\nChoices:\nA: Yes. Add only the scripts that Q1 needs (`scripts/ai_engine.sh`, `scripts/claude_pool_token.sh`, `scripts/implement_step_run_codex_implementation.sh`), plus their contract tests and a changelog fragment. (RECOMMENDED)\nB: No. Stay inside the declared scope; if no fix fits there, the plan records the diagnosis only, which is the same as Q1:C. **Note:** B can't be combined with Q1:A, Q1:B or Q1:A+B; picking B with any of them will need re-clarification.",
+  "fingerprint": "191e5ff0381098c953c1822cfbda6c280f94e3dd56d1cca9c9082c76a4fc60d0",
+  "lineage": {
+    "issue_number": 12109,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51911850891",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51911850891",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226065727_e9c041758a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12109,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51911850891"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #12109 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T06:57:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

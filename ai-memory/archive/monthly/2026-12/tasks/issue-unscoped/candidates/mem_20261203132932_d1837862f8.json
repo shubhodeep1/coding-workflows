@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Record in the PR body that the separately edited live copy was dropped (synced) in favour of the template copy, using Refs #10249, Refs #10312, and Refs #10374, with no auto-close keywords.\n  expected_change_site: Pull Request description/body\n  confidence=[5]\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The PR body still contains outdated information and uses \"Closes\" instead of the required \"Refs\" links for issue #10374, and lacks the note about syncing the live hook to the template. (Source severity: NIT)\n- requirement: Run both pytest files (`tests/test_claude_template_live_parity.py` and `tests/test_prepush_affected_tests.py`) and confirm both pass, and refresh the acceptance table.\n  expected_change_site: Pull Request description/body\n  confidence=[5]\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The acceptance table in the PR body still shows \"unmet\" statuses, which is out of date as the head CI is now green. The parity test cannot be run in the current workspace to confirm, but the head CI status indicates correctness. (Source severity: NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP:\n  Requirement: Record in the PR body that the separately edited live copy was dropped (synced) in favour of the template copy, using Refs #10249, Refs #10312, and Refs #10374, with no auto-close keywords.\n  Expected change site: Pull Request description/body\n  Evidence of absence: The PR body still contains outdated information and uses \"Closes\" instead of the required \"Refs\" links for issue #10374, and lacks the note about syncing the live hook to the template.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP:\n  Requirement: Run both pytest files (`tests/test_claude_template_live_parity.py` and `tests/test_prepush_affected_tests.py`) and confirm both pass, and refresh the acceptance table.\n  Expected change site: Pull Request description/body\n  Evidence of absence: The acceptance table in the PR body still shows \"unmet\" statuses, which is out of date as the head CI is now green. The parity test cannot be run in the current workspace to confirm, but the head CI status indicates correctness.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===",
+  "fingerprint": "f27b8b4c1e9fffdbcdb5b05cdfce42ed8218fb1ab4dca19f8671327a7b9bdc63",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10376,
+    "run_id": "47112293763",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47112293763",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203132932_d1837862f8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10376,
+    "run_id": "47112293763"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-03T13:29:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

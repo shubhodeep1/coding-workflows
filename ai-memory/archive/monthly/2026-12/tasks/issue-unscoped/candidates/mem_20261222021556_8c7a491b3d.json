@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"New switch `PRIORITY_LANE_LEASE_HOLDERS_ENABLED` (default `true`; `false` = today's behaviour), wired in the workflows that already pass `PRIORITY_LANE_WAIT_MINUTES`.\" The issue's `files_touched` (and \u00a718.E entry points) list `.github/workflows/orchestrate_poll.yml`.\n  expected_change_site: `.github/workflows/orchestrate_poll.yml`, the merge-train step env block (lines 410-412) that already sets `PRIORITY_LANE_ENABLED` / `PRIORITY_LANE_WAIT_MINUTES` / `PRIORITY_LANE_MAX_DEFER_MINUTES`; also `.github/workflows/cancel_on_pr_close.yml` line 516 (per anthropic_claude-opus-5_5)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR adds the switch only to the two `review_autofix_sweep.yml` steps (lines 337 and 1365; ~335 and ~1364 per z-ai_glm-5_3-flash). Neither `orchestrate_poll.yml` nor `cancel_on_pr_close.yml` has a hunk in the diff. The poll merge-train env block still passes `PRIORITY_LANE_WAIT_MINUTES` and `PRIORITY_LANE_MAX_DEFER_MINUTES` without the switch, and `tests/test_review_priority_lane.py::test_poll_and_close_release_steps_pass_the_settings` asserts that block's contents. All reviewers rated this SEVERITY: NIT with no runtime effect: `_mt_priority_lane_defer_for_base` is unchanged and does not read the switch, plan item 1 and the Acceptance section limit the hold to review and final-CI dispatches, and earlier editor rounds deferred this on purpose. It remains a literal mismatch with the issue's wording.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"New switch `PRIORITY_LANE_LEASE_HOLDERS_ENABLED` (default `true`; `false` = today's behaviour), wired in the workflows that already pass `PRIORITY_LANE_WAIT_MINUTES`.\" The issue's files_touched also lists `.github/workflows/orchestrate_poll.yml`.\n  Expected change site: the env block of `.github/workflows/orchestrate_poll.yml` (lines 410-412), which already passes `PRIORITY_LANE_ENABLED`, `PRIORITY_LANE_WAIT_MINUTES` and `PRIORITY_LANE_MAX_DEFER_MINUTES`. Also `.github/workflows/cancel_on_pr_close.yml` line 516, which passes `PRIORITY_LANE_WAIT_MINUTES` as well.\n  Evidence of absence: the PR adds the switch only to the two steps in `review_autofix_sweep.yml` (lines 337 and 1365). Neither `orchestrate_poll.yml` nor `cancel_on_pr_close.yml` has a hunk in the diff. No runtime effect today: the lease-grant surface (`_mt_priority_lane_defer_for_base`) does not read the switch, plan item 1 and Acceptance limit the hold to review and final-CI dispatches, and the previous editor round deferred it on purpose. Still a literal mismatch with the issue's wiring requirement and files_touched list.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"New switch `PRIORITY_LANE_LEASE_HOLDERS_ENABLED` (default `true`; `false` = today's behaviour), wired in the workflows that already pass `PRIORITY_LANE_WAIT_MINUTES`.\" The issue's `files_touched` also lists `.github/workflows/orchestrate_poll.yml`.\n  Expected change site: `.github/workflows/orchestrate_poll.yml`, in the merge-train step env block that already sets `PRIORITY_LANE_ENABLED`, `PRIORITY_LANE_WAIT_MINUTES` and `PRIORITY_LANE_MAX_DEFER_MINUTES`.\n  Evidence of absence: the PR has no `orchestrate_poll.yml` hunk; the switch appears only in the two `review_autofix_sweep.yml` steps. Nothing in the poll workflow reads the switch because `_mt_priority_lane_defer_for_base` is unchanged; the issue's plan and acceptance limit the hold to review and final-CI dispatches, and an earlier editor round deliberately deferred this. A literal-wording gap with no runtime effect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"New switch `PRIORITY_LANE_LEASE_HOLDERS_ENABLED` (default `true`; `false` = today's behaviour), wired in the workflows that already pass `PRIORITY_LANE_WAIT_MINUTES`.\"\n  Expected change site: `.github/workflows/orchestrate_poll.yml`, in the merge-train step's environment block.\n  Evidence of absence: The PR adds the switch to two steps in `.github/workflows/review_autofix_sweep.yml`, but has no hunk for `.github/workflows/orchestrate_poll.yml`. Its merge-train environment block still passes `PRIORITY_LANE_WAIT_MINUTES` and `PRIORITY_LANE_MAX_DEFER_MINUTES` without the new switch.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"New switch `PRIORITY_LANE_LEASE_HOLDERS_ENABLED` (default `true`; `false` = today's behaviour), wired in the workflows that already pass `PRIORITY_LANE_WAIT_MINUTES`.\" The issue's `files_touched` and \u00a718.E entry points name `.github/workflows/orchestrate_poll.yml`.\n  Expected change site: `.github/workflows/orchestrate_poll.yml`, the merge-train step env block that already sets `PRIORITY_LANE_ENABLED` / `PRIORITY_LANE_WAIT_MINUTES` / `PRIORITY_LANE_MAX_DEFER_MINUTES` (asserted by `tests/test_review_priority_lane.py::test_poll_and_close_release_steps_pass_the_settings`).\n  Evidence of absence: the PR changed-files list contains no `orchestrate_poll.yml` hunk; the switch is wired only in the two `review_autofix_sweep.yml` steps (review step ~line 335 and final-CI step ~line 1364). Prior editor rounds deferred this twice, reasoning that nothing in that workflow reads the switch while the lease-grant surface (`_mt_priority_lane_defer_for_base`) is unchanged per plan item 1 \u2014 a literal wording deviation from the issue, not a runtime defect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "64478b4ea00532c05eb33e0a8f60d378adb47b469297e87b8e5342562eaab58b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11670,
+    "run_id": "50950038453",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50950038453",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222021556_8c7a491b3d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11670,
+    "run_id": "50950038453"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T02:15:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

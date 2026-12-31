@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/runner-image-rebake.yml:42-45 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The \"Checkout repository\" step has no `ref:` pin (only `fetch-depth: 1`), so a `workflow_dispatch` on a non-default branch runs that branch's `rebake.sh` and `rebake_render.py` with `RUNNER_REBAKE_DO_TOKEN` (lines 71-80).\n  WHY: The job `if:` guards only the repository, not the ref, so unreviewed branch code runs with a DigitalOcean token that can update the production scaler app and create or delete droplets and snapshots. The reviewers rated this BLOCKER. The sibling workflows runner-env-gap-check.yml and runner-scaler-health-probe.yml (line 38 in both) already pin the default branch.\n- tests/test_workflow_checkout_integration_ref_audit.py:75 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The ALLOWLIST_EXCEPTIONS entry for runner-image-rebake.yml says the workflow checks out the default branch only, but the workflow has no such pin.\n  WHY: The false rationale lets the ref audit pass and hides the missing pin. Severity disagreement: opus-5_5 rated it MAJOR and glm-5_3-flash rated it BLOCKER, so the highest is used. Pinning the checkout ref makes the rationale true.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/runner-image-rebake.yml:42-45 (and 71-80) | severity=BLOCKER | confidence=5\n  PROBLEM: The checkout has no `ref:` pin, so a dispatch on a non-default branch runs that branch's `rebake.sh` and `rebake_render.py` with `DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.RUNNER_REBAKE_DO_TOKEN }}`. The sibling workflows already pin the default branch.\n  WHY: Anyone with write access can run unreviewed code with a token that can update the production scaler app and create or delete droplets and snapshots. The fix is to add `ref: ${{ github.event.repository.default_branch || github.ref_name }}` under `with:` at line 44.\n- tests/test_workflow_checkout_integration_ref_audit.py:75 | severity=MAJOR | confidence=5\n  PROBLEM: The allowlist entry claims a default-branch-only checkout that runner-image-rebake.yml (lines 42-45) does not have.\n  WHY: The false exemption lets the ref audit pass and hides the SECURITY gap. It has the same root cause as the finding above, and pinning the ref makes the rationale true.\n- HARDENING_SUGGESTION: .github/workflows/runner-image-rebake.yml:44-45 (about 3 lines). Add the default-branch `ref:` pin with the same comment as runner-scaler-health-probe.yml lines 35-37.\n- HARDENING_SUGGESTION: tools/runner_scaler/env_gap_check.py, hosted_baseline() and its call inside check() (about 6 lines). Each flagged droplet job lists up to 50 runs and then makes one jobs call per run, which costs up to about 51 GH_PAT calls each, every hour. Cache the baseline in a dict keyed by (repo, workflow_id, job_name).\n- HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/runner-image-rebake.yml:42-45 (and 71-80) | severity=BLOCKER | confidence=5\n  PROBLEM: The checkout is not pinned to the default branch. A `workflow_dispatch` on a non-default ref runs that ref's rebake code with a token that can modify the scaler app and manage droplets and snapshots.\n  WHY: The job condition restricts the repository, not the ref. A branch with modified rebake scripts would run with production DigitalOcean credentials.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/runner-image-rebake.yml:42-45 (and line 50) | severity=BLOCKER | confidence=5\n  PROBLEM: The checkout sets only `fetch-depth: 1` with no `ref:` pin. runner-env-gap-check.yml received this pin in the last run (lines 36-39), but runner-image-rebake.yml did not, although its script runs with a more powerful secret. The allowlist entry at tests/test_workflow_checkout_integration_ref_audit.py:75 also declares a default-branch-only checkout that the workflow does not enforce.\n  WHY: On a dispatch from a non-default branch, that branch's `rebake.sh` and `rebake_render.py` run with `secrets.RUNNER_REBAKE_DO_TOKEN`, which can update the production scaler app (`doctl apps update`) and create or delete droplets and snapshots. The declared allowlist rationale is false at runtime.\n- .github/workflows/runner-image-rebake.yml:42-45 (interacting with tests/test_workflow_checkout_integration_ref_audit.py:75) | severity=BLOCKER | confidence=5\n  PROBLEM: The allowlist rationale added in the last run says the workflow \"checks out the default branch only\", but the YAML has no `ref:` pin, unlike the pinned runner-env-gap-check.yml fixed in the same run. A dispatch from any branch runs that branch's `rebake.sh` and `rebake_render.py` with `RUNNER_REBAKE_DO_TOKEN`.\n  WHY: Branch code gains access to a token authorized to update the scaler app and delete snapshots and droplets, beyond the capability scope the change declares.\n- HARDENING_SUGGESTION: .github/workflows/runner-image-rebake.yml:44-45 (about 3 lines). Add the two-line comment and `ref: ${{ github.event.repository.default_branch || github.ref_name }}`, mirroring runner-env-gap-check.yml lines 36-39.\n- HARDENING_SUGGESTION: tools/runner_scaler/env_gap_check.py, hosted_baseline() and its call in check() (about 6-8 lines). Each flagged droplet job re-lists the workflow's completed runs (up to 50) plus a jobs call per run. With 8 jobs per repo this can burn GH_PAT rate limit on the hourly run. Cache `hosted_baseline` results keyed by (repo, workflow_id, job name).\n- HARDENING_RISK_SCORE: 5\n- VERIFICATION NOTES: The rebake checkout gap was verified on the working tree. The last run's agents.md edit (removal of `promo_copy` from the hourly tg_group_pool kinds) was checked against scripts/tg_group_pool.py (CADENCE_KINDS line 89, KIND_CAPS lines 94-101, BRIDGE_EVIDENCE_KINDS lines 109-111) and scripts/templates/tg_group_pool_hourly.md. The documentation matches the code, so there is no stale-doc finding.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f378d52c462a1b35b631a2a7f94be06e01bbaff3d185957cdfec7de76e8bee57",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11404,
+    "run_id": "49834576341",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49834576341",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216161433_e162141d40",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11404,
+    "run_id": "49834576341"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T16:14:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

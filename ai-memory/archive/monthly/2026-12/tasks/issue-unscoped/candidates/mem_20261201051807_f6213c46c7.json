@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:23640-23641 | severity=low | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The use of `printf -v \"${_srrsl_name}\"` for dynamic variable assignment within `_stall_retrigger_review_skip_log` is unconventional and fragile.\n  WHY: It works with the current hardcoded variable list, but the pattern is brittle if the function is extended later (reviewer rated NIT).\n- tests/test_stall_retrigger_review_skip_log.py:407-410 | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The fixture `_standalone_dispatch_first_run(mock_store_extra={\"pr_named_listing_fail\": True})` in STANDALONE_CASES[\"listing_incomplete\"] cannot drive the standalone arm to `reason=listing_incomplete detail=direct`. The direct check's `gh run list` (scripts/orchestrate_poll_process.sh:21150-21154) is not failed by that mock, so the arm logs `dispatch_already_active detail=dispatch_first` instead (:32531-32534, :32608-32610).\n  WHY: The assertion `lines == [expected]` compares against a line no code path produces on this fixture, so the test cannot pass. Reviewer rated MAJOR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Add a test that covers each skip reason.\" (Issue #10168, goal 1)\n  expected_change_site: tests/test_stall_retrigger_review_skip_log.py\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3]\n  EVIDENCE: Executor `default_branch_unavailable`, executor `listing_incomplete` with `detail=direct`, and the executor-arm `merge_train`/`capacity_wait`/`pr_ai_hold` guards have no behavioural test through the poller harness, only static-contract coverage. Sonnet also lists standalone `pr_lookup_failed` with `detail=implementation`. Severity disagreement: Sonnet rated NIT with confidence 2, Gemini and MiniMax rated MAJOR. The module docstring explains the harness-scope trade-off.\n- requirement: no failing CI check on the PR head (failed external check `copilot-pull-request-reviewer`)\n  expected_change_site: none (could not be mapped to the diff)\n  confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The log shows `Prompt too big after adding system message` / `custom_instructions_too_large` (HTTP 422), caused by the size of AGENTS.md and CLAUDE.md, which this PR does not touch. Rated NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- (No findings reported in the standard issue shape; the two items below are TASK_GAPs.)\n- TASK_GAP: Requirement: \"Add a test that covers each skip reason.\" (Issue #10168, goal 1)\n  Expected change site: `tests/test_stall_retrigger_review_skip_log.py`\n  Evidence of absence: Four sites have no behavioural test through the poller harness: executor `default_branch_unavailable`, executor `listing_incomplete` with `detail=direct`, standalone `pr_lookup_failed` with `detail=implementation`, and the executor-arm `merge_train`, `capacity_wait` and `pr_ai_hold` guards. Every reason token is pinned by the static-contract tests. Closing the remaining sites needs shared-harness changes outside the plan grant's intent.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- TASK_GAP: Requirement: no failing CI check on the PR head (failed external check `copilot-pull-request-reviewer`)\n  Expected change site: none\n  Evidence of absence: The log shows `custom_instructions_too_large` (HTTP 422), caused by AGENTS.md and CLAUDE.md size. The PR does not touch either file.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/orchestrate_poll_process.sh:23640-23641 | severity=NIT | confidence=4\n  PROBLEM: The use of `printf -v \"${_srrsl_name}\"` for dynamic variable assignment within `_stall_retrigger_review_skip_log` is unconventional and fragile.\n  WHY: It is brittle if the function is extended in future.\n- TASK_GAP: Requirement: \"Add a test that covers each skip reason.\" (Issue #10168 Goal 1)\n  Expected change site: tests/test_stall_retrigger_review_skip_log.py\n  Evidence of absence: The executor `default_branch_unavailable` site and the executor `listing_incomplete` direct check site lack behavioural tests through the poller harness. The static contract covers them.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP: Requirement: \"Add a test that covers each skip reason.\" (Issue #10168 Goal 1)\n  Expected change site: tests/test_stall_retrigger_review_skip_log.py (executor branch)\n  Evidence of absence: Executor `default_branch_unavailable`, executor `listing_incomplete` on the direct check, and executor-arm `merge_train`/`capacity_wait`/`pr_ai_hold` have no behavioural test through `_run_poller`. No test asserts that the executor arm emits `path=executor reason=pr_ai_hold`. The six new behavioural cases do not reach these three sites.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_stall_retrigger_review_skip_log.py:407-410 | severity=MAJOR | confidence=4\n  PROBLEM: The fixture `_standalone_dispatch_first_run(mock_store_extra={\"pr_named_listing_fail\": True})` cannot drive the standalone arm to `reason=listing_incomplete detail=direct`. The mock only fails listings carrying `--event workflow_dispatch` (tests/test_orchestrate_poll_process.py:2065-2067) or the PR-named REST handler (:3483-3485). The direct check (scripts/orchestrate_poll_process.sh:21150-21154) therefore returns `[]` and `_direct_inflight_review_run_on_branch` returns \"\" (:32496). The dispatch-first branch (:32517-32527) then fails closed (:33820-33823), `_dispatch_review_for_conflicts` returns rc 2 (:34218-34219), and the arm logs `dispatch_already_active detail=dispatch_first` (:32531-32534, :32608-32610).\n  WHY: No code path produces the asserted line, so the test cannot pass against the current script. The \"45 passed\" gate claim is unverified or the suite is red.\n- Note (not a finding): Goal 1 is satisfied at the static-contract level. The residual behavioural gaps were deferred and documented in the module docstring, and the shellcheck gate failure is not mappable to a diff hunk.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d4b2882f73c75c6158e1966573646589e265eaef72a0e6d8b8a11a6decba04bb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10436,
+    "run_id": "46573803894",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46573803894",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201051807_f6213c46c7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10436,
+    "run_id": "46573803894"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T05:18:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

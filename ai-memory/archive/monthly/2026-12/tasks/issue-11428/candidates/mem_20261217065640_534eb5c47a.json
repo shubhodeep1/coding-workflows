@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The intake shell script, not the Python file, adds labels when a heal issue is created and when an occurrence is recorded. How should the `files_touched` scope change?\nChoices:\nA) Add `scripts/workflow_failure_heal_intake.sh` to `files_touched`. A small helper in `scripts/workflow_failure_heal.py` decides `priority=default_branch_ci|none`, using `MAIN_CI_WORKFLOW_NAMES` and the default branch. The intake script calls it, adds `--label ai:priority` (and makes sure the label exists) at creation, and adds the label on an occurrence when the issue lacks it. (RECOMMENDED)\nB) Add `scripts/workflow_failure_heal_intake.sh` to `files_touched` and keep the whole decision in the shell script. Then `scripts/workflow_failure_heal.py` is not changed at all.\nC) Keep `files_touched` as written: only Python changes. Labels are not added at creation or on an occurrence, so this does not do what the issue asks.",
+  "fingerprint": "d4880bfc0adaf81e962a02bda58f78fae57fb65518ef9c8ef65abfea4f1f3aef",
+  "lineage": {
+    "issue_number": 11428,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49995508884",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49995508884",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261217065640_534eb5c47a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11428,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49995508884"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11428 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-17T06:56:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

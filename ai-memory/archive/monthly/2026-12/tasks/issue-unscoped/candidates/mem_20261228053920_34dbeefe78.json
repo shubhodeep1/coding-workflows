@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:147 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The \"Used By\" column of the `CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED` row lists only `sync-claude-live-copies`, but the PR now also reads the switch in `review_autofix.yml`, `orchestrate_poll.yml` and `cancel_on_pr_close.yml`.\n  WHY: The problem is documentation only and nothing fails at runtime, but an operator who uses the column to find which workflows read the switch will miss three of them; all four reviewers rated it NIT (mapped to low here), and confidence ranged from 3 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:the `CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED` row (around line 147), Used By column \"| `CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED` | No | `true` | sync-claude-live-copies |\" | severity=NIT | confidence=4\n  PROBLEM: The last run added this variable to the env blocks of review_autofix.yml (lines 1215, 1362, 3672, 4351, 4390, 4490 and 4634), orchestrate_poll.yml (lines 400, 2097, 2502, 2829 and 2972) and cancel_on_pr_close.yml (line 500), but the Used By column still lists only sync-claude-live-copies.\n  WHY: Nothing breaks at runtime; an operator who looks in the Used By column will miss review_autofix, orchestrate_poll and cancel_on_pr_close, although setting the switch to `false` now changes how all three handle the merge hold.\n- HARDENING: scripts/pr_checks_lib.sh `_claude_live_copy_auto_check_args`, the jq prefix test `ltrimstr(\" \") | ltrimstr(\"\\n\")`\n  PROBLEM: The shell test strips one leading space and one newline, while the Python `auto_check_records` uses `.lstrip()`, so a record with other leading whitespace is never fetched and never released (fails closed; does not trigger today).\n  WHY: Suggested fix: replace the two ltrimstr calls with `sub(\"^\\\\s+\"; \"\")` (1 line).\n- HARDENING: scripts/review_autofix_step_claude_live_premerge_check.sh Step 8, the second `_claude_live_copy_premerge_hold check`\n  PROBLEM: If the comment list read right after the POST misses the new comment, the step logs `held approved` although an approve record was posted; only the log line is wrong.\n  WHY: Suggested fix: when clp_reason is `approved` and the re-check does not read mirror_released_auto_check, log `held approve_posted_recheck_pending` (3 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:the `CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED` row; its \"Used By\" column reads `sync-claude-live-copies` | severity=NIT | confidence=3\n  PROBLEM: The PR now also reads this variable in `review_autofix`, `orchestrate_poll` and `cancel_on_pr_close`, but the column lists only the post-merge workflow.\n  WHY: Nothing fails at runtime; the column is documentation only, so an operator who looks up which workflows read the switch will miss three of them.\n- HARDENING: scripts/pr_checks_lib.sh `_claude_live_copy_auto_check_args`, the jq prefix gate\n  PROBLEM: The gate strips one leading space and one newline, but the Python `auto_check_records` uses `.lstrip()`, so a record with more leading whitespace is never fetched and the head stays held (fails closed).\n  WHY: Suggested fix: replace the two `ltrimstr` calls with `gsub(\"^[\\n ]+\"; \"\")` (1 line). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:147, `CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED` row, \"Used By\" column | severity=NIT | confidence=4\n  PROBLEM: The row lists only `sync-claude-live-copies`, although this change also wires the switch into `review_autofix.yml`, `orchestrate_poll.yml`, and `cancel_on_pr_close.yml`.\n  WHY: The switch works at runtime, but operators who rely on the table will miss its effect on the pre-merge check and the hold-release paths.\n- HARDENING: scripts/review_autofix_step_claude_live_premerge_check.sh:212-220, post-record hold recheck\n  PROBLEM: If the hold recheck does not yet see an approve record that was posted successfully, the log reports `held approved`, which mixes up the review verdict with the release outcome.\n  WHY: Suggested fix: log a distinct reason such as `approve_posted_recheck_pending` when `clp_reason=approved` but the hold recheck is not clear (3 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:line 147, the `CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED` row, \"Used By\" column | severity=NIT | confidence=4\n  PROBLEM: The \"Used By\" column still reads only `sync-claude-live-copies`, but the last run wired this variable into `.github/workflows/review_autofix.yml` (7 env blocks including the new pre-merge step), `.github/workflows/orchestrate_poll.yml` (5 env blocks) and `.github/workflows/cancel_on_pr_close.yml` (1 env block).\n  WHY: No runtime failure; an operator who consults the column will miss the three workflows that now gate the auto_check release on the switch.\n- HARDENING: scripts/pr_checks_lib.sh `_claude_live_copy_auto_check_args`, line 6827 (the jq record-marker gate)\n  PROBLEM: The shell gate uses `ltrimstr(\" \") | ltrimstr(\"\\n\")` while the Python verifier `auto_check_records` (scripts/sync_claude_live_copies.py) uses `.lstrip()`, so a record with two or more leading spaces/newlines passes the Python check but is never fetched by the shell gate, which leaves the head unreleased (silent fail-closed divergence).\n  WHY: Suggested fix: replace the two `ltrimstr` calls with `gsub(\"^[\\\\n ]+\"; \"\")` (1 line). HARDENING_RISK_SCORE: 1.\n- HARDENING: scripts/review_autofix_step_claude_live_premerge_check.sh step 8, after the record POST (~line 218-224)\n  PROBLEM: If the re-check's comment list briefly misses the record that was just posted, the step logs `held <reason>` (e.g. `approved`) although the approval was recorded; only the log line is misleading.\n  WHY: Suggested fix: when `clp_reason` is `approved` and the re-check does not read `mirror_released_auto_check`, log reason `approve_posted_recheck_pending` (3 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "270f1a4566f1219e5615674f1bc7a12a111943c55b9e9811edd6461d9586cf0e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12340,
+    "run_id": "52230492746",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52230492746",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228053920_34dbeefe78",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12340,
+    "run_id": "52230492746"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T05:39:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

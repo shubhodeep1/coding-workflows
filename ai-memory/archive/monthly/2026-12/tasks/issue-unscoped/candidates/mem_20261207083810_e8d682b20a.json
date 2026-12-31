@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/10814-prepush-heredoc-push-false-positive.md:8 | severity=major | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The delimiter warning (\"a message line equal to the delimiter\") omits the `<<-` form, where a line of leading tabs plus the delimiter also closes the heredoc early.\n  WHY: Bash then runs the rest of the message as commands. The guard strips tabs at pr_merge_status_guard.py:539, and the PR's own test at tests/test_prepush_affected_tests.py:1163 uses `<<-\"EOF\"`. Severity disagreement: opus-5_5 and glm-5_3-flash said NIT, gpt-6_2-astra said MAJOR. The highest is used.\n- .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py:1743-1752 | severity=blocker | confidence=5\n  flagged_by: [openai_gpt-6_2-astra]\n  PROBLEM: The fallback drops the body of a heredoc whose reader it does not recognise (e.g. `$SHELL <<'EOF'`), so detect_pushes no longer finds a push in that body.\n  WHY: _hook_findings (lines 1808-1810) returns before the stamp check when no push is detected. The changelog records this under #10832, and it is a merge blocker. The fallback should keep the raw-text check for unknown readers.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/10814-prepush-heredoc-push-false-positive.md:8 | severity=NIT | confidence=3\n  PROBLEM: The early-termination warning covers only a message line equal to the delimiter. It leaves out the `<<-` case, where a line of leading tabs plus the delimiter also closes the heredoc.\n  WHY: A session that follows the advice but uses `<<-'EOF'` and has a tab-plus-`EOF` message line gets a truncated commit message, and Bash runs the remaining lines as commands. Only the documentation is affected.\n- HARDENING_SUGGESTIONS: after \"a message line equal to the delimiter\", add \"(with `<<-`, also a line of leading tabs followed by the delimiter)\". Estimated change: 1 line.\n- HARDENING_RISK_SCORE: 1\n- Note: the `$SHELL` / unknown-reader finding (pr_merge_status_guard.py lines 145-150 and 544; prepush_affected_tests.py lines 1743-1751) still holds. It is tracked in #10832 and was deliberately not re-reported.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py:1743-1752 | severity=BLOCKER | confidence=5\n  PROBLEM: The fallback drops a heredoc body when it does not recognise the reader, rather than only when it knows the body is data. The previous fallback kept that text. (Also cited: _hook_findings, lines 1808-1810.)\n  WHY: When the reader is a shell chosen through an environment variable, the shell runs its stdin, but neither the Git parser nor the fallback sees the push. _hook_findings returns before the stamp check. The changelog records this under #10832, and it is a merge blocker. The raw-text check should be kept for unknown readers.\n- changelog.d/10814-prepush-heredoc-push-false-positive.md:8 | severity=MAJOR | confidence=5\n  PROBLEM: The advice omits how Bash matches the closing delimiter for `<<-`, where a line of leading tabs plus the delimiter also closes the heredoc.\n  WHY: A tab-indented delimiter inside the message passes the literal-line check but ends Git's input early, and Bash runs the remaining lines as commands. The advice should say to compare each message line after stripping leading tabs, as _strip_data_heredoc_bodies does at workflow-templates/.claude/hooks/pr_merge_status_guard.py:539. The test at tests/test_prepush_affected_tests.py:1163 exercises this form.\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/10814-prepush-heredoc-push-false-positive.md:8 | severity=NIT | confidence=4\n  PROBLEM: The delimiter-termination rule is stated without the tab-stripping nuance of `<<-`. For `<<-'EOF'`, Bash and the guard (pr_merge_status_guard.py:539, `body_line.lstrip(\"\\t\") == delimiter`) also end the heredoc at a line of leading tabs plus the delimiter. The text's \"a message line equal to the delimiter\" wording does not cover that. The PR's test suite uses this form at tests/test_prepush_affected_tests.py:1163.\n  WHY: A reader who keeps the `<<-` form and has a tab-prefixed message line equal to the delimiter gets a truncated message. Bash then runs the remaining message lines as commands.\n- Residuals checked and deliberately not re-flagged: the fallback strips bodies piped to a reader the guard does not name (`$SHELL <<'EOF'`, `python3 - <<'EOF'`), tracked in #10832. The other factual claims in the last-run edit check out against the code. No task gaps were found.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a9e40d5135c64fe2ff0b6990cc5980bbb62bd6742bdd49db14cfe70a44e33da7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10814,
+    "run_id": "47772666309",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47772666309",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207083810_e8d682b20a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10814,
+    "run_id": "47772666309"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T08:38:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

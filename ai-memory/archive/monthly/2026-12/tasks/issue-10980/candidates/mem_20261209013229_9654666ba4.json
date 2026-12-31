@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10980,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10980\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10986\",\"pr_number\":10986,\"branch\":\"ai/issue-10980\",\"run_id\":\"48191649442\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48191649442\",\"changed_files\":[\"README.md\",\"agents.d/10980-merge-lease-security-priority.md\",\"changelog.d/10980-security-fragment-lease-priority.md\",\"scripts/pr_checks_lib.sh\",\"scripts/review_merge_train.sh\",\"tests/merge_lease_fake_gh.py\",\"tests/test_merge_lease.py\",\"tests/test_review_priority_lane.py\"]}",
+  "fingerprint": "3423843cb8fb2c2f1f5426c687f1bfa4b3b9867b7c92f857fba7293be684cf27",
+  "lineage": {
+    "issue_number": 10980,
+    "parent_ids": [],
+    "pr_number": 10986,
+    "run_id": "48191649442",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48191649442",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10986"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261209013229_9654666ba4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10980,
+    "level": "run",
+    "pr_number": 10986,
+    "run_id": "48191649442"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10980: https://github.com/shubhodeep1/coding-workflows/pull/10986",
+  "timestamps": {
+    "created_at": "2026-12-09T01:32:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

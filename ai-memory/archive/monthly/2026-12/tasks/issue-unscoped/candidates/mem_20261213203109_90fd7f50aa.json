@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_unblock_judge.py:2212-2216 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: `_judge()` inherits `ZOMBIE_RUN_MAX_QUEUED_HOURS` from the environment, but the assertion at line 9932 (`created=>=2026-10-03T11:00:00Z`) assumes the 24-hour default.\n  WHY: `.github/workflows/review_autofix.yml:338` sets the variable job-wide, so a non-24 repository variable fails `test_workflow_run_hold_resolves_only_after_marker` with no code regression. Severity is NIT in the reviewers' scale. anthropic_claude-opus-5_5 listed it only as a hardening suggestion.\n- scripts/unblock_judge.sh:609 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: The `^[0-9]{1,3}$` parse of `ZOMBIE_RUN_MAX_QUEUED_HOURS` falls back to 24 silently. It diverges from `zombie_queued_cutoff_epoch` in `scripts/gh_helpers.sh` (~5275-5282), which accepts 1-5 digits and warns on invalid values.\n  WHY: A valid 4-5 digit value such as 1000 or 720 is replaced by 24, so a run created more than 24 hours before the hold is not listed and the hold waits longer. glm-5_3-flash also notes that `0` yields the strictest bound, where gh_helpers reads it as \"disabled\". Severity is NIT in the reviewers' scale. anthropic_claude-opus-5_5 raised only the missing warning, as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_judge.sh:609 (created filter at 635) | severity=NIT | confidence=4\n  PROBLEM: The queue-age setting is accepted only with at most three digits, otherwise 24 hours is silently substituted. The shared setting accepts up to five digits.\n  WHY: With `ZOMBIE_RUN_MAX_QUEUED_HOURS=1000`, a qualifying run created more than 24 hours before the hold but started after it is excluded from the 20-run listing, so the hold stays unmet.\n- tests/test_unblock_judge.py:2212-2216 and 9932 | severity=NIT | confidence=5\n  PROBLEM: `_judge()` inherits `ZOMBIE_RUN_MAX_QUEUED_HOURS`, but the new assertion assumes the default is always 24.\n  WHY: The review-autofix pre-push test run sets this variable at workflow level, so a repository variable other than 24 fails the assertion despite correct behavior.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_unblock_judge.py:2213-2216 and 9932 | severity=NIT | confidence=4\n  PROBLEM: The assertion at line 9932 pins the listing lower bound to the 24-hour default, but `_judge` never pops `ZOMBIE_RUN_MAX_QUEUED_HOURS` from the inherited environment.\n  WHY: `.github/workflows/review_autofix.yml:338` sets the variable job-wide and `scripts/unblock_judge.sh:594/609` accepts any 1-3 digit value, so a non-default repository variable (e.g. 48) turns `test_workflow_run_hold_resolves_only_after_marker` red without a code regression.\n- scripts/unblock_judge.sh:609 | severity=NIT | confidence=4\n  PROBLEM: The queue-allowance parse diverges from `zombie_queued_cutoff_epoch` in `scripts/gh_helpers.sh` (~5275-5282), which accepts 1-5 digits and treats `0` as \"filter disabled\". Here a valid 4-5 digit value such as 720 silently falls back to 24, and `0` is accepted and gives `wr_from == wr_since`.\n  WHY: An operator who sets 720 gets the listing bounded at hold-time-minus-24 h with no warning, and `0` silently gives the tightest bound. The drift is bounded because the hold still expires at `UNBLOCK_JUDGE_WAIT_MAX_DAYS`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f3bfbdd95da7e24558cdc563a1c4c29c7fcadf0b73889f042c62086d1f4909bb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11220,
+    "run_id": "49158678607",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49158678607",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213203109_90fd7f50aa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11220,
+    "run_id": "49158678607"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T20:31:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

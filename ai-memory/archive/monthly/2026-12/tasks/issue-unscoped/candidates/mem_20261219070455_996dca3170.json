@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/release_ci_gate.sh:469-471 | severity=high | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: When the aggregate's own conclusion is `cancelled`, the script relabels it `ci_cancelled` without the `cancelled_only` check (lines 463-468, which run only for `conclusion_failure`). This happens even when `_rcg_failed_jobs` found a CI leg whose conclusion is `failure` or `timed_out`, and the `false` that the Python heredoc (lines 381-396) writes to `failed_jobs_cancelled_only` is never read on this path.\n  WHY: A real test leg fails and a newer push then cancels the run before the `lint` aggregate finishes. The gate logs `reason=ci_cancelled ... superseded=true`, and the heal intake (scripts/workflow_failure_heal_intake.sh:2271-2276 and 2432-2456) skips with `release_gate_ci_superseded` and files no issue. That breaks #11519's rule that \"a real failure still files one\". The source rated this MAJOR, mapped here to high. The impact is limited because the next scheduled gate re-tests the new tip.\n- scripts/workflow_failure_heal_intake.sh:2275 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The case arm \"Require CI / lint success on the tested commit\" can never run in test-and-mark-stable.yml. In the release job, the earlier step \"Require successful CI lint check-run\" (line 5926) fails first with `STABLE_RELEASE_CI_GATE outcome=fail reason=failed` (line 6030 `exit 1`). So only the validate job's \"Verify CI passed on source branch\" step (line 5763) can match.\n  WHY: Nothing fails at runtime; the arm is dead code. The risk is that readers assume release-job gate failures are covered by the skip when they are not. The source rated this NIT, mapped here to low. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 raised the same point only as hardening suggestions; sonnet called it \"not a defect\".\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/release_ci_gate.sh:lines 469-471, `if [ \"${_rcg_reason}\" = \"conclusion_cancelled\" ] || { [ \"${_rcg_reason}\" = \"conclusion_failure\" ] && [ \"${_rcg_cancelled_only}\" = \"true\" ]; }; then _rcg_reason=\"ci_cancelled\"` | severity=MAJOR | confidence=3\n  PROBLEM: The `cancelled_only` check (lines 463-468) applies only to a `failure` aggregate. A `cancelled` aggregate is relabelled `ci_cancelled` even when a CI leg ended `failure` or `timed_out`, and the `false` that Python (lines 381-396) writes to `failed_jobs_cancelled_only` is never read.\n  WHY: A real red leg followed by a superseding push gives `reason=ci_cancelled ... superseded=true`. The intake (scripts/workflow_failure_heal_intake.sh:2271-2276 and 2432-2456) then skips with `release_gate_ci_superseded` and files nothing, which contradicts #11519 (\"a real failure still files one\"). Suggested fix: fall back to `conclusion_cancelled` when the marker reads `false` and `failed_jobs` is neither `none` nor `unavailable`; Python must then record \"no failing legs\" apart from \"mixed\". The impact is limited because the next scheduled gate re-tests the new tip.\n- HARDENING (no severity): scripts/workflow_failure_heal_intake.sh lines 2274-2277, the `case \"${failing_step}\"` arm listing \"Require CI / lint success on the tested commit\"\n  PROBLEM: The release job's \"Require successful CI lint check-run\" step runs before line 6044 and fails closed with `STABLE_RELEASE_CI_GATE ... reason=failed`. So only the validate job's \"Verify CI passed on source branch\" step (line 5763) can trigger the skip. The arm does no harm but suggests release-job failures are covered.\n  WHY: Suggested fix is a 2-line comment above the case. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (no severity): scripts/workflow_failure_heal_intake.sh, the `case \"${failing_step}\"` in the #11519 match block, around lines 2270-2278\n  PROBLEM: The `\"Require CI / lint success on the tested commit\"` entry has no effect in production. The release job's earlier \"Require successful CI lint check-run\" step fails first with `STABLE_RELEASE_CI_GATE`, so the skip fires only from the validate job's \"Verify CI passed on source branch\" step.\n  WHY: Not a defect. Suggested fix is a 2-line comment noting that the release-job entry is defensive. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/workflow_failure_heal_intake.sh:line 2275 (case arm \"Require CI / lint success on the tested commit\") | severity=NIT | confidence=4\n  PROBLEM: The arm cannot be reached in test-and-mark-stable.yml. The release job's \"Require successful CI lint check-run\" (line 5926) runs before \"Require CI / lint success on the tested commit\" (line 6044) and fails first (`STABLE_RELEASE_CI_GATE outcome=fail reason=failed`, line 6030 `exit 1`). Only the validate job's \"Verify CI passed on source branch\" step (line 5763) can be reached. Mark Stable Release is excluded by design, so its gate step (mark-stable.yml:974) is not covered either.\n  WHY: Nothing fails at runtime because the arm is dead code. Readers may assume release-job gate failures are covered by the skip, but they still file through the earlier step's `reason=failed` line, which no skip reads.\n- HARDENING (no severity): scripts/workflow_failure_heal_intake.sh lines 2274-2278 (the case on \"${failing_step}\")\n  PROBLEM: The arm cannot be reached (see the finding above), and a reader could wrongly conclude that release-job failures are skipped.\n  WHY: Suggested fix is a 2-line comment above the case stating that the release job fails first at \"Require successful CI lint check-run\" (`STABLE_RELEASE_CI_GATE`). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d47a0c294f7e1bca276200e7c42ef4f558d253007ca0f81145400a6fd9617be9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11522,
+    "run_id": "50455909243",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50455909243",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219070455_996dca3170",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11522,
+    "run_id": "50455909243"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T07:04:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

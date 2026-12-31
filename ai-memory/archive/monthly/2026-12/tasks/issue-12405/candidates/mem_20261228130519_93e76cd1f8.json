@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"A second GitHub request allowance for pipeline reads, through a read-only GitHub App\",\"issues\":[{\"id\":\"p1-broker-mint\",\"title\":\"Broker: mint read-only GitHub App installation tokens (new module github_read_token.ts)\",\"priority\":1},{\"id\":\"p1-broker-route\",\"title\":\"Broker: add POST /v1/github-read-token route with its own audience, workflow allow-list and scope rule\",\"priority\":1},{\"id\":\"p2-retry-routing\",\"title\":\"gh_retry: route plain reads through gh_read behind GH_RETRY_READ_ROUTING_ENABLED (default false)\",\"priority\":2},{\"id\":\"p1-fetch-helper\",\"title\":\"Add scripts/gh_app_read_token.sh (fetch/cleanup): job-side fetch of the read-only App token from the broker\",\"priority\":2},{\"id\":\"p1-isolation\",\"title\":\"Keep the App read token and its folder out of isolated containers and stripped child environments\",\"priority\":2},{\"id\":\"p1-gh-read-app\",\"title\":\"gh_read: try the App read token first, with refresh and a per-token latch (and the same order in its release-gate twin)\",\"priority\":3},{\"id\":\"p1-call-counter\",\"title\":\"gh call counter: count App-token calls as a third kind (app) in calls_by_token\",\"priority\":3},{\"id\":\"p3-poller\",\"title\":\"orchestrate_poll.yml: fetch (scope=fleet) and clean up the read-only App token in the poll job\",\"priority\":4},{\"id\":\"p3-review\",\"title\":\"review_autofix.yml: fetch and clean up the read-only App token in the busy review jobs\",\"priority\":4},{\"id\":\"p3-implement\",\"title\":\"implement.yml: fetch and clean up the read-only App token in the implement job\",\"priority\":4},{\"id\":\"p3-plan-clarify\",\"title\":\"plan.yml and clarify.yml: fetch and clean up the read-only App token\",\"priority\":5},{\"id\":\"p3-validate-status\",\"title\":\"validate.yml and issue_pr_status.yml: fetch and clean up the read-only App token\",\"priority\":5},{\"id\":\"p3-source-jobs\",\"title\":\"security-audit, heal-intake and workflow-log-analysis: fetch and clean up the read-only App token (fleet where allowed)\",\"priority\":5},{\"id\":\"p3-docs\",\"title\":\"Document GH_APP_READ_ENABLED and GH_RETRY_READ_ROUTING_ENABLED (README) and the App read-allowance rollout (agents.d)\",\"priority\":6}],\"dependency_edges\":[{\"from\":\"p1-broker-mint\",\"to\":\"p1-broker-route\"},{\"from\":\"p1-broker-route\",\"to\":\"p1-fetch-helper\"},{\"from\":\"p1-fetch-helper\",\"to\":\"p1-isolation\"},{\"from\":\"p1-fetch-helper\",\"to\":\"p1-gh-read-app\"},{\"from\":\"p2-retry-routing\",\"to\":\"p1-gh-read-app\"},{\"from\":\"p1-gh-read-app\",\"to\":\"p1-call-counter\"},{\"from\":\"p1-isolation\",\"to\":\"p3-poller\"},{\"from\":\"p1-isolation\",\"to\":\"p3-review\"},{\"from\":\"p1-isolation\",\"to\":\"p3-implement\"},{\"from\":\"p1-isolation\",\"to\":\"p3-plan-clarify\"},{\"from\":\"p1-isolation\",\"to\":\"p3-validate-status\"},{\"from\":\"p1-isolation\",\"to\":\"p3-source-jobs\"},{\"from\":\"p2-retry-routing\",\"to\":\"p3-poller\"},{\"from\":\"p2-retry-routing\",\"to\":\"p3-review\"},{\"from\":\"p2-retry-routing\",\"to\":\"p3-implement\"},{\"from\":\"p2-retry-routing\",\"to\":\"p3-plan-clarify\"},{\"from\":\"p2-retry-routing\",\"to\":\"p3-validate-status\"},{\"from\":\"p2-retry-routing\",\"to\":\"p3-source-jobs\"},{\"from\":\"p1-call-counter\",\"to\":\"p3-docs\"},{\"from\":\"p3-poller\",\"to\":\"p3-docs\"},{\"from\":\"p3-review\",\"to\":\"p3-docs\"},{\"from\":\"p3-implement\",\"to\":\"p3-docs\"},{\"from\":\"p3-plan-clarify\",\"to\":\"p3-docs\"},{\"from\":\"p3-validate-status\",\"to\":\"p3-docs\"},{\"from\":\"p3-source-jobs\",\"to\":\"p3-docs\"},{\"from\":\"p1-call-counter\",\"to\":\"p3-implement\"},{\"from\":\"p1-call-counter\",\"to\":\"p3-poller\"},{\"from\":\"p1-call-counter\",\"to\":\"p3-review\"},{\"from\":\"p1-call-counter\",\"to\":\"p3-source-jobs\"},{\"from\":\"p1-call-counter\",\"to\":\"p3-validate-status\"}]}",
+  "fingerprint": "a2e27eb45b609ea1faca7988e12af8e148a5af72d6d5a35062644c1b8e355fd5",
+  "lineage": {
+    "issue_number": 12405,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52298790318",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52298790318",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261228130519_93e76cd1f8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12405,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52298790318"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Decomposed project 'A second GitHub request allowance for pipeline reads, through a read-only GitHub App' into 14 issues (tracking #12405)",
+  "timestamps": {
+    "created_at": "2026-12-28T13:05:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/memory_helpers.sh:650-669 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The push-contention classifier omits the `Permission to <repo> denied` marker, so a permanent permission failure is treated as push contention and retried.\n  WHY: `_MEMORY_PUSH_AUTH_FAILURE_RE` (scripts/ai_memory_lib.py:3673) treats this marker as permanent, but the generic fetch-failure match at 665-669 retries it, which can waste up to about 40 minutes before the claim fails. Severity is MAJOR (mapped to high). anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 checked this and chose not to report it, on the grounds that the omission is deliberate and the path is temporary rate limit only.\n- scripts/memory_helpers.sh:714-721 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash, anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  PROBLEM: The `claim_delay_base` clamp checks string length before stripping leading zeros, so `AI_MEMORY_CLAIM_RETRY_DELAY_SECONDS=0030` is clamped to 300 instead of read as 30.\n  WHY: The pause becomes about ten times longer than configured with no warning. The reviewers rated it NIT. The two Anthropic reviewers raised it only as a hardening suggestion, with confidence 3 from opus-5_5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/memory_helpers.sh (`memory_processed_command_claim` clamp `elif [ \"${#claim_delay_base}\" -gt 3 ] ...`) | severity=NIT | confidence=3\n  PROBLEM: The length check runs before leading zeros are removed, so `0030` is clamped to 300 instead of read as 30 (hardening suggestion).\n  WHY: The pause is ten times longer, with no warning.\n- Considered and not reported: the omission of `Permission to ... denied` from `_memory_claim_failure_is_push_contention`, which luna flagged as high. The reviewer judged it deliberate and not a defect worth raising.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/memory_helpers.sh:717-721 (`claim_delay_base` clamp) | severity=NIT\n  PROBLEM: The length check runs before leading zeros are stripped, so `0030` is clamped to 300 instead of read as 30 (hardening suggestion).\n  WHY: This needs an unusual operator value.\n- Considered and not reported: the omission of `Permission to <repo> denied` at scripts/memory_helpers.sh:653-669. The reviewer called it deliberate and documented at lines 650-654, and rated it NIT at confidence 2.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/memory_helpers.sh:650-669 (credential-marker check at 655-663, generic fetch-failure match at 665-669) | severity=MAJOR | confidence=5\n  PROBLEM: The classifier omits `Permission to <repo> denied`, so it treats that permanent permission failure as push contention.\n  WHY: `ai_memory_lib.py` treats this marker as permanent unless a 403 also names a rate limit or abuse. This helper matches `Memory branch fetch failed while retrying push` and retries it, which can waste up to 40 minutes before the claim fails.\n- scripts/memory_helpers.sh:714-720 | severity=NIT | confidence=5\n  PROBLEM: The delay clamp checks the input string length before normalizing leading zeros, so `AI_MEMORY_CLAIM_RETRY_DELAY_SECONDS=0030` is clamped to 300 instead of read as 30.\n  WHY: The randomized pause becomes 300-600 seconds rather than 30-60 seconds, which delays the slash-command claim.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/memory_helpers.sh:650-669 (`_memory_claim_failure_is_push_contention`, credential exclusion at 655-662, retry-fetch match at 665-669) | severity=MAJOR | confidence=4\n  PROBLEM: The credential exclusion list omits the `permission to <repo> denied` marker that `_MEMORY_PUSH_AUTH_FAILURE_RE` carries (scripts/ai_memory_lib.py:3673). The comment at scripts/memory_helpers.sh:650-654 claims the list mirrors that regex, so the claimed alignment is incomplete.\n  WHY: A fetch failure that carries a permission-denied message falls through to the generic fetch-failure marker at line 668 and is retried, with 30-600 s of sleep per attempt, up to about 40 minutes, before failing closed. The changelog bullet \"credential ... failures are not retried\" is therefore not true for this family. Leaving out a bare `returned error: 403` is still correct.\n- scripts/memory_helpers.sh:714-721 (clamp `elif [ \"${#claim_delay_base}\" -gt 3 ] || ...`) | severity=NIT (hardening suggestion)\n  PROBLEM: The clamp tests string length before stripping leading zeros, so `0030` is clamped to 300 instead of read as 30, and `0000` becomes 300 instead of disabling the sleep.\n  WHY: The failure stays fail-closed and bounded, and only the pause is about ten times too long.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9cbe5e8924d4028176922e7ca246a14c5334bebc18347cfa1c56d123c638d9f3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12197,
+    "run_id": "51956424187",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51956424187",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226141620_b0aa8dd31b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12197,
+    "run_id": "51956424187"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T14:16:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

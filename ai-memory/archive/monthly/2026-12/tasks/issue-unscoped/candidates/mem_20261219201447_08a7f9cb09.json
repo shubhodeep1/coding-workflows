@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: PR description says `scripts/operator_step_issue.py` gets a new `not_release` branch in `tick`, tick tests move to a `TICK_RELEASE_STEPS` fixture, new tests cover a title-only variable step, a mixed entry, an already-ticked person step and the daily observable tick keeping the tracker open, and held entries log `outcome=not_release`.\n  expected_change_site: `scripts/operator_step_issue.py` (`tick`) and `tests/test_operator_step_issue.py`\n  confidence=[3]\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: PR diff has no hunk in `scripts/operator_step_issue.py`, only one test added (dormant-line variable-step test), `tick` logs `human_steps` with no `not_release` outcome, `TICK_RELEASE_STEPS` is not defined, no new test for the title-only case or the daily observable tick keeping the tracker open. Main's #11185 guard already delivers the behaviour, so only the PR body is stale (severity NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP (severity=NIT, confidence=3)\n  Requirement: PR description says `scripts/operator_step_issue.py` gets a new `not_release` branch in `tick`, tick tests move to a `TICK_RELEASE_STEPS` fixture, new tests cover a title-only variable step, a mixed entry, an already-ticked person step and the daily observable tick keeping the tracker open, and held entries log `outcome=not_release`.\n  Expected change site: `scripts/operator_step_issue.py` (`tick`) and `tests/test_operator_step_issue.py`\n  Evidence of absence: PR diff has no hunk in `scripts/operator_step_issue.py`, only one test added, `tick` logs `human_steps`, `TICK_RELEASE_STEPS` is not defined, no new tests for the title-only case or the daily observable tick. Main's #11185 guard already delivers the behaviour; only the PR body is stale.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===",
+  "fingerprint": "4bc36d10afa14403a2ac844f353129fa3ccb4fe359b4dd7910e4dd8994b32aff",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11329,
+    "run_id": "50525793368",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "50525793368",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219201447_08a7f9cb09",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11329,
+    "run_id": "50525793368"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T20:14:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12220,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12220\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12276\",\"pr_number\":12276,\"branch\":\"ai/issue-12220\",\"run_id\":\"52112008803\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52112008803\",\"changed_files\":[\"README.md\",\"changelog.d/10862-lockfile-grant-from-plan.md\",\"scripts/codex_isolated_exec.sh\",\"scripts/codex_isolated_workspace.py\",\"scripts/files_touched_scope_guard.py\",\"scripts/implement_step_run_codex_implementation.sh\",\"tests/test_codex_isolated_exec.py\",\"tests/test_codex_isolated_workspace.py\",\"tests/test_files_touched_scope_guard.py\"]}",
+  "fingerprint": "02d1ee8fc51994fe79b86e610bc709d8de7e4bf665abad6f90c707cf5968b8c7",
+  "lineage": {
+    "issue_number": 12220,
+    "parent_ids": [],
+    "pr_number": 12276,
+    "run_id": "52112008803",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52112008803",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12276"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261227134859_4a28c235a1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12220,
+    "level": "run",
+    "pr_number": 12276,
+    "run_id": "52112008803"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12220: https://github.com/shubhodeep1/coding-workflows/pull/12276",
+  "timestamps": {
+    "created_at": "2026-12-27T13:48:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_issue_ledger.sh:1300-1309,1469-1487 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: A finding with a critical floor tag can be demoted to advisory by the new NIT-only branch when the consolidator narrows the reviewer's cited range, because `extract_line` in scripts/review_floor_rules.sh stores only the first line of a range and the `exempt` check at line 1470 searches only the consolidated line \u00b13.\n  WHY: Both reviewers rated this MAJOR (mapped to high). Example: a reviewer cites lines 10-40, the consolidated finding is at line 30, and the critical tag is stored at line 10, outside 27-33. `exempt` stays 0 while `conv_section_supports()` still counts NIT support, so the finding becomes `advisory-lone`. That breaks the issue's rule \"Security-lens and floor-tag findings stay exempt, as today\". Confidence was 5 and 4; the higher value is kept. anthropic_claude-opus-5_5 looked at this and did not report it: the range check is older than this PR and the last run did not touch it.\n- scripts/review_apply_fixes.sh:1106-1135,1151-1162,1667-1679,2084-2095 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol]\n  PROBLEM: On a same-head resume, a failed floor rescan does not invalidate the cached advisory decisions.\n  WHY: The rescan writes floor_tags.txt.failed but the cached parser and ledger outputs are still reused, so the classifier that reads the marker never runs, and the restored stubs still tell the editor not to fix those findings. The new resume test stops before the reuse checks. Severity was MAJOR (mapped to high). anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash judged this not a defect: the cached decision came from a completed floor scan, and the `[ -s \"${FLOOR_TAGS_FILE}\" ]` guard at line 1106 covers the bad case.\n- scripts/review_issue_ledger.sh:1311-1344 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol]\n  PROBLEM: The quote fallback assigns NIT severity without a matching anchor in the NIT-rated block.\n  WHY: A matching quote in any NIT block establishes both support and NIT severity even when that block cites a different location; tests/test_review_issue_ledger.py:1448\u20131462 expects a line-90 finding to become advisory based on blocks anchored at lines 2 and 3. Severity was MAJOR (mapped to high). anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash called this a deliberate design, documented in the agents.d fragment and tested.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/review_apply_fixes.sh, floor stage, line 1106 (the same-head resume reuse branch). When a non-empty cached floor_tags.txt is reused, a stale `${FLOOR_TAGS_FILE}.failed` already in RUNTIME_DIR is not removed. This cannot happen today and would matter only if the marker were later snapshotted. Fix: add `rm -f \"${FLOOR_TAGS_FILE}.failed\"` in the reuse branch. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1\n- Pass-1 findings rejected after checking the code (3 related items): scripts/review_apply_fixes.sh lines 1100-1137 and 1667-1675 (resume keeps cached decision: not a defect); scripts/review_issue_ledger.sh lines 1311-1344 (quote fallback rates NIT: deliberate design); scripts/review_issue_ledger.sh lines 1469-1473 (critical floor tag missed on narrowed range: older than this PR, not reported again).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- scripts/review_apply_fixes.sh: Floor rescan at lines 1106\u20131135, parser reuse at lines 1151\u20131162, ledger reuse at lines 1667\u20131679, and editor prompt at lines 2084\u20132095. | severity=MAJOR | confidence=5\n  PROBLEM: A failed floor rescan on a same-head resume does not invalidate cached advisory decisions.\n  WHY: The rescan writes floor_tags.txt.failed, but the cached parser and ledger outputs are still reused, so the classifier never reads the marker and the restored stubs keep telling the editor to skip those findings. The resume test does not cover this.\n- scripts/review_issue_ledger.sh: review_convergence_classify(), conv_section_supports() at lines 1300\u20131308 and process_block() at lines 1469\u20131486. | severity=MAJOR | confidence=5\n  PROBLEM: A finding with a critical floor tag can become advisory when the consolidator narrows the reviewer's cited range.\n  WHY: The floor helper records only the first line of a range (scripts/review_floor_rules.sh:278\u2013283,337\u2013350,568\u2013586). For a reviewer range of 10\u201340 and a consolidated finding at line 30, the exemption searches only 27\u201333 and misses the tag at line 10, so the NIT branch demotes the finding.\n- scripts/review_issue_ledger.sh: review_convergence_classify(), conv_section_supports() at lines 1311\u20131344. | severity=MAJOR | confidence=5\n  PROBLEM: The quote fallback assigns NIT severity without a matching anchor in the NIT-rated block.\n  WHY: A quote in any NIT block establishes both support and NIT severity even when that block cites a different location (tests/test_review_issue_ledger.py:1448\u20131462). A quote-only match should count toward agreement but should not establish the NIT rating.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_issue_ledger.sh: review_convergence_classify() \u2014 NIT demotion branch at lines 1483-1487 (with `exempt` computed at lines 1469-1473 and anchor support matched at lines 1300-1309); interaction with scripts/review_floor_rules.sh extract_line (lines 278-283) and emit_issue (lines 337-350). | severity=MAJOR | confidence=4\n  PROBLEM: The NIT-only demotion branch relies on `exempt`, but the check at line 1470 compares only the single stored `crit_line[k]` (the first line of a reviewer range) against the consolidated `[lo - tolerance, hi + tolerance]` window. With a narrowed range, the critical tag falls outside the window while NIT support still counts, so the finding is demoted to `advisory-lone`.\n  WHY: Before this PR such a finding met quorum and stayed blocking. Now a FLOOR_CRITICAL_KEYWORD finding is demoted and the editor is told not to edit it, which violates \"Security-lens and floor-tag findings stay exempt, as today\".\n- Cross-check notes (2 related items): the quote-fallback finding and the resume-path finding did not survive verification. The first is documented as by-design in `agents.d/10856-review-convergence-nit.md`; stale stubs on resume can only come from a classification with a completed floor scan.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4a1e4b36532196f846a30f09896638ddcc0598432a1bcce01d3b890bf7f0c236",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10861,
+    "run_id": "47861594811",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47861594811",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207165418_cb43469991",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10861,
+    "run_id": "47861594811"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T16:54:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

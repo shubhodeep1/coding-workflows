@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:4288-4290 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: `_run_poller` does not isolate `RUNNER_TEMP` per invocation, because `enable_fake_isolation` sets it to `_shared_short_temp_dir()` (tests/codex_isolation_fakes.py:260-262), which is shared across poller invocations in the process.\n  WHY: A test that opts into `GITHUB_EVENT_NAME=schedule` without setting `POLL_IDLE_TICK` can read a stale `poll_idle_tick` left by another invocation; the new regression test sets `POLL_IDLE_TICK` explicitly, so it does not exercise this path. (Source severity NIT.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (linked issue #11502, Fix constraints)\n  expected_change_site: PR description Acceptance section for tests/test_orchestrate_poll_process.py::test_run_poller_isolates_scheduled_runner_idle_tick (and test_unblock_scan_sweep_only_mode_runs_without_tracking_work)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The Acceptance table marks both tests \"not run\", and nothing in the PR body, the changelog fragment changelog.d/11502-poller-harness-idle-tick-isolation.md or the PR comments records a red-on-base or green-with-fix run. The test and fix code are present and correct, so only the record is missing. Severity disagreement: reviewers rated it NIT (opus, sonnet) and MAJOR (luna, glm); the highest is MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: Linked issue #11502, \"Fix constraints\": \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  Expected change site: The PR description's Acceptance section, for tests/test_orchestrate_poll_process.py::test_run_poller_isolates_scheduled_runner_idle_tick and test_unblock_scan_sweep_only_mode_runs_without_tracking_work.\n  Evidence of absence: The Acceptance table lists both tests with Status \"not run\". Nothing in the PR body, the changelog fragment (changelog.d/11502-poller-harness-idle-tick-isolation.md) or the PR comments records the run. The test logic is correct; only the record is missing.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (linked issue #11502, Fix constraints)\n  Expected change site: PR description (Acceptance section) for `tests/test_orchestrate_poll_process.py::test_run_poller_isolates_scheduled_runner_idle_tick`.\n  Evidence of absence: The acceptance table marks both the new regression test and `test_unblock_scan_sweep_only_mode_runs_without_tracking_work` as \"not run\". Nothing in the PR records a run on the reported head or with the fix. Only the record is missing.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_process.py:4288-4290; tests/codex_isolation_fakes.py:260-262 | severity=NIT | confidence=4\n  PROBLEM: `_run_poller` does not isolate `RUNNER_TEMP` per invocation. `enable_fake_isolation` sets it to `_shared_short_temp_dir()`, which is shared across poller invocations in the process.\n  WHY: A test that opts into `GITHUB_EVENT_NAME=schedule` without setting `POLL_IDLE_TICK` can read a stale `poll_idle_tick` left by another invocation. The new regression test sets `POLL_IDLE_TICK` explicitly, so it does not exercise this path.\n\nTASK_GAP:\n- Requirement: \"Record in the PR that you ran [the regression test] both ways\": failing on the reported head and passing with the fix.\n  Expected change site: PR description acceptance evidence for `tests/test_orchestrate_poll_process.py::test_run_poller_isolates_scheduled_runner_idle_tick`.\n  Evidence of absence: The PR description marks the red-on-base check and the test check \"not run\"; it does not record the required failing and passing runs.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (linked issue #11502, Fix constraints)\n  Expected change site: PR description / PR body evidence for tests/test_orchestrate_poll_process.py::test_run_poller_isolates_scheduled_runner_idle_tick (the Acceptance table)\n  Evidence of absence: The Acceptance table lists `test_run_poller_isolates_scheduled_runner_idle_tick` (red-on-base) and `test_unblock_scan_sweep_only_mode_runs_without_tracking_work` with Status \"not run\", and no part of the PR records the both-ways run. The regression test itself is present and correct; only the record is missing.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1eeeff0984437da7b37e622eeeb5ef0c331e84fe4ff495a079ffb679a5c52875",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11503,
+    "run_id": "50396137483",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50396137483",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218221351_c68609c84a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11503,
+    "run_id": "50396137483"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T22:13:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

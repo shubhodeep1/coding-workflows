@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the repository should this issue change?\nChoices:\nA) Clarify, plan or implement workflows (`.github/workflows/ai-clarify.yml`, plan and implement wrappers)\nB) Review/autofix pipeline (`review_autofix.yml` and its `scripts/review_autofix_step_*.sh` helpers)\nC) Orchestrator poll and dispatch (`orchestrate_poll.yml`, `scripts/orchestrate_poll_process.sh`)\nD) Documentation only (README.md, `docs/`)\nE) Something else: name the exact file, workflow or script in the `/answer` (RECOMMENDED)\nQ2: What does \"better\" mean here, and how will we check it is done?\nChoices:\nA) Fix a specific failure or bug: link the failing run, log line or error (RECOMMENDED)\nB) Make something faster or cheaper (runtime, runner slots, API calls, tokens): give the metric and target\nC) Add a new behaviour or feature: describe the expected input and output\nD) Make docs or logs clearer: name the section or log prefix\nQ3: How big a change is allowed?\nChoices:\nA) Surgical: the smallest change in the named area, plus its contract tests and a changelog.d entry (RECOMMENDED)\nB) Broader rework of the named area, still without changing names or behaviour that other code relies on\nC) A multi-phase orchestrator project (tracking issue with sub-issues)",
+  "fingerprint": "fa0eac381b48cdf7e35ebf9f83316ccd894dfe48f72d2a98a6087cc8d9ce7607",
+  "lineage": {
+    "issue_number": 11569,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50583741438",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50583741438",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261220050557_de3aae1457",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11569,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50583741438"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11569 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-20T05:05:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

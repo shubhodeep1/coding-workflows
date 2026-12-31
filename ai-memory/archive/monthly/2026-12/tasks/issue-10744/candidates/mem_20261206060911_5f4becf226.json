@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10744,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10744\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10748\",\"pr_number\":10748,\"branch\":\"ai/issue-10744\",\"run_id\":\"47614970629\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47614970629\",\"changed_files\":[\".github/workflows/implement.yml\",\"changelog.d/10744-claim-push-retry-budget.md\",\"tests/test_implement_claim_push_retry_budget.py\"]}",
+  "fingerprint": "4fa715f7d60a1d3a295e7043ade76117c91998cf2a004e5edf4e1caca3193694",
+  "lineage": {
+    "issue_number": 10744,
+    "parent_ids": [],
+    "pr_number": 10748,
+    "run_id": "47614970629",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47614970629",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10748"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261206060911_5f4becf226",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10744,
+    "level": "run",
+    "pr_number": 10748,
+    "run_id": "47614970629"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10744: https://github.com/shubhodeep1/coding-workflows/pull/10748",
+  "timestamps": {
+    "created_at": "2026-12-06T06:09:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

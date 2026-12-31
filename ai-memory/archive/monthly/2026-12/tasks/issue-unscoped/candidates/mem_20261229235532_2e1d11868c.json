@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_gh_app_read_workflow_source_jobs.py:test_fetch_step_contract and test_cleanup_step_contract (`assert \"env\" not in step`) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The assertion message says the fetch and cleanup steps carry no secret or token, but the check only rules out a step-level `env:` key; the heal-intake `intake` job env still passes GH_TOKEN (secrets.GH_PAT), OPENROUTER_API_KEY, AI_COMMENT_SIGNING_SECRET, AI_COMMENT_JOB_TOKEN and TG_BOT_SECRET to both new steps.\n  WHY: Nothing fails today because the helper reads only OIDC runner variables, but the test claims an isolation it does not check, so a future helper change that forwards its environment would not be caught; both reviewers rated it NIT, shown here as low; anthropic_claude-opus-5_5 raised the same point only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"a cleanup step with `if: always()`\"\n  expected_change_site: the \"Clean up read-only GitHub App token\" step in all three workflows\n  confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: The implemented condition is `always() && steps.gh_app_read_fetch.outcome != 'skipped'`, not bare `always()`, documented in the step comments (e.g. workflow-failure-heal-intake.yml:586-589) and pinned by tests/test_gh_app_read_workflow_source_jobs.py (CLEANUP_GATE / `test_cleanup_step_contract`); both reviewers call this a benign narrowing (no token folder exists when the fetch was skipped), severity NIT; anthropic_claude-opus-5_5 explicitly judged it not a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (no severity stated) \u2014 tests/test_gh_app_read_workflow_source_jobs.py: test_fetch_step_contract, line 88 (`assert \"env\" not in step, \"the fetch step must carry no secret or token\"`), and test_cleanup_step_contract, line 122\n  PROBLEM: The message says the step gets no secret or token, but the check only rules out a step-level env key. The heal-intake `intake` job env passes GH_TOKEN: ${{ secrets.GH_PAT }} (workflow-failure-heal-intake.yml:122), OPENROUTER_API_KEY, AI_COMMENT_SIGNING_SECRET and TG_BOT_SECRET to both new steps.\n  WHY: The message claims an isolation the test does not check. Nothing fails today. Fix: reword the message to \"no step-level env\", optionally with a note about the heal-intake job env (about 2 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_gh_app_read_workflow_source_jobs.py:`assert \"env\" not in step, \"the fetch step must carry no secret or token\"` in `test_fetch_step_contract`, and `assert \"env\" not in step` in `test_cleanup_step_contract` | severity=NIT | confidence=4\n  PROBLEM: The assertion only checks for a step-level `env:` key. The `intake` job env in `workflow-failure-heal-intake.yml` still passes secrets such as `GH_PAT` and `TG_BOT_SECRET` to both new steps.\n  WHY: Nothing fails today, because the helper reads only OIDC variables, but the assertion message promises an isolation the test does not check. Hardening fix: reword the message to \"no step-level env\" (2 lines). HARDENING_RISK_SCORE: 1.\n- TASK_GAP\n  Requirement: the cleanup step runs \"with `if: always()`\".\n  Expected change site: the \"Clean up read-only GitHub App token\" step in the three workflows.\n  Evidence of absence: The condition is `always() && steps.gh_app_read_fetch.outcome != 'skipped'`, not bare `always()`. It still starts with `always()`, is documented in the YAML comments, and is pinned by `test_cleanup_step_contract`. This is a benign narrowing, not a missing deliverable.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_gh_app_read_workflow_source_jobs.py:test_fetch_step_contract and test_cleanup_step_contract, the assertions `assert \"env\" not in step` / `assert \"secrets.\" not in yaml.safe_dump(step)` | severity=NIT | confidence=4\n  PROBLEM: The assertion messages claim the fetch and cleanup steps carry no secret or token, but the check only excludes a step-level `env:` key. In workflow-failure-heal-intake.yml the intake job env (lines 120-252) carries GH_TOKEN (secrets.GH_PAT), OPENROUTER_API_KEY, AI_COMMENT_SIGNING_SECRET, AI_COMMENT_JOB_TOKEN and TG_BOT_SECRET, and job-level env reaches both new steps (lines 295-306 and 590-601).\n  WHY: Nothing fails today, because the helper reads only OIDC runner variables, but a future helper change that forwards its environment to a subprocess would not be caught by this test despite its message.\n- TASK_GAP\n  Requirement: \"a cleanup step with `if: always()`\".\n  Expected change site: the \"Clean up read-only GitHub App token\" step in all three workflows.\n  Evidence of absence: The implemented condition is `always() && steps.gh_app_read_fetch.outcome != 'skipped'`, not bare `always()`. It is documented in the step comments (e.g. workflow-failure-heal-intake.yml:586-589) and pinned by tests/test_gh_app_read_workflow_source_jobs.py (CLEANUP_GATE). It is benign and reported only as a deviation from the letter of the spec.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- HARDENING_SUGGESTION \u2014 scripts/issue_pr_audit_run.sh: ipa_run_model, the unset list at lines 205-206\n  PROBLEM: The host-side unset list strips GH_TOKEN/GITHUB_TOKEN/Telegram/OIDC variables but not GH_APP_READ_TOKEN_DIR or GH_APP_READ_ENABLED, which the new fetch step in workflow-log-analysis.yml adds to GITHUB_ENV.\n  WHY: Defense in depth only, because the codex container's `env -i` already excludes them. Fix: append `GH_APP_READ_TOKEN_DIR GH_APP_READ_ENABLED` (1 line). The file is outside the PR's files_touched grant, so this needs a follow-up change. HARDENING_RISK_SCORE: 1.\n- HARDENING_SUGGESTION \u2014 tests/test_gh_app_read_workflow_source_jobs.py: the `assert \"env\" not in step` assertions in test_fetch_step_contract and test_cleanup_step_contract\n  PROBLEM: The assertion message promises token isolation the check does not perform.\n  WHY: Fix: reword the message to \"the fetch step carries no step-level env\", or add a parametrized check that the security-audit and collect-logs job env blocks contain no `secrets.` reference, with heal-intake documented as the exception (3-6 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "99c184c2de38a3c8c188bbe121e493e63d9c412f26cb426076fcc6f5f0e19215",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12562,
+    "run_id": "52638795366",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 2,
+    "run_id": "52638795366",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229235532_2e1d11868c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12562,
+    "run_id": "52638795366"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T23:55:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

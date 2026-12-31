@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_apply_fixes.sh:1422-1425 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  PROBLEM: `safe_summary()` uses `re.sub(r\"(?i)://|\\bwww\\.\", \" \", filtered)`, and `\\b` does not match `www.` after a word character such as `_www.evil.example` or `xwww.evil.example`, so the text can still autolink in GFM.\n  WHY: The summary is appended verbatim to the PR comment, so the agents fragment claim that nothing autolinks is overstated. The suggested fix is to drop `\\b`. Both reviewers rated this NIT.\n- scripts/review_apply_fixes.sh:1417-1441 | severity=low | confidence=3\n  flagged_by: [minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: Bare domains such as `evil.com` survive the `://` and `www.` disarm in `safe_summary()`. The lens, severity and anchor fields at line 1441 go through plain `safe()` with no URL removal, so they can also render as links.\n  WHY: The text is appended verbatim to the PR comment by the post-editor-summary step, and the agents.d/10438-review-no-change-site-notes.md claim that nothing autolinks is inaccurate. Both reviewers rated this NIT, as advisory hardening.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_apply_fixes.sh:1425 | severity=low | confidence=3\n  PROBLEM: `\\bwww\\.` in `safe_summary()` misses `_www.evil.example`, because `_` is a word character, so the text is emitted unchanged and can autolink in GFM. The `lens` field on line 1441 uses plain `safe()`, which the reviewer treats as pre-existing.\n  WHY: The summary is appended verbatim to the PR comment. The fix is `re.sub(r\"(?i)://|www\\.\", \" \", filtered)`, plus a `_www.evil.example` case in the `test_author_note_summary_disarms_urls` fixture. Source severity is NIT.\n- HARDENING_RISK_SCORE: 1. The only CI failure, `copilot-pull-request-reviewer` with HTTP 422 `custom_instructions_too_large`, maps to no code site in the diff.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/review_apply_fixes.sh:1422-1424 | severity=low | confidence=3\n  PROBLEM: The `\\b` in the `safe_summary()` disarm pattern misses `_www.evil.example` and `xwww.evil.example`. Bare domains are not neutralised. The lens on line 1441 still uses plain `safe()`, so a lens containing `https://host` would render as a link.\n  WHY: Untrusted consolidator text renders as clickable links in the PR comment, and the agents.d/10438-review-no-change-site-notes.md:2 claim overstates the guarantee. Source severity is NIT.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_apply_fixes.sh:1420-1425 | severity=low | confidence=3\n  PROBLEM: `safe_summary()` only disarms `://` and `\\bwww\\.`. A bare domain such as `evil.com` in the summary survives, and the lens and severity fields at line 1441 go through plain `safe()`, which keeps `:` and `/`.\n  WHY: The text renders as clickable links in the PR comment, and the agents.d/10438-review-no-change-site-notes.md claim that nothing autolinks is inaccurate. This is advisory hardening, not a regression from the last run. Source severity is NIT.\n- HARDENING_SUGGESTIONS: agents.d/10438-review-no-change-site-notes.md, the sentence \"summary text has `://` and `www.` removed so nothing autolinks\". Reword it to say the disarm covers scheme URLs and `www.` hosts only (1 line, doc-only). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7f729cb76d4167ad9650bd00d6ef20387420f29f04e00b639d9178a01946763b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10441,
+    "run_id": "46562515091",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46562515091",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201030210_7fa01e72ce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10441,
+    "run_id": "46562515091"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T03:02:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

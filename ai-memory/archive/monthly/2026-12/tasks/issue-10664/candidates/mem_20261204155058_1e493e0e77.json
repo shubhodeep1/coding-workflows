@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The question is right that the gate has no read that returns the holder's current head. In merge mode, `_merge_lease_gate_multi` (`scripts/pr_checks_lib.sh` L6726-6795) gets the holder's paths from `_merge_lease_holder_paths` (L4866), which reads the lease record and makes no API call. Its own paths come from `_merge_lease_pr_paths` (L5219), a `pulls/<n>/files` read with no head SHA. The only `pulls` listing (L6870) runs in update mode. Option A gets the current head with no REST call: it fetches `refs/pull/<holder>/head` through `_pr_mt_git_fetch` (L4040). That helper already sends the token as an extraheader in the private probe repository, and `_claude_live_copy_premerge_hold` (L5360-5361) already fetches `+refs/pull/${ce_pr}/head:...` the same way. B adds a REST call per holder, which the issue rules out under \u00a714. C leaves review_autofix and the sweep, where the 2026-12-04 wait happened, on the stale row head. D drops part of the approved fix and weakens one of the issue's tests.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo (letter A; this records the binding details for the planner)\n  inputs:\n    - scripts/pr_checks_lib.sh: `_pr_mt_git_fetch` (L4040), `_pr_mt_git` (around L4025), `_pr_merge_tree_probe` (L4115; fetches missing SHAs and caches failures in `_PR_PROBE_FETCHED_SHA`), `_pr_soft_merge_tree_probe` (L4188), `_merge_lease_paths_intersect` (L5675-5705), `_merge_lease_gate_multi` merge branch (L6733-6788), and the existing `refs/pull/<n>/head` fetch in `_claude_live_copy_premerge_hold` (L5360-5361, L5396-5397)\n    - tests/test_merge_lease.py (lease gate tests); tests/test_claude_live_copy_premerge_hold.py (existing fixture pattern for a `refs/pull/<n>/head` fetch)\n  steps:\n    - Put the current-head lookup only where the soft branch would call `_pr_soft_merge_tree_probe`: the shared paths are all soft and both SHAs are valid 40-hex. Callers that pass fewer than 4 arguments, a shared hard path and the soft class turned off keep exactly today's behaviour and do no fetch.\n    - Fetch `refs/pull/<holder>/head` from `origin` with `_pr_mt_git_fetch`, using `--no-tags --quiet` and the same depth rule as `_pr_merge_tree_probe` (`--depth=200` in the private probe repository or a shallow checkout). Write it to a call-scoped scratch ref under a new, unique namespace (for example `refs/merge-lease-holder-head/<holder>`; check that the name is not already used in the file). Read the SHA with `_pr_mt_git rev-parse --verify`. Accept only a 40-hex value and use it in place of the row head for this probe.\n    - Cache the result per holder per process, including failures, in a new associative array with a unique name, so the merge-mode loop fetches each holder at most once.\n    - Fall back to the row head exactly as today when the fetch fails or times out, when the result is not 40-hex, or when the holder number is not a positive integer. This is a fail-open fallback to current behaviour, not a new fail-closed state.\n    - Pass the holder PR number to the lookup through an optional new argument that existing callers can omit (for example a 5th argument to `_merge_lease_paths_intersect`). Keep the current positional arguments and return codes unchanged (\u00a710).\n    - Run the base-drift filter (base \u00d7 holder `git merge-tree`, removing those paths from `_PR_PROBE_HARD_COMBINED`) against the same holder head the probe used. Report the dropped count as `soft_drift=<n>` on the existing `MERGE_LEASE` line, with no new prefix.\n    - Tests in tests/test_merge_lease.py: (1) the row head is stale but the fixture origin's `refs/pull/<holder>/head` points at the current head, and the probe must use the current head, so the holder proceeds `self`; (2) the fetch fails, and the outcome matches today's row-head behaviour; (3) base drift on a hard path only the holder changes, with a shared soft path: the holder proceeds `self`; (4) the existing rename case (a soft path renamed to a hard path on one side and edited on the other) still waits `holder_shares_paths`. Build the PR refs in the fixture origin the same way tests/test_claude_live_copy_premerge_hold.py does.\n  replaces_acceptance_criterion: none (the \"probe must use the current head\" test stays as written)\n  equivalence_argument: The holder's paths still come from the lease record, so the hard-path check is unchanged. The current head is used only in the merge-tree probe, and a clean result there can only relax a wait when every combined path is soft. A shared hard path still waits, whether it conflicts or merges into combined content. A head the gate cannot read falls back to today's row-head result. The added cost is one git fetch per holder per process, and git fetches do not use the REST budget that \u00a714 protects.\n  reversibility: Self-contained in `scripts/pr_checks_lib.sh`. Removing the lookup brings back today's row-head probe, and the drift filter keeps working on its own. Moving to option B or C later means changing only where the lookup gets its SHA.",
+  "fingerprint": "a3c4f3a62b456a49ffe9962de500ebae95ae117fc4f579274b1f6e191d41d8ef",
+  "lineage": {
+    "issue_number": 10664,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47368344858",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47368344858",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10664"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261204155058_1e493e0e77",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10664,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47368344858"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10664",
+  "timestamps": {
+    "created_at": "2026-12-04T15:50:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

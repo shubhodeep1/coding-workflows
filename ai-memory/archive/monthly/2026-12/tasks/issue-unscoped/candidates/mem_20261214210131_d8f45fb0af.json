@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11285, Implementation Step 2 and \u00a718.E wiring: \"Add both `PreToolUse` entries to `.claude/settings.json` and the `workflow-templates/.claude/` mirror.\" The acceptance criterion also requires it: \"An interactive session cannot open a PR over the \u00a731.A limit unless the owner has allowed that specific PR.\" So does the merge strategy: \"Single phase, one PR: the hook, its wiring and its tests only work together.\"\n  expected_change_site: `.claude/settings.json` and `workflow-templates/.claude/settings.json`, `hooks.PreToolUse`. This needs two entries with matchers `Bash` and `mcp__.*__create_pull_request`, command `python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/pr_size_guard.py`, timeout 30. The live `.claude/hooks/pr_size_guard.py` (and live twins `.claude/docs/s31-pr-size-guard.md`, `.claude/commands/seed-repo.md` line) must land in the same commit.\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: Neither settings file appears in PR CHANGED FILES or in any diff hunk. workflow-templates/.claude/settings.json has its PreToolUse block at line 99, with only pr_watch_guard.py at line 135 and no pr_size_guard entry. tests/test_pr_size_guard.py:561 (test_settings_wire_the_guard_under_both_matchers) xfails with \"pr_size_guard.py is not wired in any .claude/settings.json copy yet (tracked in #11289)\". The agents.d fragment, CLAUDE.md \u00a731.A paragraph, s31 doc and changelog headline all say the hook \"does not run yet\". The pre-push gate lists 6 settings-parity/template test failures. The #11289 deferral was opened by the pipeline, and the issue does not authorize it. Per .github/ai/claude_template_divergence.json:10, a template-only edit breaks settings_match_template() parity (e.g. tests/test_pr_watch_guard.py::test_template_parity). A live entry that points at a missing hook makes python3 exit 2 on every Bash call. Severity BLOCKER (all three reviewers).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Issue #11285, Implementation Step 2: \"Add both `PreToolUse` entries to `.claude/settings.json` and the `workflow-templates/.claude/` mirror.\" The \u00a718.E wiring section and the acceptance criterion also require it: \"An interactive session cannot open a PR over the \u00a731.A limit unless the owner has allowed that specific PR.\"\n  Expected change site: the hooks.PreToolUse array in .claude/settings.json and in workflow-templates/.claude/settings.json. It needs two entries (\"Bash\", \"mcp__.*__create_pull_request\"), command python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/pr_size_guard.py, timeout 30. The live .claude/hooks/pr_size_guard.py must land in the same commit.\n  Evidence of absence: Neither settings file is in PR CHANGED FILES or any diff hunk. workflow-templates/.claude/settings.json's only guard entry is pr_watch_guard.py at line 135. tests/test_pr_size_guard.py::test_settings_wire_the_guard_under_both_matchers xfails (\"tracked in #11289\"). The agents.d fragment says the hook \"does not run yet\". The issue does not defer this, and #11289 was opened by the pipeline. A template-only edit breaks settings_match_template() parity (tests/test_pr_watch_guard.py::test_template_parity).\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n- All other categories NONE. The last-run edit to agents.d/11285-pr-size-guard.md line 2 resolves the prior contradiction and introduces no new defect. The section=\"Workflow architecture\" marker matches the agents.md heading at line 39.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Add both `PreToolUse` entries to `.claude/settings.json` and the `workflow-templates/.claude/` mirror.\" The acceptance criterion requires that an interactive session cannot open an over-limit PR unless the owner allows it.\n  Expected change site: `.claude/settings.json` and `workflow-templates/.claude/settings.json`, under `hooks.PreToolUse` with the `Bash` and `mcp__.*__create_pull_request` matchers.\n  Evidence of absence: Neither settings file is changed in the PR. The template settings have no `pr_size_guard.py` entry. `tests/test_pr_size_guard.py` xfails the wiring test. The PR's documentation confirms the hook does not run until those entries land.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n- All other categories NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: Issue #11285, Implementation Step 2 and \u00a718.E wiring: \"Add both `PreToolUse` entries to `.claude/settings.json` and the `workflow-templates/.claude/` mirror.\" The acceptance criterion: \"An interactive session cannot open a PR over the \u00a731.A limit unless the owner has allowed that specific PR\". The merge strategy: \"Single phase, one PR: the hook, its wiring and its tests only work together.\"\n  Expected change site: `.claude/settings.json` and `workflow-templates/.claude/settings.json`, `hooks.PreToolUse`. Two entries (`Bash`, `mcp__.*__create_pull_request`), command `python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/pr_size_guard.py`, timeout 30. Plus the live twins `.claude/hooks/pr_size_guard.py`, `.claude/docs/s31-pr-size-guard.md` and the `.claude/commands/seed-repo.md` line.\n  Evidence of absence: Neither settings file is in PR CHANGED FILES. workflow-templates/.claude/settings.json PreToolUse at line 99 has only pr_watch_guard.py at line 135. tests/test_pr_size_guard.py:561 xfails (\"tracked in #11289\"). CLAUDE.md \u00a731.A, the s31 doc, the changelog and the agents.d fragment all state the hook \"does not run\". The pre-push gate shows 6 parity/template test failures (test_claude_template_live_parity, test_gh_api_write_guard::test_template_parity, test_pr_merge_status_guard::test_template_copies_are_identical, test_pr_size_guard, test_pr_watch_guard::test_template_parity, test_session_start_extract_repo_slug). The issue does not authorize the deferral to #11289. Per .github/ai/claude_template_divergence.json:10, a template-only edit breaks parity. A live entry without the live hook makes `python3` exit 2 on every Bash call.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n- All other categories NONE. The rewording at agents.d/11285-pr-size-guard.md:2 is verified consistent with the repo. The marker matches agents.md:39. Other deliverables (hook, CLAUDE.md paragraph, s31 doc, fragments, tests, seed-repo line) are present.\n- HARDENING_SUGGESTIONS: none.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "42f4ff1f9f141e6c68a685c7fac29398f57ec7c378722d596962291449e78fcc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11286,
+    "run_id": "49386049192",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49386049192",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214210131_d8f45fb0af",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11286,
+    "run_id": "49386049192"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T21:01:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

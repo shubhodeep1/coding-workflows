@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"send one `tg_notify` WARNING per consumer per UTC day, deduplicated by a marker.\"\n  expected_change_site: the restore, send and save steps in `.github/workflows/tg_group_pool.yml`, and `tg_alert_unreadable` in `scripts/tg_group_pool.sh`.\n  confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The cache lookup, the send and the cache save are three separate steps, so two overlapping caller runs can both miss the cache and both send, because the Actions cache has no atomic claim operation. The PR documents this in the workflow header and step comment, in the `tg_group_pool.sh` header, in the changelog and in the agents fragment, and changes \"at most one\" to \"normally one\". The reviewer judged it an accepted, documented limitation, not an implementation gap (SEVERITY: NIT). anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly declined to flag this as a gap because it is documented and accepted.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: tests/test_tg_group_pool.py | location: `test_unreadable_alert_sends_once_per_day`, the `route_failed` case in the per-case loop\n  PROBLEM: The case passes with or without the `ALERT_INBOX_CAPTURE_OPT_OUT=true` export. Without the export, route mode calls `alert_inbox_capture`, which fails because `GH_TOKEN` is empty, and then falls back to `_tg_send_now`, which fails against the exit-7 curl stub. Either way the outcome is the same `not_delivered`.\n  WHY: The case only guards against the removed `msg_id=\"inbox\"` block coming back, not the opt-out itself. Suggested fix: in the `route_failed` case, also assert `\"ALERT_INBOX capture\" not in result.stderr`, because `_alert_inbox_log` in scripts/alert_inbox_capture.sh line 44 writes that prefix on every attempted capture. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1.\n- NOTE: For issue step 3, the only match in scripts/ai_engine.sh is `--output-format stream-json` at line 1237, which is not a per-role JSON-only option. The condition is not met, and the prompt change in scripts/templates/tg_group_pool_common.md covers the rest of step 3. The reviewer did not flag this as a gap.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"send one `tg_notify` WARNING per consumer per UTC day, deduplicated by a marker.\"\n  Expected change site: the restore, send and save steps in `.github/workflows/tg_group_pool.yml`, and `tg_alert_unreadable` in `scripts/tg_group_pool.sh`.\n  Evidence of absence: Delivery is not exactly once. Lookup, send and save are separate steps, so overlapping runs can both send, and the Actions cache has no atomic claim. The limitation is documented in the workflow, the script header, the changelog and the agents fragment, with the wording changed from \"at most one\" to \"normally one\". A failed send leaves no marker, so a later run the same day retries. The reviewer judged it an accepted, documented limitation, not an implementation gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- HARDENING_SUGGESTION: `tests/test_tg_group_pool.py` | location: the `route_failed` case in `test_unreadable_alert_sends_once_per_day`\n  PROBLEM: The case passes with or without the opt-out. Without it, the capture fails because `GH_TOKEN` is empty, and the `_tg_send_now` fallback fails against the exit-7 curl stub, giving the same empty id and `not_delivered`.\n  WHY: The case only guards against the removed `msg_id=\"inbox\"` block coming back. Suggested fix: for `route_failed`, also assert that stderr has no alert-inbox capture attempt. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION: tests/test_tg_group_pool.py | location: `test_unreadable_alert_sends_once_per_day`, `route_failed` case (lines 851-865)\n  PROBLEM: The case verifies failed delivery, but the same outcome occurs if the inbox opt-out is absent, because inbox capture can fail and then the Telegram fallback can fail.\n  WHY: It does not verify the opt-out behavior added in `scripts/tg_group_pool.sh`. Suggested fix: for `route_failed`, assert that `ALERT_INBOX capture` does not appear in `result.stderr`. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION: tests/test_tg_group_pool.py | location: `test_unreadable_alert_sends_once_per_day`, the `route_failed` case / case loop (~lines 851-866)\n  PROBLEM: The `route_failed` case cannot tell the fixed code from a regression that removes `export ALERT_INBOX_CAPTURE_OPT_OUT=true`. Without the export, `alert_inbox_capture` would fail with `no_token` and log `ALERT_INBOX capture outcome=failed reason=no_token` to stderr, and the outcome would still be `not_delivered`.\n  WHY: All existing assertions would still pass. Suggested fix: add `assert \"ALERT_INBOX capture\" not in result.stderr` when `name == \"route_failed\"`. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1.\n- NOTE: The non-atomic same-day dedup is documented as accepted in `.github/workflows/tg_group_pool.yml:22-23` and in the script header. The reviewer did not re-flag it.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "704e0b649039d594288fb05446389b3c0ee893d06fd34312b98a6614fe7f58ea",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12247,
+    "run_id": "52082503299",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52082503299",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227085749_02b8a899f5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12247,
+    "run_id": "52082503299"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T08:57:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

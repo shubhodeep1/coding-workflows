@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_prepush_affected_tests.py:359 | severity=low | confidence=2\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The \"killed\" case still depends on the child Python process starting and flushing the FAIL line within the 3.0 s budget before communicate() times out.\n  WHY: On a heavily loaded runner the race can still make `_unit_failing_set(result)` return `[]` instead of `[\"test_tail\"]`; the 1.5 s -> 3.0 s change reduces the race but does not remove it. The source labelled this NIT, which is mapped to low here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312)\", and use Refs rather than Closes for #10374\n  expected_change_site: PR description body of PR #10376\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3]\n  EVIDENCE: The PR description still reads \"Closes .../issues/10374\" and has no note on the live and template copies and no Refs #10249 or Refs #10312 links. This is PR-body text that no repository file can carry, and the editor cannot modify it. Severity NIT.\n- requirement: \"Run python3 -m pytest -q tests/test_claude_template_live_parity.py tests/test_prepush_affected_tests.py and confirm both pass.\"\n  expected_change_site: Acceptance table in the PR description\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3]\n  EVIDENCE: The table still marks the parity test row \"unmet\" and the lint and tests-hooks-and-orchestrator rows \"not run\", while head CI reports 21 check runs with 0 failed and 0 incomplete. This is stale PR-body bookkeeping, not a code defect. Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- (No findings reported.)\nTASK_GAP:\n- Requirement: \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312)\", and use `Refs` rather than an auto-close keyword for #10374\n  Expected change site: PR description body of PR #10376\n  Evidence of absence: The PR description still reads \"Closes .../issues/10374\" and has no note about the live and template copies. It has no `Refs #10249` or `Refs #10312` links. This is PR-body text that no repository file can carry. The round-2 unblock judge moved the wording to the follow-up on `ai/issue-10249`. The `Closes` keyword points at a fix-up sub-issue rather than a tracking issue, which \u00a721 allows. The note should say the template was synced to the live copy rather than \"dropped\".\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Requirement: \"Run python3 -m pytest -q tests/test_claude_template_live_parity.py tests/test_prepush_affected_tests.py and confirm both pass.\"\n  Expected change site: Acceptance table in the PR description\n  Evidence of absence: The table still marks the parity test row \"unmet\" and the lint and tests-hooks-and-orchestrator rows \"not run\". Head CI reports 21 check runs with 0 failed and 0 incomplete, so this is stale bookkeeping. The live hook is blob `f6d8380028c7`, mode 100755, matching the template. No divergence allowlist entry was added.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- (No findings reported.)\nTASK_GAP:\n- Requirement: \"Record in the PR body that the live copy was dropped (Refs #10249, Refs #10312), and use Refs #10374 instead of Closes with no auto-close keywords.\"\n  Expected change site: PR description body for PR #10376\n  Evidence of absence: The PR description still contains \"Closes\" instead of \"Refs\" and lacks the requested note about the template-to-live sync outcome. The autofix editor cannot modify the PR description directly.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Requirement: \"Run python3 -m pytest -q tests/test_claude_template_live_parity.py tests/test_prepush_affected_tests.py and confirm both pass.\"\n  Expected change site: Acceptance table in the PR description\n  Evidence of absence: The Acceptance table continues to mark parity and hook tests as \"unmet\" or \"not run\", failing to reflect the passing CI runs on the PR head. This is PR description bookkeeping, not a code defect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_prepush_affected_tests.py:359 | severity=NIT | confidence=2\n  PROBLEM: The \"killed\" case still depends on the child Python process starting, importing `time`, and flushing `print('FAIL: test_tail (mod.TailCase)', flush=True)` within the 3.0 s budget before `communicate(timeout=remaining)` raises TimeoutExpired.\n  WHY: If the child has not flushed the FAIL line in time, `_unit_failing_set(result)` returns `[]` and the assertion `== [\"test_tail\"]` fails. The 1.5 s -> 3.0 s change adds margin but does not remove the race. The source calls the current mitigation the right minimum-impact fix.\nTASK_GAP:\n- Requirement: \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312), and use Refs #10374 instead of Closes\" (issue #10374 body).\n  Expected change site: PR description body for PR #10376.\n  Evidence of absence: The PR description still carries `Closes https://github.com/shubhodeep1/coding-workflows/issues/10374` and has no note on the template-to-live sync, no `Refs #10249` and no `Refs #10312`. The editor cannot edit the PR description. The body must be linted with `scripts/lint_pr_body_auto_close.py`.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Requirement: \"Run python3 -m pytest -q tests/test_claude_template_live_parity.py tests/test_prepush_affected_tests.py and confirm both pass\" (issue #10374 body).\n  Expected change site: Acceptance table in the PR description.\n  Evidence of absence: The Acceptance table marks `tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates` as `unmet` and the `lint` / `tests-hooks-and-orchestrator` rows as `not run`; head CI reports 0 failed and 0 incomplete (21 checks at head `7b619f6`). This is PR-body bookkeeping, not a code defect. The parity test cannot run in this sandbox because the live hook is excluded.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===",
+  "fingerprint": "891fa4d67a4c8b96aa4374f82bd5e2bfb2b48123a3c43524c33d83d9937f55c1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10376,
+    "run_id": "47101772241",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47101772241",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203124338_d574fcd0a6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10376,
+    "run_id": "47101772241"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T12:43:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

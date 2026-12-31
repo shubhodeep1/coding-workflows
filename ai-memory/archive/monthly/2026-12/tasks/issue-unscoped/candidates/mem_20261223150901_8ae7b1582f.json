@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\nHardening suggestion (advisory, not a finding): tools/runner_scaler/runner_scaler/reconcile.py lines 2100-2104 (get_pull handler inside `_ci_move_stuck_runs`) | HARDENING_RISK_SCORE: 1\n  ISSUE: The dispatch handler stops the scan on `RateLimited` or a plain 403 (lines 2145-2150), but the `get_pull` handler on the same candidate loop still logs and continues on the same errors.\n  SUGGESTED FIX: In the `except ApiError` block of the `get_pull` call, `break` instead of `continue` when `isinstance(exc, RateLimited) or exc.status == 403`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ef9a17b2068a5b7d5c223d4faeed3929f5be2d999de62ff9e4bd0d7d5f4dae2b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11783,
+    "run_id": "51361962474",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51361962474",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223150901_8ae7b1582f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11783,
+    "run_id": "51361962474"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-23T15:09:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

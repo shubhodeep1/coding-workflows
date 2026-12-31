@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12219,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12219\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12304\",\"pr_number\":12304,\"branch\":\"ai/issue-12219\",\"run_id\":\"52172226943\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52172226943\",\"changed_files\":[\"agents.d/12219-prepush-gate-hard-end-git.md\",\"changelog.d/11821-prepush-gate-hard-end-git.md\",\"scripts/prepush_test_gate_run.sh\",\"tests/test_prepush_affected_tests.py\",\"workflow-templates/.claude/hooks/prepush_affected_tests.py\"]}",
+  "fingerprint": "5c9df4c730aabe24de6fa75f6e1317ab9715b785beec3217c8d620f9ec49a35d",
+  "lineage": {
+    "issue_number": 12219,
+    "parent_ids": [],
+    "pr_number": 12304,
+    "run_id": "52172226943",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52172226943",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12304"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261227215837_312c5bc0e4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12219,
+    "level": "run",
+    "pr_number": 12304,
+    "run_id": "52172226943"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12219: https://github.com/shubhodeep1/coding-workflows/pull/12304",
+  "timestamps": {
+    "created_at": "2026-12-27T21:58:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

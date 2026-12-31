@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Run `tests/test_support_script_single_source.py`, listed in the PR acceptance criteria.\n  expected_change_site: Verification for the current PR head.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description\u2019s acceptance table marks this test \u201cnot run.\u201d (severity NIT; anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash both decline to re-raise it, saying entry[14] ran the parity test together with the contract test and reported 63 passed)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Notes (not findings): the README.md merge-conflict resolution is correct. No conflict markers remain, and the FILES_TOUCHED_GLOB_LINT_ENABLED and PLAN_LATE_COMMENT_GUARD_ENABLED rows each appear exactly once. The PR code survived the merge into d964e92: scripts/files_touched_scope_guard.py still has files_touched_glob_grant_findings (line 393) and the args.lint_grant branch (line 2819), and scripts/stage_support_for_phase.sh (line 113) still names files_touched_scope_guard.py in the clarify optional list. The reviewer did not re-raise the two pass-1 task gaps from openai_gpt-6-luna (\"Red on base\" wording and the \"not run\" test status) because they are bookkeeping errors in the acceptance table that earlier editor rounds already checked. The clarify-advisory race was accepted earlier as a residual risk and is documented in clarify.yml. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: Run `tests/test_support_script_single_source.py`, listed in the PR acceptance criteria.\n  Expected change site: Verification for the current PR head.\n  Evidence of absence: The PR description\u2019s acceptance table marks this test \u201cnot run.\u201d\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Notes (not findings): the README.md conflict resolution keeps both the `FILES_TOUCHED_GLOB_LINT_ENABLED` row (line 127) and the `PLAN_LATE_COMMENT_GUARD_ENABLED` row (line 128), and no conflict markers remain. The two pass-1 NIT task gaps are bookkeeping items in the acceptance table that were already dispositioned: entry[14] reported 63 passed, and the red-on-base statuses were verified as record-keeping errors. The reviewer did not re-raise them.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5deb10f66d7cd9554e117f9f9c28c35a0faecdd5f5f5397dc50261854c4cdc1a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10999,
+    "run_id": "49443272344",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49443272344",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215023213_cf6770c9e2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10999,
+    "run_id": "49443272344"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-15T02:32:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

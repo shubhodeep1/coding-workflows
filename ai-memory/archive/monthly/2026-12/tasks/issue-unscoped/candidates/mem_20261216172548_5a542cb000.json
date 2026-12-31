@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/runner-env-gap-check.yml:12-13,27-31 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new hourly scheduled job `env-gap-check` (cron `41 * * * *`, 0 -> 24 runner jobs a day) has no comment above it explaining why it could not join an existing job.\n  WHY: \u00a726 treats an unexplained new scheduled job as a review blocker. The sibling `runner-image-rebake.yml` documents its split reason, and this job draws on the shared runner pool without one. All three reviewers rated it MAJOR, which is mapped to high.\n- .github/workflows/runner-env-gap-check.yml:16-18,46,55-64 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: A non-integer `since_minutes` dispatch input makes argparse (`type=int`) exit with code 2. The scan step reads code 2 as \"droplet-only failure markers found\", so no scan runs but the job goes green.\n  WHY: The argparse usage-error code collides with the script's gaps-found code, so a scan that never ran looks like a scan that found gaps. z-ai_glm-5_3-flash rated it NIT. The other two listed it only as a hardening suggestion, with no severity.\n- .github/workflows/runner-env-gap-check.yml:33-39 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The checkout step leaves the job token in git config, although no later step uses git.\n  WHY: Adding `persist-credentials: false` removes an unneeded credential exposure. Both reviewers raised this as a hardening suggestion only, with no severity, so severity=low is an assumption.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/runner-env-gap-check.yml:27-31 | severity=MAJOR | confidence=4\n  PROBLEM: The new scheduled job `env-gap-check:` (cron `41 * * * *`, line 13) takes one runner slot every hour, 24 a day. It has no comment above it naming why it is a separate job, and no statement of why it could not join an existing job.\n  WHY: \u00a726 requires both a split reason and a justification for a new job, and `runner-image-rebake.yml` line 37 shows the expected form. 24 runner jobs a day start once this merges, and \u00a726 makes an unexplained new scheduled job a review blocker.\n- HARDENING: .github/workflows/runner-env-gap-check.yml:16-18,56-63\n  PROBLEM: A non-integer `since_minutes` makes argparse exit with code 2, the same code the script uses for \"droplet-only gaps found\".\n  WHY: The step logs a misleading warning and stays green though no scan ran. Suggested fix: validate the value with `[[ \"${SINCE_MINUTES}\" =~ ^[0-9]+$ ]]` before the python3 call.\n- HARDENING: .github/workflows/runner-env-gap-check.yml:33-39\n  PROBLEM: The job's GITHUB_TOKEN stays in the checkout's git config even though no later step uses git.\n  WHY: Suggested fix: add `persist-credentials: false` under `with:`.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/runner-env-gap-check.yml:12-13,27-31 | severity=MAJOR | confidence=4\n  PROBLEM: The new hourly workflow adds a separate scheduled job, but does not explain why it cannot join an existing hourly workflow, and gives no runner-budget comparison.\n  WHY: Each scheduled tick starts an additional runner job, 24 a day. The existing hourly workflow `workflow-failure-heal-intake.yml` runs on the same cron, yet neither the job comment nor the PR description justifies the separate runner cost.\n- HARDENING: .github/workflows/runner-env-gap-check.yml:16-18,55-64\n  PROBLEM: A non-integer `since_minutes` makes argparse exit with code 2, which the workflow reads as \"droplet-only failure markers found\".\n  WHY: The scan did not run, but the job follows the gap-alert path. Suggested fix: declare the input as a number or validate it before the script runs, and tell argparse errors apart from the gap exit code.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/runner-env-gap-check.yml:16-18,46,60 (also tools/runner_scaler/env_gap_check.py:243) | severity=NIT | confidence=4\n  PROBLEM: The dispatch input reaches argparse with `type=int` and no workflow-level guard. A non-integer value such as `abc` makes argparse exit with code 2, which the scan step reads as \"droplet-only failure markers found\".\n  WHY: A malformed manual dispatch runs no scan, emits `::warning::Droplet-only failure markers found`, and leaves the job green. The Telegram step then sends its \"failed to run\" message, so an operator cannot tell a scan that never ran from one that found gaps.\n- .github/workflows/runner-env-gap-check.yml:27-31 | severity=MAJOR | confidence=4\n  PROBLEM: The new hourly scheduled job (cron `41 * * * *`, 0 -> 24 runner jobs a day) has no justification comment, while the sibling `runner-image-rebake.yml` (lines ~44-49) documents its \"Own job (\u00a726)\" rationale.\n  WHY: \u00a726 says a new job that runs on every schedule must state why it could not join an existing job, and treats an unexplained one as a review blocker. Merging starts 24 runner jobs a day with no record of why folding it into an existing hourly surface, such as `runner-scaler-health-probe.yml`, was rejected.\n- HARDENING: .github/workflows/runner-env-gap-check.yml:16-18,46\n  PROBLEM: A non-integer dispatch input reaches argparse and collides with the script's gaps-found exit code 2.\n  WHY: Suggested fix: add `type: number` or an integer regex guard before the python3 call.\n- HARDENING: .github/workflows/runner-env-gap-check.yml:33-39\n  PROBLEM: The default checkout persists the job token in git config, although no git operation needs it.\n  WHY: Suggested fix: add `persist-credentials: false` to the checkout `with:` block.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d7e793d9b224f1b661ad41830a767839b1318c99bb1e063e5fbd6a8f13fbe3fe",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11410,
+    "run_id": "49849287431",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49849287431",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216172548_5a542cb000",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11410,
+    "run_id": "49849287431"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T17:25:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

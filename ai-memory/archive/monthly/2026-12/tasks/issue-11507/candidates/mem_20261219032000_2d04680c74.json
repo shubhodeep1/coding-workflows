@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: The checkout is the `stable` snapshot. It has no `scripts/pipeline_watchdog.py`, and a grep of `scripts/` for `watchdog_marker`, `watchdog-stall` or `watchdog_stall` finds nothing. `unblock_judge.sh` and `unblock_ledger.py` exist, but they don't handle the watchdog route yet. A fix aimed at `stable` would have no code to change, so it goes to `main` and reaches `stable` through the normal promote cycle. Porting it separately (C) would only duplicate work the promote cycle already does.\nQ2: GITHUB FACTS show PR #11236 is still open and unmerged, and the evidence for the run that failed (which check failed, what the judge decided) is not available. So a behaviour fix for candidate 1, 2 or 3 would be a guess, and option D would leave the next stall just as hard to diagnose. Option A stays inside the heal scope and changes no routing or verdicts. It makes the judge record why a routed `watchdog-stall` item got no verdict, so the next heal report can name the cause. Scope note: this covers only what `scripts/unblock_judge.sh` sees. Items that `scripts/unblock_scan.py` skips before the judge runs are outside the scope marker (Q3:A) and are not covered.\nQ3: The heal scope marker sets the allowed paths, and Q2:A fits inside them. Open PR #10511 already touches the unblock files outside the marker, so keeping the scope tight lowers the risk of a merge conflict. B and C under Q2 are therefore out, as the questions themselves note.\n\nEXECUTION PLAN (required for any non-letter decision):\n\nSETUP REQUIRED (only when a decision relies on a placeholder):",
+  "fingerprint": "312cc27a04533f904fd79d9b0f57a42ec00c24e9e53948684f9047ab757541b1",
+  "lineage": {
+    "issue_number": 11507,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50436325134",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50436325134",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11507"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261219032000_2d04680c74",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11507,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50436325134"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11507",
+  "timestamps": {
+    "created_at": "2026-12-19T03:20:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

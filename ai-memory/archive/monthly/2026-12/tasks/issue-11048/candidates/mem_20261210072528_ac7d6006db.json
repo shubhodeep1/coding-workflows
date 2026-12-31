@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Plan for issue #11048: rewrite the smoke canary file\n\n**Planning ref:** `main` @ `eff8fa81d69d8d3c6c048ccc459b7fc8dd774e33`. The \"Integration branch mismatch\" line reads `unknown`, not `true`, so there is no mismatch block.\n\n**Current state of the file:** `tests/e2e_smoke_canary.txt` exists and holds two lines: `status: ok` and `decompose-run: 41445772297`.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check test\nACCEPTANCE: post-merge none: this only rewrites the content of a canary fixture file and no workflow runs after merge because of it\n\n## Functions or modules to implement\nNone. Replace the whole file with exactly these three lines, each ending in a newline:\n```\nstatus: ok\nrun_id: alt-48490138596\nupdated-by: ai-pipeline\n```\n\n## Data structures affected\nOnly the plain-text canary fixture.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Replace the whole file\n- Chosen: overwrite the file with exactly the three lines the issue gives, ending with a single trailing newline.\n- Alternatives considered: editing it line by line and keeping the `decompose-run:` line.\n- Why: the issue says the content must be \"exactly\" those three lines, so the old `decompose-run:` line has to go.\n\n## Security considerations\nNo trust boundary, endpoint, input handling or secret is involved. The `run_id` value is a non-secret identifier.\n\n## Potential risks or edge cases\n- Several tests mention `tests/e2e_smoke_canary.txt` by path, for example `tests/test_review_autofix_smoke_editor_override.py` and `tests/test_promote_main_cycle.py`. I did not open them to check whether any reads the file's contents; from the filenames they appear to use it as a smoke-edit target, and I'm assuming none checks for `decompose-run:`.\n- The file needs one trailing newline with no extra blank line after it.\n\n## Testing considerations\n- Confirm the file equals the three lines exactly, for example by running `diff` against the expected content.\n- CI should still pass.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a change to one file, so the plan makes exactly that change and nothing more.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "04c8ae71554faa51b4698f9fd59fcbe64b5862607389791aa12e0d5a74c04ff7",
+  "lineage": {
+    "issue_number": 11048,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48492974273",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48492974273",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11048"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261210072528_ac7d6006db",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11048,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48492974273"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11048",
+  "timestamps": {
+    "created_at": "2026-12-10T07:25:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

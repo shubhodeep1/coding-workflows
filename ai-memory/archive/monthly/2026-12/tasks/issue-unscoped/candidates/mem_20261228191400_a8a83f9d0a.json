@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_detect_merge_conflicts.sh:102-109 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: On the explicit-exit path after the third failed base fetch, `line=${LINENO}` expands to the echo's own line (109), not the failing `git fetch` at line 102.\n  WHY: Only the diagnostic is wrong, and the exit status and control flow are unchanged. The ERR-trap path reports the failing command's line, so the field means different things on the two paths. All four reviewers rated it NIT, so I mapped that to low.\n- tests/test_review_merge_criss_cross.py:298-305 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: `test_base_fetch_that_keeps_failing_still_fails_the_step` never asserts the new `MERGE_DETECT_RESULT outcome=error rc=` line on the explicit-exit path (detect script lines 108-110).\n  WHY: Deleting the explicit echo would fail no test, and the agents.d registry bullet would become inaccurate. Opus and Sonnet raised it as a hardening suggestion, and GLM raised it as a NIT finding. Sonnet did not open the file.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_autofix_step_detect_merge_conflicts.sh:102,109 | severity=NIT | confidence=5\n  PROBLEM: On the explicit-exit path after the third failed base fetch, `line=${LINENO}` expands to 109 (the echo), not the failing `git fetch` at line 102. On the ERR-trap path (line 10), `line=` names the failing command.\n  WHY: Only the diagnostic is wrong. Exit status, pushes and control flow are unchanged, and `rc=` and the `::error::` line still identify the fetch. Suggested fix: save `_base_fetch_line=${LINENO}` before the fetch and print that.\n- HARDENING: tests/test_review_merge_criss_cross.py, `test_base_fetch_that_keeps_failing_still_fails_the_step` (around lines 298-305): the new `MERGE_DETECT_RESULT` line on the explicit-exit path (detect script lines 108-110) has no test. Suggested fix: assert that stdout contains `MERGE_DETECT_RESULT outcome=error rc=` followed by the fetch's exit code (1-2 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_autofix_step_detect_merge_conflicts.sh:102,109 | severity=NIT | confidence=5\n  PROBLEM: On the third failed base fetch, `line=` reports the echo's line (109), not the failing `git fetch` (102). The `||` guard keeps the ERR trap from firing, so this explicit print is the only output on this path.\n  WHY: Diagnosis only. Exit status and behaviour are unchanged, and the cause is already in the `::error::` line printed just before it.\n- HARDENING: In the detect script at lines 102 and 109, set `_base_fetch_line=${LINENO}` before the `git fetch` and print that, or reword the agents.d bullet (2 lines).\n- HARDENING (test gap, NIT, unconfirmed): `tests/test_review_autofix_push_not_attempted.py` covers the ERR-trap path only. The sonnet pass-1 finding says `tests/test_review_merge_criss_cross.py` lines 298-305 never assert the explicit-exit line. The reviewer did not open that file. Suggested fix: add `assert \"MERGE_DETECT_RESULT outcome=error rc=\" in proc.stdout`.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_detect_merge_conflicts.sh:109 | severity=NIT | confidence=5\n  PROBLEM: On the third failed base-branch fetch, the diagnostic reports the line containing the logging `echo`, not the failing `git fetch` at line 102.\n  WHY: The fetch failure is captured with `|| _base_fetch_rc=$?`, so the ERR trap does not run. `LINENO` is expanded by the explicit logging command, so the diagnostic misidentifies the failing source line.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_detect_merge_conflicts.sh:109 (failing fetch at 102) | severity=NIT | confidence=5\n  PROBLEM: The added `echo \"MERGE_DETECT_RESULT outcome=error rc=${_base_fetch_rc} line=${LINENO}\"` expands `line=` to the echo's own line (109), not the failed `git fetch` (102). The ERR-trap path and this path fill `line=` differently, and the agents.d registry bullet describes `line=` as \"naming the failing command's line\".\n  WHY: No functional failure, since exit status, pushes and merges are unchanged. The logged line number misleads diagnosis of which command aborted the step.\n- tests/test_review_merge_criss_cross.py:298-305 | severity=NIT | confidence=4\n  PROBLEM: `test_base_fetch_that_keeps_failing_still_fails_the_step` asserts the return code, the `::error::` line and the fetch count, but never the new `MERGE_DETECT_RESULT outcome=error ...` line. `tests/test_review_autofix_push_not_attempted.py` covers only the ERR-trap path.\n  WHY: Deleting the explicit echo (line 109) would fail no test, and the agents.d registry bullet would become inaccurate.\n- TASK COMPLETENESS: NONE. The reviewer found no linked issues and judged the PR's intent (R1, R2/C1, R3, S1) to be reflected in the diff.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "648d372314542422ee90cfdc8d6e270050a88bf80e1694878ed4f88f2403aade",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12387,
+    "run_id": "52362372882",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52362372882",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228191400_a8a83f9d0a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12387,
+    "run_id": "52362372882"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T19:14:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

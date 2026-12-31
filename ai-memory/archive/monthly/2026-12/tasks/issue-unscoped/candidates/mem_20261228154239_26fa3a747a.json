@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cLog: INTEGRATION_JUDGE_SUPERSEDE tracking_issue=<n> head=<sha> outcome=pending|invalid|disabled reason=<token>.\u201d\n  expected_change_site: scripts/orchestrate_poll_process.sh, supersede verdict failure paths in invoke_judge_for_integration_conflict.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The `supersede_refs_unavailable` path and the `record_input_invalid` path emit `INTEGRATION_JUDGE_INVALID` but no corresponding `INTEGRATION_JUDGE_SUPERSEDE` line with `outcome=invalid`. The required supersede log is therefore missing for these invalid outcomes.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cLog: INTEGRATION_JUDGE_SUPERSEDE tracking_issue=<n> head=<sha> outcome=pending|invalid|disabled reason=<token>.\u201d\n  Expected change site: scripts/orchestrate_poll_process.sh, supersede verdict failure paths in invoke_judge_for_integration_conflict.\n  Evidence of absence: The `supersede_refs_unavailable` path and the `record_input_invalid` path emit `INTEGRATION_JUDGE_INVALID` but no corresponding `INTEGRATION_JUDGE_SUPERSEDE` line with `outcome=invalid`. The required supersede log is therefore missing for these invalid outcomes.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5fdeeca8cbf7c4e9fc66908c7c6b6abce930a1eecd332b59f99a3e3966a7fcf6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12386,
+    "run_id": "52324989634",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52324989634",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228154239_26fa3a747a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12386,
+    "run_id": "52324989634"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T15:42:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

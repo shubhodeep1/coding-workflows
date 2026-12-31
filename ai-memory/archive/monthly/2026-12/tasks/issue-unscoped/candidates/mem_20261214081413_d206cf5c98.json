@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: PR description lists `tests/test_web_egress_allowlist_review.py::test_each_gate_rejects` as a red-on-base acceptance check (status `unmet (passes on base)`)\n  expected_change_site: tests/test_web_egress_allowlist_review.py::test_each_gate_rejects\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The added `gist.github.com` case (line 221) passes on base because `gist.github.com` is already a denylist suffix (.github/ai/web_egress_denylist.json:25), so it does not make the check red-on-base; the `github.com` case at line 220 (assertion at line 228) is the one that should be red-on-base. Severity NIT. anthropic_claude-opus-5_5 explicitly declined to adopt this gap, as it considers it a scoring quirk of the acceptance gate and notes the github.com case fails on base.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP\nRequirement: The PR description lists `tests/test_web_egress_allowlist_review.py::test_each_gate_rejects` as a red-on-base acceptance check.\nExpected change site: `tests/test_web_egress_allowlist_review.py::test_each_gate_rejects`\nEvidence of absence: The PR description marks this acceptance check unmet because it passes on the base. The added `gist.github.com` case does not address that criterion; the existing denylist already covers it via the `gist.github.com` suffix.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP\nRequirement: PR description acceptance table lists `test (red-on-base) tests/test_web_egress_allowlist_review.py::test_each_gate_rejects` with status `unmet (passes on base)`, i.e. the plan's red-on-base acceptance criterion for this test was not achieved.\nExpected change site: tests/test_web_egress_allowlist_review.py::test_each_gate_rejects (parametrize list)\nEvidence of absence: The last-run hunk adds only `(\"gist.github.com\", \"denylist\")`, which cannot make the check red-on-base: `gist.github.com` is already a denylist suffix on the base commit (.github/ai/web_egress_denylist.json:25, unchanged in this PR), so the new case passes on base. The `github.com` case (added in the earlier PR hunk, line 220) should be red-on-base \u2014 the base denylist has `\"hosts\": []` with no `github.com` suffix, so on base the gate would return a non-denylist outcome and the assertion at tests/test_web_egress_allowlist_review.py:228 would fail \u2014 yet the PR records the check as passing on base, so the recorded status contradicts the delivered diff and no change in LAST RUN DIFF resolves the inconsistency. Severity is bookkeeping-level only: the shipped code and tests are correct; the unmet flag itself is disclosed in the PR body.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "04a1a7de41fa95967fe214961eb653d9745c00f917b052aeb62f086582699f97",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11270,
+    "run_id": "49239696411",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49239696411",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214081413_d206cf5c98",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11270,
+    "run_id": "49239696411"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T08:14:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

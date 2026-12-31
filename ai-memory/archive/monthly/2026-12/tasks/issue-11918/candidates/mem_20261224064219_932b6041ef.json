@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which report kinds should the single-failure `inconclusive` gate apply to?\nChoices:\nA) Only `phase_failure` reports (clarify/plan/implement run failures, the kind behind #10053), which carry a real streak counted from the issue's comments (RECOMMENDED)\nB) Every kind that carries a real streak: `phase_failure` and `autofix_failure` (autofix reports already come only after the stall poller's retry)\nC) Every kind. **Note:** `workflow_run` (red main CI, release workflows), `release_blocker`, `validation_failure`, `alert_triage` and the synced kinds always have a count of 1 or none. With this choice their `inconclusive` reports would file nothing unless the fingerprint was seen before (Q3), so Q3:C would stop them completely. Q1:C + Q3:C is contradictory.\nQ2: How should the gate treat reports that the intake itself made `inconclusive`, rather than the model's own verdict?\nChoices:\nA) Exempt all of them: the pipeline-stall remap (#11201, which says nothing may suppress that issue), the unverified `already-fixed` remap, the deterministic-`transient` remap and the \"model unavailable/failed\" fallback. Gate only an `inconclusive` that came from a real diagnosis (RECOMMENDED)\nB) Exempt the three remaps, but also gate the \"model unavailable/failed\" fallback (one failure filed with raw context only)\nC) Gate every final `inconclusive` the same way, whatever produced it\nQ3: What counts as \"the same fingerprint was reported before\", which lets a single-failure `inconclusive` through?\nChoices:\nA) The first skipped report leaves a per-fingerprint marker (for example a cache entry with an expiry), and a second report with the same `fp` within that window files the issue (RECOMMENDED)\nB) Only an existing heal issue (open or closed) whose body carries the same `fp` marker. An open one is already handled by the existing occurrence/dedup path, so in practice this means a closed earlier issue\nC) No fingerprint route: only a count \u2265 2 lets it through. **Note:** incompatible with Q1:C (see Q1)",
+  "fingerprint": "1a765d6796ad153f76da00502f7b9e704a6113aa571d1174bc3b91f52c556937",
+  "lineage": {
+    "issue_number": 11918,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51528289194",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51528289194",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261224064219_932b6041ef",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11918,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51528289194"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11918 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-24T06:42:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

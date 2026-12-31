@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/ipa-2026-12-04-audit-nonactionable-followup.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog says only OWNER/MEMBER/COLLABORATOR authors count, but is_trusted_author (scripts/issue_pr_audit.py:609-610) also trusts an author whose login equals pipeline_login, which classify now passes (scripts/issue_pr_audit.py:1146, 1195).\n  WHY: This is a documentation inaccuracy with no runtime effect. All reviewers rated it NIT, with confidence from 3 to 5. The highest confidence is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/ipa-2026-12-04-audit-nonactionable-followup.md:2 | severity=NIT | confidence=3\n  PROBLEM: The sentence \"Only an issue by a trusted author (`OWNER`/`MEMBER`/`COLLABORATOR`) counts\" leaves out the pipeline account's own login, which is_trusted_author also accepts since classify now passes it through.\n  WHY: Nothing fails at runtime. The changelog text is slightly inaccurate.\n- All other lenses: NONE. No TASK_GAP reported. The reviewer verified that the four required tests, the changelog fragment and the README.md/agents.md exclusion are delivered.\n- HARDENING_SUGGESTIONS: append \"or the pipeline account's own login\" to the parenthetical on line 2 (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- changelog.d/ipa-2026-12-04-audit-nonactionable-followup.md:2 | severity=NIT | confidence=3\n  PROBLEM: The changelog says \"Only an issue by a trusted author (OWNER/MEMBER/COLLABORATOR) counts\", which understates the logic because the implementation also trusts the pipeline_login passed to the signal-check logic.\n  WHY: This is a documentation inaccuracy rather than a runtime failure. It misrepresents the implemented trust logic to future readers.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/ipa-2026-12-04-audit-nonactionable-followup.md:2 (also scripts/issue_pr_audit.py:609-610, 1146) | severity=NIT | confidence=5\n  PROBLEM: The changelog says only OWNER, MEMBER or COLLABORATOR authors count, but the added pipeline-login path also trusts an author whose association is NONE.\n  WHY: A follow-up authored by the pipeline login is flagged even with association NONE, as the test at tests/test_issue_pr_audit.py:274-283 confirms. The changelog therefore understates which follow-ups the audit counts.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/ipa-2026-12-04-audit-nonactionable-followup.md:2 | confidence=4\n  PROBLEM: The sentence \"Only an issue by a trusted author (`OWNER`/`MEMBER`/`COLLABORATOR`) counts\" is stale. is_trusted_author (scripts/issue_pr_audit.py:609-610) also trusts an author whose login equals pipeline_login, which classify now delivers (scripts/issue_pr_audit.py:1146, 1195).\n  WHY: The documented trust rule understates which authors count. The reviewer gave no severity. It was raised under HARDENING_SUGGESTIONS, with a risk score of 1.\n- The change from classify through waste_signals to is_trusted_author was verified end to end (scripts/issue_pr_audit.py:1144-1146, 1195, 965, 609-610, 763). No defect was found there.\n- All other lenses: NONE. No task gaps were reported.\n- HARDENING_SUGGESTIONS: extend the parenthetical to \"`OWNER`/`MEMBER`/`COLLABORATOR`, or the pipeline account's own login\" (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8dce05eca56ec14031c4f89223a6f8a6acdb002c646630f616aa2b7039f59a18",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10691,
+    "run_id": "47468920256",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47468920256",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205033146_09637b8b93",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10691,
+    "run_id": "47468920256"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T03:31:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

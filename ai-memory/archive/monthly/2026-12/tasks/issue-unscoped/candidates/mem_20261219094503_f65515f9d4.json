@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_forward_merge_main_sweep.py:428-448 | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The regression test `test_carrier_at_the_last_position_of_the_scan_window_is_named` puts the carrier one commit beyond the named window. With `seq 1 299` later commits, all 301 commits read by `find_main_carrier` contain the merge bases, so `scanned`=301 and the guard at scripts/forward_merge_main_sweep.sh:155 (`scanned -gt 300`) clears `prev`. The log then prints `carrier=none carrier_pr=none pass=pre` instead of the asserted `carrier_pr=11381` (line 446), and the close comment lacks `#11381` (line 448).\n  WHY: The test fails at runtime on lines 446 and 448 and does not verify the position-300 boundary it claims to check. Its expected values also contradict each other: `origin/main~299` is \"later work 1\", while the merge commit is at `origin/main~300`. The fix is 298 later commits. The source severity was MAJOR. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 traced the same test as correct.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_forward_merge_main_sweep.py:lines 428-448 (test_carrier_at_the_last_position_of_the_scan_window_is_named), specifically line 437 (`seq 1 299`) and line 443 (`rev-parse origin/main~299`) | severity=MAJOR | confidence=4\n  PROBLEM: The test's chain from newest to oldest is: tip(1), later work 299..1 (lines 2-300), the `(#11381)` stable merge (line 301), base (line 302). `find_main_carrier` reads `--max-count=$((FMMS_CARRIER_SCAN_MAX + 1))` = 301 commits (scripts/forward_merge_main_sweep.sh:150), and all of them contain the merge bases. So `stopped`=0 and `scanned`=301, and the guard at scripts/forward_merge_main_sweep.sh:155 (`scanned -gt 300`) clears `prev`. The log prints `carrier=none carrier_pr=none pass=pre`, not the asserted `carrier=... carrier_pr=11381` (line 446), and the close comment has no `#11381` (failing line 448). The expected values are also inconsistent: `origin/main~299` is line 300 (\"later work 1\", no PR number), while `carrier_pr=11381` needs the merge commit at `origin/main~300`. The correct setup is 298 later commits: tip(1), later 298..1 (lines 2-299), merge(300), base(301, lacks stable side \u2192 stopped=1, prev=merge kept).\n  WHY: `pytest tests/test_forward_merge_main_sweep.py::test_carrier_at_the_last_position_of_the_scan_window_is_named` fails on lines 446 and 448. The regression test does not verify the boundary it claims to (a carrier exactly at position 300), and it would fail the PR's test gate in CI.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0996746081ddc15e4249bc53464e3939b664e67b98fcac86ce6d7451c36231ad",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11533,
+    "run_id": "50466450290",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50466450290",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219094503_f65515f9d4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11533,
+    "run_id": "50466450290"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T09:45:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

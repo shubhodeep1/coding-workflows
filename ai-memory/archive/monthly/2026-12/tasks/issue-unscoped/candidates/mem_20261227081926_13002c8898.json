@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:1730-1732 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above _resolver_prepush_gate_detail_log says only an unverified result, or a pass/fail result that still lists unverified units, prints. The code accepts `skipped` (line 1775) and prints whenever `status == \"unverified\" or entries:` (line 1780), so the comment omits skipped results.\n  WHY: This is documentation drift with no runtime failure. The comment now disagrees with changelog.d/12232-resolver-gate-unverified-detail.md:6. All three reviewers rated it NIT.\n- scripts/review_conflict_resolve.sh:1771 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: On Python 3.11 and later, `json.loads` raises ValueError for an integer literal of more than 4300 digits. This happens before count() runs, so the outer `except Exception: pass` drops the whole detail block. The changelog says such a count prints as unknown. (Source: hardening suggestion, risk score 1.)\n  WHY: It needs a malformed result.json, so it is low risk. The suggested fix is `parse_int=lambda s: int(s) if len(s) <= 4000 else float(\"inf\")`. z-ai_glm-5_3-flash and anthropic_claude-sonnet-5_5 judged the same behaviour to be the documented fail-open design and did not report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Record in the PR that you ran it both ways.\" The regression test must fail on the reported head and pass with the fix.\n  expected_change_site: The PR description's Acceptance table (not a repository file)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  EVIDENCE: The Acceptance table rows still show \"not run\", and the PR comments say the new cases were not run against the unchanged head. No record shows a both-ways run. Severity disagreement: opus rated it NIT (confidence 2) and luna rated it MAJOR (confidence 5). anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash judged it out of scope or deferred because the acceptance gate fills in the table.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_conflict_resolve.sh:1730-1731 | severity=NIT | confidence=4\n  PROBLEM: The comment omits `skipped` results that list unverified units, although the code at line 1780 prints for them. The last run updated the changelog (line 6) but not this comment.\n  WHY: This is documentation drift only and does not fail at runtime.\n- TASK_GAP: Requirement: \"Record in the PR that you ran it both ways.\"\n  Expected change site: The PR description's Acceptance table\n  Evidence of absence: All Acceptance rows show \"not run\", and no record shows a both-ways run. Scope items 1-3 are deferred, so they are not gaps.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- HARDENING: scripts/review_conflict_resolve.sh:~1771 json.loads on an integer literal of more than 4300 digits raises ValueError and drops the detail block. Suggested fix: pass `parse_int` to `json.loads`. About 1 line. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_conflict_resolve.sh:1730-1731 | severity=NIT | confidence=4\n  PROBLEM: The comment omits `skipped`, which the code accepts (line 1775) and prints for (line 1780) when it lists unverified units. The changelog was fixed but the comment was not.\n  WHY: This does not fail at runtime. The comment and the changelog disagree.\n- All other categories: NONE. The reviewer reported no task gaps and judged the \"ran it both ways\" item to be the acceptance gate's job. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: \"Record in the PR that you ran it both ways\", with the regression test failing on the reported head and passing with the fix.\n  Expected change site: The PR description's Acceptance table\n  Evidence of absence: The PR description marks the red-on-base tests \"not run\", and the PR discussion says the new case was not run against the unchanged head. The check results do not document a run against the reported head.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_conflict_resolve.sh:1730-1732 | severity=NIT | confidence=5\n  PROBLEM: The comment omits `skipped`, which the accepted-status set at line 1775 and the condition at line 1780 allow. The changelog wording was corrected by the last run but the comment was not.\n  WHY: This is documentation drift only. The suggested fix is to add \"/skipped\" to the comment.\n- Skipped, deferral cited: the \"ran it both ways\" requirement is recorded in the acceptance table that the pipeline's acceptance gate fills in. The gate has since run the changed test files green, and prior rounds classed the item out of scope (TASK_GAP_DEFERRED). No gap was reported.\n- Not reported: scripts/review_conflict_resolve.sh:1771 json.loads on an integer literal of more than 4300 digits matches the documented fail-open contract at lines 1739-1740. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "be16dbe08a603ae990806fce6926e35bf2808bfda773fb47a8528a96ebf473e5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12235,
+    "run_id": "52078530020",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52078530020",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227081926_13002c8898",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12235,
+    "run_id": "52078530020"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T08:19:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

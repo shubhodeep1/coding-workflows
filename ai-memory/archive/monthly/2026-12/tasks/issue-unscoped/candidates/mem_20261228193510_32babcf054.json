@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Fix plan step 1 and step 4: read the `Internal: Issue-PR Status Sync` run log for PR #12144 to find the `PARTIAL_DELIVERY` outcome. If it shows `kept_open` or `reopened`, find the later closer from the issue's ClosedEvent and add the same marker check to that path.\n  expected_change_site: the later close path, such as the poller close sweep. This applies only if the run log shows it was the closer.\n  confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The diff changes only the `not_partial` branch of `handle_partial_delivery_merge`. Reading an Actions run log is a diagnostic step that no repository edit can do. AD-1 chose Candidate 1 explicitly. The PR summary lists \"re-checking issues that another path closes later\" as out of scope. The agents fragment says \"Not covered: a close made later by another path.\" The reviewer rated it SEVERITY: NIT and did not treat it as blocking, because the scope was deferred on purpose, as earlier rounds accepted. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly declined to count this as a gap for the same deferral reasons.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- .github/workflows/issue_pr_status.yml:394 | (HARDENING_SUGGESTION, not a finding; HARDENING_RISK_SCORE: 1)\n  PROBLEM: When ISSUE_CLOSE_META_JSON has no state for the issue (empty or missing), the parse-failure path goes straight to kept_open and logs nothing about it. The readable-partial path logs `outcome=reopen_skipped reason=close_meta_unavailable` in the same situation (line 470).\n  WHY: Without that line, an operator reading the log cannot tell that the reopen guard never ran. Suggested fix: add an `elif [ \"${pd_parse_close_state}\" != \"OPEN\" ]; then echo \"PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=reopen_skipped reason=close_meta_unavailable\"` before the `fi` at line 420 (about 2 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: Fix plan step 1 and step 4: read the `Internal: Issue-PR Status Sync` run log for PR #12144 to find the `PARTIAL_DELIVERY` outcome. If it shows `kept_open` or `reopened`, find the later closer from the issue's ClosedEvent and add the same marker check to that path.\n  Expected change site: the later close path, such as the poller close sweep. This applies only if the run log shows it was the closer.\n  Evidence of absence: The diff changes only the `not_partial` branch of `handle_partial_delivery_merge`. Reading an Actions run log is a diagnostic step that no repository edit can do. AD-1 chose Candidate 1 explicitly. The PR summary marks it out of scope, and the agents fragment says \"Not covered: a close made later by another path.\" The scope was deferred on purpose, so the reviewer did not treat it as a blocking gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- .github/workflows/issue_pr_status.yml (parse-failure branch, where `pd_parse_close_state` is checked) | (HARDENING_SUGGESTION, not a finding; reviewer called it a log-completeness nit, not blocking; HARDENING_RISK_SCORE: 1)\n  PROBLEM: When the close state is empty (the close metadata is missing), the branch falls through to `kept_open` with no trace that the reopen guard never ran. The readable-partial path logs `outcome=reopen_skipped reason=close_meta_unavailable` in that case.\n  WHY: The log is incomplete. Suggested fix: add an `elif [ -z \"${pd_parse_close_state}\" ]` that echoes the same `reopen_skipped` line (about 3 lines).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- .github/workflows/issue_pr_status.yml:393-394 | (HARDENING_SUGGESTION, not a finding; HARDENING_RISK_SCORE: 1)\n  PROBLEM: When `ISSUE_CLOSE_META_JSON` has no entry for the issue (`pd_parse_close_state` empty), the readable-partial path (#12100) logs `outcome=reopen_skipped reason=close_meta_unavailable` at its case-default. The parse-failure path instead falls through to `kept_open` silently, with no trace that the reopen guard never ran.\n  WHY: kept_open is already the safe behavior, so this only adds the matching trace. Suggested fix: add an `elif [ -z \"${pd_parse_close_state}\" ]; then echo \"PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=reopen_skipped reason=close_meta_unavailable\"; fi` before line 394 (about 3 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ff7219fbef30310ec3ccba7797e1bb741cb44233f6b41be278d4b9900dc057fc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12411,
+    "run_id": "52363161966",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52363161966",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228193510_32babcf054",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12411,
+    "run_id": "52363161966"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T19:35:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

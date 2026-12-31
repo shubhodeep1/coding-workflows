@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"On the retry, use `validation_last_passed_sha`\"; if the integration head changed since validation, return to the judge and validate again.\n  expected_change_site: `scripts/orchestrate_poll_process.sh`, `mark_validation_complete`\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The new comparison uses `security_pass_origin_head_sha` at lines 23223-23239. The latest change also fills that field from `SECURITY_PASS_VALIDATED_HEAD_SHA` at lines 23211-23217 when the gate finds a pass already valid. The code does not use `validation_last_passed_sha` as the retry anchor; it writes that field only after the comparison at lines 23261-23272. A head that moved before the gate lookup can therefore become the recorded origin without a runtime validation, and the retry comparison will not see that it differs from the validated head. Severity stated: BLOCKER. Reviewers disagree: anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each looked at this gap and did not count it, calling it an accepted residual from earlier rounds.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_orchestrate_poll_process.py | test_security_pass_validation_origin_survives_fail_closed_first_attempt, second-run assertions\n  PROBLEM: The test checks only what must not happen and never checks that the clean resume fell back, so a regression that left the project stuck at `security-pass` would still pass.\n  WHY: Suggested fix: assert second[\"latest_state\"][\"security_pass_status\"] == \"passed\" and assert second[\"latest_state\"][\"status\"] in (\"in_progress\", \"validating\"); 2 lines changed; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_orchestrate_poll_process.py | `test_security_pass_validation_origin_survives_fail_closed_first_attempt`, second-run assertions\n  PROBLEM: The assertions check only what must not happen and do not check the fallback state.\n  WHY: Suggested fix: assert `second[\"latest_state\"][\"status\"] == \"in_progress\"` and `second[\"latest_state\"][\"security_pass_status\"] == \"passed\"`; 2 lines changed; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"On the retry, use `validation_last_passed_sha`\"; if the integration head changed since validation, return to the judge and validate again.\n  Expected change site: `scripts/orchestrate_poll_process.sh`, `mark_validation_complete`.\n  Evidence of absence: The new comparison uses `security_pass_origin_head_sha` at lines 23223-23239. The latest change also fills that field from `SECURITY_PASS_VALIDATED_HEAD_SHA` at lines 23211-23217 when the gate finds a pass already valid. The code does not use `validation_last_passed_sha` as the retry anchor; it writes that field only after the comparison at lines 23261-23272. A head that moved before the gate lookup can become the recorded origin without a runtime validation, and the retry comparison will not see the difference.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTION (not a finding): `tests/test_orchestrate_poll_process.py` | `test_security_pass_validation_origin_survives_fail_closed_first_attempt`, lines 11950-11954\n  PROBLEM: The assertions check that the resumed pass does not merge, but not that it reaches the intended fallback state.\n  WHY: Suggested fix: assert the expected fallback status and `security_pass_status == \"passed\"`; 2 lines changed; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_orchestrate_poll_process.py | test_security_pass_validation_origin_survives_fail_closed_first_attempt, second-run assertions (~lines 11948-11956)\n  PROBLEM: The second run asserts only negatives, so a regression that leaves the project stuck at `security-pass` after the clean resume would pass every assertion.\n  WHY: Suggested fix: add `assert second[\"latest_state\"][\"status\"] in (\"in_progress\", \"validating\")` and `assert second[\"latest_state\"][\"security_pass_status\"] == \"passed\"`; 2 lines changed; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "70e423ae571ca077f7a3211e9f450fe6b275a1ddbb24643d09949418237d16c0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11803,
+    "run_id": "51369992195",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51369992195",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223161258_8e0d964e5d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11803,
+    "run_id": "51369992195"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-23T16:12:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

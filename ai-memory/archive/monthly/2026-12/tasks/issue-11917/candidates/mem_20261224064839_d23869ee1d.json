@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: Parts (1) and (2) are already covered. #11514 added the `AI_REVIEW_UNREACHABLE_ROUTE ... route=pr_branch blocking=<k>` line to blocking follow-ups, and `dependency_wait_resume.py` now routes a parked follow-up onto the blocked PR's branch (agents.d/11514-unreachable-followup-pr-branch-route.md). Building C would duplicate that work. One gap is still open. In `scripts/review_issue_ledger.sh` lines 2611-2643, #10721's paired-live-copy note skips only non-security findings (`! unreachable_lens_is_security`), so a security finding on a `live_safety_hook` path still gets an ordinary follow-up (`u_followup=\"pending\"`). Neither the PR-branch route nor the follow-up can fix it, because \"the pipeline's editors may not edit `.claude/**`\" (`scripts/sync_claude_live_copies.py` line 5) and `review_untrusted_workspace.py` lines 813-814 refuse `PAIRED_LIVE_COPIES`. Only part (3) is still unbuilt.\nQ2: `scripts/operator_step_issue.py` already has a keyed, idempotent `upsert --repo --key --source --steps-file` (lines 23, 678, 2201-2203). A per-PR key gives \"once per PR\" with no new dedup logic. It also matches how the audit and consumer-gate hand-offs already reach people. Option B would add an `ai:needs-human` label that other scans react to. Option C keeps filing the follow-up that nobody can implement.\nQ3: The `live_safety_hook` reason comes from `PAIRED_LIVE_COPIES` (live copies that have a `workflow-templates/` twin). The #10721 branch is also gated on `IS_WORKFLOW_SOURCE_REPO=true` (line 2624). Covering only the source repo keeps the exact copy instructions grounded in a real twin file and leaves consumer behaviour as it is today.\n\nEXECUTION PLAN (required for any non-letter decision):\n(none; all decisions are letter choices. Binding scope notes for the planner follow.)\n- Scope: build only part (3). Add no `AI_REVIEW_UNREACHABLE_BLOCKS_SOURCE` marker and make no change to clarify's dependency classifier or to `dependency_wait_resume.py`. #11514's ROUTE marker and resume path stay as they are.\n- Trigger: a finding that takes the unreachable path in `scripts/review_issue_ledger.sh` (the block at lines 2635-2643) and meets all of these:\n  - its reason is exactly `live_safety_hook`;\n  - `unreachable_lens_is_security` is true, or its CLASSIFICATION is `must-fix`;\n  - `IS_WORKFLOW_SOURCE_REPO=true`.\n- Action: record that finding as a person hand-off instead of a follow-up row.\n  - The unreachable follow-up sync in `scripts/review_apply_fixes.sh` opens no follow-up issue for it.\n  - It upserts one operator-step entry per PR through `scripts/operator_step_issue.py upsert`, with a key derived only from the PR number (for example `review-live-copy-<pr>`).\n  - The step text names the live path, the `workflow-templates/` twin, and the exact host-side copy or edit. Reviewer text goes in only as fenced, neutralised content.\n- Keep the PR blocked. A security or must-fix finding still blocks the PR; the hand-off only replaces the follow-up that nobody could implement.\n- Switch and log: add a default-on switch (`REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF_ENABLED`, default `true`, where `false`, `0`, `no` or `off` restores today's follow-up). Add one stable log line, registered through an agents.d fragment.\n- Failure: if the upsert fails, fall back to today's follow-up so the finding is never dropped.\n- Tests:\n  - a ledger/sync test: a security or must-fix `live_safety_hook` finding in the source repo leads to one upsert and no follow-up;\n  - a test that a consumer repo, or a non-security nice-to-have finding, behaves as before;\n  - a test that a second round on the same PR does not duplicate the entry.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\n(none)",
+  "fingerprint": "80aeddb8cd9b9765d370ae99a0db697d68b6b886e9aff5cb12cf32c899a0dafa",
+  "lineage": {
+    "issue_number": 11917,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51528893092",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51528893092",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11917"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261224064839_d23869ee1d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11917,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51528893092"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11917",
+  "timestamps": {
+    "created_at": "2026-12-24T06:48:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

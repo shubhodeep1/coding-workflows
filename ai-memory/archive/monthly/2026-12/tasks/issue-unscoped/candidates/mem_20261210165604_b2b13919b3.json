@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A PR into a lease-managed base counts as `ai:security` for lease order when either: its diff adds or changes a `changelog.d/*.md` fragment whose first line is `<!-- changelog: security -->`\" \u2014 the \"changes\" half.\n  expected_change_site: `scripts/pr_checks_lib.sh`, `_merge_lease_security_fragment_scan` (~lines 6932-6947) and the priority-detection path around it.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The scanner only examines the first new-side line when the first diff hunk starts at line 1 (`scripts/pr_checks_lib.sh:6923-6934, 6938-6947`), so a PR that edits an existing security fragment whose only hunk starts later gets no `ai:security` label and no priority, `tests/test_merge_lease.py:3803` explicitly tests that case as a miss, and the linked issue does not defer it (openai_gpt-6-luna, SEVERITY: MAJOR); the scanner requires `test(\"^@@ -[0-9]+(,[0-9]+)? \\\\+1(,[0-9]+)? @@\")`, GitHub patches carry ~3 lines of context so only edits within the first ~4 lines are seen, no hunk in the PR diff extends detection beyond line-1 hunks, and no contents read exists at this site (z-ai_glm-5_3-flash, SEVERITY: NIT; this reviewer marks it as the previously accepted residual iss_5e937e2df6e2e4cd / iss_b9180050817710e7, which fails open to number order, is documented in README.md:202 and other places, is locked by the `hunk_not_at_line_one` test, and does not need another fix round). The reviewers disagree on severity: MAJOR vs NIT. anthropic_claude-opus-5_5 deliberately did not re-flag it as an accepted residual.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cIts diff adds or changes a `changelog.d/*.md` fragment whose first line is `<!-- changelog: security -->`.\u201d\n  Expected change site: `scripts/pr_checks_lib.sh`, `_merge_lease_security_fragment_scan` and its priority-detection path.\n  Evidence of absence: The scanner only examines the first new-side line when the first diff hunk starts at line 1 (`scripts/pr_checks_lib.sh:6923-6934, 6938-6947`). A PR that changes content later in an existing security fragment is therefore not recognized and receives neither security priority nor the `ai:security` label. `tests/test_merge_lease.py:3803` explicitly tests that case as a miss; the linked issue does not defer it.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"A PR into a lease-managed base counts as `ai:security` for lease order when either: its diff adds or changes a `changelog.d/*.md` fragment whose first line is `<!-- changelog: security -->`\" \u2014 the \"changes\" half.\n  Expected change site: `scripts/pr_checks_lib.sh`, `_merge_lease_security_fragment_scan` (~lines 6932-6947) and the priority-detection path around it.\n  Evidence of absence: the scanner only accepts a file when its first diff hunk starts at new-side line 1 (`test(\"^@@ -[0-9]+(,[0-9]+)? \\\\+1(,[0-9]+)? @@\")`) and checks the first new-side line in that hunk; a PR that edits an existing security fragment whose only hunk starts later is never detected and gets no label and no priority. No hunk in the full PR diff extends detection beyond line-1 hunks, and no contents read exists at this site.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n  Note: this reviewer calls it the previously accepted residual iss_5e937e2df6e2e4cd / iss_b9180050817710e7. It says the residual fails open to number order, is documented in README.md:202 and locked by the `hunk_not_at_line_one` test, and does not need another fix round.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7572b3bd06e9c87b3cc36608d46deafbbdba8c3b9252646b4f06f0a03d68ff58",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10986,
+    "run_id": "48595887793",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48595887793",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210165604_b2b13919b3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10986,
+    "run_id": "48595887793"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T16:56:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

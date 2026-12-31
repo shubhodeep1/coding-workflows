@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:2290-2301 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: On a forced dispatch (`PR_FINAL_CI_FORCE_REASON=unposted|infra`), `_pr_ensure_final_ci` still makes the docs-only `pulls/${pr}/files?per_page=100` REST read and logs `REVIEW_FINAL_CI_DOCS_ONLY`. The force guard on the dispatch at line 2304 then throws that answer away.\n  WHY: Each forced dispatch makes one wasted REST call. For a docs-only PR the log says `docs_only=true` right before a full-suite `reason=force_unposted` dispatch, which is misleading. All three reviewers rated it NIT (mapped here to low); nothing breaks at runtime.\n- scripts/review_merge_train.sh:4647-4650 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new release-gate pre-check in `_mt_merge_lease_final_ci_force_dispatch` (`[[ \"${ffd_gate_max}\" =~ ^[0-9]{1,5}$ ]] || ffd_gate_max=300`) quietly replaces an invalid `RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES` with 300. When the gate is active it returns before `_pr_ensure_final_ci` (scripts/pr_checks_lib.sh:2357-2360) can print its `::warning::`.\n  WHY: Operators are not told their setting is invalid, and the two hand-maintained copies of the hold logic can drift apart. The hold/defer decision is the same in both copies today. Both reviewers rated it NIT (mapped here to low).\n- scripts/pr_checks_lib.sh:6404-6432 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: In `_merge_lease_final_ci_force_mark`, the 20-marker cap is applied to the in-memory `MERGE_LEASE_REDISPATCHED` after the commit, not to `fm_msg`, which is built from the raw record message (`_merge_lease_cas_commit` posts it at 6350-6352).\n  WHY: If no ordinary lease write normalises the record, repeated forced markers can build up past the documented cap, and each marker commit then carries a larger payload. Rated NIT (mapped here to low).\n- agents.d/12275-final-ci-rule-gaps.md:6 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The \"Unposted finished run.\" bullet reads \"a deferral `_pr_ensure_final_ci` still reports drops the marker again\". The sentence is garbled and names the wrong code path: `_mt_merge_lease_final_ci_force_dispatch` in scripts/review_merge_train.sh drops the marker.\n  WHY: There is no runtime failure, but this contractual architecture text gets folded into agents.md and would mislead readers about which component drops the marker. Rated NIT (mapped here to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/pr_checks_lib.sh:`_pr_ensure_final_ci`, lines 2290-2298 | severity=NIT | confidence=4\n  PROBLEM: The `pulls/${pr}/files?per_page=100` read and the `REVIEW_FINAL_CI_DOCS_ONLY` log line still run when `final_ci_force_reason` is set. Only the dispatch at line 2304 checks the force reason, so each forced dispatch spends one REST call whose result is discarded.\n  WHY: Nothing breaks. There is at most one wasted call per head, and for a docs-only PR the log says `docs_only=true` right before a full-suite `reason=force_unposted` dispatch, which is misleading.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_merge_train.sh:4647-4650; scripts/pr_checks_lib.sh:2357-2360 | severity=NIT | confidence=5\n  PROBLEM: The new pre-check silently replaces an invalid RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES with 300. When the gate is active it returns before _pr_ensure_final_ci reaches its existing warning for the invalid value.\n  WHY: The forced dispatch is deferred using the fallback value, and operators get no warning that their setting was invalid.\n- scripts/pr_checks_lib.sh:2290-2298 | severity=NIT | confidence=5\n  PROBLEM: Forced dispatches still fetch and classify the PR's changed files, even though the force-reason check at 2304 stops the docs-only result from affecting the dispatch.\n  WHY: Each forced dispatch makes an unnecessary `pulls/<pr>/files` API request and logs a docs-only classification that is then discarded. That adds API usage to the forced path despite the task's no-new-API-call constraint.\n- scripts/pr_checks_lib.sh:6404-6407, 6430-6432; _merge_lease_cas_commit posts the message at 6350-6352 | severity=NIT | confidence=5\n  PROBLEM: The 20-marker cap is applied to the in-memory MERGE_LEASE_REDISPATCHED value after the commit, not to `fm_msg`, which is built from the raw record message.\n  WHY: If no ordinary lease write normalises the record, repeated forced markers can build up in the persisted lease record past the documented cap, and each marker commit carries the growing message.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/12275-final-ci-rule-gaps.md:line 6, bullet \"Unposted finished run.\" | severity=NIT | confidence=4\n  PROBLEM: The sentence \"a deferral `_pr_ensure_final_ci` still reports drops the marker again\" is garbled and names the wrong code path. `_mt_merge_lease_final_ci_force_dispatch` in `scripts/review_merge_train.sh` drops the marker, not `_pr_ensure_final_ci`.\n  WHY: There is no runtime failure, but this contractual architecture documentation misleads readers about which component drops the marker.\n- scripts/review_merge_train.sh:`_mt_merge_lease_final_ci_force_dispatch`, `[[ \"${ffd_gate_max}\" =~ ^[0-9]{1,5}$ ]] || ffd_gate_max=300` | severity=NIT | confidence=3\n  PROBLEM: An invalid `RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES` is silently defaulted to 300 in the new pre-check. The logic it copies in `_pr_ensure_final_ci` (`scripts/pr_checks_lib.sh:2357-2359`) prints a `::warning::` for the same input.\n  WHY: The hold/defer decision is correct today, but operators get two different signals for one setting, and the two hand-maintained copies can drift further.\n- scripts/pr_checks_lib.sh:`_pr_ensure_final_ci`, lines 2290-2301 vs the force-guarded dispatch at line 2304 | severity=NIT | confidence=4\n  PROBLEM: On a forced dispatch, the docs-only `repos/<repo>/pulls/<n>/files?per_page=100` read and its `REVIEW_FINAL_CI_DOCS_ONLY` log line still run, but the force guard always discards the answer.\n  WHY: There is one wasted REST call per forced dispatch, and a misleading `docs_only=true` log line appears right before a full-suite `reason=force_unposted` dispatch. This is a cost and log-accuracy issue, not a behaviour break.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "58d1dccb7049fd2cb2c1535e2820361936d6222cce78405bb09aa87c087029eb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12336,
+    "run_id": "52236047588",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52236047588",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228062419_837e2033a2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12336,
+    "run_id": "52236047588"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T06:24:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

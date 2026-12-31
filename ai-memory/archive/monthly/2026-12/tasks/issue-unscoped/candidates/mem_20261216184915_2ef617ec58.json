@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_workflow_checkout_integration_ref_audit.py:75 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The ALLOWLIST_EXCEPTIONS[\"runner-image-rebake.yml\"] rationale says the workflow checks out the default branch only, but .github/workflows/runner-image-rebake.yml:42-45 sets no `ref:`, so it checks out the triggering ref, which on workflow_dispatch is the selected branch.\n  WHY: A dispatch on a non-default branch runs that branch's rebake script with RUNNER_REBAKE_DO_TOKEN (runner-image-rebake.yml lines 71-80), so the audit record is false. All three reviewers rated this NIT. Confidence was 5 from two reviewers and 4 from one.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_workflow_checkout_integration_ref_audit.py:75 | severity=NIT | confidence=5\n  PROBLEM: The ALLOWLIST_EXCEPTIONS[\"runner-image-rebake.yml\"] rationale claims a default-branch-only checkout. The checkout at .github/workflows/runner-image-rebake.yml:43-45 has no `ref:` or `sparse-checkout:`. The wording was copied from the runner-scaler-health-probe.yml entry on line 74, and that workflow does pin its ref.\n  WHY: No test catches it, because the tests check only that the key exists and the text is non-empty. A workflow_dispatch on any branch runs that branch's rebake.sh with RUNNER_REBAKE_DO_TOKEN, so the audit record is wrong. Pinning `ref:` would not be a real boundary, because the workflow file itself comes from the dispatched branch. This is a wording defect. Suggested fix: reword the entry to say it checks out the triggering ref.\n- HARDENING_SUGGESTIONS: reword line 75 to \"checks out the triggering ref (the default branch on schedule) for its rebake script and Telegram helpers and fetches the boot script at the scaler app's deployed ref\" (1 line). HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS: none. The docs/INVENTORY.md:103 conflict is resolved. The copilot-pull-request-reviewer failure (HTTP 422 custom_instructions_too_large) is non-actionable.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_workflow_checkout_integration_ref_audit.py:75 | severity=NIT | confidence=5\n  PROBLEM: The new allowlist rationale says the workflow checks out the default branch, but the checkout at .github/workflows/runner-image-rebake.yml:42-45 does not pin a ref. A manual dispatch can therefore check out its selected ref, then run the checked-out rebake script with RUNNER_REBAKE_DO_TOKEN at lines 71-80.\n  WHY: A dispatch from a non-default branch runs that branch's script with the DigitalOcean token, contrary to the new audit rationale.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_workflow_checkout_integration_ref_audit.py:75 | severity=NIT | confidence=4\n  PROBLEM: The rationale is factually wrong. .github/workflows/runner-image-rebake.yml:42-45 uses actions/checkout@v7 with `fetch-depth: 1` and no `ref:`. The entry was modeled on the runner-scaler-health-probe.yml entry (line 74), and that workflow pins `ref:` at runner-scaler-health-probe.yml:38. The job's `if:` (runner-image-rebake.yml:33) gates only on `github.repository`.\n  WHY: The tests (`test_checkout_workflows_are_all_classified` at line 92 and `test_allowlist_entries_have_rationale` at line 101) check only key presence and non-empty text. So the entry keeps asserting \"default branch only\" for a workflow that runs branch-controlled code with a DigitalOcean token on any dispatch. The dispatch-ref exposure itself is accepted residual risk from earlier rounds. Suggested fix: reword the rationale (at most 2 lines).\n- NOTES: No task gaps. docs/INVENTORY.md:103 lists runner-image-rebake.yml once, in sorted order. The copilot-pull-request-reviewer failure is external and non-actionable. The `review / codex-agent` incomplete check is the current run.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "93d101df28c48b560b23b9d4d5a24ac809ef8b48cdae1094090c2fb562141216",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11375,
+    "run_id": "49871527742",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49871527742",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216184915_2ef617ec58",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11375,
+    "run_id": "49871527742"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T18:49:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_runner_scaler_bootstrap.py:736-749 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The tests-system-python check fails in test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts with `FAIL docker_rootless_missing`.\n  WHY: The file is not touched by this PR, so the failure is environmental and needs a CI re-run. Reviewers rated it NIT. The line reference differs between reviewers (749 vs 741, within the 736-743 range).\n- scripts/ci_main_delta.sh:820 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The tests-main-delta-shards shards 0, 5 and 6 fail with `shard_timed_out`.\n  WHY: The logs show only passing tests and the PR does not touch these selections, so a CI re-run is needed. Reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Re-run first\" the failed clarify run for issue #11452, and apply the fallback if the failure repeats.\n  expected_change_site: Validation record for clarify run 50094051533\n  confidence=3\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR diff contains the fallback and regression tests but no record of rerunning the failed clarify run, and the PR description lists no post-merge run. Other reviewers judged this an operator action rather than a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_runner_scaler_bootstrap.py:749 | severity=NIT | confidence=4\n  PROBLEM: Check-run \"tests-system-python (28)\" on head 90de9b75 fails in test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts with `FAIL docker_rootless_missing`, and the aggregate \"lint\" job fails because of it.\n  WHY: The file and the code paths it exercises are not touched by this PR. The failure comes from the runner environment or main and needs a CI re-run.\n- scripts/ci_main_delta.sh (run-shard mode) | severity=NIT | confidence=4\n  PROBLEM: The tests-main-delta-shards check-runs for shards 0/7, 5/7 and 6/7 fail with `reason=shard_timed_out`.\n  WHY: The shards ran out of time with no assertion failure, and no hunk in this PR touches the script. This is the second cause of the \"lint\" aggregate failure, and a CI re-run is needed.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_runner_scaler_bootstrap.py:736-743 | severity=NIT | confidence=5\n  PROBLEM: The PR-head tests-system-python check fails in test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts with `FAIL docker_rootless_missing` (return-code assertion at line 741).\n  WHY: The test process returns 1. The file is outside the PR's changed files and the evidence does not link the failure to this PR.\n- scripts/ci_main_delta.sh:820 | severity=NIT | confidence=5\n  PROBLEM: Tests-main-delta-shards shards 0, 5 and 6 timed out on the PR head (shard_timed_out failure path).\n  WHY: The timed-out shards fail the CI gate, but the logs show passing output before the timeout and do not link it to this PR.\n- TASK_GAP: Requirement: \"Re-run first\" the failed clarify run for issue #11452, and apply the fallback if the failure repeats.\n  Expected change site: Validation record for clarify run 50094051533, before choosing the workflow change.\n  Evidence of absence: The PR diff contains the fallback and regression tests but no result or record of rerunning the failed clarify run. The PR description lists no post-merge run.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/tests-system-python check-run (tests/test_runner_scaler_bootstrap.py:749) | severity=NIT | confidence=4\n  PROBLEM: CI shard 28 fails in test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts because the runner reports `docker_rootless_missing`. The failing file is not touched by this PR.\n  WHY: The failure is environmental (runner capability), not a defect in the diff, and needs a CI re-run.\n- .github/workflows/tests-main-delta-shards check-runs (shards 0, 5, 6) | severity=NIT | confidence=4\n  PROBLEM: Three shards exceeded the wall-clock window (`reason=shard_timed_out`) with zero assertion failures in their logs.\n  WHY: The shard time window was exhausted, not an assertion. The lint job failure is a cascade of these, and a CI re-run is needed.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "12c5308721c17b3bc95e2a68e543dcdce75b43f6df71edc6f56048c8925a4ba2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11468,
+    "run_id": "50315855966",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50315855966",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218152410_7c7cf9f8a4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11468,
+    "run_id": "50315855966"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T15:24:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

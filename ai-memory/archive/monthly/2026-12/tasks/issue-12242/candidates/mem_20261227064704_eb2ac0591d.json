@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: The approved plan (`docs/plans/heal-scope-linked-runs-script-closure-plan.md`, interface table lines 130-131, G6 at line 89, P2 step 5 at line 355, rollback at line 288) gives the closure its own switch, `WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED`, on by default, plus `WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE` (default 10, kept between 0 and 20). The one-hop feature already uses `HEAL_SCOPE_STEP_SCRIPTS_ENABLED`: it is read at `scripts/workflow_failure_heal_intake.sh:4704` and set at `.github/workflows/workflow-failure-heal-intake.yml:168,594`, and `tests/test_workflow_failure_heal.py:17124,17141,17153` lock it in. Reusing that switch would change what it already means (\u00a710). It would also make the issue's own test impossible, the one that says the marker with the switch off must be byte-identical to today's. With a separate switch that test passes as written.\nQ2: The plan's extraction rule (lines 191-194) is the only rule that meets its own G2 acceptance check (line 85: #8287's inputs must put `scripts/ai_memory_lib.py` in scope). That module is reached only through a Python import. The prefix rule on line 192 also keeps `${VAR}/x.sh` and `$(dirname \"${BASH_SOURCE[0]}\")/x.sh` and drops nested `scripts/lib/x.sh`. That covers the #12109 shape (`implement_step_run_codex_implementation.sh` sourcing `ai_engine.sh` through a directory variable), which a literal `source scripts/X` match would miss. Option A still includes the issue's `source`, `.` and `python3 scripts/X` forms, so nothing the issue asked for is lost.\nQ3: The plan puts the clarify rule in a separate goal and phase (G5/P4, lines 88, 221, 295, 388), with its own switch `HEAL_CLARIFY_SCOPE_FACTS_ENABLED` and its own prompt and test files (lines 409-417). Its prompt text can only be rolled back by reverting the commit (line 475). Mixing that into P2 would widen this PR into prompt changes with a different rollback. The triggering case, #12211, is already closed and superseded by open #12213, so deferring loses nothing now.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. Every decision is a lettered option.\n\nBinding notes for the planner:\n- **Q1 / A**\n  - Add `WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED` and `WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE` with in-script defaults (`true` and `10`, kept between 0 and 20). Read them in `scripts/workflow_failure_heal_intake.sh` next to the existing `HEAL_SCOPE_STEP_SCRIPTS_ENABLED` handling, following \u00a78: the helper itself carries the default.\n  - Add the env lines to every job env block in `.github/workflows/workflow-failure-heal-intake.yml` that already carries `HEAL_SCOPE_STEP_SCRIPTS_ENABLED`, in the form `${{ vars.X || 'true' }}` / `'10'`. Check the file size with `wc -c` (\u00a724).\n  - Leave `HEAL_SCOPE_STEP_SCRIPTS_ENABLED`, `HEAL_SCOPE_STEP_HELPERS_ENABLED` (`scripts/workflow_failure_heal.py:12949`) and `HEAL_SCOPE_STEP_SCRIPTS_MAX` (line 5445) unchanged in meaning.\n  - Tests:\n    - With `WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED=false`, or with reserve 0 and an empty closure, the marker is byte-identical to today's one-hop marker.\n    - Extend the existing tests near `tests/test_workflow_failure_heal.py:17124`. They may also live in `tests/test_workflow_failure_heal_scope_tests.py` if that file exists; otherwise follow the existing test file layout.\n  - Register the new default-on switch only if `tests/test_stage_switch_registry.py` or `tests/test_consumer_activation_gates.py` requires it. Add a `changelog.d` entry and an `agents.d/<issue>-*.md` fragment, not a direct `agents.md` edit.\n- **Q2 / A**\n  - Implement the plan's \"Reference extraction\" rules (lines 191-194) and \"Closure walk\" rules (lines 197-203):\n    - breadth-first walk with `HEAL_SCOPE_CLOSURE_MAX_DEPTH = 3`;\n    - each file read once with `git show` at the scope commit;\n    - at most 200 reads;\n    - keep a file only if `git cat-file -e` succeeds and it passes `_safe_heal_path`;\n    - skip symlinks, nested directories and dynamic imports.\n  - Tests:\n    - the #12109 shape (a step script that sources `ai_engine.sh` through a directory variable) puts `scripts/ai_engine.sh` in the marker;\n    - a script at depth 4 is excluded;\n    - the reserve and the 20-path cap are honoured;\n    - a symlink or missing file is skipped;\n    - a Python `import X` reaches `scripts/X.py`.\n- **Q3 / A**\n  - This issue delivers P2 only (the depth-3 closure and the reserve).\n  - Make no changes to `prompts/mode-clarify*.txt`, `prompts/_templates/mode-clarify*.txt` or `scripts/clarify_github_facts.py`, and add no heal-body note for watchdog reports with no run.\n  - The PR body states that G5/P4 and the case of a watchdog report with no run are left for a later issue. Use `Refs`, never an auto-close keyword, for #12211, #12213 and #11918.\n\nESCALATION (required for any ESCALATE decision):\nNone.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\nNone.",
+  "fingerprint": "def9c6482aa98f097518aa896e6df6e9023bb5c0df8f4f9dc5b714ad6036fad3",
+  "lineage": {
+    "issue_number": 12242,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52070218433",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52070218433",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12242"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261227064704_eb2ac0591d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12242,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52070218433"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12242",
+  "timestamps": {
+    "created_at": "2026-12-27T06:47:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

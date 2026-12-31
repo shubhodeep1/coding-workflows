@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:1730-1732 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above `_resolver_prepush_gate_detail_log` says only \"a pass/fail result that still lists unverified units, prints\" and leaves out `skipped`, which the code accepts as a valid status and prints for when unverified units are listed.\n  WHY: The comment now disagrees with the code (lines 1775 and 1780) and with the corrected changelog fragment, but this is diagnostics-only comment drift with no runtime effect (both reviewers rated it NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Record in the PR that you ran it both ways\" (the regression test fails on the reported head and passes with the fix)\n  expected_change_site: PR description, Acceptance table for the resolver-gate regression tests\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description marks the acceptance tests \"not run\" and does not record the regression test failing on the reported head and passing on the fixed head. (Severity NIT. Other reviewers classed this as non-actionable because the pipeline's acceptance gate fills the table.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_conflict_resolve.sh:1730-1732 | severity=NIT | confidence=4\n  PROBLEM: The comment above `_resolver_prepush_gate_detail_log` omits `skipped`, which the code accepts as a valid status. The comment and the changelog fragment now disagree about which statuses can print detail lines.\n  WHY: It does not fail at runtime. This is comment drift in a diagnostics-only helper, and the gate verdict and log output are unaffected.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- requirement: \"Record in the PR that you ran it both ways\" (the regression test fails on the reported head and passes with the fix)\n  expected_change_site: PR description, Acceptance table for the resolver-gate regression tests\n  evidence_of_absence: The PR description marks the acceptance tests \"not run.\" It does not record the regression test failing on the reported head and passing on the fixed head.\n  severity=NIT | confidence=5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_conflict_resolve.sh:1730-1732 | severity=NIT | confidence=4\n  PROBLEM: The comment still says only \"a pass/fail result that still lists unverified units, prints\" and omits `skipped`. The code accepts `skipped` (line 1775) and prints the detail block whenever the unverified list is non-empty (line 1780). The last run fixed the same drift in `changelog.d/12232-resolver-gate-unverified-detail.md:6` but left it in the helper comment.\n  WHY: There is no runtime failure. This is diagnostics-only comment drift that leaves the comment, the changelog and the code inconsistent.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b6ddef9e0aa02710b49599868041a236bce1ea925ca028a29d0ad273b8bc4b06",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12235,
+    "run_id": "52081780430",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52081780430",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227084555_5efeaf36e9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12235,
+    "run_id": "52081780430"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T08:45:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

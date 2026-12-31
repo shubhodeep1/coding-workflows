@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/analyze_soft_errors.py:532 | severity=low | confidence=5\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: Before the last autofix run, the usage line at line 532 (`_print_claude_usage(\"call_failed\", \"output_unreadable\")`) printed `exit=0` when the output file could not be read, which did not match the function's `(\"call_failed\", \"output_unreadable\")` return; the reviewer says the last-run change fixed this.\n  WHY: Before the fix, the analyzer log read `outcome=call_failed exit=0`, which a downstream log parser could not match to the call's actual non-zero return. The source gave SEVERITY: NIT, recorded here as low because the format allows only low/medium/high/critical. The reviewer says no changes are needed.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/analyze_soft_errors.py:line 532 (`_print_claude_usage(\"call_failed\", \"output_unreadable\")`) | severity=NIT | confidence=5\n  PROBLEM: The last-run change correctly makes the usage-line label match the value the function returns. The old label `exit=0` was misleading because the function returns `(\"call_failed\", \"output_unreadable\")`. The new label is consistent with the other branches (`timeout`, `spawn_failed`, `support_missing`, fallback/refused exit codes).\n  WHY: Before the fix, when `claude_run` succeeded but its output file could not be read, the analyzer log read `outcome=call_failed exit=0`, which a downstream log parser could not match to the call's actual non-zero return. HARDENING_RISK_SCORE: 1. The reviewer says no changes are needed.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "81e3675bd23d498dce32ddba45a1c3486070ec4cd6bd730b148136a4ac3b4db5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10570,
+    "run_id": "47008547547",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47008547547",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203013934_20587f1965",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10570,
+    "run_id": "47008547547"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-03T01:39:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

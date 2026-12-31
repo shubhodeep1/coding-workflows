@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cUpdate the README or agents text that states the 20-minute limit of this job, if any does.\u201d\n  expected_change_site: `agents.d/9916-orchestrate-poll-timeout-30.md`, which documents the timeout exception registry.\n  confidence=3\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR adds `tests-system-python: 30` to `JOB_TIMEOUT_EXCEPTIONS_MINUTES`, but does not update the agents fragment\u2019s statement that this registry is the \u201conly allowed exception to the 20-minute cap.\u201d That statement is no longer accurate. (anthropic_claude-sonnet-5_5 disputes this gap: the statement describes how exceptions are granted, not which jobs have them, so it is not a gap; z-ai_glm-5_3-flash says the sentence \"remains true as written\".)\n- requirement: \"Add a `changelog.d/` fragment; update the README or agents text that states the 20-minute limit of this job, if any does.\"\n  expected_change_site: `agents.d/` fragment (the PR's `files_touched` grant includes `agents.d/*`) touching the `CI runtime Python coverage` section, or the section's source text in `agents.md`.\n  confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: `agents.d/9233-ci-runtime-python.md:9`: the failure-mode line for this job reads \"A shard nears 20 minutes. `budget-watch` reports it; add entries to the matrix list.\" After this PR's change (`ci.yml:4550` is now 30, budget-watch warn line 22m30s per `scripts/ci_budget_watch.py` 0.75 ratio), that guidance is stale for `tests-system-python`, and no diff hunk in the PR updates it. The reviewer rates it documentation-only, SEVERITY: NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cUpdate the README or agents text that states the 20-minute limit of this job, if any does.\u201d\n  Expected change site: `agents.d/9916-orchestrate-poll-timeout-30.md`, which documents the timeout exception registry.\n  Evidence of absence: The PR adds `tests-system-python: 30` to `JOB_TIMEOUT_EXCEPTIONS_MINUTES`, but does not update the agents fragment\u2019s statement that this registry is the \u201conly allowed exception to the 20-minute cap.\u201d That statement is no longer accurate.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"Add a `changelog.d/` fragment; update the README or agents text that states the 20-minute limit of this job, if any does.\"\n  Expected change site: `agents.d/` fragment (the PR's `files_touched` grant includes `agents.d/*`) touching the `CI runtime Python coverage` section, or the section's source text in `agents.md`.\n  Evidence of absence: `agents.d/9233-ci-runtime-python.md:9`: the failure-mode line for this job reads \"A shard nears 20 minutes. `budget-watch` reports it; add entries to the matrix list.\" With `ci.yml:4550` now at 30 and the budget-watch warn line at 22m30s (per the 0.75 ratio in `scripts/ci_budget_watch.py`), this guidance is stale for `tests-system-python`, and no diff hunk updates it. The reviewer says this line is separate from the `agents.d/9916-orchestrate-poll-timeout-30.md` sentence, which remains true as written. Documentation-only.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2c5c17394048c36652f58d6511b2e32ef8fb83bd3551eea6ca2adc8ecf823867",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10462,
+    "run_id": "46728849757",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46728849757",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201205823_43afb05782",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10462,
+    "run_id": "46728849757"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T20:58:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

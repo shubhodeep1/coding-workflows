@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:1176-1187 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The assertion `assert len(workflow.encode()) < 480_000` in test_implement_workflow_maps_exit_43_to_repro_not_fixed fails on the PR head, because the expanded implement.yml is 482,042 bytes. This breaks tests-system-python (5) and tests-heal-plan-and-validation.\n  WHY: The growth comes from main, not from this PR's files, but the red checks block the merge gate. Severity differs across reviewers (MAJOR from two, BLOCKER from one), so the highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:1187 | severity=medium | confidence=5\n  PROBLEM: The assertion `assert len(workflow.encode()) < 480_000` in test_implement_workflow_maps_exit_43_to_repro_not_fixed fails on tests-system-python (5), run 48055926985, and on tests-heal-plan-and-validation, shard 1. The expanded implement.yml text measures 482,042 bytes against a 480,000-byte limit.\n  WHY: This PR does not cause the failure, because it does not touch implement.yml or any scripts/ step body, so the extra bytes come from main. The check is still red on this head and blocks the merge gate. The fix is to move an inline run: body out of implement.yml (\u00a724), which is outside this PR's files_touched. (Reviewer severity: MAJOR.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_heal_isolated_editor.py:1176-1187 | severity=medium | confidence=5\n  PROBLEM: The PR-head CI run fails this test because the expanded Implement workflow is 482,042 bytes, over the asserted 480,000-byte limit. The failure is inherited and not caused by this PR's changed files.\n  WHY: tests-system-python (5) and tests-heal-plan-and-validation fail at the size assertion, leaving these CI checks red. (Reviewer severity: MAJOR.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/implement.yml (failing test: tests/test_heal_isolated_editor.py:1187) | severity=critical | confidence=5\n  PROBLEM: tests-system-python (5) and tests-heal-plan-and-validation both fail on test_implement_workflow_maps_exit_43_to_repro_not_fixed, because the expanded implement.yml is 482,042 bytes, over the 480,000-byte assertion. Neither implement.yml nor the failing test is in this PR's changed files, so the growth is inherited from main.\n  WHY: PR-head CI run 48055926985 shows `assert 482042 < 480000` in both jobs. Until implement.yml shrinks (for example by moving an inline run: body into scripts/ per \u00a724/\u00a727) or main is otherwise fixed, the PR cannot reach green final CI. (Reviewer severity: BLOCKER.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "12eb8812e8d2e0fd349ec5b838fc703327f93f801ec7c67f39a5f80d821b7920",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10909,
+    "run_id": "48072716005",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48072716005",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208150627_10de7a3743",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10909,
+    "run_id": "48072716005"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T15:06:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

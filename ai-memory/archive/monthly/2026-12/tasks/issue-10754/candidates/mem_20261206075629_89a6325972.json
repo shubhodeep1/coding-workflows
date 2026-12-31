@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should a review skipped by `AUTOFIX_GATE_SKIP reason=fingerprint_cap` stop showing up as passing, since the `codex-agent` job's own check cannot be `neutral`?\nChoices:\n- A: Add a separate check run on the PR head, named for example `review / fingerprint-cap`, with conclusion `neutral` and the cap reason in its summary. It would be posted with the job token, which needs `checks: write` in `review_autofix.yml` and in the consumer review wrapper templates. Where that permission is missing, it logs a warning and the run still finishes. The `codex-agent` job keeps its id and still ends `success`, so required-check rules don't break. (RECOMMENDED)\n- B: Make the `codex-agent` job fail (red check) on a `fingerprint_cap` skip, with the reason in the job summary. No new permission is needed, but the PR shows a failing required check, and the failure-heal intake may react to the run.\n- C: Leave the check conclusion alone and drop fix 3 from this issue. The capped state is then visible only through the failure-cap marker, `ai:review-blocked`, and the new judge refusal from fixes 1\u20132.",
+  "fingerprint": "c9ff03ed8427cb0c048bda4932492d148f5c588f8d6b64ad9935c2e7149c8db5",
+  "lineage": {
+    "issue_number": 10754,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47624859309",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47624859309",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261206075629_89a6325972",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10754,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47624859309"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10754 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-06T07:56:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

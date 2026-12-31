@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- none (external GitHub check run, no repository file):check `copilot-pull-request-reviewer`, run 46550187981, job 142311203646 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The `copilot-pull-request-reviewer` check failed while building its review request with `custom_instructions_too_large`, and exited before producing a review.\n  WHY: The failure is not tied to any changed line in the PR. Both reviewers rated it NIT, which is mapped to low here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- none (external GitHub check run, no repository file):check `copilot-pull-request-reviewer`, run 46550187981, job 142311203646 | severity=NIT | confidence=5\n  PROBLEM: The check failed while building its review request with `Prompt too big after adding system message` (`custom_instructions_too_large`, HTTP 422).\n  WHY: The third-party reviewer exits with code 1 before producing a review. The log does not tie the failure to any changed line in the PR, so the cause looks like the size of the reviewer's custom instructions.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- No repository file; external GitHub Actions check:`copilot-pull-request-reviewer`, run `46550187981`, job `142311203646` | severity=NIT | confidence=5\n  PROBLEM: The reviewer check failed while constructing its review request with `custom_instructions_too_large`.\n  WHY: The check exited before producing a review. The reported failure does not identify a repository code site or tie the failure to this diff.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "a7f9df38a0a97fd53707c953336fb83fdc15a8c5a97ac7d183e4909b811e53fb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10420,
+    "run_id": "46550174437",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46550174437",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201013538_11b5b3ad79",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10420,
+    "run_id": "46550174437"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T01:35:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

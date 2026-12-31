@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_plan_commands_integration_branch_model.py:30-37 (PER_PHASE_PRODUCTION_SAFE_PHRASES)\n  PROBLEM: The match is case-sensitive and lists each casing separately, so a lowercase \"production-safe at merge\" without \"time\" would get past test_no_per_phase_production_safe_requirement.\n  WHY: None of the six files contains that phrase today, so nothing fails now. Suggested fix: add \"production-safe at merge\" to the tuple, or compare against text.lower() using lowercase phrases. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n  NOTE: The \"review / gate\" failure on head fecf78b5 is a GH_PAT core rate-limit 403 (exit 75) in .github/workflows/review_autofix.yml. This PR does not touch that file, and the reviewer says no code change is needed.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_plan_commands_integration_branch_model.py:35\u201336 (PER_PHASE_PRODUCTION_SAFE_PHRASES) | severity=NIT | confidence=4\n  PROBLEM: The phrase checks are case-sensitive and miss lowercase \"production-safe at merge\" without \"time\".\n  WHY: Bringing that wording back would evade the regression test. Suggested fix: add `\"production-safe at merge\"` to the tuple. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_plan_commands_integration_branch_model.py:30-37 (PER_PHASE_PRODUCTION_SAFE_PHRASES tuple)\n  PROBLEM: The tuple bans \"Production-safe at merge\" and \"production-safe at merge time\", but not the lowercase mid-sentence form \"production-safe at merge\" without \"time\".\n  WHY: That form would evade test_no_per_phase_production_safe_requirement. Suggested fix: add \"production-safe at merge\" as an extra tuple entry. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n  NOTE: The reviewer checked the added \"Independently-mergeable\" entry (line 34) and found it correct. It also treats the \"review / gate\" 403 rate-limit failure as non-actionable and does not raise it again.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fc425dbc2cb01116453510ac84ef9b94a54987776bda75d639985e51bb0e05a4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10994,
+    "run_id": "48692664556",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48692664556",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211020156_3c7607037e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10994,
+    "run_id": "48692664556"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T02:01:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/issue_pr_status.yml:1521-1523 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The direct Telegram fallback in `unv_inline_alert` runs `curl -s --max-time 15 ... >/dev/null 2>&1 || echo \"::warning::Telegram send failed\"` without `-f` and throws away the response body, so an HTTP 4xx/5xx reply or a Telegram `ok:false` reply counts as a successful send.\n  WHY: When Telegram rejects the message (bad token or chat id, bot blocked, flood limit) after the relay has not claimed the alert, curl exits 0, the `|| echo` never fires, and the WARNING for the ungraded merge is lost with no trace in the log. Severity disagrees: openai_gpt-6-luna and z-ai_glm-5_3-flash rated it MAJOR (high); anthropic_claude-sonnet-5_5 rated it NIT (low) because line 1200 already uses the same pattern and the step writes its own `::warning::` annotation; anthropic_claude-opus-5_5 confirmed the behaviour but downgraded it to a hardening suggestion, not a finding. The highest rating (high) is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/issue_pr_status.yml:lines 1521-1523, the direct `curl -s --max-time 15 ... >/dev/null 2>&1 || echo \"::warning::Telegram send failed\"` in `unv_inline_alert` | severity=NIT | confidence=2\n  PROBLEM: `curl -s` without `-f` returns 0 on a 4xx/5xx reply, so an HTTP error or a Telegram `ok:false` reply counts as a successful send; the same pattern already exists at line 1200 and in the alert-relay senders, so the PR followed the repo convention.\n  WHY: A rejected message (for example a bad chat id) is dropped silently in this skip-branch fallback, but the direct call only runs after the relay did not answer, and the step writes a `::warning::` annotation for the unverified merge first, so the merge is not silent.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/issue_pr_status.yml:1521-1523, direct Telegram fallback in `unv_inline_alert` | severity=MAJOR | confidence=5\n  PROBLEM: The fallback treats HTTP errors and Telegram API replies with `ok:false` as successful sends.\n  WHY: `curl -s` does not fail on HTTP error status codes and the response body is discarded, so `|| echo \"::warning::Telegram send failed\"` only runs on curl-level failures; if Telegram rejects the message, the WARNING can be lost and no failure warning appears.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/issue_pr_status.yml:1521-1523 (step \"Record unverified activation\", function `unv_inline_alert`, direct Telegram fallback) | severity=MAJOR | confidence=5\n  PROBLEM: Without `--fail`, `curl -s --max-time 15 ... >/dev/null 2>&1 || echo \"::warning::Telegram send failed\"` exits 0 on any HTTP response (400/403/429 from api.telegram.org) and discards the `ok:false` body, so Telegram-side rejections emit no `::warning::`. The relay send at 1511-1514 does check the response via the `X-Alert-Relay: 1` header.\n  WHY: When activation-verify skips the operator-step record, the relay does not claim the alert, and Telegram answers HTTP 400 `ok:false`, the `|| echo` does not fire and the ungraded merge gets no alert at all. That is the silence the last run's inline-alert fix (ISSUE 001) was meant to close.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "76c1d3c177efe630a31fc0ba61f8b526972aed683979eb3b7640d11237207b94",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11928,
+    "run_id": "51551468984",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51551468984",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224092231_201948edd5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11928,
+    "run_id": "51551468984"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T09:22:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

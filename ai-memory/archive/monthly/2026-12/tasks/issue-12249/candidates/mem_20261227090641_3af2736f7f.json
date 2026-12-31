@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12249,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12249\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12254\",\"pr_number\":12254,\"branch\":\"ai/issue-12249\",\"run_id\":\"52079265797\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52079265797\",\"changed_files\":[\"README.md\",\"changelog.d/12249-security-audit-tracker-rollover.md\",\"scripts/security_audit.sh\",\"tests/test_security_audit_workflow_contract.py\"]}",
+  "fingerprint": "40cbbccd71f988b604713aeeeffd8a52f71e72c14f8b5c2b51373f21ee203679",
+  "lineage": {
+    "issue_number": 12249,
+    "parent_ids": [],
+    "pr_number": 12254,
+    "run_id": "52079265797",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52079265797",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12254"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261227090641_3af2736f7f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12249,
+    "level": "run",
+    "pr_number": 12254,
+    "run_id": "52079265797"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12249: https://github.com/shubhodeep1/coding-workflows/pull/12254",
+  "timestamps": {
+    "created_at": "2026-12-27T09:06:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: REFRAME\nQ2: A\n\nRATIONALE:\nQ1: Option A needs an operator to supply run ids and timings, and the data-provision guard forbids picking it because I can't supply them. Option B depends on the implement run having Actions API access and network, which the #11127 editor lacked, so the same gap would come back. Option C asks the pipeline to wait, which it can't do. Also, the data doesn't exist yet: PR #11127 merged at 2026-12-11T20:08:44Z, and the facts were read 4.5 minutes later, so there are not 3 post-merge main runs to read. The repo already measures this on every main run. The `budget-watch` job (`.github/workflows/ci.yml:6438-6453`) runs on every push to main and every scheduled main run, after `tests-system-python`. `scripts/ci_budget_watch.py` (lines 13-17, 142, 320-324) records a finding for any leg that reaches `CI_BUDGET_JOB_WARN_RATIO` (0.75) \u00d7 30 minutes = 22m30s. #11121 also added an other-leg bypass (lines 48-60, 1096), so the recent closure of the leg-25 issue will not hold back a new issue for leg 28 or leg 5. That gives an automated, ongoing check of the exact criterion in place of a one-off reading of 3 runs.\nQ2: The item 4 fix is small and local. It closes a real weakness: `_escape_command_data` at `scripts/ci_budget_watch.py:328-330` escapes only `%`, CR and LF, but line 1096 puts the value inside `job=\"...\"`. It can be tested on its own in `tests/test_ci_budget_watch.py` and needs no timing data.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: reframe\n  inputs:\n    - `.github/workflows/ci.yml` lines 3189-3199 (the promote-cycle history in the `tests-system-python` header comment, including \"leg 5's main-branch time was not read\") and the comments above the \"Promote cycle unit tests (moved part 1)\" step (around line 5554, leg 28) and the \"(moved part 3)\" step (around line 5715, leg 5)\n    - `.github/workflows/ci.yml:6438-6453`: the `budget-watch` job, which runs on push and schedule on `refs/heads/main` and has `needs: tests-system-python`\n    - `scripts/ci_budget_watch.py` lines 13-17 (duration counted from the first started step), 48-60 and 1096 (the other-leg cooldown bypass), 142 (`DEFAULT_JOB_WARN_RATIO = 0.75`) and 320-324 (one finding per matrix leg, with `job` = the leg name)\n    - `tests/test_ci_poll_test_sharding.py` (`MOVED_PROMOTE_10894_STEPS`)\n  steps:\n    - Keep the current placement: part 1 on leg 28 and part 3 on leg 5. No measurement shows either leg over 22m30s, so do not rebalance. Leave step names, job ids, `timeout-minutes`, the 32-leg matrix and `MOVED_PROMOTE_10894_STEPS` unchanged.\n    - In the `tests-system-python` header comment, replace \"leg 5's main-branch time was not read\". Keep the existing measured citation (leg 28 took 11-12 minutes in run 48736637967). Add wording that states:\n      - post-#11127 times for legs 28 and 5 are checked on every main push and scheduled main run by `budget-watch` (`scripts/ci_budget_watch.py`);\n      - that check opens an `ai:ci-budget` issue for the specific leg when it reaches 22m30s (0.75 \u00d7 30);\n      - the #11121 other-leg bypass means the recent closure of the leg-25 issue does not hold back an issue for leg 28 or leg 5;\n      - such an issue is the trigger to move single modules between the promote-cycle parts, or to move a part to another measured leg under the per-leg caps (#10432, #10628, #10662, #10703, #10956). Leg 14 stays the validation self-test leg, and no part goes on leg 25.\n    - Put matching short wording in the comments above the part 1 and part 3 steps. Do not invent any run id or duration. The only run ids cited are the ones already in the file.\n    - If `tests/test_ci_poll_test_sharding.py` asserts comment text that changes, update that assertion. Otherwise add or keep assertions that:\n      - part 1 runs on leg 28 and part 3 runs on leg 5;\n      - no promote-cycle part runs on leg 25 or leg 14;\n      - `budget-watch` keeps `tests-system-python` in its `needs:` list, so the monitoring this decision relies on is locked by a test.\n    - Add a `changelog.d` entry if the repository convention calls for one.\n  replaces_acceptance_criterion: Criterion 1 (read job and step durations for legs 28 and 5 from at least 3 main CI runs after #11127). Criterion 2 is partly replaced: run ids are cited only where they already exist, and the \"not read\" wording is replaced with the automated-monitoring statement. Criterion 3 becomes conditional on a `budget-watch` finding instead of a manual reading.\n  equivalence_argument: The criterion's purpose is assurance that leg 28 + part 1 and leg 5 + part 5 stay at or below 22m30s. `budget-watch` measures each leg's duration on every main run, not just 3, with the same 0.75 \u00d7 30-minute threshold. It files a per-leg issue that the clarify \u2192 plan \u2192 implement pipeline turns into a rebalance, and the #11121 bypass keeps the leg-25 closure from suppressing it. That is a stricter, ongoing version of the one-off 3-run sample. The sample cannot be taken now anyway, because the runs did not exist when this decision was made.\n  reversibility: If a human later wants specific run ids cited, a later comment-only edit to `ci.yml` can add them. Nothing in this plan changes test placement or CI behaviour, so reverting means restoring the comment text.\n\nESCALATION (required for any ESCALATE decision):\n(none)\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\n(none)",
+  "fingerprint": "90626e677fbf6cd7ebfe86c00a16a2d2040cb1a0fab5c5154a860219673f94f3",
+  "lineage": {
+    "issue_number": 11144,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48866375378",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48866375378",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11144"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261211201858_7244e2ff07",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11144,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48866375378"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11144",
+  "timestamps": {
+    "created_at": "2026-12-11T20:18:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

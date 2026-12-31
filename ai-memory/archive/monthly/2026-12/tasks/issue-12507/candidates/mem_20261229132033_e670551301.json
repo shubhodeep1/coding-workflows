@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-29.md\",\"issues\":[{\"id\":\"memory-read-clone-timeout\",\"title\":\"AI memory: bound the read clone with AI_MEMORY_READ_CLONE_TIMEOUT_SECS (default 120) so a hung clone is retried as a transient failure\",\"priority\":1},{\"id\":\"review-checkout-pr-closed-exit\",\"title\":\"Review: end \\\"Checkout PR head branch\\\" cleanly (PR_CLOSED=true) when the head ref is not_found because the PR closed mid-run\",\"priority\":2},{\"id\":\"semble-python-fallback-cause\",\"title\":\"Semble: add cause= to the Python overflow SEMBLE_FALLBACK reason=binary-unavailable line, matching scripts/semble_helpers.sh\",\"priority\":3},{\"id\":\"collector-runner-setup-failed-class\",\"title\":\"Collector: fallback root_failure_class runner_setup_failed when the failing step is \\\"Set up job\\\"\",\"priority\":3},{\"id\":\"final-report-and-delete-source\",\"title\":\"Record verdicts for workflow-optimization-2026-12-29.md in the processing report and delete the source doc\",\"priority\":5}],\"dependency_edges\":[{\"from\":\"memory-read-clone-timeout\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"review-checkout-pr-closed-exit\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"semble-python-fallback-cause\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"collector-runner-setup-failed-class\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"review-checkout-pr-closed-exit\",\"to\":\"collector-runner-setup-failed-class\"}]}",
+  "fingerprint": "fa6db77db30781153b4c6c5bee77c0d4e0dfa65c66efb76ab488550ff11f5005",
+  "lineage": {
+    "issue_number": 12507,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52527406603",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52527406603",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261229132033_e670551301",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12507,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52527406603"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-29.md' into 5 issues (tracking #12507)",
+  "timestamps": {
+    "created_at": "2026-12-29T13:20:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

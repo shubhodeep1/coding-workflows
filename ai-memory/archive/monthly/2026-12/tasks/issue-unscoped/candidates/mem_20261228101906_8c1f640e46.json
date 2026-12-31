@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #12291 step 4: \"When the list is empty, keep the test as it is, so that any new line of this kind fails\", enforcing \"No script or workflow in this repository pipes multi-line text into a quiet grep\"\n  expected_change_site: tests/test_no_multiline_pipe_into_grep_q.py, `_racy_lines()` / `racy()` (lines 51-62)\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: _racy_lines() checks a source line and, at most, its immediate next line (lines 56-61), `racy()` joins only `line` with its immediate `nxt` (line 57), so a pipeline split one stage per line over three lines (`printf '%s\\n' \"$x\" \\` / `| tr -d '\\r' \\` / `| grep -q y`) has no joined pair that holds both the printf source and the quiet grep, the line-based RACY_MULTI check cannot match across newlines, with `BASELINE` empty (line 28) this prohibited form passes, and the fixtures cover a two-line wrapped pipeline but not the three-line form\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: tests/test_no_multiline_pipe_into_grep_q.py:54-62 (_racy_lines() / racy())\n  PROBLEM: The continuation check joins a line with only the next line, so a pipeline wrapped one stage per line passes the ratchet, for example `printf '%s\\n' \"$x\" \\` then `| tr -d '\\r' \\` then `| grep -q y`.\n  WHY: Nothing like this exists in the repository today, so it only matters for future edits now that BASELINE is empty. The reviewer explicitly did not report this as a TASK_GAP, because the issue says \"When the list is empty, keep the test as it is\". Suggested fix: in racy(), keep appending lines while the text ends in `|` or a backslash, up to about 5 extra lines, test the result with RACY or RACY_MULTI, keep the skip rule, and add a three-line racy fixture (about 8 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: tests/test_no_multiline_pipe_into_grep_q.py:51-63 (`_racy_lines()`, inner `racy()`) | severity=NIT | confidence=3\n  PROBLEM: The continuation join looks one line ahead only, so a future pipeline written one stage per line (`printf '%s\\n' \"$x\" \\`, `| tr -d '\\r' \\`, `| grep -q y`) would pass the ratchet.\n  WHY: No such line exists in the scanned files today. The reviewer says this is not an unmet requirement, because the issue says to keep the test as it is. Suggested fix: append lines while the text ends in `|` or a backslash, up to about 4 lines, test against `RACY` and `RACY_MULTI`, keep the skip rule, and add a three-line racy fixture (about 8 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cNo script or workflow in this repository pipes multi-line text into a quiet grep\u201d and the ratchet must make \u201cany new line of this kind\u201d fail.\n  Expected change site: tests/test_no_multiline_pipe_into_grep_q.py, _racy_lines()\n  Evidence of absence: _racy_lines() checks a source line and, at most, its immediate next line (lines 56-61). For a three-line pipeline (`printf '%s\\n' \"$x\" \\` / `| tr -d '\\r' \\` / `| grep -q y`), neither joined pair contains both the printf source and the quiet grep. RACY_MULTI cannot match across newlines, so the form passes with BASELINE empty. The fixtures cover two-line pipelines but not three-line ones.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: Issue #12291 step 4: \"When the list is empty, keep the test as it is, so that any new line of this kind fails\". A three-line wrapped pipeline (`printf '%s\\n' \"${x}\" \\` / `\\t| tr -d '\\r' \\` / `\\t| grep -qF \"${y}\"`) is the prohibited form under `pipefail` and must fail the ratchet.\n  Expected change site: tests/test_no_multiline_pipe_into_grep_q.py, `_racy_lines()` / `racy()` (lines 51-62), which the last run modified.\n  Evidence of absence: `racy()` joins only `line` with its immediate `nxt` (line 57). The line 1 join has no quiet grep, the line 2 join has no `printf` prefix, and line 3 matches neither, so with `BASELINE` empty (line 28) the form merges green. Regression fingerprint: tests/test_no_multiline_pipe_into_grep_q.py:_racy_lines, where the joined-line check at lines 56-62 still inspects only a two-line window. Runtime path: `test_no_file_exceeds_its_recorded_count` passes, and under `set -o pipefail` a present match reads as \"no match\" (the #12155/#12295 incident class).\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTION: tests/test_no_multiline_pipe_into_grep_q.py:51-62 (`racy()` inside `_racy_lines()`)\n  PROBLEM: The continuation join covers only the line and the next line, so a wrapped racy pipeline of three or more lines is never matched.\n  WHY: Suggested fix: a bounded loop that appends lines while the text ends with `|` or `\\` (about 4 extra lines), tested against RACY/RACY_MULTI, keeping the skip rule. Add a three-line racy fixture and a safe three-line fixture (the `pr_checks_lib.sh:6341` `||` shape) (about 8 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3571d593fa92de824b398f6fdbd6cda672bc7bfe04828e024c83678357e9b19d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12382,
+    "run_id": "52270682154",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52270682154",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228101906_8c1f640e46",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12382,
+    "run_id": "52270682154"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T10:19:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

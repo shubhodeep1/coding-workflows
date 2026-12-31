@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_workflow_checkout_integration_ref_audit.py:74-78 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The allowlist dict literal repeats the keys \"runner-env-gap-check.yml\" (lines 74 and 77) and \"runner-image-rebake.yml\" (lines 75 and 78) on either side of \"runner-scaler-health-probe.yml\" (line 76), left over from the merge resolution.\n  WHY: Nothing fails today because the values are identical. A later edit to the first copies (lines 74-75) would be silently overridden by lines 77-78, and no Ruff F601 check runs over tests/. Both reviewers rated it NIT, mapped here to low, and there was no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_workflow_checkout_integration_ref_audit.py:74-78 | severity=NIT | confidence=5\n  PROBLEM: The dict repeats \"runner-env-gap-check.yml\" (lines 74 and 77) and \"runner-image-rebake.yml\" (lines 75 and 78) either side of \"runner-scaler-health-probe.yml\" (line 76). The duplication comes from the forward-merge resolution.\n  WHY: The reason strings are identical, so nothing fails today. A later edit to lines 74-75 would be silently overridden by lines 77-78, and CI's Ruff run covers only scripts/*.py, so F601 will not catch it. The suggested fix is to delete lines 74-75 (or 77-78).\n- Hardening suggestion: delete one of the two copies of the runner-env-gap-check.yml and runner-image-rebake.yml entries (about 2 lines changed). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_workflow_checkout_integration_ref_audit.py:74-78 | severity=NIT | confidence=5\n  PROBLEM: The allowlist dict literal has duplicate keys: \"runner-env-gap-check.yml\" (line 74, repeated at line 77) and \"runner-image-rebake.yml\" (line 75, repeated at line 78). Both copies carry byte-identical values, so Python keeps the last. This is a leftover of the auto-merge in commit 67e417b.\n  WHY: Nothing fails today because the values are identical. A future edit to lines 74-75 would be silently overwritten by lines 77-78, and no lint runs Ruff F601 over tests/, so the drift would be invisible.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dd3af572ca981a09094694f4f235e7415bdacb8bb3ac8f3541083c5f15ae78b8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11413,
+    "run_id": "49950381822",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49950381822",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217015301_416638f2d2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11413,
+    "run_id": "49950381822"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-17T01:53:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

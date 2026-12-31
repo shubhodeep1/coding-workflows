@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan for issue #10840\n\nPlanning ref: `b929cb5b6c6a9bb57edc91d91abb81a348a3ddc6` on branch `main`. The integration branch mismatch flag reads `unknown`, not `true`, so this plan is not blocked.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_smoke_alert_silencing_contract.py\nACCEPTANCE: post-merge none: data-only change to one smoke canary file; nothing runs on it after merge\n\n## Functions or modules to implement\nNone. Overwrite `tests/e2e_smoke_canary.txt` so it holds exactly these three lines:\n```\nstatus: ok\nrun_id: alt-47761230384\nupdated-by: ai-pipeline\n```\n- Use LF line endings and end the file with one newline. The current file ends with a newline, so this keeps the same convention.\n- The current content is `status: ok` followed by `decompose-run: 41445772297`. Both lines are replaced.\n\n## Data structures affected\nOnly this plain-text fixture. The sibling file `tests/e2e_smoke_canary_b.txt` must not be touched, because the issue allows changes to `tests/e2e_smoke_canary.txt` only.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Trailing newline\n- Chosen: end the third line with a single LF.\n- Alternatives considered: no trailing newline.\n- Why: it matches the existing file and POSIX text conventions, and the three lines stay exactly as specified.\n\n## Security considerations\n- No trust boundary, endpoint or external input is touched.\n- No secrets are involved; the `run_id` value is a public identifier.\n- No abuse case applies.\n\n## Potential risks or edge cases\n- Many tests mention this file's name, but I searched for reads of its content and found none. The content assertions that do exist work on their own temporary copies, so changing the content should not break them.\n- The editor must not add a blank line at the end or trailing spaces on any line.\n\n## Testing considerations\n- Check the result with `cat -A tests/e2e_smoke_canary.txt`. It should show the three lines, each ending in `$`.\n- `git diff --stat` should list only `tests/e2e_smoke_canary.txt`.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue spells out the exact content and allows only one file to change, so the plan neither widens nor narrows that scope.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"data-only change to one smoke canary file; nothing runs on it after merge\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_smoke_alert_silencing_contract.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "c30ee44bf64b722a048fc6ee74742f491454ba705f853bc8fbc07b84a005b038",
+  "lineage": {
+    "issue_number": 10840,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47769152332",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47769152332",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10840"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261207071844_e372188696",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10840,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47769152332"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10840",
+  "timestamps": {
+    "created_at": "2026-12-07T07:18:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

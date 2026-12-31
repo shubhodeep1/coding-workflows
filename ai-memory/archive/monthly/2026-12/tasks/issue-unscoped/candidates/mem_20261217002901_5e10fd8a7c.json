@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/runner-image-rebake.yml:19, 42-45, 71-80 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: workflow_dispatch can select any branch and the checkout step does not pin a ref, so code from that branch runs with RUNNER_REBAKE_DO_TOKEN; the repository-name guard does not stop this.\n  WHY: A dispatcher can run modified workflow or script code that exfiltrates the DigitalOcean token or changes DigitalOcean resources. Source severity is MAJOR, mapped to high.\n- .github/workflows/runner-env-gap-check.yml:14, 33-36, 38-55 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: workflow_dispatch can select any branch and the checkout step does not pin a ref, so code from that branch runs with GH_PAT; the repository-name guard does not stop this.\n  WHY: A dispatcher can run modified code that exfiltrates the GitHub token. Source severity is MAJOR, mapped to high.\n- tests/test_workflow_checkout_integration_ref_audit.py:75-76 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The ALLOWLIST_EXCEPTIONS rationales say the workflows check out the default branch only, but the checkouts are plain `actions/checkout@v7` with `fetch-depth: 1` and no ref pin, sparse-checkout or `persist-credentials: false`.\n  WHY: The rationale misdescribes the checkout scope of two secret-holding workflows, and nothing at runtime reads it beyond the non-empty check. z-ai_glm-5_3-flash rated it NIT; openai_gpt-6-luna folded it into its MAJOR finding. The ledger uses the highest, low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/runner-image-rebake.yml:19, 42-45, 71-80 and .github/workflows/runner-env-gap-check.yml:14, 33-36, 38-55 | severity=MAJOR | confidence=5\n  PROBLEM: Both workflows allow `workflow_dispatch` and their checkout steps do not pin a ref. The job guard checks only the repository name. The rebake step passes `RUNNER_REBAKE_DO_TOKEN` to checked-out code, and the gap-check step passes `GH_PAT`. The allowlist rationale at `tests/test_workflow_checkout_integration_ref_audit.py:75-76` wrongly says default branch only.\n  WHY: A dispatcher can pick a branch with modified code that runs with the DigitalOcean token or GitHub token, which allows token exfiltration and, for rebake, DigitalOcean resource changes.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_workflow_checkout_integration_ref_audit.py:75-76 | severity=NIT | confidence=5\n  PROBLEM: Both rationales say the workflows \"check out the default branch only for\" a script. `.github/workflows/runner-env-gap-check.yml:34-36` and `.github/workflows/runner-image-rebake.yml:43-45` use a plain `actions/checkout@v7` with only `fetch-depth: 1`, with no `ref:` pin, no `sparse-checkout` and no `persist-credentials: false`. The sibling entry at line 74 (`runner-scaler-health-probe.yml`) is accurate.\n  WHY: There is no runtime failure, because `test_allowlist_entries_have_rationale` (line 102-104) only checks for a non-empty rationale. The defect is factual: the file misdescribes two secret-holding workflows, so readers will trust a narrower checkout scope than the workflows have.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8549558bbf15366c9e36a91084effa633d9042223d7ee6a1d8223789c480d0c5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11381,
+    "run_id": "49939622118",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49939622118",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217002901_5e10fd8a7c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11381,
+    "run_id": "49939622118"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-17T00:29:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

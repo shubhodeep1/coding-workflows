@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/agents_doc.py:37-52 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: On the folded path, documents_section() (lines 50-52) and fragment_or_agents_text() (lines 37-47) only confirm that the heading exists in agents.md, and callers then search the whole file for the feature text.\n  WHY: After the fold, contract tests no longer detect a feature's text being removed from or moved out of its section, so the contract is weaker but not broken. All three reviewers rated it NIT.\n- tests/test_review_chatgpt_findings_record.py:577-581 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: After the fold, the assertion \"Refs #8969\" in changelog_fragment_or_text(...) searches all of CHANGELOG.md, and several other entries carry the same reference (CHANGELOG.md:761, 1009, 1013, 2650).\n  WHY: Deleting the findings-record entry at CHANGELOG.md:1011 keeps the test green. All three reviewers rated it NIT.\n- tests/test_rate_limit_requeue.py:813-821 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The \"fixed\" category assertion (lines 818-821) runs only while the changelog fragment exists, so on the folded path only \"Refs #10031.\" anywhere in CHANGELOG.md is checked.\n  WHY: Moving the entry at CHANGELOG.md:5960 out of Fixed keeps the test green. All three reviewers rated it NIT.\n- tests/test_poll_pat_budget.py:562-566 | severity=high | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: test_log_prefixes_are_registered still reads agents.d/10567-poll-pat-budget.md directly (line 563) and asserts os.path.exists on changelog.d/10567-poll-pat-budget.md (line 566).\n  WHY: Once the release fold deletes those fragments and the stable-to-main forward merge carries the deletion over, the test raises FileNotFoundError and fails. Both files exist on this head, so it passes today. The severity disagreement is that glm rated it MAJOR, while opus listed it only as a hardening suggestion because the file is outside this PR's changed files.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/agents_doc.py:37-52 | severity=NIT | confidence=4\n  PROBLEM: After the fold, documents_section() only confirms that the heading exists, and fragment_or_agents_text() returns the whole agents.md. This affects tests/test_review_chatgpt_findings_record.py:577-581, tests/test_rate_limit_requeue.py:813-821, tests/test_zombie_queued_guard_contract.py:118-122, tests/test_pr_head_desync.py:529-530 and tests/test_orchestrate_issueless_review_retry.py:498-499.\n  WHY: The contract tests no longer detect a feature's text being removed from its section. Nothing fails today.\n- HARDENING tests/test_poll_pat_budget.py:563,566 (test_log_prefixes_are_registered)\n  PROBLEM: The test reads a pending fragment directly and checks os.path.exists on the changelog fragment.\n  WHY: It will raise FileNotFoundError after a release fold. The fix is to use fragment_or_agents_text and changelog_fragment_or_text, about 4 lines.\n- HARDENING tests/agents_doc.py documents_section\n  PROBLEM: After the fold, the check proves only that the heading exists.\n  WHY: The suggested fix is a section_text(text, heading) helper, about 8 lines.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- tests/test_review_chatgpt_findings_record.py:581 | severity=NIT | confidence=5\n  PROBLEM: After the fold, the test accepts \"Refs #8969\" anywhere in CHANGELOG.md as proof that the findings-record release note exists.\n  WHY: Deleting the entry at CHANGELOG.md:1011 still leaves the test green, because lines 761 and 1009 contain the same reference.\n- tests/agents_doc.py:45-52 | severity=NIT | confidence=5\n  PROBLEM: On the folded path, the helper checks that a heading exists, not that the feature is documented under it.\n  WHY: Removing the description at agents.md:6847 leaves tests/test_review_chatgpt_findings_record.py:577-580 green.\n- tests/test_rate_limit_requeue.py:818-821 | severity=NIT | confidence=5\n  PROBLEM: The \"fixed\" category check runs only while the changelog fragment exists.\n  WHY: Moving the entry at CHANGELOG.md:5960 from Fixed to Added still passes, because \"Refs #10031.\" remains in the file.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_poll_pat_budget.py:562-566 | severity=MAJOR | confidence=5\n  PROBLEM: Line 563 still reads agents.d/10567-poll-pat-budget.md directly, and line 566 asserts os.path.exists on the changelog fragment. This test was missed when the last run rewired 8 sibling tests to the fold-safe helpers.\n  WHY: After the fold and the stable forward merge, line 563 raises FileNotFoundError and line 566 fails, turning CI / lint red. The minimal fix is to use fragment_or_agents_text and drop the exists() assertion.\n- tests/agents_doc.py:50-52 | severity=NIT | confidence=5\n  PROBLEM: On the folded path, documents_section only verifies that the heading exists, and callers search the whole text. This is consumed at tests/test_review_chatgpt_findings_record.py:577-580 and tests/test_rate_limit_requeue.py:813-817.\n  WHY: It silently weakens the guard. The suggested fix is a section_text helper (\u22648 lines).\n- tests/test_review_chatgpt_findings_record.py:581 | severity=NIT | confidence=5\n  PROBLEM: The assertion on \"Refs #8969\" matches 38 times in CHANGELOG.md (e.g. lines 761, 1009, 1013, 2650).\n  WHY: Deleting the entry at CHANGELOG.md:1011 keeps it green. Assert an entry-specific substring instead.\n- tests/test_rate_limit_requeue.py:818-821 | severity=NIT | confidence=5\n  PROBLEM: The category assertion runs only while the fragment file exists, and after the fold only \"Refs #10031.\" anywhere in CHANGELOG.md is checked.\n  WHY: Moving the entry out of Fixed keeps the test green.\n- HARDENING tests/test_poll_pat_budget.py:562-566 (risk 3), tests/agents_doc.py:50-52 (risk 1), tests/test_review_chatgpt_findings_record.py:581 (risk 1), tests/test_rate_limit_requeue.py:818-821 (risk 1) (4 related items)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "cb38a31a8083fde1cb05ac8b83ca5de23f2d9a9830705ee16f61f021a0f2ef8d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10790,
+    "run_id": "47683856510",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47683856510",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206183056_d671ce1308",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10790,
+    "run_id": "47683856510"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 4 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-06T18:30:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:1187 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The assertion `assert len(workflow.encode()) < 480_000` fails on the current head (482042 < 480000) because the expanded implement.yml text (expanded_implement_text(), tests/review_autofix_step_scripts.py:256-258) exceeds the guard, failing tests-system-python and tests-heal-plan-and-validation and the lint aggregate.\n  WHY: Required CI stays red and blocks merge; the extra bytes come from the main merge commit 99919c7 (+113 lines in .github/workflows/implement.yml), not the PR's own edits. Severity disagreement: MAJOR (anthropic_claude-opus-5_5) vs BLOCKER (others); highest used. The guard must not be raised (\u00a724), and implement.yml is outside the PR's plan grant.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:1187 | severity=MAJOR | confidence=5\n  PROBLEM: `assert len(workflow.encode()) < 480_000` on expanded_implement_text() fails with \"assert 482042 < 480000\" on head 99919c7d98ae, failing tests-system-python (28), tests-heal-plan-and-validation and the lint aggregate. The extra bytes came from the main merge (implement.yml +113 lines).\n  WHY: Required CI stays red until implement.yml's expanded form drops below 480,000 bytes. The real fix is moving inline run: bodies into scripts/, which is outside this PR's grant. The guard must not be loosened (\u00a724).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_heal_isolated_editor.py:1187 | severity=BLOCKER | confidence=5\n  PROBLEM: The size assertion fails on the current PR head: the expanded workflow is 482,042 bytes, over 480,000. The repository guard measures the actual workflow files (tests/test_workflow_file_size_limit.py:44-59), not this expanded representation (expanded_implement_text(), tests/review_autofix_step_scripts.py:256-258).\n  WHY: CI fails in tests-system-python and tests-heal-plan-and-validation, which also fails the lint aggregate. The finding is outside the PR's changed-file list but blocks the current head.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_heal_isolated_editor.py:1187 | severity=BLOCKER | confidence=5\n  PROBLEM: The assertion measures the expanded implement.yml text (tests/review_autofix_step_scripts.py:256-258) at 482,042 bytes against the 480,000 guard and fails. The documented guard (tests/test_workflow_file_size_limit.py:44-59) measures the actual workflow files and passes. The +113 lines in .github/workflows/implement.yml came from main merge commit 99919c7d.\n  WHY: CI run 48085878137 fails tests-system-python (28) and tests-heal-plan-and-validation, and the lint aggregate fails. Remediation options: (1) move implement.yml run: bodies into scripts/implement_step_*.sh, which is outside the grant. (2) Change line 1187 to measure the actual workflow file (IMPLEMENT_WORKFLOW_PATH.stat().st_size). The guard must not be raised.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5503d30945a000d766970fd22b646be191350e912d381b64aa2ffdc9fecbd813",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10807,
+    "run_id": "48163977669",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "48163977669",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208230017_eeacfd7fd3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10807,
+    "run_id": "48163977669"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T23:00:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

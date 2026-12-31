@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which outcome should this heal deliver?\nChoices:\n- A: No code change. Treat this as a sequencing wait until `stable` contains #10628. When the promote cycle moves `stable` and CI is green, the auto-release dispatches again by itself.\n- B: Fix the in-scope defect. Before dispatching, `scripts/auto_release_stable.sh` reads the tip's CI result. If CI has finished as a failure, it skips with a new reason and reports a red-CI release blocker, without using up a gate attempt. The gate itself still refuses red CI and is not weakened. A regression test reproduces \"3 attempts used up in seconds on red CI\" on `97b88d7` and passes with the fix. (RECOMMENDED)\n- C: Widen the scope to `.github/workflows/ci.yml` and/or `scripts/promote_main_cycle.sh`, and fix the actual CI failure or the promote stall on `main`. This needs the evidence asked for in Q2 and Q3.\n- A+B: Ship B now, and let `stable` pick up #10628 through the normal promote cycle.\n**Note:** A, and the A part of A+B, only clear the block if Q2 is answered A. If you pick Q2:B, choose C or B+C.\nQ2: Which job failed in the CI run that owns check-run `143319458174` on `stable@97b88d7af355`? I can't read Actions run logs from here.\nChoices:\n- A: `tests-heal-plan-and-validation` ended `timed_out` or was cancelled at its time limit (the case #10628 fixes on `main`). (RECOMMENDED)\n- B: A different job or a real test failure. Please give the job name and its first `##[error]` line.\n- C: The failure was flaky, or a re-run of that CI is now green.\nQ3: Has the promote cycle (`promote-main-to-stable.yml` with the `gate_only` run of `test-and-mark-stable.yml` on `main`) moved `stable` past `97b88d7` since #10628 merged on 2026-12-04?\nChoices:\n- A: Yes. `stable` has moved, or a promote is in flight, so the current block will clear when that tip passes. (RECOMMENDED)\n- B: No. It logged `PROMOTE_CYCLE_SKIPPED reason=<...>` or its smoke gate failed. Please give the reason or run, and the fix should cover it (implies Q1:C).\n- C: Unknown or not checked. Plan Q1:B only, and leave the promote cycle to its own heal if it stays stuck.",
+  "fingerprint": "6f2cb7c417b86a78957e68396ea1481966af5a38b992cf89e0c4ca6f6121289f",
+  "lineage": {
+    "issue_number": 10694,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47461148890",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47461148890",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261205014807_f23b7c3aac",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10694,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47461148890"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10694 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-05T01:48:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

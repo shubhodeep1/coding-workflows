@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/rebake.sh:179-184 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The outer `|| log \"outcome=prune_failed ...\"` on line 184 sees only the prune loop's last exit status, so a failed `doctl compute snapshot delete` on line 182 for a non-final row logs neither `outcome=pruned` nor `outcome=prune_failed`.\n  WHY: A later successful delete, or a final row that skips via `continue` on line 180 or 181, leaves the loop status at 0. A stale snapshot then survives with no structured outcome line. The deploy is unaffected, so this is an observability gap. All three reviewers rated it NIT, which is mapped to low here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/rebake.sh:179-184 | severity=NIT | confidence=4\n  PROBLEM: The outer `|| log \"outcome=prune_failed ...\"` on line 184 sees only the pipeline's final status. A failed `doctl compute snapshot delete` on line 182 for a non-final row is unlogged when a later delete succeeds or the final row ends via `continue` on line 180 or 181.\n  WHY: A transient doctl failure (429 or 5xx) leaves the stale snapshot with no REBAKE outcome line. The job stays green and no alert fires. The deploy is unaffected, so this is a logging and cleanup gap. Suggested fix: replace the `&&` chain on line 182 with an if/else that logs `outcome=pruned` or `outcome=prune_failed snapshot=${name}`, and keep the outer `||`.\n- Task gaps: none.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/rebake.sh:182-184 | severity=NIT | confidence=4\n  PROBLEM: The prune failure handler sees only the final status of the `while` loop. A failed snapshot deletion is not logged as `prune_failed` if a later deletion succeeds or a later row is skipped with `continue`.\n  WHY: The failed snapshot remains, but the structured failure outcome is omitted, so the pruning failure is not surfaced by that handler.\n- Task gaps: none.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/rebake.sh:182-184 | severity=NIT | confidence=4\n  PROBLEM: The `||` on line 184 observes only the exit status of the last command the while loop ran. A failed delete on an earlier iteration is unreported if a later delete succeeds or the final iteration skips via `continue` on line 180 or 181. The `&&` chain on line 182 also emits no per-row failure line.\n  WHY: A transient doctl failure (429/500) on a non-final stale `runner-bake-*` snapshot leaves no structured trace. doctl's stderr still reaches the job log, and the deploy already succeeded, so the impact is observability only. Suggested fix: replace the `&&` chain with an if/else that logs `outcome=pruned` or `outcome=prune_failed snapshot=${id}`, and keep the outer `||`.\n- Task gaps: none.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bc7214d125cb673096f3b51deefc9f074e50dda5cfdc72eceb51b1f4a188d97d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11375,
+    "run_id": "49767666903",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49767666903",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216102202_ebf5100389",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11375,
+    "run_id": "49767666903"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T10:22:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

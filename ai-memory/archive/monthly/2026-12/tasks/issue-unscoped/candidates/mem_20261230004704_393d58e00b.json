@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/workflow-failure-heal-intake.yml:56-61,267-272,300-305 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The fetch step runs `${GITHUB_WORKSPACE}/scripts/gh_app_read_token.sh` from the checked-out ref instead of a verified trusted support checkout, and a manual `workflow_dispatch` can pick a non-default ref.\n  WHY: When GH_APP_READ_ENABLED is true, a dispatch against a branch with a modified helper runs that code in the privileged job, which has GH_TOKEN set to GH_PAT (line 122) and the job's OIDC request credentials, so the code can read and disclose them. The source severity MAJOR maps to high; the other reviewers found no defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The busy GitHub-reading job in each of three workflows gets a fetch step after the trusted scripts are staged.\"\n  expected_change_site: The fetch steps in .github/workflows/workflow-failure-heal-intake.yml and .github/workflows/workflow-log-analysis.yml.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Both steps run the helper under GITHUB_WORKSPACE. The heal-intake job has no step that stages or verifies a trusted helper. workflow-log-analysis stages Claude engine support only conditionally, but its fetch step still reads the helper from GITHUB_WORKSPACE. The security-audit workflow's verified support checkout does not cover these two jobs.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/workflow-failure-heal-intake.yml:The workflow_dispatch trigger at lines 56-61, checkout without a pinned ref at lines 267-272, and the fetch step invoking `${GITHUB_WORKSPACE}/scripts/gh_app_read_token.sh` at lines 300-305. | severity=MAJOR | confidence=5\n  PROBLEM: The fetch step runs the helper from the checked-out ref instead of a verified trusted support checkout. A manual dispatch can select a non-default ref. When GH_APP_READ_ENABLED is true, that ref's helper runs with the job environment, including GH_TOKEN set to GH_PAT at line 122, and with the job's OIDC request credentials.\n  WHY: A dispatch against a branch with a modified helper runs that code in the privileged job, where it can read and disclose the job's credentials instead of doing the intended trusted token fetch.\n- TASK_GAP\n  Requirement: \"The busy GitHub-reading job in each of three workflows gets a fetch step after the trusted scripts are staged.\"\n  Expected change site: The fetch steps in .github/workflows/workflow-failure-heal-intake.yml and .github/workflows/workflow-log-analysis.yml.\n  Evidence of absence: Both steps invoke the helper under GITHUB_WORKSPACE. The heal-intake job has no trusted-helper staging or verification step; workflow-log-analysis stages Claude engine support only conditionally, while its fetch step still reads the helper from GITHUB_WORKSPACE. The security-audit workflow's verified support checkout does not cover these two jobs.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d2d528c262c5b03da9f1096609afc9afb65c1981790560cb91e4df50a2459fa6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12562,
+    "run_id": "52645668110",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52645668110",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230004704_393d58e00b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12562,
+    "run_id": "52645668110"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-30T00:47:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

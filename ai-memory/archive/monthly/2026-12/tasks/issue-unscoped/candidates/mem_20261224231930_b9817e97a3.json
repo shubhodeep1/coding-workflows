@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cACCEPTANCE: test tests/test_rb_judge_output_parse.py red-on-base\u201d\n  expected_change_site: Verification evidence showing tests/test_rb_judge_output_parse.py fails against the PR merge base.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description marks this acceptance check \u201cnot run\u201d; it provides no red-on-base result.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cACCEPTANCE: test tests/test_rb_judge_output_parse.py red-on-base\u201d\n  Expected change site: Verification evidence showing tests/test_rb_judge_output_parse.py fails against the PR merge base.\n  Evidence of absence: The PR description marks this acceptance check \u201cnot run\u201d; it provides no red-on-base result.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8c4cb662f7a34e478ad47d7059ae8c48162fe5e5ef7ed72b69251c14087d9d46",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11965,
+    "run_id": "51683244192",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51683244192",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224231930_b9817e97a3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11965,
+    "run_id": "51683244192"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-24T23:19:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12278,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12278\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12338\",\"pr_number\":12338,\"branch\":\"ai/issue-12278\",\"run_id\":\"52214401174\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52214401174\",\"changed_files\":[\".github/workflows/ci.yml\",\"changelog.d/12278-poll-offload-leg-18-to-31.md\",\"tests/test_ci_poll_test_sharding.py\",\"tests/test_ci_yml_step_scripts.py\"]}",
+  "fingerprint": "9013fcb73e116e62de0cf88b464089d23e376fa43a5461b893cf930c9edea721",
+  "lineage": {
+    "issue_number": 12278,
+    "parent_ids": [],
+    "pr_number": 12338,
+    "run_id": "52214401174",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52214401174",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12338"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261228033557_33ce30d6cd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12278,
+    "level": "run",
+    "pr_number": 12338,
+    "run_id": "52214401174"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12278: https://github.com/shubhodeep1/coding-workflows/pull/12338",
+  "timestamps": {
+    "created_at": "2026-12-28T03:35:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

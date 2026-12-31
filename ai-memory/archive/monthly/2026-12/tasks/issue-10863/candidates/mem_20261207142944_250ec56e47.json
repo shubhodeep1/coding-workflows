@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: In `scripts/codex_isolated_workspace.py`, the `READONLY_BAD_PARTS` set (lines 128-132) blocks `.npmrc` but not `.yarnrc.yml`, so agents can already write `.yarnrc.yml` and it was never part of the failure in fun-token-multi-chain#993. Options B and C would block `.yarnrc.yml` edits that work today, which goes beyond this issue's goal of unblocking `.npmrc`. Under option A, `.yarnrc.yml` keeps working exactly as now, and the `key=value` allowlist check applies to `.npmrc` only. A YAML-aware check for `.yarnrc.yml` can be filed as a separate hardening issue if anyone wants it.\nQ2: Neither `codex_isolated_workspace.py` nor `codex_isolated_exec.sh` reads `files_touched` today. The implement workflow already works out the run's scope with `scripts/files_touched_scope_guard.py` (`.github/workflows/implement.yml` around line 2279, and `scripts/implement_step_preflight_destructive_guard.sh` lines 285-348). Implement should pass that resolved scope into the write-back through a new input that defaults to empty. An empty or missing scope keeps today's block, so the exception fails closed. This holds for implement-repair and for every other phase that uses `codex_isolated_exec.sh`, which matches the issue's rule that the file must be in `files_touched`. Option C would leave the scope check out of the security boundary, so it is rejected.\nQ3: `readonly_allowed` checks each path component on its own (lines 218-226). An exception keyed on the last component being exactly `.npmrc` therefore still keeps a path hidden when any parent directory is blocked (`.config`, `secrets`, `.env*` and the rest). Nested `.npmrc` files in a monorepo hold the same resolver settings as the root one. They also go through the same conditions: the file is tracked in git, its exact path is named in scope, it passes the deny-by-default content check, and the `CODEX_PROJECT_DOTFILE_WRITE_ENABLED` switch is on. With those in place, root-only adds no safety.\n\nBinding notes for the planner (these restate the issue's own rules; they add no requirements):\n- Read side: a committed `.npmrc` goes into the snapshot only if every non-comment, non-blank line passes the same allowlist used at write-back. Otherwise the file stays hidden and blocked, as the issue requires.\n- Write-back: the content check runs on the host before anything is pushed. On failure it logs `CODEX_ISOLATION dotfile_rejected path=<p> reason=<key>`, passing the values through `log_field`.\n- Switch: when `CODEX_PROJECT_DOTFILE_WRITE_ENABLED` is unset it means `true`. When it is `false`, today's rule applies unchanged.\n- `.netrc`, `.pypirc`, `.docker`, `.ssh` and every other entry in `READONLY_BAD_PARTS` stay blocked unchanged. The tests listed under Acceptance in the issue all apply.",
+  "fingerprint": "eef1f0dc2d8f190496ce8850c52fc0f1002cb8865549ccfbcd79ff3fd106a48c",
+  "lineage": {
+    "issue_number": 10863,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47840522207",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47840522207",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10863"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261207142944_250ec56e47",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10863,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47840522207"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10863",
+  "timestamps": {
+    "created_at": "2026-12-07T14:29:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

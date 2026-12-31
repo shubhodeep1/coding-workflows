@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The code confirms option A. `scripts/review_rb_judge_security_pass.sh` (lines 340-361) reads the gate's `hold_reason=` line, checks it against `^[a-z_]+$`, and stores it in `RB_SECURITY_HOLD_REASON`. `scripts/review_rb_judge.sh` (lines 4300, 5550, 5587) then writes that value out as `judge_skip_reason=security_hold_${RB_SECURITY_HOLD_REASON}`. So setting `RB_SECURITY_HOLD_REASON=markers_unverifiable_transient` gives the Telegram step a new reason it can recognise, with no change to the judge script or the workflow YAML. Option B would grow `.github/workflows/review_autofix.yml`, which is already near its size limit (\u00a724), and would need extra step outputs. Option C would add a comments read (\u00a714) at the very moment the PAT quota is spent, and it would fall back to CRITICAL in exactly the case this issue is about.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1 (binding detail for the chosen letter A):\n  inputs:\n    - scripts/review_single_issue_security_pass.sh (the `single_pass_output` helper at about line 256; the fresh-read hold at about lines 1848-1872)\n    - scripts/review_rb_judge_security_pass.sh (lines 292-361: where `hold_reason` is read and `RB_SECURITY_HOLD_REASON` is set)\n    - scripts/review_autofix_step_telegram_rb_judge_decision.sh (lines 62-76: the `security_hold` branch)\n    - scripts/review_autofix_step_deterministic_skip_security_pass.sh (line 204: reads the gate's `hold_reason=` directly)\n  steps:\n    - Gate: on a `markers_unverifiable` hold, write one more output line, `hold_detail=<detail>`, where detail is `rate_limited`, `fresh_read_failed` or `fresh_read_empty`. Leave the existing `hold_reason=markers_unverifiable` line and the `SINGLE_ISSUE_SECURITY_PASS ... reason=markers_unverifiable detail=...` log line exactly as they are.\n    - `review_rb_judge_security_pass.sh`: read `hold_detail=` from the same gate output file, the same way `hold_reason` is read, with the same `^[a-z_]+$` check. Only `rate_limited` and `fresh_read_failed` count as transient. When the hold reason is `markers_unverifiable` and the detail is transient, set `RB_SECURITY_HOLD_REASON=markers_unverifiable_transient`. Every other case keeps today's value, including `fresh_read_empty` and a missing or invalid detail. Keep the `RB_JUDGE_SECURITY_PASS ... hold_reason=` log showing the gate's raw `markers_unverifiable` and add a `hold_detail=` field next to it. Update the header comment at line 292 to list the new value.\n    - Telegram step: add a case for `security_hold_markers_unverifiable_transient` that sends at WARNING. Its text says the security-pass comments could not be read, most likely because of the rate limit, and that the hold sweep will re-run the gate after the quota resets (`SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES`). It must not say \"will not clear on its own\" or \"Needs a human\". Every other hold reason, including plain `security_hold_markers_unverifiable`, keeps CRITICAL with today's text.\n    - Add `scripts/review_rb_judge_security_pass.sh` to `files_touched`. Add tests for its mapping, in whichever existing test file already covers `review_rb_judge_security_pass.sh`, or in `tests/test_single_issue_security_pass.py`. The tests check that transient details map to `_transient`, and that `fresh_read_empty` and a missing detail keep `markers_unverifiable`. Add a Telegram-step test for the WARNING level next to the existing tests of that step.\n    - Leave `review_autofix_step_deterministic_skip_security_pass.sh` unchanged. It reads the gate's own `hold_reason` line, which does not change.\n  equivalence_argument: Only the judge's skip reason changes, and nothing else matches that exact string except the Telegram step. Gate output, gate logs, and every other user of the gate's hold reason stay the same.\n  reversibility: To undo, remove the mapping branch in `review_rb_judge_security_pass.sh`. `judge_skip_reason` goes back to `security_hold_markers_unverifiable` and the alert goes back to CRITICAL. The extra `hold_detail=` output line is ignored by anything that does not read it.",
+  "fingerprint": "0b20282c8565a8b5a39fd04a65d26e70753b0d6ad0bf58f01ba5f78f05c87c84",
+  "lineage": {
+    "issue_number": 11426,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49987807649",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49987807649",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11426"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261217060451_2b0f793043",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11426,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49987807649"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11426",
+  "timestamps": {
+    "created_at": "2026-12-17T06:04:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

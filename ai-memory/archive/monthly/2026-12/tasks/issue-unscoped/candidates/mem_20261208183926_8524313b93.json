@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:2684-2700 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: After the steps were moved out, group 4 (orchestrate-poll) sits only seconds under the budget-watch warning line of 22m30s (0.75 \u00d7 30 min, scripts/ci_budget_watch.py line 91), and neither the workflow comment nor the changelog records this thin margin.\n  WHY: A slightly slower run re-triggers a job_duration issue, and no pinned step is left to move out. Both reviewers rated it NIT. They differ on the margin: about 2s (opus) versus about 14s (glm). The glm reviewer's own wording is self-corrected mid-sentence.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:2684-2688 and line 2700 (`timeout-minutes: 30`), read with scripts/ci_budget_watch.py line 91 (`DEFAULT_JOB_WARN_RATIO = 0.75`) | severity=NIT | confidence=3\n  PROBLEM: Group 4 took 27m06s in run 48049661388. Removing the moved steps leaves about 22m28s, which is about 2s under the 22m30s warning line. No step pinned to group 4 is left to move, and neither the comment nor the changelog records the margin.\n  WHY: A run 2 or more seconds slower makes budget-watch open another job_duration issue. The next fix must rebalance the poll slice. The suggested fix is one comment line noting the margin.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:2684-2688 (comment block; `timeout-minutes` at line 2700); scripts/ci_budget_watch.py DEFAULT_JOB_WARN_RATIO (line 91) | severity=NIT | confidence=3\n  PROBLEM: Group 4 now carries only its poll slice, measured at 22m16s of 30 in run 48049661388. That is about 14s under the 22m30s warning line. Group 4 has no pinned step left to move, and the new comment does not record the thin margin.\n  WHY: A run only about 15s slower crosses the warning line and files another job_duration issue against a group with no step left to shed.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "144f49be6ee6887a8fb2321f9f0143a898957074f9e49a9c4c466f5e36eab0c9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10961,
+    "run_id": "48113688865",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48113688865",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208183926_8524313b93",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10961,
+    "run_id": "48113688865"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T18:39:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

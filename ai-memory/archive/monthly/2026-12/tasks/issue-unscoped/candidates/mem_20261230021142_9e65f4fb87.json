@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/activation_verify.sh:1298 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: In activation_record_fix_merge_gaps, the jq expression `(($titles | map(\"- \" + .) | join(\"\\n\")) | .[0:1400])` cuts the joined gap-title list at a fixed 1,400 characters, which can split a title, and the entry does not say the list was shortened; a full-size verdict of 20 titles at 200 characters shows only about 6 full titles and part of the 7th.\n  WHY: An operator may accept the gaps after reading only part of the list, because only the verdict link shows that more gaps exist; all three reviewers rated this NIT (mapped to low) because the verdict link comes before the list, the verdict comment keeps the full list, and nothing crashes.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Its instructions list the gap titles.\"\n  expected_change_site: scripts/activation_verify.sh, activation_record_fix_merge_gaps\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The instructions cut the joined title list to 1,400 characters at line 1298, and the verifier accepts up to 20 gaps with titles of up to 200 characters, so a valid verdict with many long titles leaves some titles out of the operator-step entry.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/activation_verify.sh:activation_record_fix_merge_gaps, the jq expression `+ \"Code gaps:\\n\" + (($titles | map(\"- \" + .) | join(\"\\n\")) | .[0:1400])` (added by the last autofix run, about line 1298) | severity=NIT | confidence=4\n  PROBLEM: The 1,400-character cap is needed, because the verdict parser at lines 390\u2013396 accepts up to 20 gaps of up to 200 characters and `_clean` in scripts/operator_step_issue.py (lines 379\u2013385, `MAX_FIELD = 2000`) cuts the field at 2,000 characters. The cut can still land mid-title with no marker, so 20\u00d7200-character titles show only 6 full titles and part of the 7th.\n  WHY: An operator sees what looks like a complete \"Code gaps:\" list and may tick \"accept them\" without opening the verdict link; there is no crash and the verdict keeps the full list, so the impact is low.\n- HARDENING: scripts/activation_verify.sh, activation_record_fix_merge_gaps jq instructions expression. Bind `($titles | map(\"- \" + .) | join(\"\\n\")) as $list`, and if its length is over 1400, emit `.[0:1340]` plus \"\\n(list shortened; the verdict above lists every gap)\". Estimated 3 lines; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/activation_verify.sh:`activation_record_fix_merge_gaps`, jq expression `(($titles | map(\"- \" + .) | join(\"\\n\")) | .[0:1400])` | severity=NIT | confidence=5\n  PROBLEM: With 20 gaps of 200 characters, only about six titles fit, the cut can land mid-title, and nothing in the entry says the list was shortened.\n  WHY: The entry does not list every gap, but the verdict link before the list leads to the full list; this is the deliberate trade-off against the writer's 2,000-character `MAX_FIELD` cut.\n- HARDENING: scripts/activation_verify.sh, the jq title-list expression. Bind the joined list to a variable and, when it is over 1,400 characters, append \"\\n(list cut; see the verdict for all gaps)\". Estimated 2 lines; HARDENING_RISK_SCORE: 1. The reviewer recommends no further edit (oscillation guard: the hunk changed in the last run and has no runtime failure path).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Its instructions list the gap titles.\"\n  Expected change site: `scripts/activation_verify.sh`, `activation_record_fix_merge_gaps`\n  Evidence of absence: The instructions cut the joined title list to 1,400 characters at line 1298. The verifier accepts up to 20 gaps with titles of up to 200 characters, so a valid verdict with many long titles leaves some titles out of the operator-step entry.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/activation_verify.sh:activation_record_fix_merge_gaps, line 1298 (`+ (($titles | map(\"- \" + .) | join(\"\\n\")) | .[0:1400]))`) | severity=NIT | confidence=5\n  PROBLEM: When the joined gap-title list is over 1,400 characters, the fixed-offset cut can land mid-title with no marker; 20 gaps of 200 characters (the new test's case) show only about six full titles and part of the seventh.\n  WHY: The operator reads a title list that leaves out tracked gaps and ends in a partial line, with the full list only in the linked verdict comment; no data is lost and the link survives, so this is cosmetic, not a blocker.\n- HARDENING: scripts/activation_verify.sh, activation_record_fix_merge_gaps jq instructions expression, lines 1290-1298. Use `(($titles | map(\"- \" + .) | join(\"\\n\")) | if length > 1400 then .[0:1400] + \"\\n(list cut; see the verdict for all gaps)\" else . end)`. Estimated 2 lines; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1ec3f508adcde532be4d1b55c1a1cead5fb817a6a81ed8649a12eda9db43edcc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12566,
+    "run_id": "52658111518",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52658111518",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230021142_9e65f4fb87",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12566,
+    "run_id": "52658111518"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T02:11:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

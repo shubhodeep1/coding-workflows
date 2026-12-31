@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:3128-3130; scripts/workflow_failure_heal_intake.sh:1237-1254 | severity=low | confidence=[5]\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The README says a new comment starts at about 60,000 characters, while the code only selects an append target when the existing comment body is under 50,000 characters.\n  WHY: Operators will expect comments to accumulate later than they do; the 60,000 check validates the combined append result rather than triggering a new comment.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cA dropped report always leaves a trace on GitHub, not only in Telegram.\u201d\n  expected_change_site: scripts/workflow_failure_heal_intake.sh::_heal_trace_dropped_report and scripts/workflow_failure_heal.py::dropped_report_target\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: When the daily cap is reached and no heal issue is open, budget_decision still refuses the report at scripts/workflow_failure_heal.py:7860-7861. dropped_report_target returns no_target at lines 8062-8064, and _heal_trace_dropped_report logs no_target and returns without posting at scripts/workflow_failure_heal_intake.sh:1217-1219. The README documents this exception at lines 3132-3133; the other reviewer says the exception is accepted behavior because the guarantee is scoped to whenever any heal issue is open.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:3128-3130; scripts/workflow_failure_heal_intake.sh:1235-1237 | severity=NIT | confidence=5\n  PROBLEM: The README says a new comment starts when the existing trace is about 60,000 characters. The code only appends when the existing comment is under 50,000 characters.\n  WHY: Operators expect traces to be appended for another roughly 10,000 characters, but the intake starts a new comment sooner, allowing trace comments to accumulate earlier than documented.\n\n- Requirement: \u201cA dropped report always leaves a trace on GitHub, not only in Telegram.\u201d\n  Expected change site: scripts/workflow_failure_heal_intake.sh::_heal_trace_dropped_report and scripts/workflow_failure_heal.py::dropped_report_target\n  Evidence of absence: When the daily cap is reached and no heal issue is open, budget_decision still refuses the report at scripts/workflow_failure_heal.py:7860-7861. dropped_report_target returns no_target at lines 8062-8064, and _heal_trace_dropped_report logs no_target and returns without posting at scripts/workflow_failure_heal_intake.sh:1217-1219. The README documents this exception at lines 3132-3133, but the required GitHub trace is not implemented for that case.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md: line 3129 (\"a new comment past about 60,000 characters\") vs scripts/workflow_failure_heal_intake.sh:1237 and :1254 | severity=NIT | confidence=4\n  PROBLEM: The README text added by the last run says a new dropped-report comment is spawned \"past about 60,000 characters\", but the code selects an append target only while the existing comment body is under 50,000 characters (`((.body // \"\") | length) < 50000` at scripts/workflow_failure_heal_intake.sh:1237). The 60,000 check at line 1254 only validates the combined append result and is effectively unreachable as a trigger, since old (<50,000) + new (~1.5 KB) always stays under 60,000. Operators reading the README will expect pile-up to start at ~60,000 when it actually starts at ~50,000.\n  WHY: No runtime failure \u2014 this is documentation/code drift introduced by the last run's README edit (the agents fragment correctly says \"at most 60,000 bytes\" for the append result; only the README names 60,000 as the new-comment trigger).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "82c0388a34a77999d5017c757fdb0cd668886d0a18820c4b9e1bba25ee37bcde",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12029,
+    "run_id": "51872147838",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51872147838",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226004408_6cd04ed2e1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12029,
+    "run_id": "51872147838"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T00:44:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12500,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12500\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12519\",\"pr_number\":12519,\"branch\":\"ai/issue-12500\",\"run_id\":\"52524338137\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52524338137\",\"changed_files\":[\".claude/commands/verify-activation.md\",\"README.md\",\"agents.d/integration-supersede-workflow.md\",\"changelog.d/integration-supersede-completeness.md\",\"docs/how-it-works.md\",\"prompts/_templates/mode-judge.txt\",\"prompts/_templates/mode-orchestrate-poll-judge.txt\",\"prompts/mode-judge.txt\",\"prompts/mode-orchestrate-poll-judge.txt\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_integration_conflict_park.py\",\"workflow-templates/.claude/commands/verify-activation.md\"]}",
+  "fingerprint": "2afca7525d805e457f836fa054c5642722776f0a0cf4b74eea28a234906a77a1",
+  "lineage": {
+    "issue_number": 12500,
+    "parent_ids": [],
+    "pr_number": 12519,
+    "run_id": "52524338137",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52524338137",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12519"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261229140738_af941e0575",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12500,
+    "level": "run",
+    "pr_number": 12519,
+    "run_id": "52524338137"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12500: https://github.com/shubhodeep1/coding-workflows/pull/12519",
+  "timestamps": {
+    "created_at": "2026-12-29T14:07:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

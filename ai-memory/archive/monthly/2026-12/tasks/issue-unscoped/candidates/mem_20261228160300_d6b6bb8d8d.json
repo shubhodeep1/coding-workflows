@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/implement_handle_guard_block.sh:479-484 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: When the comment post fails, the `::warning::` always says \"the ai:awaiting-approval label still carries the outcome\", but it never checks `identity_label_state`, which lines 453-456 set to `failed` when the label edit fails.\n  WHY: If both writes fail together (for example on a rate-limited day, the #12104 condition), the issue keeps `ai:implementing` and has no `ai:awaiting-approval`, so the log misleads the operator; nothing is latched and the `IMPLEMENT_GUARD_BLOCK` line still reports `label=failed`, so the damage is only diagnostic (all four reviewers rated it NIT, mapped here to low).\n- .github/workflows/implement.yml:2485 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `2>/dev/null` kept from the old raw call (`pipeline_login=\"$(gh_retry gh api user --jq .login 2>/dev/null || true)\"`) now also hides gh_retry's per-attempt `::warning::` diagnostics on stderr.\n  WHY: When all 5 attempts fail, the job log shows only the downstream `IMPLEMENT_AUTOMATION_PATH_GUARD ... reason=identity_unavailable` line and not the cause (rate limit, auth or 5xx), which works against the PR's diagnostic purpose; behaviour is unaffected (source rated it NIT, mapped here to low; the other three reviewers raised the same point only as a hardening suggestion).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/implement_handle_guard_block.sh:479-484 | severity=NIT | confidence=4\n  PROBLEM: The warning `echo \"::warning::Could not post the identity_unavailable re-approval comment on #${ISSUE_NUMBER}; the ai:awaiting-approval label still carries the outcome.\"` always says the label carries the outcome, but it never checks `identity_label_state`, which lines 453-456 set to \"failed\" when the label edit fails.\n  WHY: When both writes fail on a rate-limited day (#12104), the issue keeps ai:implementing and has no ai:awaiting-approval, and the log is misleading. Nothing is latched; the stall swap (scripts/orchestrate_poll_process.sh around line 28244, _reset_implementing_to_awaiting_approval_for_retrigger) can restore the label, and the IMPLEMENT_GUARD_BLOCK line at 490 carries label=failed comment=failed. Suggested fix: build the warning suffix from identity_label_state (about 3 lines).\n- HARDENING: .github/workflows/implement.yml line 2485, `pipeline_login=\"$(gh_retry gh api user --jq .login 2>/dev/null || true)\"`\n  PROBLEM: `2>/dev/null` hides gh_retry's per-attempt stderr diagnostics, so when every attempt fails the log shows only the `IMPLEMENT_AUTOMATION_PATH_GUARD mode=grant ... reason=identity_unavailable` line.\n  WHY: Suggested fix: remove `2>/dev/null`; stdout capture is unaffected (1 line).\n- HARDENING: scripts/implement_handle_guard_block.sh line 483\n  PROBLEM: The warning text does not depend on identity_label_state.\n  WHY: Suggested fix: set identity_warn_tail based on identity_label_state (\"...label still carries the outcome\" vs \"the label update also failed; restore ai:awaiting-approval by hand\") (3 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/implement_handle_guard_block.sh:about lines 479-484 | severity=NIT | confidence=4\n  PROBLEM: The `identity_comment_state=failed` warning says the `ai:awaiting-approval` label still carries the outcome without checking `identity_label_state`, which is false if the label edit before it also failed.\n  WHY: When both writes fail together (for example on a rate-limited day), the log misleads the operator; nothing is latched and `IMPLEMENT_GUARD_BLOCK` already reports `label=failed`, so the effect is limited to the message wording.\n- HARDENING: .github/workflows/implement.yml line 2485, `pipeline_login=\"$(gh_retry gh api user --jq .login 2>/dev/null || true)\"`\n  PROBLEM: `2>/dev/null` hides gh_retry per-attempt warnings; when every retry fails, the log shows only the downstream `reason=identity_unavailable` line.\n  WHY: Suggested fix: drop the `2>/dev/null` redirect (1 line).\n- HARDENING: scripts/implement_handle_guard_block.sh about lines 482-483\n  PROBLEM: The warning text ignores `identity_label_state`.\n  WHY: Suggested fix: choose the warning text based on `identity_label_state` (4 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/implement_handle_guard_block.sh:Line 483; `identity_label_state` is set at lines 453-456. | severity=NIT | confidence=5\n  PROBLEM: The warning says the `ai:awaiting-approval` label carries the outcome without checking whether the label update succeeded.\n  WHY: If the label edit and the comment post both fail, the handler records `identity_label_state=failed` but warns that the label carries the outcome, while the issue may still have `ai:implementing` and lack `ai:awaiting-approval`.\n- HARDENING: .github/workflows/implement.yml Line 2485, `2>/dev/null` on the `gh_retry` identity read.\n  PROBLEM: The redirect hides gh_retry's retry and final-failure diagnostics, including the failure class.\n  WHY: Suggested fix: remove `2>/dev/null` (1 line). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/implement_handle_guard_block.sh:line 483 (`echo \"::warning::Could not post the identity_unavailable re-approval comment on #${ISSUE_NUMBER}; the ai:awaiting-approval label still carries the outcome.\"`) | severity=NIT | confidence=4\n  PROBLEM: The warning always says the label carries the outcome, but the label edit at lines 452-456 can fail (`identity_label_state=failed`), leaving `ai:implementing` and no `ai:awaiting-approval`.\n  WHY: On a rate-limited day both writes fail together and the log misleads the operator; orchestrator stall handling still re-queues the issue, so the impact is only a misleading diagnostic.\n- .github/workflows/implement.yml:line 2485 (`pipeline_login=\"$(gh_retry gh api user --jq .login 2>/dev/null || true)\"`) | severity=NIT | confidence=4\n  PROBLEM: `2>/dev/null` suppresses gh_retry's per-attempt `::warning::` diagnostics (scripts/gh_helpers.sh:3703, 3715-3718, 3723).\n  WHY: When all 5 attempts fail, the log shows only `IMPLEMENT_AUTOMATION_PATH_GUARD ... reason=identity_unavailable` and not the cause, which conflicts with the PR's diagnostic intent for #12104; clarify.yml:974 uses the same pattern; functional behaviour is unaffected.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3ca91110983999de1c64ea7e040e5eabdd944dd3eac429334ad4b9183650ebc4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12415,
+    "run_id": "52328110350",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52328110350",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228160300_d6b6bb8d8d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12415,
+    "run_id": "52328110350"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T16:03:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

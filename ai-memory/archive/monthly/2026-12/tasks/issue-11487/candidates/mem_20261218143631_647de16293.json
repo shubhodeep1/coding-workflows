@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nThis plan makes one change: it replaces the contents of the test file `tests/e2e_smoke_canary.txt`. It was written against `main` at commit 4ab28f1c848460482161e3b431c6b3f9caf73b79. The planning context gives the integration-branch mismatch flag as `unknown`, not `true`, so it does not block the plan.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: this is a content-only change to a smoke canary data file, and no workflow depends on it after merge.\n\n## Functions or modules to implement\n- None. Overwrite `tests/e2e_smoke_canary.txt` so it holds exactly these bytes: `status: ok\\nrun_id: 50297419672\\nupdated-by: ai-pipeline\\n`\n- The file currently reads `status: ok` / `decompose-run: 41445772297`. Both lines are replaced completely.\n\n## Data structures affected\n- None.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Overwrite the whole file\n- Chosen: overwrite the whole file with the three lines from the issue, ending with one trailing newline.\n- Alternatives considered: editing individual lines in place.\n- Why: the issue asks for exactly these bytes, and a full overwrite is the simplest way to guarantee that.\n\n## Security considerations\n- No trust boundary, endpoint, secret or money state is touched. The file is static test data.\n\n## Potential risks or edge cases\n- Getting the bytes wrong would break the exact-match check: a missing or doubled trailing newline, CRLF line endings, or extra blank lines.\n- `tests/test_e2e_editor_smoke_canary.py` skips unless Phase 4b sets its environment variables, so CI on the pull request will not exercise this content. No other file may change.\n\n## Testing considerations\n- Check the file with `printf 'status: ok\\nrun_id: 50297419672\\nupdated-by: ai-pipeline\\n' | cmp - tests/e2e_smoke_canary.txt`. This should report no difference.\n- Confirm that `git diff --stat` shows only this one file.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a one-file content replacement and forbids touching any other file. The plan therefore changes exactly that file and nothing else.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-18T14:31:22Z newest=2026-12-18T14:30:34Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this is a content-only change to a smoke canary data file, and no workflow depends on it after merge.\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "114327fff5c49e8df6c64aecd8e974b2be2d8fcbc80ee5cd2411d0f2e5b0e5d0",
+  "lineage": {
+    "issue_number": 11487,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50312359334",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50312359334",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11487"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261218143631_647de16293",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11487,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50312359334"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11487",
+  "timestamps": {
+    "created_at": "2026-12-18T14:36:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

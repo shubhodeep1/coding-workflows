@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:35707-35710 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_plan_drift_build_blob_query` runs `python3 -B -c` without `-I`/`-P`, so the working directory (the consumer checkout root) stays on `sys.path` after the inserted `PLAN_DRIFT_SCRIPT_DIR`. When the staged helper is missing, a root-level `orchestrate_plan_reference.py` in the checkout gets imported.\n  WHY: The consumer-controlled module would run in the \"Process each tracking issue\" step, which holds `GH_TOKEN` (and `OPENROUTER_API_KEY` / `TG_BOT_SECRET` per glm). Severity disagreement: luna and glm rate it MAJOR; sonnet rates it NIT with confidence 2 because the PR does not introduce or worsen it, the file is outside the PR's `files_touched`, and it should be a follow-up.\n- .github/workflows/orchestrate_poll.yml:1111-1128 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: When neither support ref has the helper, the new staging loop removes only `scripts/orchestrate_plan_reference.py`. Its comment (\"a consumer file is never imported into this secret-bearing job\") claims protection that the actual behaviour does not give, because of the working-directory import above.\n  WHY: Same root cause as the entry above. glm notes that the last run narrowed the agents.d/changelog.d fragments but left the false claim in the workflow comment, so the docs and the committed comment now disagree. Both reviewers rate it MAJOR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/orchestrate_poll_process.sh `_plan_drift_build_blob_query`, line 35707 (`python3 -B -c '`). The working directory on `sys.path` lets a root-level `orchestrate_plan_reference.py` be imported in the step that holds `GH_TOKEN` when the staged helper is missing. Not introduced or worsened by this PR, and out of scope. Fix: `python3 -I -B -c`. Estimated 1 line. HARDENING_RISK_SCORE: 2.\n- Note: the comment at orchestrate_poll.yml lines 1112-1113 still says \"a consumer file is never imported into this secret-bearing job\", which is narrower in the fragments. Called a minor inconsistency, not a finding.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/orchestrate_poll_process.sh:35707-35710 | severity=NIT | confidence=2\n  PROBLEM: `_plan_drift_build_blob_query` uses `python3 -B -c`, which keeps the working directory (`''`) on `sys.path` after the staged dir. A root-level `orchestrate_plan_reference.py` in the consumer checkout would be imported when the staging loop finds no trusted helper.\n  WHY: This needs an unlikely root-level file with exactly that name, and the same lookup order already applies to the other modules the poller imports, so the PR does not make it worse. The fragment wording was already narrowed and the `.sh` file is outside `files_touched`, so it is a follow-up, not a blocker.\n- HARDENING: scripts/orchestrate_poll_process.sh line 35707. Use `python3 -I -B -c` in a follow-up PR that lists the script in its scope. Estimated 1 line. HARDENING_RISK_SCORE: 2.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/orchestrate_poll.yml; scripts/orchestrate_poll_process.sh \u2014 orchestrate_poll.yml:1121-1124 removes only scripts/orchestrate_plan_reference.py when the support copy is absent; orchestrate_poll_process.sh:35707-35710 runs python3 -B -c and inserts the staged scripts directory into sys.path. | severity=MAJOR | confidence=4\n  PROBLEM: The inline Python still searches the checkout root after the staged directory, so a root-level orchestrate_plan_reference.py in the consumer checkout can run even though the loop removed the scripts/ copy.\n  WHY: When neither support checkout has the helper, the import resolves to the consumer's module inside the \"Process each tracking issue\" step, which receives GH_TOKEN at orchestrate_poll.yml:2012-2013.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 5.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/orchestrate_poll.yml:1111-1128 (staging loop comment \"a consumer file is never imported into this secret-bearing job\"); with scripts/orchestrate_poll_process.sh:35707-35710 | severity=MAJOR | confidence=4\n  PROBLEM: The loop removes only `scripts/orchestrate_plan_reference.py`. `python3 -B -c` with no `-I`/`-P` keeps the workspace root on `sys.path`, so a root-level consumer `orchestrate_plan_reference.py` is still imported. That is exactly what the loop comment and issue plan step 1 say is prevented. The fragments were fixed but the workflow comment still overclaims.\n  WHY: Checkout-controlled code runs in the \"Process each tracking issue\" step, which holds `GH_TOKEN`, `OPENROUTER_API_KEY` and `TG_BOT_SECRET` (orchestrate_poll.yml:2013, 2036-2037). The same defect is noted under IMPLICIT-EXECUTION as a declared-vs-effective capability gap, not counted twice.\n- HARDENING: scripts/orchestrate_poll_process.sh line 35707. Change to `python3 -I -B -c`, so the missing-helper case fails closed as `reason=query_build`. Estimated 1 line. HARDENING_RISK_SCORE: 4.\n- Editor note: the in-scope fix is to reword the comment at orchestrate_poll.yml:1113-1114 so it matches the real guarantee (the copy at the staged path is removed).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "67365b55568479efd8cf39b32d191b03a9a17475115dda2179581352f985786c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12188,
+    "run_id": "51933631400",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51933631400",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226105917_c798385fa2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12188,
+    "run_id": "51933631400"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T10:59:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

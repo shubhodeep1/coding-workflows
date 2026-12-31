@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:171-173 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above REVIEWER_CHATGPT_SLOT_ENABLED still says \"shipped false\", but this PR flips the shipped reviewer_slot_enabled to true.\n  WHY: It is a documentation inconsistency with no runtime failure. Reviewers rated it NIT, which is mapped to low here.\n- tests/test_review_chatgpt_reviewer_slot.py:7 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The module docstring says \"reviewer_slot_enabled in .github/ai/chatgpt_pool.json (shipped false)\", but the shipped value is now true.\n  WHY: It is documentation drift with no runtime failure. It contradicts the updated SHIPPED_CONFIG comments. Reviewers rated it NIT, which is mapped to low here.\n- changelog.d/8969-chatgpt-reviewer-go-live.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  PROBLEM: The headline \"switched on, on `gpt-6.2-astra`\" repeats the word \"on\".\n  WHY: It is a wording nit with no runtime impact. Rewording to \"switched on with `gpt-6.2-astra`\" fixes it. z-ai_glm-5_3-flash saw the same wording and dropped it as style-only.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A daily scheduled check the owner asked for confirms the first reviews here show the `chatgpt/gpt-6.2-astra` slot `ok`, and opens a revert PR if the account refuses the model before any release carries it.\"\n  expected_change_site: A scheduled check workflow or script that verifies the model status and opens the revert PR\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR changes the pool config, README, agent fragments, changelog, engine default and tests, but adds no scheduled workflow or script to verify the reviewer result or open a revert PR. anthropic_claude-sonnet-5_5, minimax_minimax-m3 and z-ai_glm-5_3-flash considered this out of scope because the PR says it has no workflow changes and the trial plan assigns it to a session check-in.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/review_autofix.yml:173 | severity=NIT | confidence=4\n  PROBLEM: The comment above the REVIEWER_CHATGPT_SLOT_ENABLED env entry still says \"shipped false\" although the PR ships true.\n  WHY: It does not fail at runtime. Readers are told the slot ships off. Check that the file stays under the \u00a724 byte guard if the comment is edited.\n- tests/test_review_chatgpt_reviewer_slot.py:7 | severity=NIT | confidence=4\n  PROBLEM: The module docstring says the shipped value is false, which contradicts the new SHIPPED_CONFIG and PRE_GO_LIVE_CONFIG comments.\n  WHY: It is a documentation inconsistency with no runtime failure.\n- changelog.d/8969-chatgpt-reviewer-go-live.md:2 | severity=NIT | confidence=3\n  PROBLEM: The wording \"switched on, on `gpt-6.2-astra`\" is awkward.\n  WHY: It is a wording nit with no runtime failure.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_review_chatgpt_reviewer_slot.py:7 | severity=NIT | confidence=5\n  PROBLEM: The module docstring still says \"(shipped false)\", but the PR flipped the shipped value to true.\n  WHY: It is documentation drift with no runtime effect. The inline comment and test bodies were updated correctly.\n- .github/workflows/review_autofix.yml:171-173 | severity=NIT | confidence=5\n  PROBLEM: The comment still says \"(shipped false)\" after the PR ships true.\n  WHY: It is documentary only. The env var wiring on line 176 is correct.\n- changelog.d/8969-chatgpt-reviewer-go-live.md:2 | severity=NIT | confidence=4\n  PROBLEM: The headline reads with two consecutive \"on\" words.\n  WHY: It is a wording nit with no runtime failure. The changelog still assembles correctly.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"A daily scheduled check the owner asked for confirms the first reviews here show the `chatgpt/gpt-6.2-astra` slot `ok`, and opens a revert PR if the account refuses the model before any release carries it.\"\n  Expected change site: A scheduled check and its model-status verification and revert-PR implementation.\n  Evidence of absence: The PR changes the pool config, README, agent fragments, changelog, engine default and tests, but adds no scheduled workflow or script to verify the reviewer result or open a revert PR.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/review_autofix.yml:171-173 | severity=NIT | confidence=4\n  PROBLEM: The comment says \"(shipped false)\", but the PR flips the shipped value to true. The README and agents fragments were updated, and this comment was missed.\n  WHY: It has no runtime failure, but an operator could wrongly conclude the reviewer is off by default.\n- tests/test_review_chatgpt_reviewer_slot.py:7 | severity=NIT | confidence=4\n  PROBLEM: The docstring says \"(shipped false)\", while SHIPPED_CONFIG (line 47) and the committed chatgpt_pool.json ship true.\n  WHY: It has no runtime failure, but it misleads future readers about the default state.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "16ad2c1cbf8971f30deaccf932493637a8a18dd2fb1ab3528a383533370b109b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10456,
+    "run_id": "46591896677",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46591896677",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201075034_784a70ddbd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10456,
+    "run_id": "46591896677"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T07:50:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

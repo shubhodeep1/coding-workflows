@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"In the change description, say that the live hook was synced to the template, not dropped. Link Refs #10249, Refs #10312 and Refs #10374, with no auto-close keywords.\" (issue #10374 wording: \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312)\")\n  expected_change_site: PR description / body of this PR\n  confidence=[5]\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3]\n  EVIDENCE: The PR description has implementation and test-gate details but no note that the live hook was synced to the template, and no Refs #10249 / #10312 / #10374 cross-links. The current \"Closes\" keyword on #10374 is allowed because it is a fix-up sub-issue. Severity disagreement: none, both rated NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"In the change description, say that the live hook was synced to the template, not dropped. Link Refs #10249, Refs #10312 and Refs #10374, with no auto-close keywords.\"\n  Expected change site: PR description/body\n  Evidence of absence: The PR description contains implementation and test-gate details, but lacks the specific note about the hook sync and the required cross-references to #10249, #10312, and #10374 using `Refs` syntax.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312)\" (issue #10374), refined by the round-2 unblock judge to \"say that the live hook was synced to the template, not dropped. Link Refs #10249, Refs #10312 and Refs #10374, with no auto-close keywords\" (entry[23]).\n  Expected change site: PR description / body of this PR.\n  Evidence of absence: The PR description still reads \"AI implementation for issue #10374 / Automated implementation. Closes .../issues/10374 / ## Pre-push test gate ...\" with no note about the live-vs-template sync and no Refs #10249 / #10312 / #10374 cross-links. The \"Closes\" keyword is allowed because #10374 is a fix-up sub-issue (`ai:unblock-fixup:v1`, not `ai:orchestrator-tracking`). The implement editor cannot edit the PR description; the round-2 unblock judge (entry[23]) moved the PR-body wording to a follow-up on `ai/issue-10249`.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nTask completeness: skipped, citing the round-2 unblock judge (entry[23]) deferral of the PR-body note to the follow-up on `ai/issue-10249` after PR #10376 merges. No gap reported.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "16eb3fff2d9d82dce81ce23d59e0d76406584511a3d81f9ffe9425fa5575b427",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10376,
+    "run_id": "47261808814",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47261808814",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204040044_da98362de3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10376,
+    "run_id": "47261808814"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T04:00:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

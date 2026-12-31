@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:763-764 | severity=nit | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `waste_signals` calls `is_trusted_author` with `settings.get(\"pipeline_login\") or \"\"`, but `load_settings()` (170-191) defines no `pipeline_login` key. The third argument is therefore always `\"\"`, and the login-equality branch is dead in this path.\n  WHY: The gate reduces to `author_association` being OWNER, MEMBER or COLLABORATOR. A follow-up filed by an account with another association (CONTRIBUTOR or NONE) is never flagged and stays in the clean sample. This only causes false negatives. Severity is NIT across all four reviewers, with confidence 3 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The linked issue's expected-files list names tests/test_workflow_issue_pr_audit_wiring.py and tests/test_workflow_log_analysis_purge_safety.py, to be updated in the same change.\n  expected_change_site: tests/test_workflow_issue_pr_audit_wiring.py and tests/test_workflow_log_analysis_purge_safety.py\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: Neither test file is modified in the PR diff. The PR changes only the audit helper, its unit tests and the changelog fragment. Two other reviewers (anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash) judged this not a gap, because the issue calls the list advisory and both tests passed in the pre-push gate.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/issue_pr_audit.py:763 | severity=nit | confidence=3\n  PROBLEM: `settings` has no `pipeline_login` key, so the third argument to `is_trusted_author` is always `\"\"`. Only `raw[\"pipeline_login\"]` carries it (line 965). The other callers pass `pipeline_login` or `raw.get(\"pipeline_login\")` (lines 847, 1304, 1309).\n  WHY: The trust gate reduces to `author_association in TRUSTED_ASSOCIATIONS`, and the comment at lines 760-761 claims more than that. Follow-ups from non-trusted associations are never flagged, so this only misses follow-ups. Follow-ups from OWNER, MEMBER or COLLABORATOR accounts are still flagged, so AUD-006 (#10543) works.\n(Task completeness: none reported. The two workflow tests are advisory and passed in the pre-push gate. All named deliverables are present.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/issue_pr_audit.py:763 | severity=nit | confidence=4\n  PROBLEM: `settings.get(\"pipeline_login\")` returns `None` because the key does not exist, so `is_trusted_author` receives an empty string for `pipeline_login` in every call.\n  WHY: Login-based authorization is effectively disabled. The association check likely masks this in practice.\n- TASK_GAP: Requirement: \"Expected files: scripts/issue_pr_audit.py, tests/test_issue_pr_audit.py, changelog.d/ipa-2026-12-04-audit-nonactionable-followup.md, tests/test_workflow_issue_pr_audit_wiring.py, tests/test_workflow_log_analysis_purge_safety.py\"\n  Expected change site: tests/test_workflow_issue_pr_audit_wiring.py and tests/test_workflow_log_analysis_purge_safety.py\n  Evidence of absence: The PR did not modify either test file, although both are listed as \"Expected files\".\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_pr_audit.py:763-764 (`load_settings()` at 170-191; `collect()` records `pipeline_login` at 965; `waste_signals()` called at 1192) | severity=nit | confidence=4\n  PROBLEM: The new trusted-author check reads `pipeline_login` from `settings`, but `load_settings()` does not include that key. The production caller passes that settings object unchanged.\n  WHY: For a pipeline-authored follow-up whose `author_association` is not OWNER, MEMBER or COLLABORATOR, the pipeline-login fallback receives an empty string. The signal is omitted and the follow-up stays counted as clean.\n- TASK_GAP: Requirement: The linked issue's expected-files section names `tests/test_workflow_issue_pr_audit_wiring.py` and `tests/test_workflow_log_analysis_purge_safety.py` and says to update the listed files in the same change.\n  Expected change site: `tests/test_workflow_issue_pr_audit_wiring.py` and `tests/test_workflow_log_analysis_purge_safety.py`\n  Evidence of absence: Neither test file has a change in the PR diff. The PR changes only the audit helper, its unit tests and the changelog fragment.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/issue_pr_audit.py:763 (compare `load_settings` at 170-191 and the sole call site at 1192) | severity=nit | confidence=4\n  PROBLEM: `load_settings()` never defines a `pipeline_login` key and nothing adds one to `settings` before line 1192. The third argument to `is_trusted_author` is always `\"\"`, and the login-equality branch at line 610 is dead code in this path. The gate depends solely on `author_association` being OWNER, MEMBER or COLLABORATOR.\n  WHY: In a repository where the `GH_PAT` identity has an association outside OWNER, MEMBER or COLLABORATOR (for example CONTRIBUTOR or NONE), real review follow-ups fail the gate and stay in the clean sample. The new code comment overstates what the code does. The consequence depends on repository configuration, hence NIT.\n(Task completeness: none reported. The pass-1 TASK_GAP for the two workflow tests does not hold. The issue labels the expected-files list \"advisory\", neither file references `waste_signals` or any signal name, and both passed in the pre-push gate. All concrete deliverables are present.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8c94bf3e13ff634e8faf65ce245688dec66ad5688c7d98b79d180317bb98ee78",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10691,
+    "run_id": "47462399741",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47462399741",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205023720_042801df7e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10691,
+    "run_id": "47462399741"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T02:37:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

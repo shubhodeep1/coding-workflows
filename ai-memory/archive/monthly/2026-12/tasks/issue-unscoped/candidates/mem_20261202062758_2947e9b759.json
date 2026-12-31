@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- (none; CI check-run `lint`, run 46810913274, head 4eedd1fbab57):the final gate step logs \"CI jobs that did not succeed: tests-system-python\", and in `CI_NEEDS_JSON` the `tests-system-python` result is \"cancelled\". `no_result[0]` shows shard 7 cancelled. | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The final CI run failed only because `tests-system-python` was cancelled; every other needed job succeeded.\n  WHY: No test failed, and the run appears to have been replaced by the newer run 46818755923, which is still queued or in progress; nothing in the PR diff explains the cancellation, so no code change is indicated and the new run's result is needed before merge (`review / codex-agent` exit 143 and `copilot-pull-request-reviewer` HTTP 422 are also infrastructure failures); the source severity was NIT.\n- scripts/claude_pool_token.sh:112-120 | severity=low | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: Tier reason file write failures in finish() are ignored.\n  WHY: If the pool directory is being torn down and the reason file writes fail, a stale reason file from a previous run could persist for that tier and lead to wrong fallback behaviour for roles using that tier; the source severity was NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Implement Claude pool per-role capacity tiers as per Phase 1 of docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md.\n  expected_change_site: All requested files.\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: All requested implementation components are present in the diffs and consistent with the plan (source SEVERITY: NONE, so no missing deliverable is actually reported).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- (none; CI check-run `lint`, run 46810913274, head 4eedd1fbab57):the final gate step logs \"CI jobs that did not succeed: tests-system-python\", and in `CI_NEEDS_JSON` the `tests-system-python` result is \"cancelled\". `no_result[0]` shows shard 7 cancelled. | severity=NIT | confidence=2\n  PROBLEM: The final CI run failed only because `tests-system-python` was cancelled; every other needed job succeeded.\n  WHY: No test failed, and the run was apparently replaced by the newer run 46818755923, which is still queued or in progress; nothing in the PR diff explains it, so the editor should not change code and should wait for the new run's result before merge; `review / codex-agent` (exit 143, runner shutdown signal) and `copilot-pull-request-reviewer` (`custom_instructions_too_large`, HTTP 422) are also infrastructure failures that no file explains.\n- HARDENING: tests/test_claude_pool_tiers.py:`_sandbox_used_up_block`, the two `text.index(...)` calls | HARDENING_RISK_SCORE=1\n  PROBLEM: If the sandbox block is re-indented, the exact-whitespace anchors raise a bare \"substring not found\" ValueError in all three parametrized cases, with no hint about which marker broke.\n  WHY: Suggested fix: before indexing, check each marker with `assert marker in text, f\"sandbox exit-75 block marker not found: {marker!r}\"` (estimated 3 lines).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/claude_pool_token.sh:lines 112-120 | severity=NIT | confidence=2\n  PROBLEM: Tier reason file write failures in finish() are ignored.\n  WHY: If the pool directory is being torn down and the reason file writes fail, a stale reason file from a previous run could persist for that tier, which could lead to incorrect fallback behaviour for roles using that tier.\n- TASK_GAP\n  Requirement: Implement Claude pool per-role capacity tiers as per Phase 1 of docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md.\n  Expected change site: All requested files.\n  Evidence of absence: All requested implementation components are present in the diffs and consistent with the plan.\n  SEVERITY: NONE\n  ISSUE_CONFIDENCE: 5\n- HARDENING: scripts/review_untrusted_sandbox.sh:lines 922, 930, 932 | HARDENING_RISK_SCORE=1\n  PROBLEM: The literals true and core are unquoted in [ ] comparisons.\n  WHY: Suggested fix: quote the literals (e.g., [ \"$all_usage_limit\" = \"true\" ]) (estimated 4 lines).\n- HARDENING: tests/test_claude_pool_tiers.py:lines 566-571 | HARDENING_RISK_SCORE=1\n  PROBLEM: _sandbox_used_up_block() depends on exact substring indices, which break if the whitespace in the target script changes.\n  WHY: Suggested fix: match the target block with a regex, or add identifiable markers to the sandbox script instead of relying on string indices (estimated 4 lines).\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- HARDENING: scripts/review_untrusted_sandbox.sh:lines 922, 930, 932 | HARDENING_RISK_SCORE=1\n  PROBLEM: The literals `true` and `core` are unquoted in `[ ]` comparisons, unlike the quoted `\"core\"` in scripts/ai_engine.sh:765.\n  WHY: Suggested fix: quote the literals in the three `[ ]` tests (estimated 3 lines).\n- HARDENING: tests/test_claude_pool_tiers.py:lines 566-571 (`_sandbox_used_up_block`) | HARDENING_RISK_SCORE=1\n  PROBLEM: The `text.index(...)` anchors depend on exact whitespace, so a reformat of the sandbox script raises a bare ValueError in every parametrized case with no hint about which marker moved.\n  WHY: Suggested fix: wrap each index call with a check that raises an assertion naming the missing marker string (estimated 4 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ab4c7842647970f73f034dda4041a3ff1d1f92b1df877085a8d57727f4cfe50b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10490,
+    "run_id": "46816542823",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "46816542823",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202062758_2947e9b759",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10490,
+    "run_id": "46816542823"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T06:27:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

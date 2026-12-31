@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12240,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12240\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12252\",\"pr_number\":12252,\"branch\":\"ai/issue-12240\",\"run_id\":\"52071302522\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52071302522\",\"changed_files\":[\".github/workflows/cancel_on_pr_close.yml\",\".github/workflows/orchestrate_poll.yml\",\"README.md\",\"agents.d/12240-merge-controller-shadow.md\",\"changelog.d/12240-merge-controller-shadow.md\",\"docs/INVENTORY.md\",\"scripts/merge_controller.py\",\"scripts/review_merge_train.sh\",\"tests/merge_lease_fake_gh.py\",\"tests/test_merge_controller.py\",\"tests/test_merge_lease_env_contract.py\"]}",
+  "fingerprint": "5013c7436a08c2b7d6542643aaae75bb3805970420c7c246e831bd7e5f37cea5",
+  "lineage": {
+    "issue_number": 12240,
+    "parent_ids": [],
+    "pr_number": 12252,
+    "run_id": "52071302522",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52071302522",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12252"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261227082555_ea4eea6ac4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12240,
+    "level": "run",
+    "pr_number": 12252,
+    "run_id": "52071302522"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12240: https://github.com/shubhodeep1/coding-workflows/pull/12252",
+  "timestamps": {
+    "created_at": "2026-12-27T08:25:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

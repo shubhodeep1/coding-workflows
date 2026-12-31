@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_web_egress_config.py:77-84 (assertion at line 81) | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: test_seed_and_denylist_contents asserts the probation file equals {\"version\": 1, \"hosts\": []}, but this PR adds a github.com entry, so the assertion fails.\n  WHY: Any pytest run that collects the test raises AssertionError, and every later automated probation PR breaks it too. The reviewers rated this BLOCKER. A shape check (version == 1 and hosts is a list) is the suggested fix.\n- .github/ai/web_egress_probation.json:3-29 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Adding github.com to the probation tier lets every agent fetch user-controlled GitHub pages (repo blob/README/issues), although gist.github.com, github.io and githubusercontent.com are denylisted.\n  WHY: The broker authorizes by host with no path restriction, so injected text can steer an agent to attacker-authored github.com pages. gate_host() (scripts/web_egress_allowlist_review.py:524-542) cannot tell user-content platforms from documentation hosts. All three reviewers rated this MAJOR, and confidence was 3 to 4. The implicit-execution/trust-boundary findings from opus and glm describe the same root cause and are merged here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/ai/web_egress_probation.json:4-29 | severity=MAJOR | confidence=3\n  PROBLEM: The github.com entry puts a user-content host in the probation tier. Every agent running through the web-broker can then fetch it (Claude WebFetch and sandboxed OpenCode webfetch).\n  WHY: Injected issue/PR text could send an agent to attacker-controlled github.com/<attacker>/<repo>/blob/... pages. The denylist covers gist.github.com, gist.githubusercontent.com, github.io and githubusercontent.com (tests/test_web_egress_config.py:42-43, 50, 84). gate_host() at scripts/web_egress_allowlist_review.py:524-542 checks only denylist, PSL, Tranco rank and RDAP age. The suggested fix is to drop the entry, or add github.com to the denylist and PLAN_DENYLIST together.\n- tests/test_web_egress_config.py:81 (inside test_seed_and_denylist_contents, lines 77-84) | severity=BLOCKER | confidence=5\n  PROBLEM: The test pins the probation file to {\"version\": 1, \"hosts\": []}, which the new github.com entry breaks.\n  WHY: Any pytest run collecting the test fails with AssertionError, and every later probation PR breaks it too. The suggested fix is a shape check (version == 1 and hosts is a list).\n- .github/ai/web_egress_probation.json:4-29 | severity=MAJOR | confidence=3\n  PROBLEM: A data-only config change widens the network reach of every agent from the curated documentation hosts to all of github.com. The PR description states it only as a config change.\n  WHY: The kill switches WEB_EGRESS_AUTO_ALLOWLIST_ENABLED and WEB_EGRESS_FETCH_ENABLED do not stop an entry that has already merged. The reviewer noted this duplicates the SECURITY finding.\n- TASK COMPLETENESS / INTENT GAPS: NONE.\n- HARDENING_SUGGESTIONS:\n  - tests/test_web_egress_config.py line 81: replace the equality pin with a shape check (2-3 lines).\n  - .github/ai/web_egress_probation.json lines 4-29: restore \"hosts\": [] and optionally add github.com to the denylist and PLAN_DENYLIST (about 28 lines removed in the JSON, plus 2 if the denylist is extended).\n- HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/ai/web_egress_probation.json:5-7 | severity=MAJOR | confidence=4\n  PROBLEM: Adding github.com to probation allows host-level web fetches to user-controlled GitHub repository pages, not just trusted documentation.\n  WHY: web_egress_config.py:315-321 puts non-denied probation hosts into the broker's probation tier. The broker authorizes by host with no path restriction, so agents can fetch arbitrary github.com/<owner>/<repo>/... pages. Related user-content hosts are denylisted.\n- .github/ai/web_egress_probation.json:3-5; tests/test_web_egress_config.py:77-81 | severity=BLOCKER\n  PROBLEM: The new probation entry contradicts the existing test's exact assertion that the probation list is empty.\n  WHY: test_seed_and_denylist_contents fails because the loaded probation config is not {\"version\": 1, \"hosts\": []}.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/ai/web_egress_probation.json:4-29 (corroborated by scripts/web_egress_allowlist_review.py:524-542 and tests/test_web_egress_config.py:41-56) | severity=MAJOR | confidence=3\n  PROBLEM: The PR promotes github.com, a multi-tenant user-content host, to the agent web-fetch probation tier. The denylist already blocks the sibling user-content surfaces, and gate_host() has no user-content check.\n  WHY: A poisoned page can instruct an agent to WebFetch https://github.com/<attacker>/<repo>/blob/<file>.md. The broker now allows that fetch on the probation tier, and the attacker text enters the agent's context.\n- tests/test_web_egress_config.py:81 | severity=BLOCKER | confidence=5\n  PROBLEM: The PR does not update the test that asserts the probation file equals {\"version\": 1, \"hosts\": []}. The assertion now fails.\n  WHY: Any run including test_seed_and_denylist_contents (line 77) raises AssertionError, so CI goes red on every automated probation PR.\n- .github/ai/web_egress_probation.json:4-29 | severity=MAJOR | confidence=3\n  PROBLEM: The diff widens the effective egress scope of every agent host loading the broker config (scripts/web_egress_config.py build) to github.com. The declared surface is one JSON entry, while the effective surface is network egress for all agent runs and every consumer after the next @stable sync.\n  WHY: Every agent web fetch now permits CONNECT github.com:443, including user-content URLs, before any review panel or operator decision. WEB_EGRESS_AUTO_ALLOWLIST_ENABLED stops only future additions.\n- TASK COMPLETENESS / INTENT GAPS: NONE. The reviewer found no gap: the entry has all required keys, and the report matches the convention.\n- HARDENING_SUGGESTIONS:\n  - tests/test_web_egress_config.py line 81: replace the exact equality with a shape check and validate entries via config.load_web_egress_list (2-4 lines).\n  - .github/ai/web_egress_probation.json lines 4-29: drop the github.com entry and add it to the denylist, with PLAN_DENYLIST updated to match (4-6 lines). Alternatively, keep the entry with an explicit opt-in note.\n- HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "38ee6e60773c7a69599d081fe48dc627d3e83cf24888db018163c71f1e65f039",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11267,
+    "run_id": "49229106067",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49229106067",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214065816_974a701bc3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11267,
+    "run_id": "49229106067"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T06:58:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

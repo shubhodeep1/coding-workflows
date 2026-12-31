@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the repository should this issue change?\nChoices:\nA. One specific workflow or phase (clarify, plan, implement, review/autofix, orchestrate, validate). Please name it in your /answer. (RECOMMENDED)\nB. One specific script or helper under `scripts/`. Please give its path in your /answer.\nC. Documentation only (README.md, docs/, or an agents.d/ fragment).\nD. Something else. Please describe it in your /answer.\nQ2: What kind of improvement do you want?\nChoices:\nA. Fix a bug or failure you have seen. Please link the failing run, issue or PR, or paste the log line. (RECOMMENDED)\nB. Make it faster or cheaper: fewer runners, fewer API calls, fewer tokens or less runtime.\nC. Make it more reliable or easier to observe: retries, log lines, alerts.\nD. Add a new feature or capability. Please describe the behaviour you expect.\nQ3: How will we know the change is done?\nChoices:\nA. A specific symptom, log line or failing run stops happening. Please name it. (RECOMMENDED)\nB. A measurable target is met, such as runtime, cost or queue depth. Please give the number.\nC. A specific new behaviour is visible. Please describe it.",
+  "fingerprint": "dfa0fec9e22da20e96bf4ecd38fe96261f28706c4756be11900b754fe0103720",
+  "lineage": {
+    "issue_number": 12264,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52109732241",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52109732241",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261227124322_9448af1d1e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12264,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52109732241"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12264 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-27T12:43:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

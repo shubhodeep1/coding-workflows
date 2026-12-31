@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\n\nRATIONALE:\nQ1: Option B matches the fix plan and keeps the guard failing closed: a login that can't be read still never grants automation paths. The only change is that a temporary read failure no longer adds a label that only a person can remove. Today `scripts/implement_approval_hold_preflight.sh:125-131` already treats `identity_unavailable` as an error rather than a decision and lets the commit guard decide. The commit-time handler `scripts/implement_handle_guard_block.sh:432-438, 518-568` then applies the permanent `ai:scope-blocked` label, which is the bug. B sends that one reason to the same outcome a refusing preflight already uses (`implement_approval_hold_preflight.sh:168-170`). C would need a new self-redispatch path with attempt caps, which is more new machinery and risk than this low-risk audit fix calls for. D adds a second login read before the agent runs, a different design, when the retry already removes most failures. A leaves the root cause in place.\n\nNotes for the planner (taken from the repository, binding as constraints, not as code):\n- Identity retry: `.github/workflows/implement.yml:2483` (`pipeline_login=\"$(gh api user --jq .login 2>/dev/null || true)\"`) should use the existing `gh_retry` wrapper, which is already used for the same read at `implement.yml:1097` (`gh_retry gh api user --jq .login`). Don't write a new retry loop. Keep the login shape check and the `GITHUB_ENV` export order described at lines 2484-2487.\n- Telling `identity_unavailable` apart: the grant record's `reason` is set in `scripts/files_touched_scope_guard.py:610-611` (`record[\"reason\"] = \"identity_unavailable\"`) and listed among the grant reasons at line 674. The handler should read that `reason` from the same grant file the commit guard used (`AUTOMATION_PATH_GRANT_FILE`, default `${RUNTIME_DIR}/automation_path_grant.json`, as at `implement_approval_hold_preflight.sh:111`). It should branch only when `SVB_REASON=automation-path` and the grant reason is exactly `identity_unavailable`. If the reason is missing or can't be read, keep today's `ai:scope-blocked` behaviour, so it still fails closed.\n- Non-latching outcome: no `ai:scope-blocked` label and no `ai:guard-rejection:v1` latch marker. Post one comment with a stable reason token and put `ai:awaiting-approval` back on the issue. The handler runs after the editor, so the plan must check whether implement.yml still honours `RESTORE_AWAITING_APPROVAL_ON_SKIP` at that point. If it doesn't, the handler sets the phase label through the existing phase-label helper the workflow already uses; it doesn't add a new label mechanism. Then exit non-zero as the other guard-block branches do, so the commit is never pushed.\n- Log a single stable line, for example `IMPLEMENT_GUARD_BLOCK outcome=requeue_approval reason=identity_unavailable issue=<n>`. Register the prefix in an `agents.d/12370-<slug>.md` fragment under \"Stable log prefixes (contractual)\" (\u00a725), not in `agents.md` directly.\n- Every other reason (`untrusted_author`, `path_not_granted`, `no_allowlist`, `malformed_allowlist`, `grant_error`, scope-lock, out-of-scope, remediation-no-code) keeps the `ai:scope-blocked` latch exactly as it is.\n- Tests: add a contract test in `tests/test_implement_step_scripts_contract.py` (or the guard's own test file) showing that an `identity_unavailable` grant does not latch `ai:scope-blocked` while `untrusted_author` and `path_not_granted` still do. Add a workflow contract test that `implement.yml` reads the grant identity through `gh_retry`.\n\nEXECUTION PLAN (required for any non-letter decision):\n\nESCALATION (required for any ESCALATE decision):",
+  "fingerprint": "9fc8f3e49b7cd2fd9aad22589a781474940c0301eb175af34b29d831e021ac7b",
+  "lineage": {
+    "issue_number": 12370,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52241165911",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52241165911",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12370"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261228064650_c951f64c44",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12370,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52241165911"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12370",
+  "timestamps": {
+    "created_at": "2026-12-28T06:46:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

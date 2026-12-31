@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The code confirms the question's premise. In `scripts/workflow_failure_heal.py` (L551-560), `RUNNER_LOST_LABEL = \"do-runner\"` and `RUNNER_LOST_ANNOTATION_RE` match only self-hosted (`do-runner`) wording. In `scripts/workflow_failure_heal_intake.sh` (L2102-2122), the `runner_lost outcome=skipped` path reads annotations only and never downloads a job log. A GitHub-hosted `review / codex-agent` job is never a `do-runner` candidate, so it goes down the normal filing path, where the job log is already downloaded at L2142 (`gh api ... /actions/jobs/${job_id}/logs | redact-stream > RAW_LOG`). Option A puts the snapshot where these failures are actually filed and needs no new API call, as the issue requires. B adds API calls that the issue forbids. D drops a stated acceptance criterion even though A is feasible.\nQ2: A separate local match reports the snapshot only for lost-runner jobs, as the issue intends. It leaves `RUNNER_LOST_ANNOTATION_RE` and the `do-runner` skip logic exactly as they are, so nothing collides with PR #10460, which is open and unmerged per GITHUB FACTS. Option C would hold this issue on another PR for no reason. Option B goes beyond the issue's scope (\"Where ... classifies a failed job as runner-lost\").\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/workflow_failure_heal_intake.sh L2124-2150 (normal filing path: `select-evidence-jobs` loop, `RAW_LOG` download at L2142, `FILTERED_LOG` via `filter-log`)\n    - scripts/workflow_failure_heal.py (existing subcommand parser near L12840-13160; `RUNNER_LOST_*` constants L556-567 stay unchanged)\n  steps:\n    - Add a pure-Python helper and subcommand to `scripts/workflow_failure_heal.py`. It reads one already-downloaded raw job log file and prints the last line that strictly matches the `RUNNER_RESOURCE_SNAPSHOT:` field grammar from the issue, with the runner timestamp prefix stripped. It prints `none` when there is no such line. Use a strict regex (`key=value` tokens only, a bounded length, and `top_rss` entries limited to safe characters) so the issue body never receives arbitrary log text. Any read error prints `none` (fail open).\n    - In the L2142 loop of `scripts/workflow_failure_heal_intake.sh`, call it on `RAW_LOG`, not `FILTERED_LOG`, because the tail filter may cut the line. Only call it for jobs that match the Q2 lost-runner test. Put the result in the heal issue body, as a short section marked as untrusted log data, and add `last_snapshot=<line|none>` to that path's decision log line.\n    - Do not change the `do-runner` skip path (L2102-2122). Add no `gh` calls.\n    - Tests in `tests/test_workflow_failure_heal*.py`: a lost-runner fixture log with a snapshot line gives `last_snapshot=RUNNER_RESOURCE_SNAPSHOT: ...`; the same log without one gives `last_snapshot=none`; a malformed or injected snapshot line gives `none`.\n  replaces_acceptance_criterion: \"A runner-lost heal record carries `last_snapshot=`.\"\n  equivalence_argument: The new criterion is \"a filed heal issue (body and decision log line) for a lost-runner job carries `last_snapshot=<line|none>`\". The failures the issue measured (hosted-runner review jobs) are filed through this path today. The original wording assumed a record that does not exist for hosted runners, so the replacement covers the same events with real evidence.\n  reversibility: The change is additive to one filing path: a new subcommand and one extra body section and log field. Reverting the PR removes it with no data migration. Adding the snapshot to the `do-runner` skip path later stays possible.\nQ2:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/workflow_failure_heal.py L557-559 (`RUNNER_LOST_ANNOTATION_RE`, which stays unchanged)\n    - Issue evidence wording: `The runner has received a shutdown signal`, `The hosted runner lost communication with the server`\n  steps:\n    - Add a new module-level regex in `workflow_failure_heal.py` with a unique name that does not clash with any `RUNNER_LOST_*` identifier (for example `HOSTED_RUNNER_LOST_LOG_RE`). It covers the existing `RUNNER_LOST_ANNOTATION_RE` wording plus `The hosted runner lost communication with the server`. Before adding it, grep the file to confirm the name is unused.\n    - The snapshot subcommand matches this regex against the downloaded raw log. When nothing matches, it emits nothing and the issue body and log line stay byte-identical to today. When a match is found, it emits `last_snapshot=<line|none>`.\n    - Tests cover: a log with each of the three wordings plus a snapshot; a lost-runner log without a snapshot (`none`); and an ordinary failure log that carries a snapshot line but no lost-runner wording (no `last_snapshot=` field added).\n  replaces_acceptance_criterion: none (this narrows Q1's criterion to lost-runner jobs only)\n  equivalence_argument: This follows the issue's scoping (\"where the heal classifies a failed job as runner-lost\") without touching the classifier that PR #10460 is changing, so the two PRs cannot conflict on `RUNNER_LOST_ANNOTATION_RE`.\n  reversibility: After #10460 merges, the local regex can be folded into `RUNNER_LOST_ANNOTATION_RE` in a follow-up with no behaviour change. Widening the match to every filed issue (option B) means changing only one condition.",
+  "fingerprint": "f02fccd1d7a799935be684cb369f421b6f3a5e99b9b9152669e649f3595cceb6",
+  "lineage": {
+    "issue_number": 10495,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46697735605",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46697735605",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10495"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261201170917_b0aedaa931",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10495,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46697735605"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10495",
+  "timestamps": {
+    "created_at": "2026-12-01T17:09:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

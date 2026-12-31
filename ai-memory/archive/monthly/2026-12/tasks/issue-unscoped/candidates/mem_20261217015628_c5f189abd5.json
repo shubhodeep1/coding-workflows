@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/rebake.sh:275 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The script logs \"outcome=prune_failed reason=snapshot_list_failed\" at line 275, but the REBAKE registry in agents.d/9725-runner-image-rebake-log.md:2 lists \"reason=list\", so the log token and the contractual registry no longer match.\n  WHY: Log searches and alerts built from the registry look for \"reason=list\" and miss real snapshot-list failures. All three reviewers rated this MAJOR, which I mapped to high. They disagree on the fix: opus-5_5 suggests reverting line 275 to \"reason=list\" or updating the fragment, while glm-5_3-flash says to update the fragment because the new token already shipped on stable.\n- tools/runner_scaler/bootstrap/rebake.sh:154 | severity=medium | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new failure reason \"outcome=failed reason=spec_image_key\" at line 154 is missing from the failure-reason list in agents.d/9725-runner-image-rebake-log.md:2.\n  WHY: Registry-driven log analysis misses or misclassifies this failure. Severity disagreement: opus-5_5 rated it NIT, while luna and glm-5_3-flash rated it MAJOR (combined with the line 275 drift). I used the highest rating, MAJOR. The merged entry is listed as medium here, but the highest stated severity is MAJOR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/rebake.sh:275 | severity=MAJOR | confidence=4\n  PROBLEM: The merge kept the PR-head side of the prune pipeline, so the script logs \"reason=snapshot_list_failed\" while the registry in agents.d/9725-runner-image-rebake-log.md:2 lists \"reason=list\". No test checks this token.\n  WHY: Log searches and alerts built from the registry find nothing. \u00a710 treats log values as immutable. The fix is to change line 275 back to \"reason=list\" or to update the fragment.\n- tools/runner_scaler/bootstrap/rebake.sh:154 | severity=NIT | confidence=4\n  PROBLEM: The new failure reason spec_image_key is not in the REBAKE registry entry in agents.d/9725-runner-image-rebake-log.md:2.\n  WHY: Registry-driven log analysis misclassifies or misses this failure. The fix is a one-token addition to the fragment.\n- HARDENING_SUGGESTIONS: rebake.sh main(), lines 228-243. An unverified runner-bake snapshot is left behind if create_droplet (line 234) or delete_droplet (lines 229, 242) fails. Later daily runs then log \"outcome=held reason=rollback\" and exit 0, so the image goes stale with no Telegram alert. The suggested fix is to set PENDING_SNAPSHOT after line 232, clear it after line 243, and delete it in cleanup() (about 5 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/rebake.sh:154,275 (log contract agents.d/9725-runner-image-rebake-log.md:2) | severity=MAJOR | confidence=4\n  PROBLEM: The script emits the new failure reasons spec_image_key and snapshot_list_failed, but the registry omits spec_image_key and documents \"prune_failed reason=list\".\n  WHY: Consumers matching \"reason=list\" miss snapshot-list failures, and the new spec-image reason is absent from the contract.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/9725-runner-image-rebake-log.md:2 (vs tools/runner_scaler/bootstrap/rebake.sh:275 and rebake.sh:154) | severity=MAJOR | confidence=4\n  PROBLEM: The registry documents \"outcome=prune_failed reason=list\", but the script emits \"reason=snapshot_list_failed\" (rebake.sh:275). The registry's failure-reason list also omits spec_image_key, which rebake.sh:154 emits. No test asserts these tokens.\n  WHY: The registry contradicts the script's real log output, so consumers miss real failure events. The tokens already shipped on stable, so the fragment must be updated to match the script.\n- HARDENING_SUGGESTIONS: rebake.sh main(), lines 228-243. The newly created runner-bake snapshot can be orphaned if create_droplet (line 234), delete_droplet (lines 229, 242) or the snapshot delete (line 238) fails. Later runs then hit the rollback hold (lines 211-215) and exit 0 with no alert. The suggested fix is a PENDING_SNAPSHOT variable set after line 232, deleted in cleanup() unless the deploy succeeded, and cleared at line 261 (about 5 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "62ad71aa83ef9f3f38580fbf7fc828d38077fef913a625a1bae43265e5679573",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11379,
+    "run_id": "49951549679",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49951549679",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217015628_c5f189abd5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11379,
+    "run_id": "49951549679"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-17T01:56:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

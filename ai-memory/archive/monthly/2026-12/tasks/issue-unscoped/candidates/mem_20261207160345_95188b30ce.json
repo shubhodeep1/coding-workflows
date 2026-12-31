@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:40783-40793 | severity=major | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The tracking loop's cached-park skip (`_ip_hdi_state` check) ignores PR_HEAD_DESYNC_GUARD_ENABLED, PR_HEAD_DESYNC_IDLE_HOURS=0 and PR_HEAD_DESYNC_IDLE_MAX_PER_TICK=0, which `_poll_head_desync_idle_pass` and `_poll_hdi_fields_on` both honour.\n  WHY: With the switches off, PRs parked earlier keep skipping update-branch and conflict dispatch on every tick, so the documented kill switch does not restore conflict recovery.\n- scripts/orchestrate_poll_process.sh:37028-37040,45238-45244 | severity=major | confidence=5\n  flagged_by: [openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The idle pass's active-run filter cannot associate a review_autofix.yml direct dispatch (no PR-specific run name, default-branch head) with its PR.\n  WHY: On a later tick, the idle pass can resync or park a PR while its conflict review is still queued or running.\n- scripts/orchestrate_poll_process.sh:40761-40812,45165-45180,45245-45252,45576-45581 | severity=major | confidence=5\n  flagged_by: [openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: A tracked conflicted PR can be dispatched for conflict recovery each tick before the idle pass checks it, so the idle pass excludes it and never checks or parks its desynced head.\n  WHY: A successful dispatch adds the PR to the tracker, which excludes it from the idle pass, so the sequence can repeat without the head being checked.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Extend the existing idle head-desync check to eligible consumer pipeline PRs the poller would otherwise act on.\n  expected_change_site: scripts/orchestrate_poll_process.sh, the GraphQL prefetch feeding _poll_head_desync_idle_pass or the final-PR path in finalize_integration_merge_if_needed\n  confidence=4\n  flagged_by: [openai_gpt-6_2-sol]\n  EVIDENCE: The prefetch excludes every orchestrator/project-* head at 45428-45445, although scripts/review_sweep_round_cap.sh:811-813 accepts orchestrator/* heads, no diff hunk adds an idle head comparison for final integration PRs, and the conflict-heal handoff at 17475-17484 requires mergeable=false.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:40783-40793 | severity=major | confidence=4\n  PROBLEM: The tracking loop's cached-park skip checks only the repository. It ignores PR_HEAD_DESYNC_GUARD_ENABLED, PR_HEAD_DESYNC_IDLE_HOURS=0 and PR_HEAD_DESYNC_IDLE_MAX_PER_TICK=0.\n  WHY: With the feature rolled back, previously parked PRs never get update-branch or conflict dispatch, which contradicts the README row for PR_HEAD_DESYNC_GUARD_ENABLED.\n- HARDENING: scripts/orchestrate_poll_process.sh:40787-40790 | the `_ip_hdi_state` read has no file size cap or `v == 1` check, unlike `_poll_head_desync_idle_pass`; the gap is minor. Suggested fix: add `and (.v // 0) == 1` and a `wc -c` limit (2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- scripts/orchestrate_poll_process.sh:37028-37040,45238-45244 | severity=major | confidence=5\n  PROBLEM: The active-run filter cannot associate a direct review_autofix.yml dispatch with its PR.\n  WHY: The idle pass can resync or park the PR while its review is queued or running.\n- scripts/orchestrate_poll_process.sh:40761-40812,45165-45180,45245-45252,45576-45581 | severity=major | confidence=5\n  PROBLEM: Tracked PRs can be dispatched for conflict recovery before the idle pass gets its first chance to detect their desync.\n  WHY: A successful dispatch adds the PR to the tracker, which excludes it from the idle pass, so the same sequence can repeat without the desynced head being checked or parked.\n- scripts/orchestrate_poll_process.sh:40783-40793,45067-45081 | severity=major | confidence=5\n  PROBLEM: The tracking loop applies cached parks without honoring PR_HEAD_DESYNC_GUARD_ENABLED, PR_HEAD_DESYNC_IDLE_HOURS or PR_HEAD_DESYNC_IDLE_MAX_PER_TICK.\n  WHY: The operator cannot restore the previous conflict-recovery behavior with the documented switches.\n- TASK_GAP:\n  Requirement: Extend the existing idle head-desync check to eligible consumer pipeline PRs the poller would otherwise act on.\n  Expected change site: scripts/orchestrate_poll_process.sh, the GraphQL prefetch feeding _poll_head_desync_idle_pass or the final-PR path in finalize_integration_merge_if_needed.\n  Evidence of absence: The prefetch excludes every orchestrator/project-* head at 45428-45445, although scripts/review_sweep_round_cap.sh:811-813 accepts orchestrator/* heads. No diff hunk adds an idle head comparison for final integration PRs, and the conflict-heal handoff at 17475-17484 requires mergeable=false.\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:40787-40793 | severity=major | confidence=4\n  PROBLEM: The tracking loop's `_ip_hdi_state` park guard never checks PR_HEAD_DESYNC_GUARD_ENABLED, PR_HEAD_DESYNC_IDLE_HOURS=0 or PR_HEAD_DESYNC_IDLE_MAX_PER_TICK=0, and the cache save step re-saves the state file regardless.\n  WHY: Parked PRs keep blocking conflict recovery every tick, which contradicts the README contract for PR_HEAD_DESYNC_GUARD_ENABLED.\n- scripts/orchestrate_poll_process.sh:45243,36987-37046 | severity=major | confidence=4\n  PROBLEM: The active-run filter cannot see a conflict review dispatched via review_autofix.yml on an earlier tick, because `_CONFLICT_DISPATCH_TRACKER` is cycle-local and the run's head_branch is the default branch.\n  WHY: The idle pass can resync or park a PR, with ai:needs-human, a comment and a CRITICAL alert, while its review is in flight. A tracked conflicted PR that is dispatched each tick is also never checked or parked.\n- HARDENING: scripts/orchestrate_poll_process.sh:40788 | the park guard ignores the switches. Suggested fix: add the same three checks (3 lines). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "efb4836f4da867fd54d0d4835226ef27d07057a1c9ee3cf23d48a9c6c3b4789c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10849,
+    "run_id": "47852860885",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47852860885",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207160345_95188b30ce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10849,
+    "run_id": "47852860885"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T16:03:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

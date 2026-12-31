@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Where should the gate run id (and the skip line) come from? The intake has no job log with `PROMOTE_CYCLE_SKIPPED`. The reporter run is still running when the intake handles the report, so its log can't be downloaded yet.\nChoices:\nA) Extend the producer. In `scripts/promote_main_cycle.sh`, the `cycle_stale` and `cycle_gate_unavailable` evidence also writes the skip detail (`last_run=` / `run=`), masked by `release_blocker_safe`. The intake parses the id from `blocker_evidence` and makes the 2 GETs. This adds `scripts/promote_main_cycle.sh` (and its tests) to the files touched. (RECOMMENDED)\nB) No producer change. The intake looks up the latest completed `test-and-mark-stable` run on its own, which adds a third GET (a list call) and no longer uses `last_run=`.\nC) The intake waits for the reporter run to finish, then downloads its job log for the `PROMOTE_CYCLE_*` lines. This means polling or retrying inside the intake and more API calls.\nQ2: Which run-id keys should count as \"the gate run\"? `last_run=` appears only on `runner_wait_long` skips (L2269). `smoke_gate_cancelled` uses `run=<id>` (header L69).\nChoices:\nA) Both `last_run=<id>` and `run=<id>`, when numeric. Any other or non-numeric value means no API call. (RECOMMENDED)\nB) Only `last_run=<id>`, as the issue says. A `smoke_gate_cancelled` skip then gets no gate-run block.\nQ3: Which release-blocker reasons get the new gate-run block?\nChoices:\nA) The promote-cycle reasons only: `cycle_stale`, `cycle_gate_unavailable` and `cycle_held_untrusted_marker`. Every other release_blocker reason stays as today. (RECOMMENDED)\nB) A plus the Phase 2a reporters in `scripts/auto_release_stable.sh`, whose `runner_wait_long` skip also carries `last_run=` (L1184). This needs the same producer change there if Q1=A.\nC) Only `cycle_stale`.",
+  "fingerprint": "63f6250a5efa8c32ee913159d125b8cadfed9735aa68edbc1f37e6243a3c7df8",
+  "lineage": {
+    "issue_number": 10992,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48223967403",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48223967403",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261209035921_8fa1db6a31",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10992,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48223967403"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10992 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-09T03:59:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

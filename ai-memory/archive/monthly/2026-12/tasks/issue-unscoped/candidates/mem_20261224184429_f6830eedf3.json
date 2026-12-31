@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:172 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED row says any value other than `true` or empty logs `UNBLOCK_SCAN warning=invalid_flag`, but `false` takes its own silent branch in run_unblock_scan (scripts/orchestrate_poll_process.sh:37922-37933), so only values that are none of empty, `true` or `false` log it.\n  WHY: An operator who sets `false` and looks for the documented `invalid_flag` log line will not find it and may wrongly conclude the variable never reached the step. All reviewers rated this NIT, which is mapped to low. Confidence ranged from 3 to 5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:172 | severity=NIT | confidence=4\n  PROBLEM: The variables-table row says any value other than `true` or empty logs `invalid_flag`, but run_unblock_scan (scripts/orchestrate_poll_process.sh lines 37922-37932) treats `false` as a silent case (`false) ;;`). Only values that are none of empty, `true` or `false` reach the `*)` branch that logs `invalid_flag`.\n  WHY: The code is correct, but an operator who sets `false` and looks for the `invalid_flag` log line will not find it and may wrongly conclude the variable never reached the step.\n- Hardening suggestion: README.md line 172, replace \"any value other than `true` (any case) or empty turns it off and logs\" with \"any value other than `true`, `false` (any case) or empty also turns it off and logs\" (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:172 | severity=NIT | confidence=3\n  PROBLEM: The row says any value other than `true` turns the flag off and logs `invalid_flag`, but in run_unblock_scan (`scripts/orchestrate_poll_process.sh`, lines 37922-37933) `false` takes its own silent branch (`false) ;;`).\n  WHY: Nothing breaks at runtime, but the doc is misleading. The agents.d fragment states the rule correctly. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:172 | severity=NIT | confidence=5\n  PROBLEM: The variable description says any value other than `true` or empty logs `UNBLOCK_SCAN warning=invalid_flag`, but the poller handles `false` separately without that warning (`scripts/orchestrate_poll_process.sh:37923-37932`).\n  WHY: Operators who set the documented `false` value get no `invalid_flag` log, contrary to the README.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:172 | severity=NIT | confidence=4\n  PROBLEM: The row says any value other than `true` or empty logs `UNBLOCK_SCAN warning=invalid_flag`. Run_unblock_scan takes the silent `false)` branch (scripts/orchestrate_poll_process.sh line 37928), and only the `*)` branch (line 37931) emits the warning. The agents.d fragment (agents.d/10984-unblock-fixup-closed-bypass.md line 6) states the rule correctly.\n  WHY: This is not a code failure. An operator who sets `false` and greps the poll log for `invalid_flag` finds nothing and may conclude the forwarding did not work. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7458ac5be3219b30b40ddf6487a47bd55a60dd8a61c6d83fb98d767144ff9584",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11956,
+    "run_id": "51644133326",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51644133326",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224184429_f6830eedf3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11956,
+    "run_id": "51644133326"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T18:44:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

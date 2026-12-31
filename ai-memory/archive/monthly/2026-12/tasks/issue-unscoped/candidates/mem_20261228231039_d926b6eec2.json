@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_no_multiline_pipe_into_grep_q.py:139-141 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: In EARLY_EXIT_PIPE, the alternation before the quiet flag, `(\\s+-[A-Za-z]+|\\s+--|\\s+'[^']*'|\\s+\"[^\"]*\")*?`, allows only letter-only options, `--` and quoted arguments. So `_early_exit_lines` misses and `test_no_file_exceeds_its_early_exit_count` accepts an unquoted argument before the quiet flag (e.g. `printf '%s' \"${e}\" | grep -e 404 -q`). anthropic_claude-opus-5_5 also flags options with digits (`-m1 -q`, `-m 1 -q`) and the GNU synonym `--silent`. RACY/RACY_MULTI (lines 21-24) cover only the `printf '%s\\n'` forms.\n  WHY: These shapes exit early on the first match just like `grep -q`, so under pipefail the producer can get SIGPIPE, the exact fault #12309 guards against, yet the ratchet lets new lines in silently. No such line is in the tree today. Severity disagreement: anthropic_claude-opus-5_5 rated NIT (mapped to low), z-ai_glm-5_3-flash rated MAJOR (mapped to high); the highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cA guard test counts every such line\u201d and fails when a line of either early-exit form is added.\n  expected_change_site: `tests/test_no_multiline_pipe_into_grep_q.py`, `EARLY_EXIT_PIPE` and its matcher cases\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The pattern at lines 139-140 accepts options and quoted arguments before the quiet flag but not an unquoted pattern argument, so `printf '%s' \"${text}\" | grep -e 404 -q` is not matched and no matcher case covers it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_no_multiline_pipe_into_grep_q.py:lines 139-141, EARLY_EXIT_PIPE, the grep branch `grep(\\s+-[A-Za-z]+|\\s+--|\\s+'[^']*'|\\s+\"[^\"]*\")*?\\s+(?:-[A-Za-z]*q|--quiet\\b)` | severity=NIT | confidence=3\n  PROBLEM: Before the quiet flag, the pattern accepts only letter-only options, `--` and quoted arguments. These shapes get past it: an unquoted argument (`printf '%s' \"$x\" | grep -e 404 -q`), an option with a number (`-m1 -q` / `-m 1 -q`), and `--silent`. RACY/RACY_MULTI (lines 21 and 24) have the same limits and also need `\\n`, so `_early_exit_lines` does not count such lines and `test_no_file_exceeds_its_early_exit_count` stays green.\n  WHY: These shapes exit at the first match like `grep -q`, so with multi-line `$x` under pipefail printf can get SIGPIPE, the #12309 fault. No such line exists today, so this only lets future lines through. Fix: add `\\s+[^-\\s'\"|][^\\s|]*` and `\\s+-[A-Za-z]+\\d+` (or `\\s+-m\\s*\\d+`) to the pre-quiet alternation, add `--silent\\b`, and add `counted` cases.\n- HARDENING: tests/test_no_multiline_pipe_into_grep_q.py EARLY_EXIT_PIPE quiet-flag group `(?:-[A-Za-z]*q|--quiet\\b)` at line 140. `--silent`, an unquoted argument before the quiet flag, and `-m1` are not counted. Fix: add `--silent\\b`, `\\s+[^-\\s'\"|][^\\s|]*` and `\\s+-[A-Za-z]+\\d+`, plus three `counted` cases. Estimated lines changed: 4. HARDENING_RISK_SCORE: 1\n- TASK_GAP: NONE. Every #12309 deliverable has a matching hunk: here-string conversions, EARLY_EXIT_BASELINE checked both ways, `test_early_exit_pattern_matches_both_forms_only`, `changelog.d/12309-early-exit-pipe-here-strings.md` (fixed), and the adjusted tests/test_gh_retry_final_stderr_redaction.py.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING: tests/test_no_multiline_pipe_into_grep_q.py `EARLY_EXIT_PIPE`, pre-quiet argument alternatives. A bare unquoted argument before the quiet flag (`grep -e 404 -q`) and GNU's `--silent` alias are not counted; no such line exists in the tree today. Fix: add `|\\s+[^\\s|;&'\"-][^\\s|;&]*` to the argument alternation, `|--silent\\b` to the quiet alternation, and one counted case. Estimated lines changed: 3. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \u201cA guard test counts every such line\u201d and fails when a line of either early-exit form is added.\n  Expected change site: `tests/test_no_multiline_pipe_into_grep_q.py`, `EARLY_EXIT_PIPE` and its matcher cases.\n  Evidence of absence: The pattern at lines 139-140 accepts options and quoted arguments before the quiet flag but not an unquoted pattern argument, e.g. `printf '%s' \"${text}\" | grep -e 404 -q` is not matched and no matcher case covers it.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- HARDENING: `tests/test_no_multiline_pipe_into_grep_q.py` line 140 and `counted` cases at lines 257-265. The guard recognizes `--quiet` but not `--silent`. Fix: include `--silent\\b` and add a `grep --silent` matcher case. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_no_multiline_pipe_into_grep_q.py:EARLY_EXIT_PIPE, lines 139-141 (consumed by _early_exit_lines at lines ~205-220) | severity=MAJOR | confidence=4\n  PROBLEM: The pre-quiet alternation `(\\s+-[A-Za-z]+|\\s+--|\\s+'[^']*'|\\s+\"[^\"]*\")*?` allows only options, `--` and quoted arguments, so an unquoted argument (e.g. `printf '%s' \"${e}\" | grep -e 404 -q`) is not counted and `test_no_file_exceeds_its_early_exit_count` accepts it. RACY/RACY_MULTI (lines 21-24) cover only `printf '%s\\n'` forms. The `counted` fixtures at lines 260-263 test only the quoted `grep -e '404' -q`.\n  WHY: Such a line is a real early-exit pipeline (the producer gets SIGPIPE under pipefail), yet the ratchet lets it merge silently, which defeats the \"new lines fail\" guarantee of the issue's step 3.\n- HARDENING: tests/test_no_multiline_pipe_into_grep_q.py EARLY_EXIT_PIPE, line 140. GNU `--silent` is not in the quiet-flag alternative (no such line in the tree today). Fix: `(?:--quiet|--silent)\\b` plus one `counted` case for `grep --silent 'x'`. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5f358a13dc930248de7f93b8043baf78d60c5c3c38be0820aa80df254a9bf52a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12439,
+    "run_id": "52402626444",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52402626444",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228231039_d926b6eec2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12439,
+    "run_id": "52402626444"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T23:10:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

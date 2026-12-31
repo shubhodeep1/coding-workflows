@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:21949-21983 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In validation_runs_listing_cached, the first full per_page=100 page sets vlc_ok=\"true\". If a later status=in_progress or status=queued read fails (403/429 or an empty body), the failure is skipped without being recorded, and _VALIDATION_RUNS_LISTING_STATUS is still set to \"ok\". As a result, the _VALIDATION_RUNS_LISTING_ATTEMPTS once-per-tick retry never runs.\n  WHY: When more than 100 newer runs sit above an active run of project N and a supplemental read fails, has_active_validation_run N treats the incomplete listing as authoritative and returns 1. The stale branch of dispatch_validation_if_needed then re-dispatches while N's own run is still active, which also uses one slot beyond the concurrency bound. Severity disagreement: anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 rated it NIT (narrow edge case). openai_gpt-6-luna and z-ai_glm-5_3-flash rated it MAJOR. The highest rating (MAJOR, shown as high) is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:validation_runs_listing_cached, lines 21949-21983 | severity=NIT | confidence=3\n  PROBLEM: vlc_ok=\"true\" is set at line 21950 once the per_page=100 page parses. The status=in_progress and status=queued reads at lines 21954-21967 record nothing when they fail, and line 21980 sets _VALIDATION_RUNS_LISTING_STATUS to \"ok\" anyway. Because the helper returns early on \"ok\" (line 21910), the promised retry never happens.\n  WHY: When 100 or more newer runs sit above an active run of project N and the in_progress read fails, has_active_validation_run N returns 1. The stale branch of dispatch_validation_if_needed then re-dispatches a duplicate run. The precondition is uncommon at the default bound of 3, and the issue was not introduced by the last run. Suggested fix: add a local vlc_partial=\"true\" when a supplemental read returns no rows, and set the status to \"unavailable\" in that case.\n- HARDENING_SUGGESTIONS: scripts/orchestrate_poll_process.sh, validation_runs_listing_cached, supplemental status loop at lines 21955-21967. Add `local vlc_partial=\"false\"`, set it to \"true\" when vlc_rows is empty after a supplemental read, and at line 21979 mark the listing ok only when vlc_ok is \"true\" and vlc_partial is \"false\". Estimated 4 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/orchestrate_poll_process.sh:validation_runs_listing_cached, the `if [ \"${vlc_full}\" = \"true\" ]; then for vlc_status in in_progress queued; do ... if [ -n \"${vlc_rows}\" ]; then ...` block | severity=NIT | confidence=3\n  PROBLEM: A failed supplemental `status=in_progress`/`status=queued` read adds nothing and leaves `vlc_ok` unchanged at `true`. `_VALIDATION_RUNS_LISTING_STATUS` is still set to `ok`, so `_VALIDATION_RUNS_LISTING_ATTEMPTS` never retries and the helper returns early with `ok` for the rest of the tick.\n  WHY: When more than 100 newer runs sit above an active run of project N and a transient rate-limit error hits the supplemental read, `has_active_validation_run N` returns 1. The stale branch of `dispatch_validation_if_needed` then re-dispatches a duplicate run. The earlier autofix's `unavailable` retry does not cover this partial-failure path. Regression fingerprint: the previous autofix run's full-page supplemental read. Suggested fix: set `vlc_partial=\"true\"` when `vlc_rows` is empty, then downgrade the status to `unavailable` (about 4 lines).\n- HARDENING_SUGGESTIONS: scripts/orchestrate_poll_process.sh, validation_runs_listing_cached, supplemental `in_progress`/`queued` loop. Track the empty-response case and downgrade the status to `unavailable` so the once-per-tick retry covers it. Estimated 4 lines. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:validation_runs_listing_cached, lines 21949-21967 and 21979-21982 | severity=MAJOR | confidence=5\n  PROBLEM: After a full initial page sets `vlc_ok=true`, failures of the supplemental `in_progress` or `queued` run-list requests are swallowed without marking the listing unavailable.\n  WHY: If the initial page has 100 newer runs and leaves out an older active run for this project, a failed supplemental request leaves `_VALIDATION_RUNS_LISTING_STATUS=ok`. `has_active_validation_run` then treats the incomplete listing as authoritative, and stale re-dispatch can start a duplicate validation run.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:validation_runs_listing_cached, lines 21954-21967 (supplemental read loop) and lines 21949-21950 / 21979-21980 (vlc_ok / status) | severity=MAJOR | confidence=4\n  PROBLEM: When a supplemental `status=in_progress`/`status=queued` request fails, the loop at line 21964 skips the merge (`if [ -n \"${vlc_rows}\" ]`). `vlc_ok` was already set to `true` at line 21950, so lines 21979-21980 set `_VALIDATION_RUNS_LISTING_STATUS=\"ok\"` and the `_VALIDATION_RUNS_LISTING_ATTEMPTS` retry never fires.\n  WHY: With a full page plus one transient 403/429, `has_active_validation_run <tracking>` returns 1 and the stale branch of `dispatch_validation_if_needed` re-dispatches while the project's own run is still active. This brings back the defect issue #11711 fixes and also uses one slot beyond the concurrency bound. Suggested fix: add a `vlc_partial` local and treat `ok` plus `vlc_partial=true` as `unavailable` (about 5 lines).\n- HARDENING_SUGGESTIONS: scripts/orchestrate_poll_process.sh, validation_runs_listing_cached, lines 21954-21983. Add a `vlc_partial` local and downgrade the status to `unavailable` so the `_VALIDATION_RUNS_LISTING_ATTEMPTS` retry runs, and update the full-page sentence in `agents.d/11711-validation-redispatch-project-scope.md`. Estimated 5-8 lines. HARDENING_RISK_SCORE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1f0e7dce64daa1d63e53fcc637a76ec90a55e827a10d609cec4fb8e59be8303d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12161,
+    "run_id": "51944160067",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51944160067",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226125434_1a7eaf7573",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12161,
+    "run_id": "51944160067"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T12:54:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

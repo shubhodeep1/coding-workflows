@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:21965-21996 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In validation_runs_listing_cached, a full first page of 100 runs sets `vlc_ok=\"true\"` before the supplemental `status=in_progress` and `status=queued` reads. A failed read returns an empty result that is skipped without notice (`if [ -n \"${vlc_rows}\" ]` at 21980), so the listing is still cached with `_VALIDATION_RUNS_LISTING_STATUS=\"ok\"` at 21995-21996 even when an older active run is missing from it.\n  WHY: has_active_validation_run \"<tracking>\" can miss the project's older active run, so dispatch_validation_if_needed starts a second concurrent validation run for the project, and validation_concurrency_can_dispatch can undercount active projects and go past MAX_CONCURRENT_VALIDATION_PROJECTS. The wrong \"ok\" listing is memoized for the whole tick. Both reviewers rated it SEVERITY: MAJOR, shown here as high. anthropic_claude-opus-5_5 confirmed the behavior but listed it only as hardening, because both a failed read and an active run older than the newest 100 are needed. anthropic_claude-sonnet-5_5 chose not to re-flag it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not raised as a defect) | scripts/orchestrate_poll_process.sh | validation_runs_listing_cached, the `for vlc_status in in_progress queued` loop after the line-21969 full-page check\n  PROBLEM: A failed `status=in_progress` or `status=queued` read leaves the cached listing marked `ok` even though it may be missing an older active run.\n  WHY: Suggested fix: set `vlc_partial=true` when a read returns no rows from a body that is not valid; if `_VALIDATION_RUNS_LISTING_ATTEMPTS` < 2, mark the listing `unavailable` so the single retry runs; on the last attempt, keep the partial `ok` listing so the check still fails open. About 6 lines. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:21968-21983, with listing status set at 21995-21996 | severity=MAJOR | confidence=5\n  PROBLEM: A full initial page sets `vlc_ok=true` before the supplemental `in_progress` and `queued` reads. If either read fails, its empty result is ignored and the listing is still cached with status `ok`.\n  WHY: When the initial page omits an older active run, a failed supplemental read leaves that run out of the cached listing. The stale re-dispatch check can miss the project's active run, and the concurrency gate can undercount active projects and dispatch beyond its configured bound.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:21965-21986 (validation_runs_listing_cached, full-page supplemental-read block), status assignment at 21995-21996 | severity=MAJOR | confidence=4\n  PROBLEM: When the first per_page=100 page returns 100 rows, vlc_ok=\"true\" is set at line 21966 before the supplemental status=in_progress and status=queued reads (lines 21972-21983). On a non-2xx response _safe_gh_jq returns empty output, the read is skipped without notice (`if [ -n \"${vlc_rows}\" ]` at 21980), and _VALIDATION_RUNS_LISTING_STATUS=\"ok\" is still cached at 21995-21996.\n  WHY: has_active_validation_run \"<tracking>\" (~22033) returns 1 even though an older active run exists, so dispatch_validation_if_needed starts a second concurrent run and validation_concurrency_can_dispatch can go past MAX_CONCURRENT_VALIDATION_PROJECTS. The wrong listing is memoized for the whole tick; the retry counter at 21915-21917 only applies while the status is not yet \"ok\". Suggested fix: suppress vlc_ok when vlc_full=true and a supplemental read came back empty, about 5 lines around 21980-21984 and 21995.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ad9d1acc0dc085dc8495a3dd5d12a60c5b0fb596a8ba1fbbfc0fce06201819d0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12161,
+    "run_id": "52013303420",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52013303420",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226220538_1d5e301a57",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12161,
+    "run_id": "52013303420"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T22:05:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

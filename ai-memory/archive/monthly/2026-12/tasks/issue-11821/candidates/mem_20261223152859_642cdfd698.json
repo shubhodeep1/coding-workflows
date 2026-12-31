@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: This issue's heal-scope marker allows only `.github/workflows/review_autofix.yml`, `.github/workflows/workflow_failure_heal_non_retryable_backfill.yml`, `tests/**` and `changelog.d/*.md`. Implement enforces that marker: `scripts/implement_heal_preflight.sh` refuses with `HEAL_SCOPE_REFUSED reason=out_of_heal_scope` and adds `ai:needs-human`. So option B cannot land the module or wrapper edit, and the pipeline cannot re-file the issue itself. Option C cannot fix the failure. GITHUB FACTS show open, unmerged PR #11798 (base `main`, for #11790, \"\u2026let the container write its own result\"). It targets this failure's root cause, the container overrunning the wall before `result.json` is written, so this issue's work is left to #11798. The planner holds this issue on the blocked path until #11798 merges. It adds no steps that act on #11798, post comments or close the issue, and it makes no file changes. The pipeline cannot do the \"close\" part of option A, so that part is dropped. If something is still uncovered after the merge (for example uncapped `_git()`, `plan_units`, `assertion_diff` or selection, or no `phase=container_log` output), the next overrun produces a new failure. The heal chain then files a generation-2 issue whose scope marker comes from that run. That is the automated version of option B.\nQ2: This only matters if work resumes here. In that case both parts are in scope, because neither alone keeps the #11635 contract and makes the next overrun diagnosable. The two parts are: cap selection, `plan_units`, `assertion_diff` and `_git()` by the hard end (`unverified` / `hard_end_reached`), and print the cleaned `PREPUSH_TEST_GATE phase=container_log` tail when `rc` is non-zero. Each comes with a regression test, with no change to the wall, the timeout or the unverified-park rule. This is also the checklist for judging whether #11798 fully covers this failure once it merges.\nQ3: GITHUB FACTS show #11640, the #11635 hard end, merged into `main` on 2026-12-21, and #11798 is also based on `main`. The `/source` snapshot of the target ref has none of it: there is no `RESULT_WRITE_MARGIN_SECS`, `_resolve_hard_end` or `hard_end` in `workflow-templates/.claude/hooks/prepush_affected_tests.py`, and `_git` at L218 has no timeout. So `main` is the branch that has the contract to extend, and it is the branch the pipeline promotes to `stable`. Basing on the snapshot ref (option B) would rebuild code that already exists on `main`.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. All three decisions are lettered. Binding notes for the planner:\n- Q1:A means the plan holds on the blocked path until #11798 merges into `main`, with no repository changes and no steps that act on #11798 or on this issue.\n- Q2:A and Q3:A apply only if a later cycle resumes the work here with a scope that covers `scripts/prepush_test_gate_run.sh` and `workflow-templates/.claude/hooks/prepush_affected_tests.py`.",
+  "fingerprint": "b0dfe220345ee0d9d604b2d488953415a9b504c4c8f26735d4861e98c0d6e49f",
+  "lineage": {
+    "issue_number": 11821,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51367379816",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51367379816",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11821"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261223152859_642cdfd698",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11821,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51367379816"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11821",
+  "timestamps": {
+    "created_at": "2026-12-23T15:28:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

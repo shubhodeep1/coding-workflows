@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/implement_commit_changes.sh:74-76 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above `IMPLEMENT_COMMIT_GUARD=\"none\"` says \"Plain assignment (not exported)\", but a plain assignment keeps the export flag on a variable that was inherited from the environment.\n  WHY: The spoof protection works because the assignment overwrites the inherited value, so only the comment is inaccurate. opus-5_5 framed this as a hardening note and glm-5_3-flash rated it NIT, so low is the nearest severity.\n- scripts/implement_commit_changes.sh:1071-1072 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: `IMPLEMENT_COMMIT_GUARD=scope_lock_label` is set after `git reset --hard HEAD^`, so a failed reset under set -e is reported as guard=unhandled instead of scope_lock_label.\n  WHY: Only the classification differs, and the exit status and `::error::` text are unaffected. opus-5_5 raised it as a hardening suggestion. glm-5_3-flash mentioned the same edge but called it pre-existing and not a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/implement_commit_changes.sh:74-75 | hardening note (no severity stated)\n  PROBLEM: The comment \"Plain assignment (not exported)\" is inaccurate. A plain assignment keeps the export flag on an inherited exported variable.\n  WHY: Spoof protection still works because the assignment overwrites the value, so only the comment is wrong. The suggested fix is to reword the comment.\n- scripts/implement_commit_changes.sh:1071-1072 | hardening note (no severity stated)\n  PROBLEM: The guard is set after `git reset --hard HEAD^`. If the reset fails under set -e, the run is classed as unhandled instead of scope_lock_label.\n  WHY: The exit status and `::error::` text are unaffected. The suggested fix is to optionally move the assignment above the reset.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/implement_commit_changes.sh:74-76 | severity=NIT | confidence=4\n  PROBLEM: The comment says a plain assignment keeps the value from being exported, but bash keeps the export attribute on an inherited exported variable.\n  WHY: No runtime failure, because the assignment overwrites the inherited value and the test passes a spoofed value to check this. It is a documentation accuracy issue only.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e217cb8fbdc147b76a33674d2395fb0c1b8e18f5679fdd972a2307afc7919b0e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11407,
+    "run_id": "49832593639",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49832593639",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216155747_b80fd2496b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11407,
+    "run_id": "49832593639"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T15:57:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

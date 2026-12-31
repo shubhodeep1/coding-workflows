@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11862,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11862\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12187\",\"pr_number\":12187,\"branch\":\"ai/issue-11862\",\"run_id\":\"51914056372\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51914056372\",\"changed_files\":[\"changelog.d/11862-sole-luna-reviewer-alternate.md\",\"scripts/review_autofix_step_iteration_summary.sh\",\"scripts/review_run_reviewers.sh\",\"tests/test_review_reviewer_attempt_prompt_isolation.py\",\"tests/test_review_reviewer_memory_limit.py\",\"tests/test_review_sole_reviewer_alternate.py\"]}",
+  "fingerprint": "992c3a8793e94eda18b192ad05ca98b60b0ada9cd489ac13219a171f0b922929",
+  "lineage": {
+    "issue_number": 11862,
+    "parent_ids": [],
+    "pr_number": 12187,
+    "run_id": "51914056372",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51914056372",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12187"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226094102_414fa90c3d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11862,
+    "level": "run",
+    "pr_number": 12187,
+    "run_id": "51914056372"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11862: https://github.com/shubhodeep1/coding-workflows/pull/12187",
+  "timestamps": {
+    "created_at": "2026-12-26T09:41:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

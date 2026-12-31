@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- VERIFICATION_NOTE: rejected the pass-1 consensus finding from openai_gpt-6-luna on scripts/ci_cancelled_rerun.py `_delta_own_detail` (\"returns at the first foreign test before later jobs' tests are collected\").\n  WHY: The first loop over `failed.items()` (lines 1768-1786) sets `tests_by_name[job_name] = tests` (line 1786) for every job. The foreign-test return at line 1811 sits in a second loop (line 1796). So `set(failed) == set(tests_by_name)` always holds on a `foreign_test` verdict, and the `tests_incomplete` guard cannot fire for that ordering.\n- HARDENING_SUGGESTION: scripts/pr_checks_lib.sh | location: `_merge_lease_pr_eligible`, the new block before `MERGE_LEASE_INELIGIBLE_REASON=\"final_ci_failed\"` | HARDENING_RISK_SCORE: 1\n  PROBLEM: A head whose newest failed `[delta]` run is at attempt 1 with no deferral notice makes the Python helper run on every eligibility check. Each run costs one jobs GET and one annotations GET before it ends `skip reason=no_notice`.\n  WHY: In practice this is one wasted pair of reads per revoke, so the risk is low. Suggested fix, not needed now: keep a `no_notice` result per run id for the rest of the tick (4-6 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- VERIFICATION_NOTE: rejected the openai_gpt-6-luna consensus finding on `_delta_own_detail` early return as incorrect.\n  WHY: In scripts/ci_cancelled_rerun.py the foreign-test check runs in a SECOND loop (lines 1796-1811), after the first loop (lines 1768-1786) has filled `tests_by_name` for every failed job. So the guard `set(failed) != set(tests_by_name)` (scripts/ci_cancelled_rerun.py:2012) never fires on that path. The PR #10833 replay is covered by tests/test_review_final_ci.py `test_classify_delta_foreign_replays_pr_10833`.\n- HARDENING_SUGGESTION: scripts/pr_checks_lib.sh | location: `_merge_lease_pr_eligible`, the call at line 6562 | HARDENING_RISK_SCORE: 1\n  PROBLEM: When a failed delta run at attempt 1 has no deferral notice, every eligibility tick pays one jobs GET, one annotations GET and a python3 spawn before ending `skip reason=no_notice`.\n  WHY: Suggested minimal fix: cache a `no_notice` answer for the run id for the rest of the tick, or skip the call when the listing shows a newer non-delta run for the head (4-6 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "07b549cda5969d8ab70ca21fef81b4d005be523d1632d83a7fe7e8a732fc012d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11084,
+    "run_id": "48649123925",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48649123925",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210214634_e2ecc30252",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11084,
+    "run_id": "48649123925"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T21:46:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

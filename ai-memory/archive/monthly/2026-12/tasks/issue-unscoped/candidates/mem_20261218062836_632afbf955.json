@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_candidate_follow.sh:1005-1040 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The hard-ceiling path skips the tag-identity recheck before it deletes the tag by name, because the recheck only runs when the reason is not `hard_ceiling` (Lines 1005-1007, 1015-1019, 1037-1040).\n  WHY: After the follower reads an old tag, another promote cycle can replace that tag ref with a fresh freeze, so the DELETE removes the new cycle's tag based on a stale age decision and releases a live promotion; the source gave SEVERITY: MAJOR.\n- scripts/promote_candidate_follow.sh:follow_freeze_liveness (follow_crash_cycle_state, lines 279-290, line 282 `select((.user.login // \"\") == $login)`) | severity=high | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The new liveness state read for `integration_branch` keeps only comments authored by the token's own login, while the newest-comment check also counts signed `github-actions[bot]` comments that carry `ai-comment-sig:v1 ... as=<login>`; the poller's signed state chunks are therefore dropped.\n  WHY: With AI_COMMENT_SIGNING_SECRET set and the newest signed state comment older than PROMOTE_CYCLE_FREEZE_IDLE_SECS, the state read returns 1, the result is `unknown reason=state_unavailable` / `outcome=frozen_extended`, and an idle or dead cycle holds the freeze until PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS (96 h) instead of about 54 h, which works against the acceptance criterion \"A freeze left by a dead or idle cycle is still released\"; the source gave SEVERITY: MAJOR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/promote_candidate_follow.sh:follow_freeze_liveness, the new second-signal block: `if ! follow_crash_cycle_state \"${FOLLOW_CYCLE_COMMENTS}\" \"${FOLLOW_CYCLE_LOGIN}\" \"${FOLLOW_TMP}/liveness_state.json\"; then FOLLOW_LIVENESS_REASON=state_unavailable; return 0`. This depends on follow_crash_cycle_state, lines 279-290, whose line 282 keeps only `select((.user.login // \"\") == $login)`. | severity=MAJOR | confidence=3\n  PROBLEM: The state read for `integration_branch` keeps only comments authored by the token's login, while the newest-comment check counts signed `github-actions[bot]` comments (`ai-comment-sig:v1 ... as=<login>`); scripts/orchestrate_state_v2.py lines 110-119 keep room in each chunk for the signature line, so signed chunks reach the follower as `github-actions[bot]`.\n  WHY: With AI_COMMENT_SIGNING_SECRET set and a stale newest signed state comment, the result is `unknown reason=state_unavailable` and `outcome=frozen_extended`, so an idle or dead cycle holds the freeze until PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS (96 h) instead of about 54 h, which works against issue #11242. Before the last run this case returned `cycle_idle`. Suggested fix: for the liveness state read only, rewrite signed comments (same filter as `newest`) to the token login and drop the signature line. The HARDENING suggestion repeats this finding (estimated lines changed: 6-8; HARDENING_RISK_SCORE: 2). (2 related items)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_candidate_follow.sh:Lines 1005-1007, 1015-1019, 1037-1040 | severity=MAJOR | confidence=5\n  PROBLEM: The hard-ceiling path skips the tag-identity recheck before it deletes the tag by name; the recheck is limited to deletions where the reason is not `hard_ceiling`.\n  WHY: Another promote cycle can replace the tag ref with a fresh freeze before the follower reaches the DELETE, so the follower deletes the new cycle's tag based on a stale age decision and releases a live promotion.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "28e877602015e9b199b27a7840b73082e03b76f2b06a86b1112977d0b8d8bdc4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11473,
+    "run_id": "50234273202",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50234273202",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218062836_632afbf955",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11473,
+    "run_id": "50234273202"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-18T06:28:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

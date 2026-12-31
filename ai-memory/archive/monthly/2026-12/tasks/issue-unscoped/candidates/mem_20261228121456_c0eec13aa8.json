@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged.\" This includes \"Orchestrate poll process unit tests\" (16m51s).\n  expected_change_site: .github/workflows/ci.yml, the \"Orchestrate poll process unit tests\" step in orchestrate-poll\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The step remains in orchestrate-poll at line 2305, and no hunk moves it. The PR moves only the heal part 2 step to tests-system-python leg 14. Sonnet notes this is a recorded accepted residual and not a new finding, because moving the sharded core step whole would leave the matrix legs with nothing to run. Severity NIT. Confidence differs by reviewer (sonnet 2, luna 5).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP (SEVERITY: NIT, ISSUE_CONFIDENCE: 2)\n  Requirement: \"Move its slowest steps ... into the CI job with the most headroom, unchanged.\" This names \"Orchestrate poll process unit tests\" (16m51s) as well as the heal part 2 step (7m52s).\n  Expected change site: `.github/workflows/ci.yml`, the \"Orchestrate poll process unit tests\" step in `orchestrate-poll`.\n  Evidence of absence: No hunk moves that step. This is a recorded accepted residual, and the last run did not touch it. The step is the sharded core of the poll matrix, so moving it whole would leave the matrix legs with nothing to run. The reviewer did not re-flag it.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP (SEVERITY: NIT, ISSUE_CONFIDENCE: 5)\n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged.\" This includes \"Orchestrate poll process unit tests,\" which took 16m51s.\n  Expected change site: .github/workflows/ci.yml, the \"Orchestrate poll process unit tests\" step in orchestrate-poll.\n  Evidence of absence: The step remains in orchestrate-poll at line 2305. The PR moves the heal part 2 step to tests-system-python leg 14, but contains no change moving the poll process test step.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "93f38edf58b70b0b666269e8d8a2d595ba2b1fec32ad58b544c0bac60562de2b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12376,
+    "run_id": "52288905721",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52288905721",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228121456_c0eec13aa8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12376,
+    "run_id": "52288905721"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T12:14:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

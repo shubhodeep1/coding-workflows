@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:35605-35612 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The second-tick `assert state_writes == []` in test_standalone_held_plan_saves_human_wait_marker_once_11298 also matches the plan-hold notice POST to repos/owner/repo/issues/501/comments, because `_held_tick(first[-1])` omits the first tick's hold comment from the seed, so the test fails even though the marker logic is correct.\n  WHY: `_plan_auto_approval_hold_notify` (scripts/orchestrate_poll_process.sh:28497, 28556-28568, 28596) finds no hold marker and posts again, and that POST is recorded in api_calls and matches the `501/comments` regex alternative. All four reviewers rated this MAJOR; the severity is mapped to high.\n- scripts/orchestrate_poll_process.sh:41118,41129,42241 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The three new `PERSIST resume_marker outcome=saved` log lines are emitted before `write_standalone_state_json` (26465-26471) runs, and that helper swallows PATCH/POST failures with `|| true`, so a failed save is still logged as saved.\n  WHY: Severity disagreement: opus and sonnet rated it NIT (the write is retried next tick and the failure handling matches other callers), while luna and glm rated it MAJOR (an approval between a failed save and the retry would count the whole wait). The highest, MAJOR (high), is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:test_standalone_held_plan_saves_human_wait_marker_once_11298 second-tick block | severity=MAJOR | confidence=4\n  PROBLEM: The \"no write on second tick\" check also counts the plan-hold notice POST as a state write, because `_held_tick` seeds only the plan comment and the state comment.\n  WHY: The hold notice is posted again to issues/501/comments (scripts/orchestrate_poll_process.sh:28496-28568, 28596), so `assert state_writes == []` fails. The fix is to seed tick two with first_result[\"issues\"][\"501\"][\"comments\"] or to narrow the regex.\n- scripts/orchestrate_poll_process.sh:41118,41129,42241 (write_standalone_state_json 26465-26471) | severity=NIT | confidence=3\n  PROBLEM: The log line says outcome=saved before the write, and the write helper hides API failures with `|| true`.\n  WHY: The retry on the next tick heals the state, but the log is misleading for diagnosing #11462. The reviewer suggests outcome=attempted or logging after the write.\n- HARDENING: tests/test_orchestrate_poll_process.py `_held_tick` should accept the full issue-501 comment list so tick two is seeded with tick one's comments (about 4 lines). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_orchestrate_poll_process.py:test_standalone_held_plan_saves_human_wait_marker_once_11298 second-tick block | severity=MAJOR | confidence=4\n  PROBLEM: The regex also matches the plan-hold notice POST to repos/owner/repo/issues/501/comments, because tick two lacks the tick-one hold comment.\n  WHY: `_plan_auto_approval_hold_notify` (scripts/orchestrate_poll_process.sh:28556-28568, 28596) posts a new notice, so `assert state_writes == []` fails. The fix is to seed tick two with first_result[\"issues\"][\"501\"][\"comments\"], or to narrow the regex to issues/comments/\\d+.\n- scripts/orchestrate_poll_process.sh:three new PERSIST resume_marker lines (helper `|| true` at 26467, 26470) | severity=NIT | confidence=2\n  PROBLEM: The log line says outcome=saved before the write, and the helper hides API failures.\n  WHY: This is a logging inaccuracy only. The write is retried on the next tick, and the reviewer suggests renaming the outcome to attempted.\n- HARDENING: `_held_tick` should accept the full comment list and tick two should be seeded with first_result[\"issues\"][\"501\"][\"comments\"] (about 4 lines). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_process.py:35605-35612 (scripts/orchestrate_poll_process.sh:28497, 28556-28568, 28596) | severity=MAJOR | confidence=5\n  PROBLEM: The second-tick assertion treats every POST to issues/501/comments as a state write, but `_held_tick(first[-1])` seeds only the state comment, not the plan-hold notice.\n  WHY: `_plan_auto_approval_hold_notify` posts another notice to issues/501/comments, which the test records, so `state_writes == []` fails.\n- scripts/orchestrate_poll_process.sh:42241-42242 (write_standalone_state_json 26466-26470) | severity=MAJOR | confidence=4\n  PROBLEM: The new `outcome=saved` log is emitted before the write, and `write_standalone_state_json` suppresses PATCH/POST failures with `|| true`.\n  WHY: If the comment write fails and the held issue is approved before a later poll saves the marker, the persistence limit counts the waiting period.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_poll_process.py:35605-35612 | severity=MAJOR | confidence=4\n  PROBLEM: The second-tick \"no state write\" assertion matches the `501/comments` alternative, which also catches the hold-notice POST from `_plan_auto_approval_hold_notify` (scripts/orchestrate_poll_process.sh:28497, 28596). `_held_tick(first[-1])` omits the tick-one hold notice from the seed.\n  WHY: Tick two posts the hold notice again (dedup scans the passed comments, 28420-28421), so `assert state_writes == []` fails on every run of this test and blocks the PR's verification gate.\n- scripts/orchestrate_poll_process.sh:41117-41119, 41128-41130, 42241 (write target 26444-26472) | severity=MAJOR | confidence=4\n  PROBLEM: All three new save paths log `outcome=saved` before `write_standalone_state_json`, which runs its `gh api` PATCH/POST with `>/dev/null 2>&1 || true`, so the write result is never checked.\n  WHY: A transient API failure leaves the marker unsaved while the log reports success. If the issue leaves human-wait status before the next tick, the 48-hour window counts the whole wait and the issue is labelled ai:needs-human. The reviewer suggests logging `outcome=save_failed` on failure.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "712b4819c577fd26730a23604dca35dc6e4132a913765a27cbe3c7b0f204fb7d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12033,
+    "run_id": "51845716324",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51845716324",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225210723_dfbe0f7cd8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12033,
+    "run_id": "51845716324"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T21:07:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

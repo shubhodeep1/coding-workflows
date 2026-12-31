@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_skip_ai_marker_rule.py:156-162 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The updated comment above `assert script.count('GATE_SKIP_RECORDED=\"true\"') == 5` at line 163 lists the skip sites in the wrong order: it calls the consumer sync skip (workflow_sync_managed) the third site and the clean security pass route (security_pass_clean_same_head) the fifth. In scripts/review_autofix_step_evaluate_gate.sh the third site is security_pass_clean_same_head (line 1040), the fourth is clean_same_head (line 1048) and the fifth is workflow_sync_managed (line 1296).\n  WHY: Nothing fails at runtime, because the count assertion is correct and final CI is green on head a1616a8b, but the comment points maintainers to the wrong positions for the skip reasons. The source severity was NIT, mapped to low. The other reviewers reported no findings and did not dispute this one.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_skip_ai_marker_rule.py:lines 156-162 (comment above `assert script.count('GATE_SKIP_RECORDED=\"true\"') == 5` at line 163) | severity=NIT | confidence=5\n  PROBLEM: The updated comment says \"The third site is the consumer sync skip (workflow_sync_managed, #7128)\" and \"The fifth is the clean security pass route (security_pass_clean_same_head, #10516)\". In scripts/review_autofix_step_evaluate_gate.sh the third `GATE_SKIP_RECORDED=\"true\"` site is the clean security pass route (line 1040, logging `AUTOFIX_GATE_SKIP reason=security_pass_clean_same_head` at 1043). The fourth is clean_same_head (line 1048), and the fifth is workflow_sync_managed (line 1296, logging `AUTOFIX_GATE_WORKFLOW_SYNC_SKIP` at 1298). The count assertion is correct; only the comment's list is wrong.\n  WHY: Nothing fails at runtime: the assertion passes and final CI is green on head a1616a8b. But future maintainers use this comment to map sites to skip reasons, and it describes the opposite of the actual code.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c2f2375ba52cd7f12b9d67989655c64fe38deacb324150cf594e4d43dbce41af",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10521,
+    "run_id": "47039164459",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47039164459",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203060531_b3029e7696",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10521,
+    "run_id": "47039164459"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-03T06:05:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

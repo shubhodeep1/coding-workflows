@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-26.md\",\"issues\":[{\"id\":\"r1-emit\",\"title\":\"implement: emit one IMPLEMENT_RUN_RESULT line with a fixed reason token from the Run Codex implementation step\",\"priority\":1},{\"id\":\"r2-semble-gate\",\"title\":\"targeted_file_context: only use the plan text as the Semble query when a Semble index was passed\",\"priority\":3},{\"id\":\"r3-log-diversity\",\"title\":\"collector: pick one failure log per distinct failure signature before filling slots by recency\",\"priority\":2},{\"id\":\"r1-collector\",\"title\":\"collector: fall back to the IMPLEMENT_RUN_RESULT reason for root_failure_class when no review summary exists\",\"priority\":2},{\"id\":\"m1-retrieve-duration\",\"title\":\"ai_memory: add duration_ms to retrieve telemetry and retrieve_duration_ms_max to the collector\",\"priority\":4},{\"id\":\"final-report\",\"title\":\"Record workflow-optimization-2026-12-26.md verdicts in the processing report and delete the source doc\",\"priority\":5}],\"dependency_edges\":[{\"from\":\"r3-log-diversity\",\"to\":\"r1-collector\"},{\"from\":\"r1-emit\",\"to\":\"r1-collector\"},{\"from\":\"r1-collector\",\"to\":\"m1-retrieve-duration\"},{\"from\":\"r1-emit\",\"to\":\"final-report\"},{\"from\":\"r2-semble-gate\",\"to\":\"final-report\"},{\"from\":\"r3-log-diversity\",\"to\":\"final-report\"},{\"from\":\"r1-collector\",\"to\":\"final-report\"},{\"from\":\"m1-retrieve-duration\",\"to\":\"final-report\"}]}",
+  "fingerprint": "c98080d7eeca034b67d7fc438aeb6badc458a1491e5db61f1a60124844e097fe",
+  "lineage": {
+    "issue_number": 12068,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51885155061",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51885155061",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261226024652_23523ac2e6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12068,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51885155061"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-26.md' into 6 issues (tracking #12068)",
+  "timestamps": {
+    "created_at": "2026-12-26T02:46:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The root-cause fix is outside this heal issue's allowed scope. How should it be delivered?\nChoices:\nA. Close or descope this heal issue and open a normal issue whose `files_touched` lists `workflow-templates/.claude/hooks/prepush_affected_tests.py`, `scripts/prepush_test_gate_run.sh` and `tests/test_prepush_affected_tests.py`. That issue implements the suggested fix: one start time that also covers test selection, a time limit on `proc.communicate()` after the kill, a cap on the baseline and post-baseline work, and the regression test. The combined-resolution gate still requires `pass`. (RECOMMENDED)\nB. Stay inside the heal scope. Only raise the gate's timeout knob in `.github/workflows/review_autofix.yml` (`PREPUSH_TEST_GATE_TIMEOUT_MINUTES` default `'15'` at lines 3388 and 3876) and add tests and a changelog fragment. This only buys time: the unbounded selection, the hang after the kill and the baseline work stay as they are, so exit code 124 can still happen.\nC. Treat this as a one-off caused by PR #10808's large poller diff and make no code change. Let the existing `combined_prepush_unverified` park on the next run on the same head hand the PR to a human.",
+  "fingerprint": "34b2b29bb6d6d5646dc1f2ae16f9eedc24ae14decae2110beeedf8630a7e1b57",
+  "lineage": {
+    "issue_number": 11030,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48422189658",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48422189658",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261209225117_a5721b064d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11030,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48422189658"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11030 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-09T22:51:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

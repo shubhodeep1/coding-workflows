@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  expected_change_site: PR description Acceptance table for `tests/test_claude_pool_token.py::test_broker_retry_recovers_after_503` and `tests/test_claude_pool_token.py::test_broker_retry_gives_up_after_three_503`\n  confidence=[5]\n  flagged_by: [minimax_minimax-m3, openai_gpt-6-luna]\n  EVIDENCE: PR description Acceptance table still lists \"not run\" for the acceptance tests, PR discussion says the tests were not run against the base script, so the red-on-base result is missing. Severity MAJOR from both reviewers. anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash saw the same item as a PR-body/gate matter and did not count it (NIT, confidence 1 for anthropic_claude-sonnet-5_5).\n- requirement: \"Update the broker header comment in `tools/claude-pool-broker/src/index.ts` so it no longer says a 503 is treated as 'Claude unavailable' and runs codex.\" (issue's suggested fix item 3)\n  expected_change_site: `tools/claude-pool-broker/src/index.ts`, header comment\n  confidence=[1]\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: No hunk touches that file. The PR body lists it under `ai:partial-delivery:v1` deferred scope, and the file is outside the `ai:workflow-heal-scope:v1` paths. The reviewer rated it NIT and did not count it as a gap. z-ai_glm-5_3-flash also saw the deferral and skipped it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"Update the broker header comment in `tools/claude-pool-broker/src/index.ts` so it no longer says a 503 is treated as 'Claude unavailable' and runs codex.\"\n  Expected change site: `tools/claude-pool-broker/src/index.ts`, header comment.\n  Evidence of absence: No hunk touches that file. The PR body lists it under `ai:partial-delivery:v1` deferred scope, and the file is outside the `ai:workflow-heal-scope:v1` paths. The reviewer did not count it as a gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n- Requirement: \"Record in the PR that you ran it both ways.\"\n  Expected change site: PR description Acceptance table. No repository file can hold this.\n  Evidence of absence: The Acceptance table status stays \"not run\" until a gate runs it. The tests exist and would fail on the single-attempt base. The reviewer did not count it as a gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\nTASK_GAP:\n- Requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  Expected change site: PR description Acceptance table for `tests/test_claude_pool_token.py::test_broker_retry_recovers_after_503`, `tests/test_claude_pool_token.py::test_broker_retry_gives_up_after_three_503`, and the full `tests/test_claude_pool_token.py` run.\n  Evidence of absence: The Acceptance table still lists `not run` for all three rows. The prior autofix comment acknowledged a sandbox limitation (no `curl`) and deferred it. CI gate runs are not yet reflected in the PR body.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  Expected change site: PR acceptance and test-run evidence for `tests/test_claude_pool_token.py::test_broker_retry_recovers_after_503` and `tests/test_claude_pool_token.py::test_broker_retry_gives_up_after_three_503`.\n  Evidence of absence: The PR description marks the acceptance tests \"not run\", and the PR discussion says the tests were not run against the base script. The required red-on-base result is missing.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nSkipped, with citations:\n- Broker header comment fix (`tools/claude-pool-broker/src/index.ts:32-34`): the file is outside the `ai:workflow-heal-scope:v1` paths, and the PR body lists it under \"Deferred scope\" via the `ai:partial-delivery:v1` marker.\n- \"Record in the PR that you ran it both ways\": a PR-description/Acceptance-table action. The red-on-base run was not performed in the sandbox (no `curl`, probe-stage hangs).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3e9aa58a2643a9760be538bba0f4ace346ab63871c53d7941544e5f8bd74f816",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10639,
+    "run_id": "47298552266",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47298552266",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204090144_dec9642f68",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10639,
+    "run_id": "47298552266"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T09:01:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11012,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11012\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11015\",\"pr_number\":11015,\"branch\":\"ai/issue-11012\",\"run_id\":\"48305135076\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48305135076\",\"changed_files\":[\"agents.d/11012-claude-skill-staging.md\",\"changelog.d/11012-claude-skill-staging.md\",\"scripts/ai_engine.sh\",\"tests/test_claude_skill_staging.py\"]}",
+  "fingerprint": "9cf2aeea2bec37fdc8cab5b0f567e9f448349d9329589909f7f1e4f8b6bb49df",
+  "lineage": {
+    "issue_number": 11012,
+    "parent_ids": [],
+    "pr_number": 11015,
+    "run_id": "48305135076",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48305135076",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11015"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261209131109_e3cbb84878",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11012,
+    "level": "run",
+    "pr_number": 11015,
+    "run_id": "48305135076"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11012: https://github.com/shubhodeep1/coding-workflows/pull/11015",
+  "timestamps": {
+    "created_at": "2026-12-09T13:11:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

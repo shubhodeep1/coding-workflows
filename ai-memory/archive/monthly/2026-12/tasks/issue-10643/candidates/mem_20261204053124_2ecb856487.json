@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: Several lines in `workflow-templates/.claude/commands/deploy-activate.md` already use `Status: BLOCKED` as an ordinary, recoverable state. Line 64 sets BLOCKED for any blocked step. Line 77 limits the status values to `IN_PROGRESS | BLOCKED | LIVE`. Lines 119 and 126 set BLOCKED for credential and pin problems that a later session is meant to resume. So the issue's plan to stop on any plain BLOCKED would strand ordinary blocked projects until someone edits the log by hand, which breaks existing behaviour and works against the goal of less human involvement. Option A still stops the motivating fbc_shutdown log, whose `Last note:` contains `ON HOLD`, and it keys the stop on an explicit hold marker only. Option C would guess intent from free-text wording, which is brittle.\nQ2: The grep confirms the question's premise. `scripts/activation_verify.sh` only names `docs/deploy-activation/**` as an exempt glob (lines 61\u201367 and 397) and never reads a log's status. `prompts/mode-activation-verify.txt` does not mention activation logs or holds. The issue made step 3 conditional (\"If activation verification \u2026 reads the log status\"), and that condition is false, so the smallest change that matches the plan is to leave both files unchanged. Option C would also need a new rule for mapping a PR to its log file, which the issue never specifies.\n\nEXECUTION PLAN (required for any non-letter decision):\n(none \u2014 both decisions are lettered options)\n\nBinding scope notes for the planner (they follow from the chosen letters):\n- Edit these four files: `workflow-templates/.claude/commands/deploy-activate.md`, `.claude/commands/deploy-activate.md`, `workflow-templates/.claude/commands/verify-activation.md` and `.claude/commands/verify-activation.md`. Each live copy must stay byte-identical to its template so the existing parity test passes.\n- Hold rule: the session treats the project as on hold when the log has `Status: ON HOLD`, or a `Last note:` line containing `ON HOLD` in any letter case. Then:\n  - it emits no step;\n  - it prints one line naming the log path, the hold note and its date;\n  - it tells the operator to lift the hold by editing `Status:` / `Last note:`.\n- A plain `Status: BLOCKED` without an ON HOLD note resumes exactly as it does today.\n- Place the rule next to the existing \"Read the log first, always\" rule (around line 180) and the resume text on lines 7 and 62. Add `ON HOLD` to the log template's status list on line 77.\n- In verify-activation: a project on hold is reported as on hold and is not flagged as a gap.\n- Also add a README `/deploy-activate` section update, a `changelog.d/` fragment (`changed`), and a command-text test asserting that both command files contain the hold rule.\n- Leave `scripts/activation_verify.sh` and `prompts/mode-activation-verify.txt` unchanged, and skip the conditional fixture test.",
+  "fingerprint": "af1f082571e3e847bde59570d6cf2cac2850761a572e69676712d7fb19beae83",
+  "lineage": {
+    "issue_number": 10643,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47272473406",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47272473406",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10643"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261204053124_2ecb856487",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10643,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47272473406"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10643",
+  "timestamps": {
+    "created_at": "2026-12-04T05:31:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

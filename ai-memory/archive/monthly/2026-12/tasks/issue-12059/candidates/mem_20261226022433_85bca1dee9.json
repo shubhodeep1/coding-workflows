@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-23-2.md\",\"issues\":[{\"id\":\"plan-audit-size\",\"title\":\"plan_autopilot: print a PLAN_AUTOPILOT_AUDIT_SIZE line when a plan audit succeeds\",\"priority\":2},{\"id\":\"resolver-prov-reason\",\"title\":\"Conflict resolver: add prov_reason= to RESOLVER_TERMINAL and store it in the collector\",\"priority\":1},{\"id\":\"lessons-fail-open-category\",\"title\":\"Review scripts: add a bounded stderr_category to write_lessons_learned fail-open telemetry\",\"priority\":2},{\"id\":\"processing-report-finalize\",\"title\":\"Record verdicts for workflow-optimization-2026-12-23-2.md and delete the source doc\",\"priority\":5}],\"dependency_edges\":[{\"from\":\"plan-audit-size\",\"to\":\"processing-report-finalize\"},{\"from\":\"resolver-prov-reason\",\"to\":\"processing-report-finalize\"},{\"from\":\"lessons-fail-open-category\",\"to\":\"processing-report-finalize\"}]}",
+  "fingerprint": "5e7fcc57fcf4c9b4ab7b69d34bbadcbc6d8b6450e5fadbd217376389be11eacf",
+  "lineage": {
+    "issue_number": 12059,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51882711753",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51882711753",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261226022433_85bca1dee9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12059,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51882711753"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-23-2.md' into 4 issues (tracking #12059)",
+  "timestamps": {
+    "created_at": "2026-12-26T02:24:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

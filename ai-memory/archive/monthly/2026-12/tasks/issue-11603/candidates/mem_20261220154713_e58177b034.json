@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should the release `validate` job's CI-gate wait (\"Verify CI passed on source branch\", 30m00s) be taken out of its timeout budget?\nChoices:\nA. Run the wait earlier, alongside the test jobs. Move the bounded wait, unchanged, into a job that always runs and that `validate` requires (for example, one leg of `validate-scripts`, which has about 70m headroom and needs `checks: read`/`actions: read`). `validate` keeps a check that does not wait, and the release job's own re-gate stays as it is. The gate still fails closed and its wait no longer sits on the critical path. (RECOMMENDED)\nB. Leave the workflow unchanged and treat this as a false positive. Teach `scripts/ci_budget_watch.py` to skip a step whose documented bounded-wait limit already explains the job's `timeout-minutes`, so this alert stops coming back.\nC. Keep the step in `validate` but lower the default `RELEASE_CI_GATE_WAIT_SECS` (for example to 1500s) so the job stays under 75% of 45 minutes. A slow `CI / lint` then fails the release sooner.\nD. Treat it as a CI runner-queue problem, not a workflow budget problem (`CI / lint` was likely still pending after 30 minutes and checkout took 4m25s). Close the issue with no code change.\nQ2: Should the release job's identical gate (\"Require CI / lint success on the tested commit\": same 1800s default wait, `timeout-minutes: 50`) get the same treatment as Q1?\nChoices:\nA. No, change only `validate`, which is the job the budget alert flagged. (RECOMMENDED)\nB. Yes, apply the Q1 choice to both gate steps so they stay in step with each other.\n**Note:** with Q1:D, this question does not apply. With Q1:A, choosing B here would remove the release job's last-moment re-gate on the commit it tags. That conflicts with the fail-closed design comment at `test-and-mark-stable.yml:5106-5108`, so selecting both will require re-clarification.",
+  "fingerprint": "8b029c74dae03162d15b0c1e537fd38f1315a537e4f266ffa8b592ae61f0ca72",
+  "lineage": {
+    "issue_number": 11603,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50645469594",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50645469594",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261220154713_e58177b034",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11603,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50645469594"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11603 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-20T15:47:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

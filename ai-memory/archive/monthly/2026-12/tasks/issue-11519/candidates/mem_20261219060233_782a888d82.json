@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: In `scripts/workflow_failure_heal_intake.sh`, the `log()` function (lines 280-283) prints `WORKFLOW_HEAL $*`. The existing release-gate skips use that same shape: `log \"skip reason=downstream_gate_failure ...\"` at line 2364 and `log \"skip reason=release_gate_runner_wait ...\"` at line 2398. Writing `log \"skip reason=release_gate_ci_superseded ...\"` therefore prints `WORKFLOW_HEAL skip reason=release_gate_ci_superseded ...` and needs no new contractual prefix. A search of `scripts/` found no `HEAL_SKIPPED` anywhere, so the issue's wording was an example, not an existing contract (the issue itself says \"for example\").\nQ2: A cancelled aggregate has the same cause as a failed aggregate with only cancelled legs: a newer push to `stable` superseded the tested commit, and there is no failing test to fix. Option B would keep filing heal issues that cannot be fixed for half of that case. Option C splits one condition across two reason tokens. Changing the expected output of the two `ci.yml` self-test cases (`run_case cancelled` at line 1208 and `run_case newest_cancelled` at line 1220, which expect `reason=conclusion_cancelled` today) is part of the same change, and both stay gate failures with exit 1.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone needed: both decisions are lettered options.\n\nNotes for the planner (binding on how to read the choices):\n- Q1: The skip happens only when the payload is a Test & Mark Stable failure, its only gate reason is `ci_cancelled`, and that reason carries `superseded=true`. Put the check next to the existing `release_gate_runner_wait` / `downstream_gate_failure` skips around lines 2364-2398 and use the same `log \"skip reason=release_gate_ci_superseded run=<id> ...\"` call. Add no stable-log-prefix registry entry and no `agents.d` fragment for a new prefix.\n- Q2: In `scripts/release_ci_gate.sh`, emit `outcome=fail reason=ci_cancelled superseded=true|false` in two cases: (1) the aggregate concluded `failure` and every failing leg it finds through its existing failed-jobs lookup is `cancelled`; (2) the aggregate's own conclusion is `cancelled`. The exit code stays 1.\n- If the gate cannot tell whether `stable` has moved past the tested SHA (the ref read fails or is unavailable), it must log `superseded=false`. The heal intake then still files an issue, so an unproven case never goes silent.\n- If the failed-jobs lookup itself fails (`failed_jobs=unavailable`), keep the current `reason=conclusion_failure`.\n- Change the expected strings of the `cancelled` and `newest_cancelled` self-test cases in `.github/workflows/ci.yml` to `reason=ci_cancelled`. Add tests for three cases:\n  - a failure aggregate whose failing legs are all cancelled logs `ci_cancelled`;\n  - a `ci_cancelled superseded=true` payload files no heal issue and logs `WORKFLOW_HEAL skip reason=release_gate_ci_superseded`;\n  - a real failure (`conclusion_failure` with a non-cancelled leg), or `ci_cancelled superseded=false`, still files one.\n- Reversibility: both changes are small and local and leave the gate failing as before. Reverting the intake skip brings back today's filing behaviour, and the reason token is a log field that is easy to rename back.",
+  "fingerprint": "22bdea1404f0cf4bee157e477e9354d4c5d5b2583b89ec99cadcbd3869f367b7",
+  "lineage": {
+    "issue_number": 11519,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50451450852",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50451450852",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11519"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261219060233_782a888d82",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11519,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50451450852"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11519",
+  "timestamps": {
+    "created_at": "2026-12-19T06:02:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

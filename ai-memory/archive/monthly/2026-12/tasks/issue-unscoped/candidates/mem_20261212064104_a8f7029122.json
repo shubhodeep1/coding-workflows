@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/implement_step_run_codex_implementation.sh:1106,1127-1130 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The \"resumed session\" check (attempt -gt 1, implement_prev_attempt_rc -eq 0, HEAL_ROUTE != true) is written out twice, once in the non-terminal elif at line 1106 and once in the resumed_session label at line 1128, and nothing keeps the two copies in step.\n  WHY: The source rated this NIT, mapped here to low. It is a drift risk, not a live bug: if a later edit changes only one copy, the log field and the failure message will describe the stop wrongly. anthropic_claude-opus-5_5 raised the same duplication as a NIT hardening suggestion, not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cIn the implement retry loop, stop on the first `prompt_too_long`.\u201d The acceptance criteria also require that \u201cthe retry loop stops after one `prompt_too_long`.\u201d\n  expected_change_site: `scripts/implement_step_run_codex_implementation.sh`, the `prompt_too_long` marker handling in the implement attempt loop.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: At lines 1106-1110, a `prompt_too_long` on a resumed session with another attempt remaining sets `implement_prompt_too_long_terminal=false`, so the loop goes on and can make another engine call. `tests/test_implement_post_codex_recovery.py:6556-6564` explicitly keeps this exception instead of checking that the loop stops on the first `prompt_too_long`.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- TASK COMPLETENESS: NONE. The reviewer deliberately did not raise the pass-1 TASK_GAP (\"stop on the first prompt_too_long\") again. Its reasons: every case where the same prompt is re-sent already stops on the first prompt_too_long; the resumed-session session is dropped (codex_thread_reuse.sh:700-702), so the next attempt sends a fresh request; and a previous round overrode this gap.\n- HARDENING_SUGGESTION: scripts/implement_step_run_codex_implementation.sh:lines 1106 and 1128 | severity=NIT\n  PROBLEM: The resumed-session test is written out twice: one copy decides whether the stop is terminal, the other sets the resumed_session label.\n  WHY: If a later edit changes only one copy, the log line and the failure reason will describe the stop wrongly. Suggested fix: compute implement_prompt_too_long_resumed once, have the elif read it, and delete the second copy at lines 1127-1130 (about 6 lines).\n- HARDENING_SUGGESTION: tests/test_implement_post_codex_recovery.py:test_implement_loop_stops_on_prompt_too_long | severity=NIT\n  PROBLEM: No assertion covers the new resumed_session=${implement_prompt_too_long_resumed} field on the engine line, or the \"bailed on the last attempt: the context overflowed in a resumed session\" diag_reason branch.\n  WHY: Either could be removed without any test failing. Suggested fix: add 2 assertions (about 3 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \u201cIn the implement retry loop, stop on the first `prompt_too_long`.\u201d The acceptance criteria also require that \u201cthe retry loop stops after one `prompt_too_long`.\u201d\n  Expected change site: `scripts/implement_step_run_codex_implementation.sh`, the `prompt_too_long` marker handling in the implement attempt loop.\n  Evidence of absence: At lines 1106-1110, a `prompt_too_long` result on a resumed session with another attempt remaining sets `implement_prompt_too_long_terminal=false`, so the loop continues and can make another engine call. `tests/test_implement_post_codex_recovery.py:6556-6564` explicitly preserves this exception rather than verifying that the loop stops on the first result.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/implement_step_run_codex_implementation.sh:lines 1106 and 1127-1130 | severity=NIT | confidence=4\n  PROBLEM: The \"resumed session\" check is written out twice: in the non-terminal elif at line 1106, which has an extra `[ \"${attempt}\" -lt \"${max_attempts}\" ]` clause, and in the resumed_session label at line 1128, which does not. Nothing keeps the two copies in step.\n  WHY: Not an immediate failure, since the current values match the documented behaviour. It is a drift risk: if one copy is edited later, the log field and the failure message will silently describe the stop wrongly.\n- HARDENING_SUGGESTION: scripts/implement_step_run_codex_implementation.sh:lines 1092-1131\n  PROBLEM: The resumed-session check is duplicated (the elif at 1106 and the label at 1128), and `implement_prompt_too_long_resumed` is undefined outside the terminal block, so the diag at line 1474 has to use `${...:-false}`.\n  WHY: Suggested fix: set `implement_prompt_too_long_resumed=false` at line 1091, compute it once, and have the elif read it (6 lines).\n- HARDENING_SUGGESTION: tests/test_implement_post_codex_recovery.py:test_implement_loop_stops_on_prompt_too_long (lines 6530-6575)\n  PROBLEM: No assertion covers the `resumed_session=${implement_prompt_too_long_resumed}` suffix on the engine line (script line 1131) or the \"bailed on the last attempt: the context overflowed in a resumed session\" diag branch (script line 1475).\n  WHY: Either string could be dropped without any test failing, and this repo's convention is that contract tests lock log-prefix shapes. Suggested fix: add 3 lines of assertions.\n- TASK COMPLETENESS: The reviewer skipped this section on purpose, treating the pass-1 TASK_GAP (\"stop on the first prompt_too_long\") as an exception already decided in an earlier round (CONSOLIDATOR_OVERRIDDEN). Its reason: the last-run diff narrowed the exception to \"while another attempt remains\" (line 1106), so the evidence only moved toward compliance.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2301815b05adce4f83ec38b49a6c2bc669c31515c1ae83b0e19bcd862fbb7af2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11178,
+    "run_id": "48941425625",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48941425625",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212064104_a8f7029122",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11178,
+    "run_id": "48941425625"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-12T06:41:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

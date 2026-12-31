@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Plan: overwrite `tests/e2e_smoke_canary.txt` (issue #11053)\n\nPlanning ref: `eff8fa81d69d8d3c6c048ccc459b7fc8dd774e33` (branch `main`). The integration branch mismatch line reads `unknown`, not `true`, so it does not block this plan.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check lint\nACCEPTANCE: post-merge none: the change is to a plain-text data file and no post-merge workflow covers it\n\n## Functions or modules to implement\nNone. Replace the whole content of `tests/e2e_smoke_canary.txt` with exactly these bytes:\n`status: ok\\nrun_id: 48490138596\\nupdated-by: ai-pipeline\\n`\nThat is three lines, each ending in a newline, and nothing else: no header, no comment, no blank line at the end.\n\n## Data structures affected\nOnly the content of the canary text file.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Overwrite the whole file\n- Chosen: write all of the content in one go, using the `printf` form the issue gives or an equivalent full rewrite.\n- Alternatives considered: changing only some lines in place.\n- Why: the issue says the file must hold exactly three lines, and a full rewrite guarantees that.\n\n## Security considerations\nThis touches no trust boundary, endpoint, secret, or money-handling code. The file holds only static, non-sensitive text.\n\n## Potential risks or edge cases\n- A missing final newline, or an extra blank line at the end. To check after the edit, `wc -l` should print 3 and `tail -c1 | xxd` should show `0a`.\n- The issue forbids touching any other file. That includes changelog and agents fragments, so the plan adds none.\n\n## Testing considerations\n- Compare the file byte-for-byte with the expected content, for example `printf '...' | cmp - tests/e2e_smoke_canary.txt`.\n- `git diff --stat` should show only this one file.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies the change: overwrite one existing file with three given lines. Nothing needs to be widened or cut, so the plan keeps exactly the requested scope.\n\nPLAN_SELF_CHECK: WARNING: the ACCEPTANCE check name \"lint\" was not checked against the repository's CI job names; if the host drops it, the done-check falls back to CI green\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[{\"name\":\"lint\"}],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"the change is to a plain-text data file and no post-merge workflow covers it\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "1846db8b6a9c334ad985c8047db3861b0a8a791a5a47ee705b6bbac3922e30f8",
+  "lineage": {
+    "issue_number": 11053,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48498171633",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48498171633",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11053"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261210075244_60bd6b960e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11053,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48498171633"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11053",
+  "timestamps": {
+    "created_at": "2026-12-10T07:52:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

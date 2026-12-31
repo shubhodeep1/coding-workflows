@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_poll_test_sharding.py:2552-2556 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The comment in MovedPromote8771StepsContractTest.test_each_step_has_no_matrix_guard still says the triage step runs in the orchestrate-poll matrix, but this PR moved it to tests-heal-plan-and-validation, which has no matrix and no group guard.\n  WHY: The comment is stale and misleading, and the test still passes. The reviewers rated it NIT. google_gemini-3_1-flash-lite described the same stale-comment problem more generally, with no line numbers.\n- tests/test_ci_poll_test_sharding.py:2493-2501 | severity=low | confidence=3\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The header comment for MOVED_PROMOTE_8771_STEPS says both steps run in the poll matrix again, in different groups, but the triage step left the matrix in #10523.\n  WHY: The comment misleads future readers. The reviewer listed it as a hardening suggestion and gave no confidence score, so confidence=3 is an assumed value.\n- .github/workflows/ci.yml:2100-2157 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite]\n  PROBLEM: The tests-heal-plan-and-validation job now carries both the wiring guard part 1 step (2m41s) and the triage step (2m49s), so a heavier run profile could push it past budget-watch's 22m30s warning line.\n  WHY: Nothing breaks. At worst budget-watch opens a job-duration issue. The reviewers rated it NIT with weak, speculative evidence.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:~2100,2157 | severity=NIT | confidence=2\n  PROBLEM: The heal job now carries both the wiring guard part 1 step and the triage step. If the heavier profile from run 46343350862 recurs, the job could reach about 23m40s of 30, above budget-watch's 22m30s warning line.\n  WHY: Nothing breaks. The most that can happen is that budget-watch opens a job-duration issue.\n- tests/test_ci_poll_test_sharding.py:2552-2556 | severity=NIT | confidence=5\n  PROBLEM: The comment in MovedPromote8771StepsContractTest.test_each_step_has_no_matrix_guard says the triage step runs in the orchestrate-poll matrix. This PR moved it to tests-heal-plan-and-validation.\n  WHY: The comment is stale and misleading, and the test passes.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_ci_poll_test_sharding.py (test docstrings and comments referencing the orchestrate-poll matrix for the triage step) | severity=NIT | confidence=5\n  PROBLEM: Multiple docstrings and comments still imply that the triage step runs in the orchestrate-poll matrix, although this PR moved it to tests-heal-plan-and-validation.\n  WHY: The comments mislead future readers and do not affect runtime correctness.\n- .github/workflows/ci.yml (tests-heal-plan-and-validation job setup) | severity=NIT | confidence=2\n  PROBLEM: The heal job now carries both the wiring guard part 1 step (2m41s) and the triage step (2m49s).\n  WHY: If a slower run profile recurs, the job could exceed budget-watch's 22m30s warning threshold and cause job-duration issues to be opened.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_ci_poll_test_sharding.py:2493-2501 (hardening suggestion)\n  PROBLEM: The header comment for MOVED_PROMOTE_8771_STEPS says both steps run in the poll matrix again, in different groups, but after #10523 the triage step left the poll matrix.\n  WHY: The comment misleads future readers.\n- tests/test_ci_poll_test_sharding.py:2553-2555 (hardening suggestion)\n  PROBLEM: The comment above test_each_step_has_no_matrix_guard says the triage step runs in the orchestrate-poll matrix, but after #10523 it no longer does.\n  WHY: The comment is stale.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_poll_test_sharding.py:2552-2555 | severity=NIT | confidence=5\n  PROBLEM: The comment above MovedPromote8771StepsContractTest.test_each_step_has_no_matrix_guard is stale. It says the triage step runs in the orchestrate-poll matrix, but this PR moved it to tests-heal-plan-and-validation, which has no matrix. MovedPollGroupOne10523StepsContractTest (line 7281) and test_each_step_runs_once_without_a_group_guard (line 5402) pin that move.\n  WHY: This is a misleading-documentation defect only. The test branches on GROUP_PINNED_STEPS membership and still passes.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "de5dcf069ca739a6a8fbe16597d269280f4c819d1bf93b24337b54ec021be0d3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10533,
+    "run_id": "46831565872",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46831565872",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202082644_57b0fb8abf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10533,
+    "run_id": "46831565872"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T08:26:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

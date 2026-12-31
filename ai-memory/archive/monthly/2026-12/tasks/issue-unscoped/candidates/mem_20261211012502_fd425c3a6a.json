@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_ledger.py:277-284,1957-1986 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: When a continuation word (`now`, `by`, `today`, ...) follows the cancel word, a temporary-hold word that comes after it is never checked. CANCEL_TAIL_RE checks only one token, and _cancel_later_clauses_ok checks only the clauses after a separator. So \"This issue is withdrawn now until further notice.\", \"#7 is cancelled by the vendor until the contract is signed.\" and \"- Phase 5b superseded today pending sign-off\" are all verified as cancellations.\n  WHY: cancel_evidence returns status=verified and unblock_verify_cancel_evidence writes cancel_evidence. unblock_actions plan then closes the paused item and its open fix-ups `not_planned` with only a DEBUG message, so the last run's `until`/`for` fix can still be bypassed with one extra word. Both reviewers rated it SEVERITY: MAJOR, mapped here to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/unblock_ledger.py:CANCEL_TAIL_RE (lines 277-283, the branch `\\s+(?:on|by|since|as\\s+of|per|any\\s+(?:more|longer)|now|already|effective|after|because|due|entirely|indefinitely|today)\\b(?!-)`), used by _cancel_word_hits (lines 1964-1969), with _cancel_later_clauses_ok (lines 1972-1982) | severity=MAJOR | confidence=4\n  PROBLEM: Removing `until`/`for` from the words allowed after a cancel word only works when the hold word comes straight after the cancel word. The continuation-word branch checks a single token, and _cancel_later_clauses_ok skips the cancel word's own clause (`clauses[1:]`). Traced cases that verify: \"This issue is withdrawn now until further notice.\", \"#7 is cancelled by the vendor until the contract is signed.\" and \"- Phase 5b superseded today pending sign-off\".\n  WHY: cancel_evidence returns status=verified and unblock_verify_cancel_evidence writes `cancel_evidence` into verdict.json. unblock_actions.plan then closes the item and every open fix-up `not_planned` with only a DEBUG message, so a paused item gets closed. Suggested fix: in _cancel_word_hits, compute `own = CANCEL_CLAUSE_SPLIT_RE.split(text[tail_at:], 1)[0]` and skip the hit when the hold pattern `\\b(?:until|pending|for\\s+now|for\\s+the\\s+time\\s+being|temporar(?:y|ily))\\b` matches; add the three traced strings as refused cases in test_cancel_evidence_plan_lines and test_cancel_evidence_comment_rules.\n- TASK COMPLETENESS: NONE. The reviewer notes that all of the issue's other requirements are in the diff (cancelled verdict, evidence check, `not_planned` closes, UNBLOCK_JUDGE_CANCELLED, changelog and agents fragments, tests). Evidence that does not verify posts the counted `invalid_verdict` wait marker, a fallback chosen on purpose in earlier runs.\n- HARDENING: scripts/unblock_ledger.py _comment_line_cancels, lines 2007-2010 (same pattern in the per-reference loop of _plan_cancel_window)\n  PROBLEM: CANCEL_WORD_HITS_MAX caps hits per call, but the call runs once per own-item reference, so the cost is about references \u00d7 16 \u00d7 line length and the comment at lines 284-287 overstates the bound. Only trusted authors reach this path, so the risk is low.\n  WHY: Suggested fix: `ends = ends[:CANCEL_WORD_HITS_MAX]`, and stop the `CANCEL_REF_RE.finditer(lines[i])` loop after CANCEL_WORD_HITS_MAX own references (fail closed); about 3 lines.\n- HARDENING: scripts/unblock_ledger.py _cancel_word_hits, line 1962\n  PROBLEM: `(prefix + text[: match.start()])[-CANCEL_NEGATION_WINDOW:]` builds the whole concatenated string before slicing it, so each hit costs time in proportion to the line length.\n  WHY: Suggested fix: slice first, `head = text[max(0, match.start() - CANCEL_NEGATION_WINDOW):match.start()]` and `window = (prefix[-CANCEL_NEGATION_WINDOW:] + head)[-CANCEL_NEGATION_WINDOW:]`; about 2 lines. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_ledger.py:CANCEL_TAIL_RE at lines 277-284; _cancel_word_hits at lines 1957-1970; _cancel_later_clauses_ok at lines 1972-1986 | severity=MAJOR | confidence=4\n  PROBLEM: The continuation-word branch of CANCEL_TAIL_RE (line 282) accepts a single word, and _cancel_later_clauses_ok inspects only the clauses after a separator. So hold wording in the cancel word's own first clause still verifies: \"This issue is withdrawn now until further notice.\", \"#7 is cancelled by the vendor until the contract is signed.\" and \"- Phase 5b superseded today pending sign-off\".\n  WHY: cancel_evidence returns verified and unblock_actions.py plan closes the paused item and its open unblock fix-ups `not_planned` with only a DEBUG message. The proposed own-clause hold check does not refuse \"superseded by Phase 6 on 2026-12-08\", and the last run rewrote this rule, so the residual risk earlier runs accepted no longer applies. Suggested fix: reject a hit when `until|pending|for\\s+now|for\\s+the\\s+time\\s+being|temporar` matches between tail_at and the end of the cancel word's own clause; add the three examples as refused cases in test_cancel_evidence_plan_lines and test_cancel_evidence_comment_rules.\n- TASK COMPLETENESS: NONE. The reviewer notes that the named tests in tests/test_unblock_judge.py, the changelog.d and agents.d fragments and the UNBLOCK_JUDGE_CANCELLED log line are all present. The known fix-up-discovery gap (fix-ups not named by any `ai:unblock-wait:v1 ... fixup=` marker) was deferred in earlier runs, and the reviewer says that deferral stands.\n- HARDENING: scripts/unblock_ledger.py _comment_line_cancels (line 2005) and the per-reference loop of _plan_cancel_window (lines 2016-2060)\n  PROBLEM: The \"bounded work\" claim (comment at lines 285-287) caps hits per call at CANCEL_WORD_HITS_MAX=16, but the loop runs once per own-item reference, so the cost is about references \u00d7 16 \u00d7 line length.\n  WHY: Suggested fix: `ends = ends[:CANCEL_WORD_HITS_MAX]`, plus a bounded own-ref counter (fail closed) in _plan_cancel_window; about 3 lines. HARDENING_RISK_SCORE: 2\n- HARDENING: scripts/unblock_ledger.py _cancel_word_hits, line 1961\n  PROBLEM: `(prefix + text[: match.start()])[-CANCEL_NEGATION_WINDOW:]` builds the full concatenated string before slicing on every hit it evaluates.\n  WHY: Suggested fix: slice before concatenating, `head = text[max(0, match.start() - CANCEL_NEGATION_WINDOW):match.start()]; window = (prefix[-CANCEL_NEGATION_WINDOW:] + head)[-CANCEL_NEGATION_WINDOW:]`; about 2 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d028d8e4887173464600128ec5c16e459594c81d072a76815286a29c921d5aaa",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11086,
+    "run_id": "48687077920",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48687077920",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211012502_fd425c3a6a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11086,
+    "run_id": "48687077920"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T01:25:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

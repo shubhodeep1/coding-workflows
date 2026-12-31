@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/analyze_workflow_logs.py:384-402 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `validation_durations` block in `_normalized_run_view` checks only types. It does not apply the collector's `[a-z_]{1,40}` phase-name pattern or its numeric bounds (0..10**7 for seconds, 0..10**4 for `deadline_used_pct`).\n  WHY: A hand-edited or stale `collector_report` could pass negative or huge values, or odd phase names, into the analysis view. The collector sanitizer runs first, so this is defence in depth. Reviewers rated it NIT or hardening, and it is not reachable in the normal pipeline.\n- scripts/collect_workflow_logs.py:426 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `VALIDATION_DURATIONS_KEYS` constant is defined but unused. Only the `_sanitized_validation_durations` docstring mentions it, and the sanitizer hard-codes the same four keys.\n  WHY: The constant and the hard-coded keys can drift apart. It is dead code and cannot fail at runtime. Severity disagreement: anthropic_claude-opus-5_5 judged it style-only and did not report it.\n- scripts/collect_workflow_logs.py:3862-3863 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The docstring of `_validation_durations_from_full_logs` says at most VALIDATION_DURATIONS_MAX_LINES_PER_RUN matching lines are read. `scanned` is reset between the two passes (3871 and 3890), so the bound applies per pass.\n  WHY: Only the documented claim is inaccurate. The per-pass bound still limits work and memory.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/analyze_workflow_logs.py:389-400 | severity=low\n  PROBLEM: The `validation_durations` block in `_normalized_run_view` filters only on string phase names and int values. Negative or oversized numbers and phase names outside `[a-z_]{1,40}` still pass.\n  WHY: This matters only for a hand-edited report, because the collector always applies the bounds. It was listed as a hardening suggestion (risk score 1), not a defect.\n- scripts/collect_workflow_logs.py:426 | severity=low\n  PROBLEM: `VALIDATION_DURATIONS_KEYS` is unused. It was noted as style only and was not reported as a finding.\n  WHY: It has no runtime effect.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/analyze_workflow_logs.py (`validation_durations` block in `_normalized_run_view`) | severity=low | confidence=4\n  PROBLEM: The phase_secs comprehension and the duration loop check only `isinstance(phase_name, str)` and `type(...) is int`. They do not apply the collector's name pattern or bounds.\n  WHY: A hand-edited `collector_report` could carry negative or large values or odd names into the view. The collector sanitizer runs first, so it is not reachable from the normal pipeline. Reviewer severity: NIT.\n- scripts/collect_workflow_logs.py:426 | severity=low | confidence=3\n  PROBLEM: The `VALIDATION_DURATIONS_KEYS` constant is defined but unused. It appears only in the `_sanitized_validation_durations` docstring.\n  WHY: The sanitizer hard-codes the same four keys, so the two can drift apart. Reviewer severity: NIT.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/analyze_workflow_logs.py:389-400 | severity=low | confidence=4\n  PROBLEM: `_normalized_run_view` accepts any string as a phase name and any integer for phase and total fields. It does not apply the collector's name or numeric bounds.\n  WHY: A hand-edited or stale `collector_report` can pass negative or huge durations, or invalid phase names, into the analysis context. Reviewer severity: NIT.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/analyze_workflow_logs.py:384-402 | severity=low | confidence=4\n  PROBLEM: The `validation_durations` block revalidates only types and the entry count. It does not enforce the collector's numeric bounds or the `[a-z_]{1,40}` phase-name pattern. Sibling blocks `implement_commit` and `reviewer_memory_limit_models` do enforce theirs.\n  WHY: Hand-edited or stale input can pass through to the analysis context. This is defence in depth, with no runtime impact in the normal pipeline. Reviewer severity: NIT.\n- scripts/collect_workflow_logs.py:426 | severity=low | confidence=3\n  PROBLEM: `VALIDATION_DURATIONS_KEYS` is defined but never used in code. The sanitizer hard-codes the same four keys at 883 and 896-903.\n  WHY: Dead code with drift risk only. It cannot fail at runtime. Reviewer severity: NIT.\n- scripts/collect_workflow_logs.py:3862-3863 | severity=low | confidence=4\n  PROBLEM: The docstring of `_validation_durations_from_full_logs` says at most VALIDATION_DURATIONS_MAX_LINES_PER_RUN matching lines are read. `scanned` is reset between the two passes (3871 and 3890), so up to 2\u00d72000 lines are processed.\n  WHY: Only the documented claim is inaccurate. The per-pass bound still limits work and memory. Reviewer severity: NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "921b4ec82869148a590ebe7665e088dad982e0e21a48d0018dc474e79b6a56ce",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12587,
+    "run_id": "52692941185",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52692941185",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230063202_77b7329df8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12587,
+    "run_id": "52692941185"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T06:32:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

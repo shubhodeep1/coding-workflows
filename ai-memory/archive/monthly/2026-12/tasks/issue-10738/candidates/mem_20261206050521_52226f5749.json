@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The retry budget is `RETRY_COUNT=\"${JUDGE_FIX_COUNT:-0}\"` (`scripts/review_rb_judge.sh:1561`). That number comes only from counting `[judge-fix]` commit subjects in `git log` (`scripts/review_autofix_step_count_iterations.sh:184-192`). A fix pass that changes nothing makes no commit, so it can never use up the budget unless it is recorded somewhere else. Option A records it durably, keeps the head SHA stable, and leaves the existing review-blocked retry, stall and unblock paths unchanged. Option B gives up the cross-run `Retry: n of 2` budget that the issue says to use. Option C changes the head and re-triggers CI and review for nothing. Recording costs no new API read: the judge already fetches all PR comments with pagination at `scripts/review_rb_judge.sh:1686` and already posts the `## Review-Blocked Judge Decision` comment at line 3312.\nQ2: The judge only picks `fix` when it has found something it thinks must be fixed. So a summary with no severity word it can read is ambiguous, and the repo's convention for ambiguous state is to fail closed. Item 2 of the Fix section allows merging only when there is no BLOCKER or HIGH item. An unparseable summary does not show that, so it should not merge. `CRITICAL` is at least as severe as `HIGH`, so it blocks too. Merging stays allowed when the summary is empty, names only MEDIUM, LOW or NIT items, or the decision was already `merge`.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/review_rb_judge.sh:1561-1567 (RETRY_COUNT / IS_FINAL / MAX_REVIEW_BLOCKED_RETRIES)\n    - scripts/review_rb_judge.sh:1686 (existing paginated fetch of `issues/${PR_NUMBER}/comments`)\n    - scripts/review_rb_judge.sh:3312-3331 (Review-Blocked Judge Decision comment, Retry line)\n    - scripts/review_rb_judge.sh:4543 and 4570 (the two no-change branches)\n    - scripts/review_autofix_step_count_iterations.sh:184-192 (judge_fix_count)\n  steps:\n    - Retry the fix pass in the same run first, up to `RB_JUDGE_FIX_NO_CHANGE_RETRIES` times (default 1). Pass the BLOCKER, CRITICAL and HIGH lines from `RB_REMAINING` as the target, and state that the previous pass made no change.\n    - If the retry also changes nothing, write a hidden marker such as `<!-- rb-judge-fix-no-change pr=<n> head=<sha> -->` into the existing Review-Blocked Judge Decision comment for this round. Do not post a separate comment. Count only markers from trusted authors (the pipeline login or a verified signature), matching how the script already trusts comments.\n    - Compute the effective retry count as `JUDGE_FIX_COUNT` plus the number of trusted no-change markers for this PR. Count the markers from the comment list the line-1686 fetch already returns, or move or reuse that fetch so the count exists before the budget check at line 1561. Do not add a new per-run API call (\u00a714). If the fetch fails, use `JUDGE_FIX_COUNT` alone and log that it fell back. That fallback can only give extra retries; it never merges.\n    - Post `ai-review/head-gate=failure` with the description \"judge fix produced no changes\". Keep `ai:review-blocked`, do not add `ai:ready-to-merge`, set `judge_action=fix_failed`, and log `RB_JUDGE_FIX_NO_CHANGES pr=<n> head=<sha> blockers=<count> outcome=retry|escalate`.\n    - Use `outcome=escalate` when the effective count reaches `MAX_REVIEW_BLOCKED_RETRIES`, and send the PR to the existing unblock judge fix-up issue route (the #10383 routing handles heads outside `ai/issue-*`). Below the cap, use `outcome=retry` and let the existing review-blocked retry and stall paths start the next round.\n    - Add tests under `tests/`: no changes plus a BLOCKER gives a failure gate, a retry, a marker and `fix_failed`; markers plus commits reaching the cap gives escalate; no changes with only NITs merges as today; a fix with changes is unchanged; security-mode branches are unchanged.\n  replaces_acceptance_criterion: n/a\n  equivalence_argument: A no-change failure now counts against the same `Retry: n of 2` budget as a `[judge-fix]` commit, and no new API call or workflow is needed.\n  reversibility: The markers are hidden comment text. If a human disagrees, stop counting them and the budget goes back to commits only.\n\nQ2:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/review_rb_judge.sh:3127 (RB_REMAINING from `.remaining_issues_summary`)\n  steps:\n    - Classify `RB_REMAINING` case-insensitively on word boundaries. If it names `BLOCKER`, `CRITICAL` or `HIGH`, treat it as blocking.\n    - If it is empty or whitespace, or names only `MEDIUM`, `LOW` or `NIT`, treat it as non-blocking and merge on no changes as today.\n    - Anything else (no recognisable severity word, but not empty) after a `fix` decision is blocking: retry, then `fix_failed`.\n    - Use the number of blocking items for `blockers=<count>`. When the summary is blocking only because it could not be parsed, log `blockers=0 reason=unclassified`.\n    - Add a test where the summary has no severity word: retry, then `fix_failed`.\n  replaces_acceptance_criterion: n/a\n  equivalence_argument: This is a stricter reading of item 2 of the Fix section. Merge happens only when the summary shows nothing blocking remains.\n  reversibility: Moving the unparseable case into the non-blocking branch restores the literal reading.",
+  "fingerprint": "fa4dafc3331087411ceab7740914e1330d953ddb41f8178e0a19eb3e607e865d",
+  "lineage": {
+    "issue_number": 10738,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47610776639",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47610776639",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10738"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261206050521_52226f5749",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10738,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47610776639"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10738",
+  "timestamps": {
+    "created_at": "2026-12-06T05:05:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

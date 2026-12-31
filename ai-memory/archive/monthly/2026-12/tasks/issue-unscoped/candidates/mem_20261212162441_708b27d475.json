@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:32627 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The update_branch arm of run_pipeline_watchdog now passes a stall age to _stall_pr_ai_hold_reason, which enables the merge-lease lapse path, but the call keeps `2>/dev/null`. This discards the STALL_MERGE_LEASE_HOLD_LAPSED line and the invalid STALL_MERGE_LEASE_WAIT_MAX_MINUTES warning.\n  WHY: The helper records the PR in the per-process dedupe file before it echoes the lapse line to stderr. Later hold checks for the same PR therefore print nothing either, and the once-per-PR-per-process STALL_MERGE_LEASE_HOLD_LAPSED log is lost. Severity disagreement: opus-5_5 and glm-5_3-flash rated it MAJOR, luna rated it NIT, so the highest is used.\n- README.md:153-154,170 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The README variable reference still says unblock_judge.yml does not pass PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS (line 170). It also lists only orchestrate_poll as a user of PIPELINE_WATCHDOG_ENABLED and PIPELINE_WATCHDOG_DRY_RUN (lines 153-154). The diff now forwards all three variables in .github/workflows/unblock_judge.yml lines 227-229.\n  WHY: This is documentation drift only, with no runtime effect. It could mislead an operator, and README.md is outside the plan's files_touched grant, so the editor may defer it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:32627 | severity=MAJOR | confidence=4\n  PROBLEM: The update_branch arm now passes a stall age, which turns on the merge-lease branch, but the call keeps `2>/dev/null`. The STALL_MERGE_LEASE_HOLD_LAPSED line and the invalid-max warning at 29537 are discarded after the PR is already recorded in the dedupe file. It is the only one of the 18 callers that redirects stderr.\n  WHY: Later hold checks for the same PR in the same poller process print nothing, so a lapsed lease hold is never logged in that tick. The suppression is new in this diff, and the minimal fix is to drop `2>/dev/null` and keep `|| true`.\n- README.md:170, 153-154 | severity=NIT | confidence=4\n  PROBLEM: The README says unblock_judge.yml passes no repository variable for PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS, and it lists only orchestrate_poll for the other two switches. The diff forwards all three in unblock_judge.yml lines 227-229.\n  WHY: There is no runtime effect, but the docs would mislead operators. README.md is outside the plan's files_touched grant.\n- HARDENING_SUGGESTIONS: scripts/orchestrate_poll_process.sh line 32627: remove `2>/dev/null` from the _stall_pr_ai_hold_reason call (about 1 line). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:32627 | severity=NIT | confidence=4\n  PROBLEM: The new stall-age argument activates the merge-lease lapse path, but this call discards the helper's stderr diagnostics.\n  WHY: The helper records the PR in the dedupe file and then emits STALL_MERGE_LEASE_HOLD_LAPSED to stderr, which the redirect hides. Later calls for the same PR stay silent, and the invalid STALL_MERGE_LEASE_WAIT_MAX_MINUTES warning is hidden too.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:32627 (interacting with _stall_pr_ai_hold_reason at 29534-29570) | severity=MAJOR | confidence=4\n  PROBLEM: The call passes a stall age for the first time and keeps `2>/dev/null`. The helper writes the PR number to the dedupe file (line 29567) before echoing the lapse line (line 29568), so the contractual STALL_MERGE_LEASE_HOLD_LAPSED line is swallowed. The STALL_MERGE_LEASE_WAIT_MAX_MINUTES warning at line 29537 is swallowed as well.\n  WHY: A PR with a lapsed ai:merge-lease-wait label that the BEHIND route evaluates first gets no STALL_MERGE_LEASE_HOLD_LAPSED emission for that poller run. This breaks the once-per-PR-per-process contract, and the previous call passed \"\" so the lease branch could not fire here.\n- README.md:153-154,170 | severity=NIT | confidence=4\n  PROBLEM: The README still says unblock_judge.yml does not pass a repository variable (line 170). It lists only orchestrate_poll as the user of the two switches (lines 153-154). The diff adds all three forwardings in unblock_judge.yml lines 227-229.\n  WHY: There is no runtime failure, but an operator would be misled. README.md is outside the plan grant's files_touched, so the editor may defer it.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5573663378b0e87665acdf3acba71af2fa5423cad4417d479ead52eba5957882",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11205,
+    "run_id": "48995125247",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48995125247",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212162441_708b27d475",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11205,
+    "run_id": "48995125247"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T16:24:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

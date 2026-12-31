@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_cancelled_rerun.py:288-293, 572-636 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new `stale_workflow_definition` verdict relies only on evidence the PR author controls: the failed step's name and a matching `::error::` annotation (STALE_DEFINITION_MESSAGE, matched as a prefix with `.match()`). Final CI checks out the PR merge ref and runs `scripts/ci_final_merge_ref_fresh.sh` from that tree (.github/workflows/ci.yml:253, 261-269). The verdict also never checks that the head's ci.yml actually differs from the base's.\n  WHY: A forged verdict makes `scripts/review_final_ci_failed.sh:336-338` and `729-740` post the `ai:final-ci-stale-workflow:v1` marker and dispatch no review. A non-stale failure can then take the base-sync deferral path, use up `FINAL_CI_SWEEP_BASE_SYNC_MAX`, or let the head merge without the automated review ever running. Both reviewers rated it MAJOR. anthropic_claude-opus-5_5 checked this finding in its verification notes and rejected it. Its reasons: the PR's own ci.yml already controls the run, deferral is gated (scripts/review_final_ci_failed.sh lines 280-293 and 311-316) and capped, and a fresh final CI runs after each sync.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_cancelled_rerun.py:572-586, 607-631; .github/workflows/ci.yml:253, 261-269 | severity=MAJOR | confidence=5\n  PROBLEM: The new verdict treats a failed step's name and a matching `::error::` annotation as proof of a stale workflow definition. Final CI checks out the PR merge ref and runs `scripts/ci_final_merge_ref_fresh.sh` from that checkout, so code the PR controls can emit a matching annotation and fail only that step.\n  WHY: The classifier then returns `stale_workflow_definition`, and `scripts/review_final_ci_failed.sh:729-740` posts the stale-workflow marker and dispatches no review. A non-stale failure can therefore take the base-sync deferral path instead of being handed back for review.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_cancelled_rerun.py:288-293 (STALE_DEFINITION_MESSAGE), 573-578 (job_failed_only_at_merge_ref_step), 607-636 (stale_definition_run); scripts/review_final_ci_failed.sh:336-338 and 729-740; .github/workflows/ci.yml:269 et al. | severity=MAJOR | confidence=4\n  PROBLEM: The new `stale_workflow_definition` verdict rests entirely on evidence a PR author controls. A PR can add a step named \"Verify the final-CI merge ref is current\" that prints the matching `::error::CI_FINAL_MERGE_REF: ...` text and fails, because the prefix `.match()` accepts any suffix. Unlike `stale_workflow_timeout`, this verdict makes no contents GET and never checks that the head's ci.yml differs from the base's (scripts/ci_cancelled_rerun.py:284-285 and 64-70).\n  WHY: review_final_ci_failed.sh then posts `ai:final-ci-stale-workflow:v1` instead of `ai:final-ci-failed:v1` and dispatches no review. Each base-sync round uses one of `FINAL_CI_SWEEP_BASE_SYNC_MAX` (default 3) syncs. A PR can burn the whole budget, or forge once and then behave so the head merges without review. The existing mitigations bound the vector but do not close it.\n- HARDENING: scripts/ci_cancelled_rerun.py stale_definition_run (lines 607-636) / call site in classify_runner_shutdown (line 1106)\n  Issue: The verdict is granted with no cross-check that the head's workflow file differs from the base's.\n  Suggested fix: Before returning STALE_DEFINITION_VERDICT, reuse `workflow_file_at_ref` to compare the head and base ci.yml blob SHAs, and refuse the verdict when they are equal or unreadable. Estimated ~6 lines changed. HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "508bd002c20e2a143cb342faa7f2ca3d3af68c3179b4756671f6a07e131484a5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11976,
+    "run_id": "51711015065",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51711015065",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225030133_e794965622",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11976,
+    "run_id": "51711015065"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T03:01:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

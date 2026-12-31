@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"the verifier must not flag them\" (sub-issues listed in `superseded_issue_fingerprints`), read as also covering the poller's wave-dispatch gate\n  expected_change_site: the wave-dispatch gate's verifier call in `scripts/orchestrate_poll_process.sh`, lines 56081-56092\n  confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  EVIDENCE: line 56086 writes every `.merged_issue_fingerprints` entry to `_gate_fp_file` (`jq -c '.merged_issue_fingerprints // {}' \"${STATE_FILE}\" > \"${_gate_fp_file}\"`), and the verifier is then called on that file (line 56091) without `INTEGRATION_SUPERSEDED_ISSUES_FILE`, no diff hunk touches that call, so a superseded sub-issue whose fingerprint fails can still block wave dispatch; both reviewers rated it SEVERITY: NIT and called it a documented scope deferral, not a defect in this PR: the file is outside the plan grant's `files_touched`, earlier rounds deferred it to a poller follow-up, and the `agents.d` fragment says the gate \"still verifies every merged sub-issue\"\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"the verifier must not flag them\" (sub-issues listed in `superseded_issue_fingerprints`), read here as also covering the poller's wave-dispatch gate.\n  Expected change site: the wave-dispatch gate's verifier call in `scripts/orchestrate_poll_process.sh`, lines 56081-56092.\n  Evidence of absence: line 56086 writes every `.merged_issue_fingerprints` entry to `_gate_fp_file` (`jq -c '.merged_issue_fingerprints // {}' \"${STATE_FILE}\" > \"${_gate_fp_file}\"`). The verifier is then called on that file (line 56091) without `INTEGRATION_SUPERSEDED_ISSUES_FILE`, and no hunk in this PR touches the gate. Reviewer says this is not a defect in this PR (outside the issue's four changes and outside `files_touched`, deferred in earlier rounds, documented in the `agents.d` fragment) and should be a separate follow-up issue.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- HARDENING (advisory): tests/test_integration_conflict_park.py, after test_superseded_field_absent_or_malformed_keeps_fingerprints\n  PROBLEM: no test reaches the new `else` branch at scripts/review_conflict_prepare.sh lines 2536-2539, because every fixture sets `merged_issue_fingerprints` to a dict.\n  WHY: a regression that drops the reset to `{}` would go unnoticed. Suggested fix: build `_superseded_state({\"10\": {\"by\": \"#55\"}})`, set `state[\"merged_issue_fingerprints\"] = []`, run `_run_prepare_state_read`, and assert the superseded-issues file is `{}`, the fingerprints file is `[]`, no \"superseded sub-issue(s) excluded\" line is printed, and the SUPERSEDED_LIST block is empty (~8 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"the verifier must not flag them\" (superseded sub-issues), read as also covering the poller's wave-dispatch gate.\n  Expected change site: the gate's verifier call in `scripts/orchestrate_poll_process.sh`, around lines 56081-56092.\n  Evidence of absence: no diff hunk touches that call. The issue's four listed changes are present, the file is outside `files_touched`, earlier rounds deferred it as a poller follow-up, and the `agents.d` fragment records that the gate still verifies every merged sub-issue. Reviewer calls it a documented scope deferral, not a defect in this PR.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- HARDENING (advisory): `tests/test_integration_conflict_park.py`, after `test_superseded_field_absent_or_malformed_keeps_fingerprints`\n  PROBLEM: no test reaches the new `else` branch, because every fixture sets `merged_issue_fingerprints` to a dict.\n  WHY: suggested fix is one case where `merged_issue_fingerprints` is a list and `superseded_issue_fingerprints` is valid, asserting that `integration_superseded_issues.json` is `{}` and no \"excluded\" line is printed (~8 lines); reviewer marks it non-blocking. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- HARDENING (advisory): tests/test_integration_conflict_park.py, `test_superseded_field_absent_or_malformed_keeps_fingerprints`\n  PROBLEM: The new `review_conflict_prepare.sh` filter-failure branch at lines 2525-2539 is not exercised; the existing fixtures keep `merged_issue_fingerprints` as an object.\n  WHY: suggested fix is a case with a valid superseded entry and a non-object `merged_issue_fingerprints`, asserting the fingerprints are unchanged, the superseded output is `{}`, and no exclusion message is printed (~8 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- HARDENING (advisory): tests/test_integration_conflict_park.py, after `test_superseded_field_absent_or_malformed_keeps_fingerprints` (~line 985)\n  PROBLEM: no test reaches the new `else` branch at scripts/review_conflict_prepare.sh:2535-2539 (failed filter supersedes nothing); every fixture sets `merged_issue_fingerprints` to a dict, so the consistency contract of the last-run change is unpinned.\n  WHY: suggested fix is one `_superseded_state` case where `merged_issue_fingerprints` is a list and `superseded_issue_fingerprints` is valid, asserting `integration_superseded_issues.json` is `{}` and no \"superseded sub-issue(s) excluded\" line is printed (~8 lines); reviewer says it repeats a non-blocking item from the prior round. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3b5f14499b9b71de161ede96f5108dacef996723dc5322c0525a16723a660c6d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12458,
+    "run_id": "52495567070",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52495567070",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229101559_9033d363a6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12458,
+    "run_id": "52495567070"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T10:15:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

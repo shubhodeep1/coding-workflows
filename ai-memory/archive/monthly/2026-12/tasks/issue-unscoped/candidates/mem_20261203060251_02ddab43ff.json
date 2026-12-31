@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Keep the live hook `.claude/hooks/prepush_affected_tests.py` identical to its template copy. The plan grant lists that path, and the acceptance row `tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates` is unmet.\n  expected_change_site: `.claude/hooks/prepush_affected_tests.py`, `_load_stamp` (lines 1260-1287), mirroring the template change.\n  confidence=[3]\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR diff touches only `workflow-templates/.claude/hooks/prepush_affected_tests.py`, `tests/test_prepush_affected_tests.py`, and the `agents.d` and `changelog.d` fragments, and no hunk touches `.claude/hooks/prepush_affected_tests.py`, whose live copy still has the old `_load_stamp`. Prior autofix rounds recorded the path as unreachable (reason `live_safety_hook`) and tracked it in follow-up #10578. The post-merge `sync-claude-live-copies.yml` workflow is documented as copying the template to the live file. All three reviewers rated it NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: Keep the live hook `.claude/hooks/prepush_affected_tests.py` identical to its template copy. The plan grant lists that path, and the acceptance row `tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates` is unmet.\nExpected change site: `.claude/hooks/prepush_affected_tests.py`, `_load_stamp`, mirroring the template change.\nEvidence of absence: The diff touches only the template, the tests, and the `agents.d` and `changelog.d` fragments, and no hunk touches the live path. Earlier autofix rounds recorded the path as unreachable (reason `live_safety_hook`) and tracked it in follow-up #10578. The sync workflow `sync-claude-live-copies.yml` is documented as copying the template to the live file after merge. This is a known, tracked handoff, so it is not counted as a defect in the template change.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: The linked issue requires the live `.claude/hooks/prepush_affected_tests.py` and its template copy to stay identical; the acceptance row `tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates` is marked unmet.\nExpected change site: `.claude/hooks/prepush_affected_tests.py`, `_load_stamp`, mirroring the template change.\nEvidence of absence: No hunk in the PR touches `.claude/hooks/prepush_affected_tests.py`; only `workflow-templates/.claude/hooks/prepush_affected_tests.py` is changed. The plan grant includes this path, but prior autofix rounds recorded it as unreachable (reason `live_safety_hook`) and tracked it in follow-up #10578. The sync workflow `.github/workflows/sync-claude-live-copies.yml` propagates the template change to the live file after merge. Reviewer noted it is explicitly deferred to follow-up #10578 and is not a defect in this PR.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: The linked issue's plan grant lists `.claude/hooks/prepush_affected_tests.py` in `files_touched`, and the issue's summary constraint says \"Keep the live hook and its template copy identical\"; the PR's own acceptance table marks `tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates` as \"unmet\".\nExpected change site: `.claude/hooks/prepush_affected_tests.py`, `_load_stamp` (lines 1260-1287), mirroring the template change.\nEvidence of absence: The PR diff touches only `workflow-templates/.claude/hooks/prepush_affected_tests.py`, `tests/test_prepush_affected_tests.py`, and the `agents.d` / `changelog.d` fragments. The live copy on this PR head still contains the pre-fix `_load_stamp` that reads by path after the `lstat` check (verified: `.claude/hooks/prepush_affected_tests.py:1260-1287` has the old `path.read_text` body with no `O_NOFOLLOW`/`fstat` handling). No hunk introduces the fix there.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n(Deferral note: the repo documents that pipeline editors cannot edit `.claude/**` (`tests/test_claude_template_live_parity.py:3-4`), the post-merge `sync-claude-live-copies.yml` workflow copies template-only changes to the live copy, the parity test tolerates pending drift via `CLAUDE_PARITY_PR_BASE_SHA`, and the pipeline tracks this exact gap in follow-up issue #10578 (reason `live_safety_hook`).)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "54f771ebc27b4122b8bd94271c27b983e7a6eecf6eb72864a9c4dac154f27ba1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10574,
+    "run_id": "47030395773",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47030395773",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203060251_02ddab43ff",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10574,
+    "run_id": "47030395773"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T06:02:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

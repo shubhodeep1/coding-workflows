@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:42398-42434 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `linked_pr.failed_checks` comes from a single check-runs read that is not paginated (`gh_retry _safe_gh_jq \"repos/${GITHUB_REPOSITORY}/commits/${_sop_sha}/check-runs?filter=latest&per_page=100\"`), so a failed check on a later page is left out of the fact and the FAILED CHECKS RULE guard at 32484/32493 never fires.\n  WHY: The judge can see `gate_state=success` with no failed-check fact and choose `attempt_merge` on a red head, while the gate's own read in scripts/review_autofix_step_evaluate_gate.sh uses `--paginate`, so the two reads are inconsistent. Both reviewers rated it MAJOR (mapped to high). anthropic_claude-opus-5_5 did not report it as a defect: the read predates this PR (#10641), and issue #11452 said to reuse it. That reviewer listed it only as a hardening suggestion.\n- scripts/orchestrate_poll_process.sh:32493-32496 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The FAILED CHECKS RULE text \"choose retrigger_review at most once for this head\" limits retriggers per head, but the gate in scripts/review_autofix_step_evaluate_gate.sh re-arms per failure (`($before == null or $done > $before)`).\n  WHY: When a second, distinct check fails on the same head, the judge escalates to a human instead of sending the failure to the editor, even though the gate would admit it. The reviewers disagree on severity: openai_gpt-6-luna rated it MAJOR (confidence 4), z-ai_glm-5_3-flash rated it NIT (confidence 3) because it fails safe (escalate, not merge); the highest is used. anthropic_claude-opus-5_5 chose not to report it, calling it a deliberately cautious judgment call.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Not reported (judgment): scripts/orchestrate_poll_process.sh:32496 (\"retrigger_review at most once for this head\"). The guidance is deliberately cautious: when it errs, it escalates rather than loops or merges, and nothing in the diff shows a check re-running on the same commit.\n- Not reported (predates PR): scripts/orchestrate_poll_process.sh:42398, the single-page read of 100 check runs. It is older than this PR (#10641), and issue #11452 said to reuse the existing read.\n- Verified correct: the sort at line 42431 puts failures before the 20-entry cut at 42432. The tests test_open_linked_pr_stall_judge_context_carries_failed_checks, test_stall_open_pr_failed_checks_cap_keeps_failure_entries and test_stall_open_pr_failed_checks_contract match. Check names are still sanitised and cut to 100 characters at line 42433. All four deliverables of #11452 are present.\n- HARDENING: changelog.d/11452-failed-check-clean-skip.md, the sentence ending \"the judge prompt says not to choose `attempt_merge` and not to repeat a `retrigger_review` the review gate would skip\". It still uses the old wording; reword it to \"...not to choose `attempt_merge`, and to choose `retrigger_review` at most once for the head before escalating.\" (1 line)\n- HARDENING: scripts/orchestrate_poll_process.sh, comment block at lines 42417-42419. Add a line saying STALL_OPEN_PR_FAILED_CHECKS covers only the first 100 check runs (the read is not paginated, per \u00a714). (1 line)\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:32496 | severity=MAJOR | confidence=4\n  PROBLEM: `choose retrigger_review at most once for this head` limits retriggers across the whole head, not per failed check, so a later, distinct failure on the same head is not retriggered.\n  WHY: The judge can escalate a PR that could still be fixed without sending the later failure to the editor; the gate re-arms per failure, but the judge's limit is per head.\n- scripts/orchestrate_poll_process.sh:42398 | severity=MAJOR | confidence=4\n  PROBLEM: `gh_retry _safe_gh_jq \"repos/${GITHUB_REPOSITORY}/commits/${_sop_sha}/check-runs?filter=latest&per_page=100\"` reads only one page, and `failed_checks` is built from that response alone.\n  WHY: A failed check outside the first page is missing from `linked_pr.failed_checks`, so the rule at line 32493 does not fire and the judge can choose `attempt_merge`.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:42398, 42421-42434 | severity=MAJOR | confidence=3\n  PROBLEM: The `linked_pr.failed_checks` fact comes from a single check-runs read capped at one page of 100, so a failure on a later page is missing, the `any(.conclusion == \"failure\")` guard at 32484 finds nothing, and the `=== FAILED CHECKS RULE ===` block is left out.\n  WHY: The judge sees `gate_state=success` and may choose `attempt_merge` on a red head (the failure mode from PR #1154). The gate's read in scripts/review_autofix_step_evaluate_gate.sh adds `--paginate`, so the two reads are inconsistent; a paginated loop around the existing read would close the gap.\n- scripts/orchestrate_poll_process.sh:32493-32496 | severity=NIT | confidence=3\n  PROBLEM: The rule \"choose retrigger_review at most once for this head\" limits retriggers per head, but the gate's window in scripts/review_autofix_step_evaluate_gate.sh (`($before == null or $done > $before)`) re-arms per failure, and the judge facts carry no completion time.\n  WHY: When check A was retriggered and fixed but check B fails later, the judge escalates even though the gate would admit B into a review. The editor chose this cautious residual on purpose and it fails safe, so it is reported as wording only.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ecf271e9b99bb3d2aed013870f16487c7ace9db2459aa605db3e3eb689a5b61c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12009,
+    "run_id": "51797354348",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51797354348",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225142828_8576a48ca7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12009,
+    "run_id": "51797354348"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T14:28:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_judge.sh:4593-4606 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The rc-3 integration-cap branch in unblock_main removes `operator_step` from the `allowed` list in `decision.json`, which `decide` has already computed, and then calls `unblock_ask_model` without checking whether `allowed` is now empty.\n  WHY: `decide` (scripts/unblock_ledger.py:1239, 1267-1268) sets `terminal_reason = \"menu_exhausted\"` only when the unfiltered list is empty, so a menu reduced to only `operator_step` becomes `[]`; `validate` (unblock_ledger.py:1542-1543) then rejects every model answer, which wastes model calls, posts refusal comments, and parks the item as `Terminal: invalid_verdicts` instead of `menu_exhausted`. All three reviewers rated this NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/unblock_judge.sh:unblock_main, the integration_cap_rc 3 branch at lines 4597-4603: `jq -e '.allowed |= map(select(. != \"operator_step\"))' ... && mv ...; unblock_ask_model || return 0` | severity=NIT | confidence=3\n  PROBLEM: When the cap is recognised but no deterministic route applies, the branch removes `operator_step` from `decision.json` without checking whether `allowed` is left empty. `decide` (unblock_ledger.py lines 1267-1268) already ran at line 4574 on the unfiltered menu, so `menu_exhausted` does not fire.\n  WHY: With retry_budget, descope and accept_with_followup already used or capped, and `wait` gone (unblock_ledger.py line 1233-1234), `options == [\"operator_step\"]` becomes `[]`. `validate` (unblock_ledger.py line 1543) then refuses every answer. Each run posts a \"could not reach a valid verdict\" comment, and after `INVALID_VERDICT_PARK_AFTER` the item parks as `Terminal: invalid_verdicts` (lines 4741-4776) instead of `menu_exhausted`. The item stays bounded.\n- HARDENING_SUGGESTION: scripts/unblock_judge.sh, unblock_main integration_cap_rc 3 branch, after the `mv -f` of decision.json.tmp. If `jq -e '(.allowed // []) | length == 0' decision.json` holds, log `op=integration_cap outcome=skip reason=menu_exhausted` and write the terminal `close` verdict_raw.json as at line 4585, with allowed [\"close\"], instead of calling `unblock_ask_model`. Estimated lines changed: 6. HARDENING_RISK_SCORE: 1.\n- TASK COMPLETENESS: NONE. The reviewer confirmed that the poller counter resets, the clean-merge retry_budget, the dirty-merge hold and operator step, the removal of the placeholder step on rc 3, and the docs and tests are all present.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_judge.sh:4597-4603 | severity=NIT | confidence=4\n  PROBLEM: The route removes `operator_step` from the already-computed `allowed` list but does not handle the case where that leaves the list empty, and then calls `unblock_ask_model`.\n  WHY: For a `project-failed` item where retry_budget, descope and accept_with_followup have been used, `wait` is unavailable, and the round cap is 4 or 5, `operator_step` can be the only verdict left. `allowed` then becomes `[]` without `terminal_reason` being recomputed, and `validate` rejects every answer. The item takes the invalid-verdict path and needs further judge runs to park, instead of being handled immediately as `menu_exhausted`.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 1. TASK COMPLETENESS: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_judge.sh:unblock_main rc-3 branch, lines 4593-4606 (filter at 4598, ask at 4603); interacting with scripts/unblock_ledger.py decide lines 1239/1267-1268/1280 and validate lines 1539-1543 | severity=NIT | confidence=4\n  PROBLEM: The rc-3 filter removes `operator_step` from `allowed` after `decide` has run, then calls `unblock_ask_model` unconditionally. `decide` sets `menu_exhausted` (1267-1268) only when the pre-filter `options` (unblock_ledger.py:1239) is empty. With `wait` removed (unblock_ledger.py:1234), a menu of `[\"operator_step\"]` becomes `[]`, and `judge_context.json` is built with `allowed: []` (unblock_judge.sh:5231).\n  WHY: `validate` (unblock_ledger.py:1542-1543) refuses every answer. This costs up to two model calls that cannot succeed, plus refusal comments, and the item later parks as `Terminal: invalid_verdicts` instead of the deterministic `menu_exhausted` close (unblock_judge.sh:4584-4586 shape).\n- HARDENING_SUGGESTION: scripts/unblock_judge.sh, unblock_main rc-3 branch, lines 4597-4603. After the filter succeeds, if `jq -e '.allowed | length == 0' \"${RUNTIME_DIR}/decision.json\"` holds, write the terminal close verdict (same shape as lines 4584-4586) and `return 0`; otherwise call `unblock_ask_model`. Estimated lines changed: 5. HARDENING_RISK_SCORE: 1.\n- TASK COMPLETENESS: NONE.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9f3cc20f35f630e5b1e81b5e46828f6626eb7f59e6093f616a665dc0dd63aac4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11204,
+    "run_id": "49008469650",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49008469650",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212182639_dc0fdad250",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11204,
+    "run_id": "49008469650"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T18:26:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1. The heal step (23m12s) is longer than the free time on every other job (at most 18m12s). Which change should replace the issue's \"move the step unchanged\"? `timeout-minutes` stays at 30 and no new job names are added in every option.\nChoices:\nA. Split the step's test functions three ways (every third test function) across three steps. The existing step keeps its name and job and runs one third (about 8 minutes). Two new steps, named for example `Workflow failure heal contract and driver tests (part 2)` and `(part 3)`, run the other thirds, each with its own 4 local shards, on the two jobs with the most room (orchestrate-poll groups or tests-system-python legs). Each target job should stay under the 22m30s budget-watch warning line. (RECOMMENDED)\nB. Leave `tests/test_workflow_failure_heal.py` in the existing step and move only the 14 other heal modules to one new step on the job with the most room. This changes the fewest lines. Most of the step's time is in the main module, though, so the job may still go over the 22m30s warning line.\nC. Move nothing. Keep the step where it is and only raise `heal_shards` from 4 to 8. The runner has four cores, so the time saved is uncertain, and budget-watch may open this issue again.\nD. Make no CI change this time. Only add a comment on the job recording this run's step timings (run 51187438743) and close the issue. This repeats the #9697 precedent, and the job stays near its limit.",
+  "fingerprint": "007f1a2750a6728931c540cead5be8ad4e92ccacac66df42bf94e20c89a854d7",
+  "lineage": {
+    "issue_number": 11763,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51223772936",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51223772936",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261223020443_8e73c2cae8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11763,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51223772936"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11763 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-23T02:04:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

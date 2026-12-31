@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:6425 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Both `lint` check-runs on head 2f929915 (runs 50588482687 and 50589091761) failed because the final-status aggregate saw every needed job as `cancelled` (`tests-sync-quick` `skipped`), so this head has no completed CI result.\n  WHY: This is a run-level cancellation, not a defect in the diff, but the head, including the superseded-fix tests in tests/test_workflow_failure_heal.py, stays unverified until a non-cancelled run completes; both reviewers gave severity NIT, mapped here to low (opus confidence 4, glm confidence 3).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Use the data the intake already fetches ... add at most one REST call (the merged PR's merged_at).\"\n  expected_change_site: scripts/workflow_failure_heal_intake.sh, _heal_superseded_fix_check (the GraphQL read near line 3358, and the _heal_occurrence_login call in the trusted_author pass) and _heal_superseded_fix_escalate_check (the compare GET at line 3410)\n  confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The check makes up to three new calls: one batched GraphQL read, at most one cached `GET /user` from `_heal_occurrence_login` (line 3315), and, on the escalate path only, one compare `GET` (line 3410). These go beyond the issue's one-REST-call budget. The fragment, changelog and \u00a714 comment document each call, but the PR description does not record the deviation. All three reviewers rated it NIT; sonnet treats it as a documented, reviewed trade-off rather than a missing deliverable, and glm accepted it as residual.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:6425 | severity=NIT | confidence=4\n  PROBLEM: Line 6425, `echo \"::error::CI jobs that did not succeed: ${ci_unsuccessful_jobs}\"` (the lint job's final-status step; runs 50588482687 and 50589091761 on head 2f929915): both lint check-runs failed because every needed job reports \"cancelled\" (tests-sync-quick \"skipped\").\n  WHY: This is a cancelled run, not a diff-caused test failure. Still, the head has no completed CI result, including for the superseded-fix tests in tests/test_workflow_failure_heal.py, which the pre-push gate also left unverified (timeout).\n- TASK_GAP | severity=NIT | confidence=3\n  Requirement: \"Use the data the intake already fetches ... add at most one REST call (the merged PR's merged_at).\"\n  Expected change site: scripts/workflow_failure_heal_intake.sh, _heal_superseded_fix_check (the GraphQL read near line 3358, and the _heal_occurrence_login call in the trusted_author pass) and _heal_superseded_fix_escalate_check (the compare GET at line 3410).\n  Evidence of absence: The check makes up to three new calls: a batched GraphQL read, at most one cached GET /user, and the escalate-only compare GET. They are documented in the intake comment, the agents.d fragment and the changelog, but the PR description does not record that the budget was exceeded. Raised before as non-blocking and unchanged by the last run.\n- HARDENING (risk score 1): scripts/workflow_failure_heal_intake.sh, _heal_superseded_fix_escalate_check, lines 3402-3406. The payload run id goes into the jq lookup without the `^[0-9]+$` check that _heal_superseded_fix_check applies at line 3301. The result is still correct. Fix: put the id in a local variable such as `local sf_esc_run_id` and add `[[ \"${sf_esc_run_id}\" =~ ^[0-9]+$ ]] || return 0` (about 3 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP | severity=NIT | confidence=2\n  Requirement: \"Use the data the intake already fetches ... add at most one REST call (the merged PR's merged_at).\"\n  Expected change site: `scripts/workflow_failure_heal_intake.sh`, `_heal_superseded_fix_check` and `_heal_superseded_fix_escalate_check`.\n  Evidence of absence: One batched GraphQL read, at most one cached `GET /user` (for the author rule) and an escalate-only compare GET. These are documented in the fragment, the changelog and the \u00a714 comment. It is a documented, reviewed trade-off rather than a missing deliverable, but the PR description should record the deviation.\n- CI observation (not a diff defect, no severity stated): the two `lint` check-run failures on head 2f929915 (runs 50588482687 and 50589091761) come from the final-status aggregate seeing every needed job as `cancelled` (`tests-sync-quick` skipped). The head has no completed CI verdict.\n- HARDENING (risk score 1): scripts/workflow_failure_heal_intake.sh, `_heal_superseded_fix_escalate_check`, run-id lookup at line 3404. The id is not checked against `^[0-9]+$`, unlike `_heal_superseded_fix_check` (line 3301). The result is still correct. Fix: add `[[ \"${id}\" =~ ^[0-9]+$ ]] || return 0` (about 3 lines).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=NIT | confidence=4\n  Requirement: \"Use the data the intake already fetches \u2026 add at most one REST call (the merged PR's merged_at).\"\n  Expected change site: `scripts/workflow_failure_heal_intake.sh`, `_heal_superseded_fix_check` and `_heal_superseded_fix_escalate_check`.\n  Evidence of absence: `_heal_occurrence_login` can make a `GET /user` at line 3315, and the escalation path adds a separate compare `GET` at line 3410. These go beyond the merged-PR lookup, so the call limit is not met.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml | severity=NIT | confidence=3\n  PROBLEM: The `lint` job final-status step (check-runs on head 2f929915aec221af8582c83d934fcb36545a347a, runs 50588482687 and 50589091761) failed with \"CI jobs that did not succeed: static-checks, tests-hooks-and-orchestrator, ...\". Every listed job is `cancelled` (tests-sync-quick `skipped`).\n  WHY: The PR head has no completed CI test verdict, so merge gating cannot rely on it until a non-cancelled run completes. This is a verification blocker, not a defect in the diff.\n- TASK COMPLETENESS: NONE. The reviewer says every deliverable of issue #11559 is delivered. The REST-call budget is exceeded, but this was surfaced before and accepted as documented, so it is not raised again.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e02876d78d24478835a06385ba105135e183c16b0c02af2b069b4baac6de6f26",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11561,
+    "run_id": "50589040251",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50589040251",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220063857_4cfd873a62",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11561,
+    "run_id": "50589040251"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T06:38:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

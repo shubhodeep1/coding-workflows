@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_main_cycle.sh:2414-2435 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In promote_cycle_retry_check, the `rc_orch_active` filter (`select(((.created_at // \"\") | tostring) as $c | ($lo == \"\" or $c == \"\" or $c >= $lo))`, `per_page=100`) counts every queued or running `internal-orchestrate.yml` run created since the cycle run started, with no upper time bound, so an unrelated active orchestration holds the `cycle_ended` retry as `outcome=cycle_open ... detail=orchestrate_in_flight` instead of dispatching it.\n  WHY: The reviewers disagree on severity: openai_gpt-6-luna rates it MAJOR because repeated holds could last until the 24-hour cutoff at lines 2246-2249 and defeat the event-driven start, while z-ai_glm-5_3-flash rates it NIT as a documented, accepted latency-only trade-off, because restoring the old `$c <= $hi` bound would bring back the second-cycle dispatch and the `promote-cycle-frozen` tag-deletion regression (anthropic_claude-opus-5_5 also examined it and did not report it for the same reason); the highest rating, MAJOR, is used.\n- scripts/promote_main_cycle.sh:the `gh api \"repos/${GITHUB_REPOSITORY}/actions/workflows/${APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE:-internal-orchestrate.yml}/runs?per_page=100\"` read inside promote_cycle_retry_check | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The reviewer reports no problem: raising `per_page` from 20 to 100 only widens an existing single gated read.\n  WHY: The reviewer recorded it for completeness only (SEVERITY: NIT, no runtime failure); it is covered by the `per_page=100` assertion in `test_retry_check_cycle_ended_after_dispatch_waits_for_the_orchestrator_run`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_main_cycle.sh:2414-2427 | severity=MAJOR | confidence=4\n  PROBLEM: The active-run filter accepts every queued or running `internal-orchestrate.yml` run created since the cycle run started, with no upper time bound, so an unrelated orchestration becomes an additional blocker for `cycle_ended`, beyond the required check for an open `ai:comprehensive-test-pending` issue.\n  WHY: When the issue read finds no open labelled issue, any unrelated active orchestration created after the cycle started makes `rc_orch_active` positive and the retry returns `cycle_open` instead of dispatching; if this continues until the 24-hour cutoff at lines 2246-2249, the retry goes stale and the next daily cycle has to start it, which defeats the event-driven start.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/promote_main_cycle.sh:promote_cycle_retry_check, the `rc_orch_active` filter block added at approximately lines 2417-2435 | severity=NIT | confidence=4\n  PROBLEM: After a dispatch marker, the retry counts every queued or running `internal-orchestrate.yml` run created since the cycle run's `created_at`, with no upper bound, so an unrelated active orchestration makes it log `outcome=cycle_open ... detail=orchestrate_in_flight` and the event-driven start waits for that unrelated work.\n  WHY: The effect is latency only and in the safe direction. The previous `$c <= $hi` bound was the real defect: it let a second cycle be dispatched, which can delete the live `promote-cycle-frozen` tag and abandon the verifying promotion as `pin_released`. The trade-off is accepted and documented in the code comment, README 12f, the agents fragment and both workflow comments, so this is not a defect to fix.\n- scripts/promote_main_cycle.sh:the `gh api \"repos/${GITHUB_REPOSITORY}/actions/workflows/${APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE:-internal-orchestrate.yml}/runs?per_page=100\"` read inside promote_cycle_retry_check | severity=NIT | confidence=5\n  PROBLEM: None introduced; it is still one API call, gated behind the dispatch marker, the no-open-issue result and the cap block, and raising `per_page` from 20 to 100 only widens an existing single read.\n  WHY: There is no runtime failure; the reviewer recorded it for completeness, and it is covered by the `per_page=100` assertion in `test_retry_check_cycle_ended_after_dispatch_waits_for_the_orchestrator_run`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6d88485da400cb76d38b6a6770db01326eaacef99bd4f0382166f6f072a7620d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11284,
+    "run_id": "49342130408",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49342130408",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214172827_addd3fc6e7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11284,
+    "run_id": "49342130408"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T17:28:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

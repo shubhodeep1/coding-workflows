@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:20562, 20601, 21666-21667 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: While a runner_lost hold is active, ordinary verdict-less runs can push `validation_cap_counted` up to `MAX_VALIDATION_DISPATCHES_PER_CYCLE`. The exhausted branch then sets `LAST_VAL_RAW_STATUS=harness_error` and calls `mark_validation_failed`, which clears the hold and logs `VALIDATION_RUNNER_LOST_HOLD outcome=cleared ... reason=verdict` even though no run reached a verdict.\n  WHY: Clearing the hold is correct, but the `reason=verdict` token misstates why the hold ended, and the impact is limited to log accounting. Both reviewers rated it NIT, mapped here to low. sonnet gave confidence 2 and luna gave 4. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash looked at this same path and explicitly declined or refuted it as a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/orchestrate_poll_process.sh:dispatch_validation_if_needed, the `vrl_count -eq vrl_ceiling` ceiling-alert block (about line 20562), and `mark_validation_failed`, which calls `clear_validation_runner_lost_state \"verdict\"` (about line 21667). | severity=NIT | confidence=2\n  PROBLEM: This is a carry-over, not in the last run's diff. While a `runner_lost` hold is active, ordinary verdict-less runs that did not lose their runner can still raise `validation_cap_counted` to `MAX_VALIDATION_DISPATCHES_PER_CYCLE`. The exhausted branch then calls `mark_validation_failed`, which clears the hold and logs `VALIDATION_RUNNER_LOST_HOLD outcome=cleared ... reason=verdict`.\n  WHY: Clearing the hold is correct because the project goes to `harness_error`. Only the `reason=verdict` token is off, so the effect is limited to log accounting. The reviewer checked the ceiling-alert logic itself and found it correct: it fires once per cycle, it never equals the hold threshold, and it adds no harness labels.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:20601, 21666-21667 | severity=NIT | confidence=4\n  PROBLEM: When the dispatch cap is exhausted during a runner_lost hold, the poller sets `LAST_VAL_RAW_STATUS=harness_error` and calls `mark_validation_failed`, which clears the hold with `reason=verdict`.\n  WHY: No run reached a verdict on this path, because the poller synthesized a harness error from the cap. The resulting `VALIDATION_RUNNER_LOST_HOLD outcome=cleared ... reason=verdict` log misstates why the hold ended.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2bdd43e1ca9c4da234f7000db5cdb1cbbd6f76411e3329197fe7f1877c231989",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11520,
+    "run_id": "50469066003",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50469066003",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219102859_406481aaa3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11520,
+    "run_id": "50469066003"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T10:28:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

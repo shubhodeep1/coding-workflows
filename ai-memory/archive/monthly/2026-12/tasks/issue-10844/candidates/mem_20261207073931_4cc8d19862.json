@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Planning ref\nHEAD `5fb77411476d8348c30d58acfdf5ef31833d79dc` on branch `main`. The integration branch mismatch value is `unknown`, not `true`, so it does not block this plan.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check test\nACCEPTANCE: post-merge none: the change only replaces the text of a smoke canary file and no workflow reads its new content after merge\n\n## Functions or modules to implement\nNone. This is a data-only change. Replace the whole content of `tests/e2e_smoke_canary.txt` with exactly:\n```\nstatus: ok\nrun_id: 47761230384\nupdated-by: ai-pipeline\n```\nThe file must end with one trailing newline and contain nothing else. Today it holds two lines: `status: ok` and `decompose-run: 41445772297`.\n\n## Data structures affected\nOnly the text of the canary file.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Overwrite the whole file\n- Chosen: write the three lines given in the issue in place of everything in the file.\n- Alternatives considered: change only the second line and add a third.\n- Why: the issue asks for the file to contain exactly these three lines. Overwriting is the simplest way to get that and cannot leave old text behind.\n\n### D2 \u2014 Leave the sibling canary file alone\n- Chosen: do not edit `tests/e2e_smoke_canary_b.txt`, even though it has the same old content.\n- Alternatives considered: update both files to match.\n- Why: the issue says to modify only `tests/e2e_smoke_canary.txt`.\n\n## Security considerations\nNo trust boundary, endpoint, secret or money-handling code is involved. The run ID is a public workflow run number, not a credential.\n\n## Potential risks or edge cases\n- A test might assert the old content. A search found no test that reads this file's content. The canary tests in `tests/test_review_autofix_review_pipeline_contract.py` compare against their own fixtures (`_SMOKE_CANARY_BAIT` and `_SMOKE_CANARY_SPEC`).\n- The file must end with a single newline: no missing newline at the end and no extra blank line.\n- No conflict found between the issue and the code: the file exists, as the issue says.\n\n## Testing considerations\nAfter the edit, `cat -A tests/e2e_smoke_canary.txt` should print exactly three lines, each ending in `$`. Run the usual CI suite.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a one-file content replacement. The plan delivers exactly that and no more.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "627e4049023ee05044391ae764debaeb35ee6deca0eaf46a535e3b7f7227bcd9",
+  "lineage": {
+    "issue_number": 10844,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47770227539",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47770227539",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10844"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261207073931_4cc8d19862",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10844,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47770227539"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10844",
+  "timestamps": {
+    "created_at": "2026-12-07T07:39:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

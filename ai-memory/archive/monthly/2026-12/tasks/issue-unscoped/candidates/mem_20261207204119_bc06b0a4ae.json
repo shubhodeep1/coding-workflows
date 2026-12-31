@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/claude_pool_token.sh:302-307 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol, z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: The broker retry loop replaces the HTTP status with 000 (`|| broker_code=\"000\"`) whenever curl exits nonzero, even after curl received a terminal status such as 403. A refusal is then retried and the final reason degrades from broker_refused_<token> to broker_unavailable_000.\n  WHY: Severity disagreement: openai_gpt-6_2-sol rated MAJOR, z-ai_glm-5_3-flash rated NIT, and anthropic_claude-opus-5_5 listed it only as a hardening item, not a defect. The highest rating (MAJOR, mapped to high) is used. The request is bounded to 3 attempts and still fails closed.\n- changelog.d/10527-claude-pool-broker-retry.md:2 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog presents the CLAUDE_POOL_BROKER_RETRY_ENABLED off switch without saying it must be set in the action's process environment. No workflow forwards a same-named repository variable.\n  WHY: An operator who sets the repository variable to false still gets retries. Both reviewers rated it NIT, and anthropic_claude-opus-5_5 declined to raise it because the #8481 OIDC switch behaves the same way.\n- tests/agents_doc.py:38-93 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The new helpers agents_section, changelog_category and changelog_entry have no callers. They also duplicate the existing lookup logic and handle only the Keep-a-Changelog heading layout.\n  WHY: Nothing fails today, but the helpers can drift from the actual behavior of scripts/assemble_changelog.py. anthropic_claude-opus-5_5 saw this and did not raise it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/claude_pool_token.sh:302-304 | hardening only (not raised as a defect)\n  PROBLEM: When curl exits nonzero after receiving a status line, the 3-digit code is replaced with 000. A received 403 is then retryable and the final reason reads broker_unavailable_000.\n  WHY: This copies the existing OIDC loop at lines 261-263. No runtime evidence shows the case occurs. The request fails closed within 3 attempts. HARDENING_RISK_SCORE: 1. The suggested fix is to capture the output, then fall back with `[[ \"${broker_code}\" =~ ^[1-5][0-9][0-9]$ ]] || broker_code=\"000\"`.\n- All other categories: NONE. Notes on changelog.d/10527-claude-pool-broker-retry.md line 2, the tests/agents_doc.py helpers, tests/test_review_prepush_test_gate.py line 148 and tests/test_claude_pool_token.py were checked and not raised.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- scripts/claude_pool_token.sh:302-307 and 316-323 | severity=MAJOR | confidence=5\n  PROBLEM: The retry loop replaces the HTTP status with 000 whenever curl exits nonzero, even if curl already received a terminal status such as 403.\n  WHY: If a 403 body is truncated or times out, the script sends up to two more POSTs. It reports broker_unavailable_000 instead of broker_refused_unknown. The reviewer asks for a regression test that asserts one POST for an incomplete 403 response.\n- changelog.d/10527-claude-pool-broker-retry.md:2 (also scripts/claude_pool_token.sh:89-94, .github/workflows/review_autofix.yml:2492-2498, .github/actions/claude-pool-token/main.js:12-19) | severity=NIT | confidence=5\n  PROBLEM: The release note advertises an off switch without saying it must be set in the action's process environment. The review workflow does not forward the same-named repository variable.\n  WHY: Setting the repository variable to false leaves retries enabled by default.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/claude_pool_token.sh:302-304 | severity=NIT | confidence=4\n  PROBLEM: When curl receives an HTTP status but the body transfer fails, `|| broker_code=\"000\"` overwrites the received status. A terminal 403 or 200 is retried up to two more times, and the final reason degrades from broker_refused_<token> to broker_unavailable_000.\n  WHY: This wastes about 60 seconds in the worst case and mislabels the reason token. The retry loop makes a terminal response retryable. The reviewer notes the `||` overwrite is also redundant for connect failures, where curl prints 000 itself. Suggested fix: default broker_code=000 before the loop, drop the `||` overwrite, and use `broker_code=\"${broker_code:-000}\"`.\n- tests/agents_doc.py:38-47, 54-76, 79-93 | severity=NIT | confidence=4\n  PROBLEM: The helpers agents_section, changelog_category and changelog_entry have no callers. changelog_entry duplicates the existing fragment_or_agents_text lookup, and changelog_category recognizes only `### <Category>` headings.\n  WHY: Nothing fails today, but the helpers can drift from the behavior of scripts/assemble_changelog.py.\n- changelog.d/10527-claude-pool-broker-retry.md:2 | severity=NIT | confidence=4\n  PROBLEM: The note presents the off switch without saying it must be set in the action's process environment. Nothing maps a same-named repository variable into that environment.\n  WHY: An operator who sets the repository variable to false still gets 3 attempts. The existing #8481 OIDC switch is documented the same way.\n- HARDENING: scripts/claude_pool_token.sh:302-304 | HARDENING_RISK_SCORE: 2\n  PROBLEM: A curl failure after a received HTTP status discards that status.\n  WHY: Suggested fix: initialize `broker_code=000` before the loop, drop the `||` overwrite, and add `broker_code=\"${broker_code:-000}\"` after the assignment (about 3 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7c0992f4392e27ed6c45674b11d21f2421b3218e24a32395a14da89116368781",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10874,
+    "run_id": "47910460627",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47910460627",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207204119_bc06b0a4ae",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10874,
+    "run_id": "47910460627"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T20:41:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

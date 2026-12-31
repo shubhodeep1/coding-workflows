@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_ledger.py:1125,1253,1268-1271 (with scripts/unblock_actions.py:1139-1150) | severity=major | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: `_clean_text` hard-slices `reason` and `dropped_scope` to 1200 characters in `validate()` before the planner's word-boundary cut `_descope_followup_text` runs, so an issue reference crossing character 1200 is split (e.g. `#10585` becomes `#1058`).\n  WHY: The planner then receives text of exactly 1200 characters and returns it unchanged, so the word-boundary branch is dead on the validated path. The test bypasses `validate()`, and the follow-up issue links to the wrong issue.\n- scripts/unblock_actions.py:2054-2057 (executor scripts/unblock_judge.sh:1893-1908, 2161-2173) | severity=major | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The follow-up `create_issue` now runs after the mixed-route `heal_report`/`hold_request` ops. When the heal dispatch fails, the executor sets `ops_failed` and skips the follow-up without logging, even though the planner logged `outcome=filed reason=none`.\n  WHY: The verdict is recorded before the ops run, so it is not replayed, and the dropped scope is silently lost. Severity disagreement: anthropic_claude-opus-5_5 rated it NIT, and the other two rated it MAJOR. The highest is used.\n- scripts/unblock_actions.py:1139-1150 | severity=nit | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `_descope_followup_text` docstring says \"A cut never splits a token\", but the `\" \" not in window` branch hard-cuts mid-token.\n  WHY: Nothing breaks at runtime. The comment and fragment wording overstate the guarantee, and the test pins `\"a\"*5000` becoming `\"a\"*1200`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/unblock_ledger.py:1125 (reason at 1253, dropped_scope at 1268-1271; planner cut at scripts/unblock_actions.py:1139-1150) | severity=major | confidence=4\n  PROBLEM: `_clean_text`'s hard 1200-character slice splits tokens before `_descope_followup_text` can cut on a word boundary, so a reference such as `#10585` can become `#10` or `#1058`.\n  WHY: The planner's word-boundary branch can never run for a validated verdict. The new test skips the ledger and does not cover the real path.\n- scripts/unblock_actions.py:2057 and :1198 (executor scripts/unblock_judge.sh:1893-1908, 2161-2173) | severity=nit | confidence=4\n  PROBLEM: A failed mixed-route `heal_report` sets `ops_failed`, so the executor silently skips the follow-up `create_issue` after `outcome=filed` was logged.\n  WHY: The verdict is not replayed, so the dropped scope is lost. The fragments do not document this case. A real fix needs an executor skip log in `scripts/unblock_judge.sh`, which is outside the grant.\n- scripts/unblock_actions.py:1139-1150 | severity=nit | confidence=4\n  PROBLEM: The docstring \"A cut never splits a token\" is overstated, because the no-space branch cuts mid-token.\n  WHY: No runtime failure. The comment and fragment wording mislead.\n- TASK COMPLETENESS: NONE\n- HARDENING_SUGGESTIONS (2 related items): word-boundary cut in the `validate()` dropped_scope hunk (scripts/unblock_ledger.py:1268-1271); a sentence in agents.d and changelog.d fragments on the heal_report skip residual risk. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- scripts/unblock_ledger.py:1125,1253,1268-1271 (scripts/unblock_actions.py:1144-1146) | severity=major | confidence=5\n  PROBLEM: Validation cuts `dropped_scope` and `reason` at 1,200 characters before the planner can preserve a complete issue reference.\n  WHY: The test's own input (239 repetitions of \"word \" followed by \"#10585\") ends in \"#1058\" after validation, and the planner returns it unchanged. The follow-up points to the wrong child issue. The test at tests/test_unblock_judge.py:1182-1184 bypasses validation.\n- scripts/unblock_actions.py:2054-2057 (scripts/unblock_judge.sh:1893-1908, 2161-2173, 1843-1849, 4004-4008) | severity=major | confidence=5\n  PROBLEM: A mixed-route descope makes the tracking issue creation depend on an unrelated harness heal dispatch succeeding.\n  WHY: A rejected heal dispatch sets `ops_failed` and skips the `create_issue`. The verdict was already recorded, so the project can drop the scope with no follow-up even though `outcome=filed` was logged.\n- TASK COMPLETENESS: NONE\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_ledger.py:1125,1268-1271 (MAX_TEXT at 256; scripts/unblock_actions.py:1139-1150) | severity=major | confidence=4\n  PROBLEM: The ledger hard-slices `dropped_scope` and `reason` to 1200 characters before the planner sees them, so the word-boundary branch is dead in production and a token such as `#10585` can become `#1058`.\n  WHY: `_descope_followup_ops` writes the split reference verbatim into the follow-up issue body, pointing at a wrong or nonexistent issue. The regression test bypasses `ledger.validate`, and the ledger test pins the hard cut.\n- scripts/unblock_actions.py:2054-2057 (scripts/unblock_judge.sh:1893-1908, 2161-2173, 2170-2172) | severity=major | confidence=4\n  PROBLEM: The follow-up `create_issue` was moved after the mixed-route `heal_report`. A failed `heal_report` sets `ops_failed`, and the executor silently skips the follow-up after `outcome=filed` was logged.\n  WHY: The ledger record is written before the ops run, so the verdict is not replayed and the dropped scope is lost. The changelog documents only the opposite residual risk.\n- scripts/unblock_actions.py:1139-1150 (branch at 1147-1149) | severity=nit | confidence=4\n  PROBLEM: The docstring overstates the guarantee, because a no-space window is hard-cut mid-token.\n  WHY: No runtime failure. The comment contradicts the code, and the test pins this behavior.\n- TASK COMPLETENESS: NONE\n- HARDENING_SUGGESTIONS (2 related items): cut on a word boundary in the `validate()` dropped_scope hunk (scripts/unblock_ledger.py:1268-1271); a sentence in the changelog.d and agents.d fragments on the new residual risk. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "46605cc2bcdb0d7163008d31345c3be453ffc834b7bd7ef60f383cd2f25a8eab",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10778,
+    "run_id": "47685003226",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47685003226",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206185051_a27cd4b9fd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10778,
+    "run_id": "47685003226"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-06T18:50:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

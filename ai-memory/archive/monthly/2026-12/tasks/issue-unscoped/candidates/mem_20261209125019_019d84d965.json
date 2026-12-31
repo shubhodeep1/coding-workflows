@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_rb_judge.sh:2974 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The retry without a stderr redirect does not always keep the final attempt's stderr: if `mktemp` fails, `rb_judge_post_issue_comment` (1096-1098) sends the API call's stderr to `/dev/null`, so `agents.d/11000-rb-judge-base-sync.md:7` claims more than the code does when it says the final attempt's stderr is kept.\n  WHY: When the temp file cannot be created, the judge logs its generic warning but loses the API error that would explain why the post failed; the source gave severity NIT, mapped here to low. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash checked the same retry and raised no finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_rb_judge.sh:2974; `rb_judge_post_issue_comment` at 1096-1098 | severity=NIT | confidence=4\n  PROBLEM: The new unredirected retry does not always preserve the final attempt\u2019s stderr. If `mktemp` fails, `rb_judge_post_issue_comment` redirects the API call\u2019s stderr to `/dev/null`; `agents.d/11000-rb-judge-base-sync.md:7` therefore overstates that the final attempt\u2019s stderr is kept in the job log.\n  WHY: On that temp-file failure path, the judge emits its generic warning but drops the API error that would explain why posting failed.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "513eabdd4cf23fcccf0fe7af1d33428d7b8896f09fc6df99c8c70c293cc902b6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11005,
+    "run_id": "48299582994",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48299582994",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209125019_019d84d965",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11005,
+    "run_id": "48299582994"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T12:50:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

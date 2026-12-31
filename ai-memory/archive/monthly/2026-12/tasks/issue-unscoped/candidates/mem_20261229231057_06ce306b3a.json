@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:11698-11719 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `security_pass_shared_fix_py` / `python_symbol`, the qualification loop's scan floor is computed from the cited line (`floor = max(0, index - SCAN_LIMIT)`, SCAN_LIMIT = 400). If the enclosing class header is more than 400 lines above the cited method, `python_header_at_or_above` returns None and `if outer is None: break` returns the bare method name (e.g. `run`) instead of the class-qualified name.\n  WHY: The bare name produces the key `symbol:run`, the same sha256 shared-fix key as a top-level `run` (or a `run` in another large class) in the same file with the same defect class. The second defect is then routed to `security_pass_file_shared_fix` as `outcome=commented` and never gets its own fix issue. This breaks the \"never merges two different defects\" invariant. The new test `test_shared_fix_key_qualifies_python_methods_with_their_class` (tests/test_security_pass_shared_fix.py:315-346) covers only the \u2264400-line case. Suggested fix: return `\"\"` when `outer is None` and `indent_of(lines[position]) > 0`, so the key falls back to the 50-line bucket. All flagging reviewers rated it MAJOR. anthropic_claude-sonnet-5_5 raised the same issue only as a hardening suggestion, not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:security_pass_shared_fix_py, python_symbol, lines 11699 and 11713-11719 | severity=MAJOR | confidence=4\n  PROBLEM: The scan floor `floor = max(0, index - SCAN_LIMIT)` comes from the cited line, not from the header found. If the class header is more than 400 lines above, `python_header_at_or_above` returns None while the line is still indented. The loop breaks and returns the bare method name, e.g. `symbol:run` for a `run` method at line 450 of a class starting at line 10. This contradicts the comment at line 11709 (\"never share a key\") and the header comment (\"never merge two different defects\").\n  WHY: Two different defects get the same sha256 key. The second goes to `security_pass_file_shared_fix`, matches `sf_match`, and only posts a report comment (`outcome=commented`) without filing its own issue. Large classes with common method names are ordinary. Fix: `return \"\"` when `outer is None` and the line is still indented (about 2 lines). The test `test_shared_fix_key_qualifies_python_methods_with_their_class` uses only a 13-line file.\n- HARDENING (python_symbol qualification loop, lines 11713-11716): the loop cannot tell reaching the top level apart from stopping at the 400-line floor. Fix: replace `break` with `return \"\"` when `outer is None` and `indent_of(lines[position]) > 0`, and add a test with a class header more than 400 lines above the method. Estimated 2 lines plus about 10 lines of test. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (scripts/orchestrate_poll_process.sh, `python_symbol` in `security_pass_shared_fix_py`, the outer qualification loop with `floor = max(0, index - SCAN_LIMIT)`): if the class header is more than 400 lines above the cited line, the method gets a bare name such as `run`. That matches a top-level `run` with the same defect class, so two defects can merge into one shared issue. The reviewer judged this no worse than before the change and did not report it as a finding. Fix: return an empty symbol when the floor is reached while the indent is above 0, so the key falls back to the 50-line bucket. About 4 lines. HARDENING_RISK_SCORE: 1\n- The reviewer verified three items as correct: the class-qualified `python_symbol` names; the `absent` rows in `security_pass_file_deferred_advisory_followups` (`SECURITY_PASS_SHARED_FIX_OUTCOME=\"unkeyed\"`); and the `ai:security` label arrays in the failed-fix-issue and stall `close_and_reissue` paths (`${arr[@]+\"${arr[@]}\"}` guard, no `set -u` risk).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:11713-11719, python_symbol | severity=MAJOR | confidence=4\n  PROBLEM: When the enclosing class header is more than SCAN_LIMIT lines above a cited method, qualification stops at the scan floor and returns the method name without its class.\n  WHY: A method such as A.run gets the same symbol anchor as a top-level run in the same file when both share a defect class. Their shared-fix keys collide, so the second finding is treated as already covered and its separate fix issue is not filed.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:security_pass_shared_fix_py, python_symbol, lines 11698-11719 (qualification loop at 11713-11716, `floor = max(0, index - SCAN_LIMIT)` at 11699, SCAN_LIMIT = 400 at 11644) | severity=MAJOR | confidence=4\n  PROBLEM: If the class header is more than 400 lines above the cited line, `python_header_at_or_above` returns None and `if outer is None: break` returns the bare method name (e.g. `run`). It then keys `symbol:run`, identical to a top-level `run` with the same defect class. This contradicts the \"it never merges two different defects\" invariant. `test_shared_fix_key_qualifies_python_methods_with_their_class` (tests/test_security_pass_shared_fix.py:315-346) covers only the \u2264400-line case.\n  WHY: Project B's finding on `B.run` computes the same key as project A's top-level `run` issue. It posts a \"reported again on shared default-branch fix #N\" comment instead of filing its own fix, and the shared fix may repair only one site. The failure is deterministic for any class over 400 lines. Fix: return `\"\"` when `outer is None` and `indent_of(lines[position]) > 0` (about 4 lines).\n- HARDENING (python_symbol qualification loop, lines 11713-11716): running out of scan range during outer-scope qualification silently yields a bare method name. Same fix: return `\"\"` so the key falls back to the line-bucket anchor. About 4 lines. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a7e749b21e2aac2124f8e855a852e4acb46843fb1c05bd2b7aaf78cfe4212c43",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11876,
+    "run_id": "52631275577",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52631275577",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229231057_06ce306b3a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11876,
+    "run_id": "52631275577"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T23:10:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

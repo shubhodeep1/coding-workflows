@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- docs/deploy-activation/pr-9725.md:6-8,19,34 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The log header still reads \"Status: LIVE\" and \"Last updated: 2026-12-22\" while step 8 (line 19) is unticked, so `/deploy-activate` reports LIVE and stops without surfacing step 8.\n  WHY: `.claude/commands/deploy-activate.md` lines 7 and 56 say to report LIVE and stop, so the firewall rule and `RUNNER_SCALER_BOOT_PROBE_ENABLED=true` rollout are never offered. Severity MAJOR in all three sources, mapped to high. anthropic_claude-sonnet-5_5 looked at this header and chose not to raise it.\n- docs/deploy-activation/pr-9725.md:19 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Step 8 ends mid-sentence (\"the code shipped in the PR for #11969\") with no verb or full stop.\n  WHY: An operator cannot tell whether the prerequisite code has shipped. Both reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: AD-1 says the change \"gives the per-image failure rate that the issue's second to-do needs, without anyone reading logs by hand\"\n  expected_change_site: tools/runner_scaler/runner_scaler/reconcile.py, Scaler._boot_outcome (or an existing summary/alert path)\n  confidence=[4]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  EVIDENCE: `_boot_outcome` only appends `image=` (and `droplet_status=`) to each boot line, and no hunk adds per-image aggregation or a failure-rate output, so the rate still requires counting log lines. Severity disagreement: anthropic_claude-opus-5_5 rated it NIT with confidence 2, because AD-2 defers the multi-droplet check, and openai_gpt-6-luna rated it MAJOR with confidence 4. The highest severity is MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- docs/deploy-activation/pr-9725.md:6-8,19,34 | severity=MAJOR | confidence=4\n  PROBLEM: The header says Status LIVE and Last updated 2026-12-22 while step 8 is open. `/deploy-activate` stops at LIVE and never offers step 8.\n  WHY: `.claude/commands/deploy-activate.md` lines 7 and 56 say to report LIVE and stop, and line 59 says LIVE is set only on full completion. The firewall rule and probe rollout are never surfaced. Suggested fix: set \"Status: IN_PROGRESS\" and \"Last updated: 2026-12-25\", and rewrite \"Last note:\" to name step 8 as the open follow-up, avoiding the words \"on hold\".\n- docs/deploy-activation/pr-9725.md:19 | severity=NIT | confidence=4\n  PROBLEM: Step 8 ends mid-sentence (\"the code shipped in the PR for #11969\") with no verb or full stop.\n  WHY: An operator cannot tell whether the prerequisite code has shipped.\n- TASK_GAP: requirement: AD-1 \"gives the per-image failure rate ... without anyone reading logs by hand\"\n  expected_change_site: tools/runner_scaler/runner_scaler/reconcile.py, Scaler._boot_outcome, or an existing summary/alert path\n  Evidence of absence: `_boot_outcome` only appends `image=` and `droplet_status=` to each boot event, and no hunk adds per-image totals or a failure-rate figure. AD-2 defers the multi-droplet check, so only the \"without reading logs by hand\" claim goes unmet.\n  severity=NIT | confidence=2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- docs/deploy-activation/pr-9725.md:6,19 | severity=MAJOR | confidence=5\n  PROBLEM: The new follow-up step 8 cannot be reached through `/deploy-activate` while the log remains LIVE.\n  WHY: The command stops at the status check (`.claude/commands/deploy-activate.md:7`) before offering step 8, so the firewall and component-variable steps are not surfaced.\n- TASK_GAP: requirement: AD-1 \"gives the per-image failure rate ... without anyone reading logs by hand.\"\n  expected_change_site: tools/runner_scaler/runner_scaler/reconcile.py, `Scaler._boot_outcome`, or an existing reporting path\n  Evidence of absence: `Scaler._boot_outcome` adds `image=` to each boot line, but no per-image aggregation or failure-rate output is added, so the rate still requires querying and counting log lines.\n  severity=MAJOR | confidence=4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- docs/deploy-activation/pr-9725.md:6-8,19,34 | severity=MAJOR | confidence=5\n  PROBLEM: The header still reads `Status: LIVE`, `Last updated: 2026-12-22` and an old `Last note`, while step 8 (line 19) is unticked and a 2026-12-25 note was added at line 34.\n  WHY: `.claude/commands/deploy-activate.md` lines 7, 56 and 191 say to report LIVE and stop, so the owner-approved firewall rule and `RUNNER_SCALER_BOOT_PROBE_ENABLED=true` rollout are never surfaced. `Last updated: 2026-12-22` is also wrong now, and `register_timeout reported=none` boot lines keep logging `reachable=skipped probe_skip=disabled`.\n- docs/deploy-activation/pr-9725.md:19 | severity=NIT | confidence=5\n  PROBLEM: Step 8's final sentence ends \"...the code shipped in the PR for #11969\" with no full stop.\n  WHY: This is a cosmetic truncation in an operator runbook line, with no runtime effect.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ebc9ec4a2d8ff7bbe006cc44f7108e5e05a24fb5c45545a3bd8ba0ef9d3c64e7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11973,
+    "run_id": "51714254221",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51714254221",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225032733_0bb10f3434",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11973,
+    "run_id": "51714254221"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T03:27:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

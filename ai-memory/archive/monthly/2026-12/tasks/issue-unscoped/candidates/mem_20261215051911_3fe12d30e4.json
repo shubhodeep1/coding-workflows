@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/runner-scaler-health-probe.yml:29 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new `probe` job uses the floating `runs-on: ubuntu-latest` label instead of the pinned `ubuntu-26.04`.\n  WHY: `tests/test_runner_image_pin_contract.py::test_no_floating_label_in_runs_on` and `test_only_the_canary_passes_the_floating_label` fail on it, and `ci.yml:5382` runs that file. All three reviewers rated it BLOCKER (mapped to critical).\n- agents.md:8003-8005 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The generated Repo-tree block was not regenerated, so it omits `.github/workflows/runner-scaler-health-probe.yml`.\n  WHY: `make generate-check` in `quick / static-checks` fails with \"agents.md is out of date\", and the later static checks are skipped. All three reviewers rated it BLOCKER (mapped to critical).\n- .github/workflows/runner-scaler-health-probe.yml:43-50,61-67 (with scripts/runner_scaler_health_probe.sh:47-51,117) | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: Cache restore and save errors are swallowed and a missing state file defaults to `up`. When the cache fails during an outage, every run sends another CRITICAL alert.\n  WHY: Alert-once-per-outage depends on cache persistence. openai_gpt-6-luna and z-ai_glm-5_3-flash rated it MAJOR (mapped to high). anthropic_claude-opus-5_5 did not count it as a defect and listed it only as a hardening suggestion, so the severities disagree. The highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/runner-scaler-health-probe.yml:29 | severity=BLOCKER | confidence=5\n  PROBLEM: `runs-on: ubuntu-latest` in job `probe` conflicts with `PINNED_RUNNER_LABEL = \"ubuntu-26.04\"`.\n  WHY: `test_no_floating_label_in_runs_on` and `test_only_the_canary_passes_the_floating_label` fail, and `ci.yml:5382` runs them. Fix: `runs-on: ubuntu-26.04`.\n- agents.md:8004-8005 | severity=BLOCKER | confidence=5\n  PROBLEM: The Repo-tree block was not regenerated and omits `.github/workflows/runner-scaler-health-probe.yml`.\n  WHY: `make generate-check` fails on head 779bfcaf, with `FAIL: agents.md is out of date; run make generate`, and later static checks are skipped. Fix: run `make generate`.\n- HARDENING: .github/workflows/runner-scaler-health-probe.yml \"Restore previous state\" step (lines 43-50)\n  PROBLEM: A cache failure during a long outage can cause repeated CRITICAL alerts. This is not treated as a demonstrable defect.\n  WHY: The suggested fix is to give the restore step `id: restore` and pass `PROBE_STATE_RESTORED` to the script, so the CRITICAL message can say \"previous state unknown\". Optional, about 3-4 lines. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.md:8003-8005 | severity=BLOCKER | confidence=5\n  PROBLEM: The generated repo tree is stale and omits `.github/workflows/runner-scaler-health-probe.yml`.\n  WHY: `make generate-check` in quick / static-checks reports `agents.md` out of date and fails.\n- .github/workflows/runner-scaler-health-probe.yml:29 | severity=BLOCKER | confidence=5\n  PROBLEM: The new job uses the floating runner label instead of the pinned runner image.\n  WHY: `test_no_floating_label_in_runs_on` flags it, and `test_only_the_canary_passes_the_floating_label` requires the canary to be the only workflow using that label.\n- .github/workflows/runner-scaler-health-probe.yml:43-50,61-67; scripts/runner_scaler_health_probe.sh:47-51,117 | severity=MAJOR | confidence=4\n  PROBLEM: If cache restore and save both fail, the probe runs without persisted state, and the next run treats the scaler as newly down.\n  WHY: During a continuing outage each fresh runner sends another CRITICAL alert instead of alerting only on the transition.\n- HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:8004-8005 | severity=BLOCKER | confidence=5\n  PROBLEM: The generated repo tree was not regenerated and `.github/workflows/runner-scaler-health-probe.yml` is missing from it.\n  WHY: `make generate-check` fails with `FAIL: agents.md is out of date; run make generate` (job 152272878767), and later static checks never run.\n- .github/workflows/runner-scaler-health-probe.yml:29 | severity=BLOCKER | confidence=5\n  PROBLEM: The new job uses the floating runner label, while the repo pins hosted jobs to `ubuntu-26.04` (tests/test_runner_image_pin_contract.py:46-47, with the allowlist at lines 69-102).\n  WHY: `test_no_floating_label_in_runs_on` and `test_only_the_canary_passes_the_floating_label` (line 199, `len(found) == 1`) fail on it, and the floating label leaves the probe exposed to future image migrations.\n- .github/workflows/runner-scaler-health-probe.yml:43-50,61-67; scripts/runner_scaler_health_probe.sh:47-51 | severity=MAJOR | confidence=4\n  PROBLEM: `continue-on-error: true` on both cache steps hides failures, and the script defaults `prev=\"up\"` when the state file is missing.\n  WHY: If cache restore or save fails, every scheduled run sends another CRITICAL alert every 10 minutes during one outage. The `alert=failed` retry logic relies on the same persistence.\n- HARDENING: .github/workflows/runner-scaler-health-probe.yml:29\n  PROBLEM: Floating runner label, the same finding as the pin-contract blocker.\n  WHY: Suggested fix is `runs-on: ubuntu-26.04` (1 line). HARDENING_RISK_SCORE: 5.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "45abb9d3c657a3590a9dd4266b3189d66e9e7ba86db42a3a38e110b23d4d3702",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11317,
+    "run_id": "49465522187",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49465522187",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215051911_3fe12d30e4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11317,
+    "run_id": "49465522187"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T05:19:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

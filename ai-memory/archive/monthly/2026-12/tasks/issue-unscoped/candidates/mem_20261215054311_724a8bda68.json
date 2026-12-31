@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/operator_step_issue.py:985,1081-1086 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: AUTO_MERGE_BARE_SLUG_RE (lookahead changed to `(?!\\w)` and guard extended to `credentials` steps) reads repository-relative file paths such as `scripts/foo.py:12` or `.github/workflows/...` as foreign OWNER/REPO slugs, so `_observable_condition` returns None and the step is `unrecognised`.\n  WHY: activation_verify.sh:1145 appends Evidence lines with file paths to step instructions, so the daily `tick --observable` never ticks such credentials/allow_auto_merge steps and trackers stay open (fail-closed liveness regression); tests miss it because fixtures carry no path-bearing Evidence. Reviewers rated it MAJOR, mapped here to high. The reviewers' evidence disagrees on whether `.github/...` paths are affected: opus-5_5 says they are, glm-5_3-flash says the lookbehind excludes them.\n- README.md:3703 and agents.d/9725-operator-step-tick-human-steps.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The operator-facing README row and the agents fragment still describe the narrower `--repo`/`-R`-only rule, while the code (scripts/operator_step_issue.py:1081-1086) now also holds open steps naming another repository as a bare slug or `github.com/OWNER/REPO` link.\n  WHY: Operators expect steps without `--repo` to be ticked, and nothing documented explains why they stay open. Reviewers rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/operator_step_issue.py:985,1081-1086 | severity=MAJOR | confidence=4\n  PROBLEM: The lookahead change to `(?!\\w)` and the extension of the bare-slug guard to `credentials` steps make repository-relative paths (`.github/workflows/review_autofix.yml`, `scripts/foo.sh:12`) read as foreign OWNER/REPO, so the step is `unrecognised`.\n  WHY: activation_verify.sh:1145 puts Evidence paths into step text, so the credentials proof is disabled for most real entries and trackers stay open. No test catches it (tests/test_operator_step_issue.py lines 1585-1586). Suggested fix: skip candidates whose owner is not a valid GitHub login, skip candidates followed by `:<digit>`, and add positive rows.\n- README.md:3703 and agents.d/9725-operator-step-tick-human-steps.md:2 | severity=NIT | confidence=4\n  PROBLEM: The docs describe only the `--repo`/`-R` rule, while the code also holds open bare-slug and `github.com` link steps.\n  WHY: Operators get no explanation for entries staying `unrecognised`.\n- HARDENING: scripts/operator_step_issue.py `tick()` guard at line 846 (`elif _unticked_step_blocks(body) and not _is_release_entry(body):`)\n  PROBLEM: The guard sees only steps matching `UNTICKED_STEP_RE` (line 1242), and `_clean` (line 357) keeps newlines in titles, so a newline-titled step is unparsed and `_render_ticked` (line 783) ticks it anyway.\n  WHY: Suggested fix is to fail closed when `_count_unticked` differs from `len(_unticked_step_blocks)`. Estimated 1-2 lines. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/operator_step_issue.py:985,1081-1084 | severity=MAJOR | confidence=5\n  PROBLEM: The bare-slug scan treats ordinary file paths such as `scripts/foo.py:12` in activation evidence (scripts/activation_verify.sh:1145) as a foreign `OWNER/REPO` slug.\n  WHY: `_observable_condition` rejects it, `_observe_entry` returns `unrecognised`, and the tracker stays open even when the credential or setting is satisfied.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/operator_step_issue.py:985,1081-1086 | severity=MAJOR | confidence=4\n  PROBLEM: The lookahead change from `(?![\\w/])` to `(?!\\w)` and the guard extension to `credentials` make paths such as `scripts/operator_step_issue.py:985`, `tools/runner_scaler/app.yaml` and `workflow-templates/app.yaml` captured as foreign slugs, so the step is `unrecognised`.\n  WHY: activation_verify.sh:1145 appends Evidence to step instructions. Non-`.github/` repo paths are never classified, so the tick never ticks them and the tracker never closes. This is a regression of the #10118 behavior, and the fixtures miss it.\n- README.md:3703 and agents.d/9725-operator-step-tick-human-steps.md:2 | severity=NIT | confidence=4\n  PROBLEM: The docs still describe the narrower `--repo`/`-R` rule, while the code (scripts/operator_step_issue.py:1081-1086) now also holds open bare-slug/`github.com` credentials steps and `allow_auto_merge` steps naming longer paths such as `acme/other/settings`.\n  WHY: Operators expect such steps to be ticked and nothing explains why they are not.\n- HARDENING: scripts/operator_step_issue.py:985,1081-1086\n  PROBLEM: `AUTO_MERGE_BARE_SLUG_RE` reads file paths as slugs. Suggested fix: skip candidates followed by `:` and candidates whose first segment is a known repo directory (scripts, tools, docs, tests, prompts, analysis, workflow-templates, changelog.d, agents.d, .claude), then add positive rows with `scripts/foo.py:12` and `docs/plans/x.md`.\n  WHY: Estimated 6 lines. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6c34308e2d85688a89e4d76dda3273b636599edd546410fa0bbadfcc60dfaf9b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11306,
+    "run_id": "49466633275",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49466633275",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215054311_724a8bda68",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11306,
+    "run_id": "49466633275"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T05:43:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

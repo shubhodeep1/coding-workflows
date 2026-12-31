@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/test_and_mark_stable_clarify_negative_wait.sh:166-190 (with .github/workflows/test-and-mark-stable.yml:4344, 4369-4373) | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The runner-wait cap is checked only after the first 1,500-second deadline, so a `CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS` value below 1500 is never enforced for a clarify job that starts between the cap and the first check; the helper takes the `started` branch and gives it a fresh `started_at + 1,500` budget instead of failing on the cap.\n  WHY: With cap=900, a job that starts at t=1000 is first checked at t=1500, where it is classified as `started` with no cap comparison, so the configured cap failure never fires and no `runner_wait_cap` line is written. The default cap of 2700 behaves correctly. Severities differ: openai_gpt-6-luna said MAJOR (mapped to high) and z-ai_glm-5_3-flash said NIT; the highest is used here. anthropic_claude-opus-5_5 checked this point and did not report it. It said the behaviour matches issue #10910 design items 2 and 3, which fail the run only \"when the cap is hit while the job is still queued\". It also said the previous editor rejected the same point.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/test_and_mark_stable_clarify_negative_wait.sh:166-168, 180-187; .github/workflows/test-and-mark-stable.yml:4344, 4369-4373 | severity=MAJOR | confidence=5\n  PROBLEM: The runner-wait cap is checked only after the initial 1,500-second deadline. If the configured cap is below 1,500 seconds, a clarify job that starts after its cap but before the first check takes the `started` branch and gets a fresh 1,500-second budget instead of the cap failure.\n  WHY: With `CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS=900` and a job that starts at 1,000 seconds, the first cap check happens at 1,500 seconds. The helper then sets the deadline to `started_at + 1,500` and never reports that the configured runner-wait cap was exceeded.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/test_and_mark_stable_clarify_negative_wait.sh:166-168 (cap check in the queued branch) and 180-190 (started branch); with .github/workflows/test-and-mark-stable.yml:4344 and 4369-4373 | severity=NIT | confidence=3\n  PROBLEM: A `CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS` value below 1500 is never enforced for a clarify job that gets a runner between the configured cap and the first helper call at the 1500 s deadline. With cap=900, a job that starts at t=1000 is classified as `started` at t=1500 and gets started_at + 1500 with no cap comparison. The reviewer says this is narrower than the started-branch budget finding rejected in earlier rounds.\n  WHY: An operator who sets the cap below 1500 s gets a wait that ignores that bound, the gate outcome is more lenient than configured, and no `runner_wait_cap` line is written. With the default configuration no pass/fail result is wrong.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fc9b4b7df0fcc71cbd5e49b32c424e11e71c954194c95345fc93698ddbf04928",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10938,
+    "run_id": "48081670636",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48081670636",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208154629_e3d9f086ea",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10938,
+    "run_id": "48081670636"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T15:46:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

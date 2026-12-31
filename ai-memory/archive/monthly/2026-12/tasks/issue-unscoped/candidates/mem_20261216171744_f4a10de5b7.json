@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Linked issue \"Fix constraints\": \"The fix must ... ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  expected_change_site: PR description Acceptance table rows tests/test_release_ci_gate.py::ReleaseCiGateTest::test_conclusion_failure_names_failed_ci_jobs and ::test_failed_jobs_unavailable_when_extra_read_breaks (both marked red-on-base)\n  confidence=[3]\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: Both rows still read \"not run\" in the PR body, no file in the PR records a run against the base, only test_failed_jobs_only_from_run_owning_failed_check is recorded as run both ways (severity NIT; previously marked TASK_GAP_DEFERRED because it is a PR-body record, not code)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP: Requirement: Linked issue \"Fix constraints\": \"The fix must ... ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  Expected change site: PR description Acceptance table rows tests/test_release_ci_gate.py::ReleaseCiGateTest::test_conclusion_failure_names_failed_ci_jobs and ::test_failed_jobs_unavailable_when_extra_read_breaks (both marked red-on-base)\n  Evidence of absence: Both rows still say \"not run\"; no file in the PR records a run against the base; the autofix editor comment says the original red-on-base tests could not be run against the base (single-commit snapshot); only the new test_failed_jobs_only_from_run_owning_failed_check is recorded as run both ways. Belongs in the PR body; earlier run marked it TASK_GAP_DEFERRED.\n  SEVERITY: NIT | ISSUE_CONFIDENCE: 3\n- HARDENING (scripts/release_ci_gate.sh, _rcg_failed_jobs, comment \"The read is held to two attempts so it does not delay the fail line.\" and the \"GH_RETRY_MAX_ATTEMPTS=2 gh_retry gh api ...\" call): two attempts can still let gh_retry sleep on rate limit (GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS default 600, gh_helpers.sh line 3190), delaying the fail line by minutes. Fix: also set GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS=0 or reword the comment. ~1-2 lines.\n- HARDENING (scripts/release_ci_gate.sh, _rcg_failed_jobs, URL \"check-runs?filter=latest&per_page=100\" with the owner_suite name loop): filter=latest keeps only the newest check-run per name, so with two ci.yml runs for the SHA a same-named newer run in the other suite could hide a failed owner-suite job and show failed_jobs=none (not verified whether filter=latest dedupes across suites). Fix: use filter=all and keep the highest-id check-run per name inside owner_suite. ~6 lines.\n- HARDENING_RISK_SCORE: 1\n- All other checklist categories (security, correctness, concurrency, error paths, performance, index/DB, naming, trust boundary): NONE.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP: Requirement: Linked issue \"Fix constraints\": \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  Expected change site: PR description Acceptance table rows tests/test_release_ci_gate.py::ReleaseCiGateTest::test_conclusion_failure_names_failed_ci_jobs and ::test_failed_jobs_unavailable_when_extra_read_breaks (both labeled \"red-on-base\")\n  Evidence of absence: Both rows still read \"not run\" in the PR body. The last run added red-on-base evidence for test_failed_jobs_only_from_run_owning_failed_check, but the original rows remain unrecorded. Previously marked TASK_GAP_DEFERRED; reported once as residual at NIT only.\n  SEVERITY: NIT | ISSUE_CONFIDENCE: 3\n- HARDENING (scripts/release_ci_gate.sh line 255 comment and line 258 `GH_RETRY_MAX_ATTEMPTS=2 gh_retry ...`): gh_retry (scripts/gh_helpers.sh:3267-3286) sleeps up to GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS (default 600s) between attempts on rate limit, contradicting the comment; GH_RETRY_MAX_ATTEMPTS=1 never sleeps (gh_helpers.sh:3280-3283) and the path is already fail-open. Fix: set GH_RETRY_MAX_ATTEMPTS=1 or reword the comment. 1 line.\n- HARDENING_RISK_SCORE: 1\n- All other checklist categories (correctness, security, concurrency, error paths, performance, index/DB, naming, trust boundary): NONE.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ca49dd284db099c944dd7a3f5199af80a17da3115dec6968a5a0ec8438a6b8ec",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11408,
+    "run_id": "49848556993",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49848556993",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216171744_f4a10de5b7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11408,
+    "run_id": "49848556993"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T17:17:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should a non-security `duplicate-of:<id>` finding on a path the editor can't change be recorded, so that it opens no follow-up issue?\nChoices:\nA) Reuse the #10680 note path: it becomes accepted-residual, is listed in the editor summary as a note of its own kind (for example `duplicate`), and gets its own default-on switch next to `REVIEW_UNREACHABLE_SKIP_NONACTIONABLE`. This extends the existing mechanism and avoids the reset at line 2356. (RECOMMENDED)\nB) Follow the audit plan literally: keep status `unreachable` with a new `u_followup=\"suppressed\"` value, keep the row in `review_unreachable_all.tsv`, and change the ledger reader at line 2356 so `suppressed` is kept across rounds.\nC) Leave the ledger alone. Instead, carry `duplicate-of` in the eighth column (widen the regex at line 2697) and have `review_unreachable_followup_sync()` in `scripts/review_apply_fixes.sh` skip those rows.\nQ2: Should the duplicate be suppressed only when its parent finding is tracked somewhere else? (In #10506/#10509 every finding pointed at `001`, which fix-up #10374 tracks; the parent may not be in the current round at all.)\nChoices:\nA) Suppress only when the parent `<id>` is in the current round and is reachable for the editor, or is itself unreachable with a pending or `#N` follow-up. Otherwise keep today's follow-up. (RECOMMENDED)\nB) Always suppress a non-security `duplicate-of:` finding, whatever state the parent is in (the audit plan's wording).\nC) Suppress only when the parent is an unreachable finding with a follow-up (pending or `#N`), so the duplicate is covered by that issue.\nQ3: A finding that was already unreachable in an earlier round, with a follow-up still pending, is reclassified this round as `duplicate-of:` or `non-actionable`. Should it stop producing a follow-up too? (#10680 deliberately leaves these entries untouched.)\nChoices:\nA) No. Keep the #10680 rule: entries that are already unreachable stay as they are, and only findings newly reaching an unreachable path are affected. (RECOMMENDED)\nB) Yes. If the row's follow-up is still `pending` (no issue created yet), apply the new classification and skip the follow-up. Rows that already have an `#N` issue stay as they are.",
+  "fingerprint": "cb7355422084451abbe832db8547421ee1415ae6735c21473e8756dc42b17642",
+  "lineage": {
+    "issue_number": 11993,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51741038692",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51741038692",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261225064313_67961aeabb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11993,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51741038692"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11993 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-25T06:43:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

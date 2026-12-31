@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nThis is the plan for issue #12044. It only changes `tests/e2e_smoke_canary.txt`.\n\nPlanning ref: `main` @ `36c339b4ae0ba89179f354cfd435475edb0057ce`. The `Integration branch mismatch:` line reads `unknown`, not `true`, so it does not block the plan.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: this is a single smoke canary data file, and no workflow after merge depends on its exact content\n\n## Functions or modules to implement\nNone. This is a data-file edit only. The whole file is replaced with exactly these three lines, each ending in a newline (LF):\n```\nstatus: ok\nrun_id: alt-51869967899\nupdated-by: ai-pipeline\n```\nToday the file has two lines: `status: ok` and `decompose-run: 41445772297`. The new content drops the `decompose-run:` line.\n\n## Data structures affected\nOnly the plain-text content of the canary file.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Line endings and trailing newline\n- Chosen: LF line endings, with a single newline after the last line. This matches the file's current style, which ends every line with an LF.\n- Alternatives considered: no newline after the last line; CRLF line endings.\n- Why: it keeps the repository's convention and is the most likely reading of \"exactly these three lines\".\n\n## Security considerations\nNo trust boundaries, endpoints, secrets or external input are involved. The file holds no credentials. The abuse surface is nil.\n\n## Potential risks or edge cases\n- About 10 test files mention the canary filename, for example `tests/test_e2e_editor_smoke_canary.py` and `tests/test_review_apply_fixes_smoke_deterministic.py`.\n- In `tests/test_e2e_editor_smoke_canary.py`, both content checks are skipped unless `E2E_CANARY_FILE` and the expected run id are set. They are set only by Phase 4b of `test-and-mark-stable.yml`, so normal CI should not depend on the file's committed content.\n- If some other test does hard-code the old `decompose-run` line, CI will show it. The fix then belongs to that test, but that file is outside this issue's scope.\n- Mismatch to flag: the issue's run id is `alt-51869967899`. It is copied exactly as written and not checked against any run.\n\n## Testing considerations\nRun `pytest tests/test_e2e_editor_smoke_canary.py`. Without the Phase 4b variables it skips as expected. Also confirm the file's bytes match the spec exactly, for example with `cat -A` or `diff` against the expected three lines.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies one file and its exact content. No helpers, workflows or tests need to change, so the plan keeps to the requested scope and replaces the file's content only.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-26T00:28:54Z newest=2026-12-26T00:28:32Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this is a single smoke canary data file, and no workflow after merge depends on its exact content\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "4c1d2f9dd271c7d9d353266282b1d16e150147d493e06c243bb44c89b4ef14b6",
+  "lineage": {
+    "issue_number": 12044,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51870906114",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51870906114",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12044"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261226003522_3032d883dc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12044,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51870906114"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #12044",
+  "timestamps": {
+    "created_at": "2026-12-26T00:35:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

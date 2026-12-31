@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/scaler-hold-capped-ci.md:2 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The pre-existing fragment says a run goes to GitHub-hosted runners \"as soon as neither condition holds\". The new `CI_CAP_HOLD_MIN_SECONDS` gate (tools/runner_scaler/runner_scaler/reconcile.py:1957) now keeps the run held for the first 600 s even when neither condition holds.\n  WHY: This is stale documentation that misdescribes the shipped admission behavior and will mislead operators reading the architecture section. The reviewer rated it NIT, which is mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/scaler-hold-capped-ci.md:2 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The pre-existing fragment says a run goes to GitHub-hosted runners \"as soon as neither condition holds\". The new `CI_CAP_HOLD_MIN_SECONDS` gate (tools/runner_scaler/runner_scaler/reconcile.py:1957) now keeps the run held for the first 600 s even when neither condition holds, so the fragment's bullets contradict each other.\n  WHY: No runtime failure. The documentation is stale and misdescribes the shipped admission behavior.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "656c7d9097352095a71ec86d309948e5f0c5108edc286234fb3846ca7019a1cf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12357,
+    "run_id": "52234655193",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52234655193",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228061404_d3998daeee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12357,
+    "run_id": "52234655193"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T06:14:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The code already does what AUD-005 asked for. In `scripts/issue_pr_audit.py`, `blocked_latch()` (L1151-1178) calls `is_tracker_item()` (L1145-1148) at L1158 and returns `\"\"` for any open item with a label in `TRACKER_PARKING_LABELS` (L123-132). That list covers `ai:security-audit`, `ai:operator-step` and `ai:retro`. The label list can be overridden through `ISSUE_PR_AUDIT_TRACKER_LABELS` (read at L278-292), as the fix plan proposed. All of this landed in #10454, which GitHub facts show as closed (completed). The fix plan differs from the code in two places, and both differences were chosen on purpose in #10454:\n- **Hard-block labels:** a tracker that also carries a hard-block label is not latched. The check runs before the hard-block latch. `tests/test_issue_pr_audit.py` L590 asserts `[label, \"ai:needs-human\"]` returns `\"\"`, and `agents.d/10454-issue-pr-audit-tracker-labels.md` documents the ordering.\n- **`ai:auto-heal-source`:** it is on the tracker list, so items parked under it are not latched either.\n\nThe fix plan was model-written from a report dated 2026-12-01 and itself says to re-validate it. Overturning an approved, tested design on that basis would invent requirements. An operator can already get the old latching back without a code change by setting `ISSUE_PR_AUDIT_TRACKER_LABELS=none` or by supplying a custom list. So this issue needs no code change. The planner and implementer cannot close issues, so the planner should record a no-change / not-planned result rather than open a pull request.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/issue_pr_audit.py L118 (HARD_BLOCK_LABELS), L120-132 (TRACKER_PARKING_LABELS), L278-292 (ISSUE_PR_AUDIT_TRACKER_LABELS parsing), L1145-1178 (is_tracker_item, blocked_latch)\n    - tests/test_issue_pr_audit.py L580-609 (test_tracker_labels_never_latch, test_tracker_labels_none_restores_previous_latch)\n    - agents.d/10454-issue-pr-audit-tracker-labels.md\n  steps:\n    - Planner records that AUD-005 (fingerprint 72a9cd99e85a) was already delivered by #10454 and changes no repository files.\n    - Planner cites the line references above as evidence and emits the no-change / not-planned decision.\n  replaces_acceptance_criterion: Add a tracker-label exclusion to blocked_latch() and tests for idle `ai:security-audit`, `ai:operator-step` and `ai:awaiting-approval` items.\n  equivalence_argument: The existing tests already show idle tracker items are not latched and non-tracker items with `ai:needs-human` still are. An idle `ai:awaiting-approval` issue is still latched because that label is not on TRACKER_PARKING_LABELS, so it reaches the stall checks at L1163-1177. The only open behaviour differences (hard-block trackers, `ai:auto-heal-source`) are documented decisions from #10454 and can be reverted through the existing override variable.\n  reversibility: A human who wants option B, C or D can file a new issue. For a no-code stopgap, set the repository variable ISSUE_PR_AUDIT_TRACKER_LABELS to `none` or to a custom list, for example one without `ai:auto-heal-source`.",
+  "fingerprint": "88a76b52c8dcf8006ac59ae5ce6f9920bf467c494c58f5d07c04004119b77759",
+  "lineage": {
+    "issue_number": 11992,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51741529709",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51741529709",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11992"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261225064821_f962845669",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11992,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51741529709"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11992",
+  "timestamps": {
+    "created_at": "2026-12-25T06:48:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

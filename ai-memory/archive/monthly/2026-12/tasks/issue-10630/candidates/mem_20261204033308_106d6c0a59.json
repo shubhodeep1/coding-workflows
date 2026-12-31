@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10630,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10630\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10633\",\"pr_number\":10633,\"branch\":\"ai/issue-10630\",\"run_id\":\"47258596302\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47258596302\",\"changed_files\":[\"changelog.d/10630-prepush-stamp-read-cap.md\",\"tests/test_prepush_affected_tests.py\",\"workflow-templates/.claude/hooks/prepush_affected_tests.py\"]}",
+  "fingerprint": "2552ce43a050cb4db1c9b640e0edff59b7d90322536340caad7cf04d802bf486",
+  "lineage": {
+    "issue_number": 10630,
+    "parent_ids": [],
+    "pr_number": 10633,
+    "run_id": "47258596302",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47258596302",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10633"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261204033308_106d6c0a59",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10630,
+    "level": "run",
+    "pr_number": 10633,
+    "run_id": "47258596302"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10630: https://github.com/shubhodeep1/coding-workflows/pull/10633",
+  "timestamps": {
+    "created_at": "2026-12-04T03:33:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

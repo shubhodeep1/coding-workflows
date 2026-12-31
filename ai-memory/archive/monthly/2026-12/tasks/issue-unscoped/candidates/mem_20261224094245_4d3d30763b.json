@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_candidate_follow.sh:1108 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The inline comment \"# The age and tracking issue of an extended freeze, on its lines only.\" is stale, because the new code at lines 1111-1115 also emits `age_secs=` on plain `frozen` lines.\n  WHY: The comment contradicts the updated header comment at line 115 and misleads readers of the block that was just changed (reported as severity NIT, with no runtime failure).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_promote_candidate_follow.py:742 | hardening suggestion (HARDENING_RISK_SCORE: 1)\n  PROBLEM: In test_crash_release_on_unprotected_branch_keeps_the_action (around line 742), no test exercises the `unprotected` line with `action=frozen` and a known freeze age, although the changelog says it now carries `age_secs=<n>`.\n  WHY: Suggested fix: add one exact-line assertion for a fresh annotated freeze with `_branch(protected=False)`, `event=\"schedule\"` and `hour=\"00\"`, expecting `PROMOTE_CANDIDATE_FOLLOW outcome=unprotected action=frozen age_secs=3600 protected=false` (about 4 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/promote_candidate_follow.sh:1108 | severity=NIT | confidence=5\n  PROBLEM: The inline comment \"# The age and tracking issue of an extended freeze, on its lines only.\" is stale, because the new code at lines 1111-1115 now also emits `age_secs=` on plain `frozen` lines.\n  WHY: No runtime failure. The comment contradicts the updated header comment at line 115 and misleads readers of the block that was just changed.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9ca2087244a4d1d2c7d29bd3006f3956f31c713fffceb70bd1c02edd599faae7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11938,
+    "run_id": "51555288029",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51555288029",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224094245_4d3d30763b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11938,
+    "run_id": "51555288029"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-24T09:42:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

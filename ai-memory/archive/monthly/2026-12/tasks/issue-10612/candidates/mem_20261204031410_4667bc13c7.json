@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10612,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10612\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10631\",\"pr_number\":10631,\"branch\":\"ai/issue-10612\",\"run_id\":\"47240165776\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47240165776\",\"changed_files\":[\".github/workflows/cancel_on_pr_close.yml\",\".github/workflows/orchestrate_poll.yml\",\".github/workflows/review_autofix.yml\",\"README.md\",\"agents.d/10612-claude-live-copy-premerge-hold.md\",\"changelog.d/10612-claude-live-copy-premerge-hold.md\",\"scripts/operator_step_issue.py\",\"scripts/orchestrate_poll_process.sh\",\"scripts/pr_checks_lib.sh\",\"scripts/review_merge_train.sh\",\"scripts/sync_claude_live_copies.py\",\"tests/claude_template_drift.py\",\"tests/test_claude_live_copy_premerge_hold.py\",\"tests/test_merge_lease.py\",\"tests/test_needs_human_head_latch_release.py\",\"tests/test_operator_step_issue.py\",\"tests/test_pr_base_freshness_gate.py\"]}",
+  "fingerprint": "5d8e3d198eb2cf4be12482d18dddd63c0dfd18faee89adebab151c80a323eb23",
+  "lineage": {
+    "issue_number": 10612,
+    "parent_ids": [],
+    "pr_number": 10631,
+    "run_id": "47240165776",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47240165776",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10631"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261204031410_4667bc13c7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10612,
+    "level": "run",
+    "pr_number": 10631,
+    "run_id": "47240165776"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10612: https://github.com/shubhodeep1/coding-workflows/pull/10631",
+  "timestamps": {
+    "created_at": "2026-12-04T03:14:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

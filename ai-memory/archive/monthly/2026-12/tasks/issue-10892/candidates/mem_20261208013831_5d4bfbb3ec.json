@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Agent web access with a self-learning allowlist (5 phases)\",\"issues\":[{\"id\":\"p1-proxy-web-mode\",\"title\":\"Web egress P1: web-broker proxy mode, tiered list files, and web_egress_config.py\",\"priority\":1},{\"id\":\"p2-claude-fetch-wiring\",\"title\":\"Web egress P2: Claude WebFetch wiring through the web-broker in the isolated launchers\",\"priority\":2},{\"id\":\"p3-opencode-fetch-wiring\",\"title\":\"Web egress P3: OpenCode reviewer webfetch through the web-broker (--web-fetch on|off)\",\"priority\":3},{\"id\":\"p4-record-collection\",\"title\":\"Web egress P4: upload-web-egress-records composite action in every agent job\",\"priority\":4},{\"id\":\"p5-daily-allowlist-review\",\"title\":\"Web egress P5: daily deterministic allowlist review in workflow-log-analysis collect-logs\",\"priority\":5}],\"dependency_edges\":[{\"from\":\"p1-proxy-web-mode\",\"to\":\"p2-claude-fetch-wiring\"},{\"from\":\"p2-claude-fetch-wiring\",\"to\":\"p3-opencode-fetch-wiring\"},{\"from\":\"p2-claude-fetch-wiring\",\"to\":\"p4-record-collection\"},{\"from\":\"p4-record-collection\",\"to\":\"p5-daily-allowlist-review\"},{\"from\":\"p1-proxy-web-mode\",\"to\":\"p5-daily-allowlist-review\"}]}",
+  "fingerprint": "60d230e988b35cb5d5560212850d2ddbb5fb2530ae7ad9c97604a2a3d7fc6335",
+  "lineage": {
+    "issue_number": 10892,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47960713510",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47960713510",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261208013831_5d4bfbb3ec",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10892,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47960713510"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Agent web access with a self-learning allowlist (5 phases)' into 5 issues (tracking #10892)",
+  "timestamps": {
+    "created_at": "2026-12-08T01:38:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

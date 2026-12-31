@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The cause can't be proven from the repo. How should the plan go ahead?\nChoices:\nA) Paste the `RUNNER_BOOT` console lines or the `RUNNER_SCALER outcome=boot_report` lines for droplet `do-runner-tele-funtoken-msg-scoring-2cbf1a2e` (or another droplet that failed after 00:48Z), plus `ls -ld /opt /opt/hostedtoolcache` from a live droplet if you can get it. The plan then fixes the proven cause.\nB) Plan without proof: harden `runner-boot.sh` against the likely causes (make sure `/opt` can be traversed and that the tool cache's owner and mode are right when `self_check` runs), and add the tool-cache owner, mode and parent permissions to the `self_check_passed` and `runner_exited` boot reports so the next failure shows the cause. Add `runner-boot.sh` to `files_touched`. (RECOMMENDED)\nC) Diagnostics only: add the boot-report fields and the `CLAUDE_CLI_INSTALL` log line, change no boot behaviour, and fix in a follow-up issue once the evidence is in.\nQ2: Should the `install-claude` action also repair the missing tool cache during the job, so the 8 blocked TFMS PRs get unstuck even if the boot-side fix misses?\nChoices:\nA) Yes. When `RUNNER_TOOL_CACHE` is missing or not writable, run `sudo -n install -d -o \"$(id -un)\"` on it before `setup-node`, and log the repair on the `CLAUDE_CLI_INSTALL` line. On GitHub-hosted runners the directory already exists, so nothing happens there. If `sudo -n` fails, just report. (RECOMMENDED)\nB) No. Only report the failure with the `CLAUDE_CLI_INSTALL` line from the earlier plan, and fix only in the boot script.\nC) Yes, but only on runners whose `RUNNER_NAME` starts with `do-runner-`.",
+  "fingerprint": "cf22d612bb0d3aa58e18a2b15baadcb9ced4d2175ab6953aa8ab4fe9f81066cd",
+  "lineage": {
+    "issue_number": 11412,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49968958114",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49968958114",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261217034216_31536148ed",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11412,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49968958114"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11412 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-17T03:42:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cIf the workflow files grow, move the shared park block into a script both workflows source, keeping step names and ids.\u201d\n  expected_change_site: The shared dependency-wait handler in `.github/workflows/clarify.yml` and `.github/workflows/plan.yml`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR adds duplicated `already_resolved` dispatch and status handling to both workflow steps, but does not extract the shared park block into a script. The workflow files grow in the added hunks. (SEVERITY: NIT. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each looked at this pass-1 gap and did not report it, because the requirement only applies once the files approach the 480,000-byte size guard.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Not a finding: the README.md line 488 change from \"third requeue\" to \"fourth requeue\" matches `scripts/dependency_wait_resume.py:191` (`ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE = 3`) and the check at line 1605 (`phase_count >= ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE`). It also matches the README \"Dependency waits\" bullet at line 4920, the changelog fragment, the agents fragment and `test_requeue_resolved_posts_one_answer_then_repeats`.\n- Pass-1 task gap (extracting the park block into a shared script) not reported: the requirement only applies if the files grow toward the size threshold. The reviewer could not measure byte sizes, and no test-gate report shows a failure from `tests/test_workflow_file_size_limit.py`.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- Not a finding: the README \"a fourth requeue\" wording matches `ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE` = 3 with a `>=` check. The \"Dependency waits\" section, the changelog fragment and the agents fragment use the same wording.\n- Pass-1 task gap not a gap: the extraction only applies if the files grow. The PR adds about 23 lines (about 2 KB) to each of `clarify.yml` and `plan.yml`, far below the 480,000-byte guard; this was not measured with `wc -c`. Step names and ids are unchanged.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cIf the workflow files grow, move the shared park block into a script both workflows source, keeping step names and ids.\u201d\n  Expected change site: The shared dependency-wait handler in `.github/workflows/clarify.yml` and `.github/workflows/plan.yml`.\n  Evidence of absence: The PR adds duplicated `already_resolved` dispatch and status handling to both workflow steps, but does not extract the shared park block into a script. The workflow files grow in the added hunks.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Not a finding: the README.md line 488 change from \"third requeue\" to \"fourth requeue\" matches `scripts/dependency_wait_resume.py:191` (`ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE = 3`) and line 1605 (blocks when `phase_count >= 3`). It is consistent with the README \"Dependency waits\" section, the changelog fragment, the agents.d fragment and `test_requeue_resolved_posts_one_answer_then_repeats` (`(2, \"resumed\"), (3, \"repeat\")`).\n- Pass-1 task gap skipped: the extraction only applies if the files grow. Each handler step grows by about 25 lines (about 1 KB), nowhere near the 480,000-byte trigger, and the pre-push gate reports zero failures from the change, including the size-limit test.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b077b147b3f8fd7162a13989bda4fe9b2ead2702d951952f7e64254c95f54020",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11541,
+    "run_id": "50515135225",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50515135225",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219172952_b339653e30",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11541,
+    "run_id": "50515135225"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T17:29:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

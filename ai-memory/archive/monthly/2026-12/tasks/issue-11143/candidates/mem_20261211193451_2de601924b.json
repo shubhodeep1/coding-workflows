@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Please give the `::error::DEEP_VERIFY_FAILED phase=<phase> step=<step> reason=<reason>` line and the GitHub Actions run URL from a `test-and-mark-stable.yml` release-gate run that failed after #11081. Run 48548732123 is from before #11081, so its log does not have this line.\nChoices:\nA) I am pasting the exact `::error::DEEP_VERIFY_FAILED ...` line and its run URL in my `/answer` (or in a comment on #11117), and the fix should address only that `phase`/`step`/`reason`. (RECOMMENDED)\n**Note:** pick A only if you paste the real line and URL. An `/answer` of just \"Q1: A\" with no line gives planning the same missing input, and it will block again.\nB) No release-gate run has failed since #11081, so there is no line yet. Keep this issue open with no code change until a failing run produces one.\nC) A failing run since #11081 exists, but its log has no `DEEP_VERIFY_FAILED` line (for example, deep verify failed before the diagnostic step ran). I am pasting the run URL and the failing step's error output instead, so the missing line can be treated as the bug to fix.",
+  "fingerprint": "e77acc36526de8c7a885970d81e94103a119aaf12c8e474d2201f921e2921bb9",
+  "lineage": {
+    "issue_number": 11143,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48858482303",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48858482303",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261211193451_2de601924b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11143,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48858482303"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11143 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-11T19:34:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

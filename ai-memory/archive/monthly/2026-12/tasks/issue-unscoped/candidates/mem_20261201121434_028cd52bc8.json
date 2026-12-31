@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_evaluate_gate.sh:1045-1048 | severity=low | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The fingerprint cap reason (FINGERPRINT_CAP_REASON) is exported from the force_rb_judge helper before the reason normalization (the default to 'none') happens.\n  WHY: Empty or malformed helper output reaches the resolver as an empty reason, which makes the park-on-unverified logic less robust; the source rated this NIT (mapped to low). anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash raised the same site only as a non-defect hardening suggestion and said it is safe today.\n- scripts/review_conflict_resolve.sh:3279 | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The conflict-marker regex patterns only match bare markers and will fail if the merge-file output includes labels (e.g., <<<<<<< ours).\n  WHY: Unparsed labelled blocks would make combined acceptance fail closed and park eligible resolutions; the source rated this NIT (mapped to low). anthropic_claude-sonnet-5_5 disputes it because `re.match` with `^<{7}(?: |$)` matches `<<<<<<< ours` (scripts/review_conflict_resolve.sh:3276-3279).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Post one comment that names each rejected region (file and line range).\"\n  expected_change_site: scripts/review_conflict_resolve.sh, _resolver_provenance_park\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The current implementation (lines 3955-3962) caps the number of listed rejected regions at 50, counting the remainder instead of naming them.\n- requirement: The combined-resolution commit body must list the new lines.\n  expected_change_site: scripts/review_conflict_resolve.sh, _resolver_combined_commit_message\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The implementation at lines 4155-4161 lists at most 200 new lines and counts the remaining lines instead of listing them.\n- requirement: AD-2 specifies that a combined resolution may add up to five new lines per hunk.\n  expected_change_site: scripts/review_conflict_resolve.sh, `_verify_resolution_provenance` line accounting\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Lines 3733-3755 group pending hunks by conflict block and reject when the total new lines across that block exceed the budget, so separate hunks that each stay within the budget are rejected when their combined total exceeds it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- scripts/review_autofix_step_evaluate_gate.sh:lines 1045-1048, the force_rb_judge branch, `FINGERPRINT_CAP_REASON=\"${frj_marker_reason}\"` | HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1)\n  PROBLEM: The reason is forwarded to the gate outputs as the helper printed it, before any token check.\n  WHY: Empty or malformed output only makes the resolver treat the head as a first failure, which is retryable and does not park, so this is safe today and not a defect. Suggested fix: assign only when `[[ \"${frj_marker_reason}\" =~ ^[a-z][a-z0-9_]{0,80}$ ]]` (2 lines).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_autofix_step_evaluate_gate.sh:Lines 1045-1048 | severity=NIT | confidence=4\n  PROBLEM: FINGERPRINT_CAP_REASON is exported from the force_rb_judge helper before the reason normalization (the default to 'none').\n  WHY: An empty or malformed helper output reaches the resolver as an empty reason, which reduces the robustness of the park-on-unverified logic.\n- scripts/review_conflict_resolve.sh:Line 3279 (combined_blocks parsing) | severity=NIT | confidence=3\n  PROBLEM: The conflict-marker regex patterns only match bare markers and will fail if the merge-file output includes labels (e.g., <<<<<<< ours).\n  WHY: Conflict blocks would go undetected, so combined acceptance fails closed and parks eligible resolutions with \"bounds\" or \"outside_conflict\" reasons.\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: \"Post one comment that names each rejected region (file and line range).\"\n  Expected change site: scripts/review_conflict_resolve.sh, _resolver_provenance_park.\n  Evidence of absence: The current implementation (lines 3955-3962) caps the number of listed rejected regions at 50, counting the remainder instead of naming them.\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: The combined-resolution commit body must list the new lines.\n  Expected change site: scripts/review_conflict_resolve.sh, _resolver_combined_commit_message.\n  Evidence of absence: The implementation at lines 4155-4161 lists at most 200 new lines and counts the remaining lines instead of listing them.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: AD-2 specifies that a combined resolution may add up to five new lines per hunk.\n  Expected change site: scripts/review_conflict_resolve.sh, `_verify_resolution_provenance` line accounting.\n  Evidence of absence: Lines 3733-3755 group pending hunks by conflict block and reject when the total new lines across that block exceed the budget. Thus, separate hunks that each stay within the budget are rejected when their combined total exceeds it.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- scripts/review_autofix_step_evaluate_gate.sh:force_rb_judge branch, FINGERPRINT_CAP_REASON forwarding block (~lines 1045-1048) | HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1)\n  PROBLEM: The reason value is copied before the `none` defaulting and without a token-pattern check (Copilot comment 4753009665).\n  WHY: The remaining behaviour is safe because the resolver treats any non-matching reason as a first failure, so this is advisory only. Suggested fix: assign only when `[[ \"${frj_marker_reason}\" =~ ^[a-z][a-z0-9_]{0,80}$ ]]` (2 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4be6fec648dd577002cb5623464fdd696546c2ce2a65bbc4a1ad335caeb2abed",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10397,
+    "run_id": "46628404065",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46628404065",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201121434_028cd52bc8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10397,
+    "run_id": "46628404065"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 5 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T12:14:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

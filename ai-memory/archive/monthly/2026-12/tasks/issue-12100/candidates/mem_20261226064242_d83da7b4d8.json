@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which path closed #10660 is unknown, and implementation runs can't read past Actions logs or the issue's close history. What should this change cover?\nChoices:\n- A: Only add safeguards: when the merge handler decides the issue should stay open but it's already closed, reopen it (with the guard in Q2) and log `PARTIAL_DELIVERY ... outcome=reopened`. Also log a skip reason on the silent marker-mismatch return at line 316, and add the regression fixture shaped like #10661's body. No guessed changes to any other close path. (RECOMMENDED)\n- B: Everything in A, plus add the `partial_delivery.py pr-body-status` check to every other close path we can find (the poller's close sweeps in `scripts/orchestrate_poll_process.sh`, and any other place that closes issues), even though none is confirmed as the closer.\n- C: Do nothing for now. I'll first post the closer evidence (the `PARTIAL_DELIVERY` / `close_merged_issues_sweep` log lines and who closed the issue) in a comment, and the change will be scoped to the path that actually failed.\nQ2: When should the merge handler reopen a partial-delivery issue that is already closed?\nChoices:\n- A: Only when the issue was closed by the pipeline login within 10 minutes of the PR merge. If the close time or closer can't be read, don't reopen; log a reason and leave the issue unchanged. (RECOMMENDED)\n- B: Whenever the pipeline login closed it, no matter how long ago.\n- C: Whenever it was closed within 10 minutes of the merge, no matter who closed it. **Note:** this can reopen an issue a person closed on purpose.",
+  "fingerprint": "9b69c8e19a419b32a2fc4110bfa694f696d014fdd4316273301863d3b378d135",
+  "lineage": {
+    "issue_number": 12100,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51910136925",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51910136925",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226064242_d83da7b4d8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12100,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51910136925"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12100 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T06:42:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

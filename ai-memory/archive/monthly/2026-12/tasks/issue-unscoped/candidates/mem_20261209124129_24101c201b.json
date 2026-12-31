@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cPrint one line per `files_touched` entry that is a glob over an automation prefix,\u201d and list the globbed automation entries in the advisory.\n  expected_change_site: `scripts/files_touched_scope_guard.py`, `files_touched_glob_grant_findings`; the clarify advisory renderer in `.github/workflows/clarify.yml`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `files_touched_glob_grant_findings` stops collecting after 50 findings (lines 395\u2013397), and the clarify renderer also slices the results to 50 (`$found[:50]`). For an issue with more than 50 matching entries, the remaining entries are not linted or included in the advisory. (Reviewer severity: NIT.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cPrint one line per `files_touched` entry that is a glob over an automation prefix,\u201d and list the globbed automation entries in the advisory.\n  Expected change site: `scripts/files_touched_scope_guard.py`, `files_touched_glob_grant_findings`; the clarify advisory renderer in `.github/workflows/clarify.yml`.\n  Evidence of absence: `files_touched_glob_grant_findings` stops collecting after 50 findings (lines 395\u2013397), and the clarify renderer also slices the results to 50 (`$found[:50]`). For an issue with more than 50 matching entries, the remaining entries are not linted or included in the advisory.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9a1e908f4bc543de516bc186e12e8953873b3b888bd4d77c72ca33a425c1bc9d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10999,
+    "run_id": "48294822469",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48294822469",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209124129_24101c201b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10999,
+    "run_id": "48294822469"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T12:41:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

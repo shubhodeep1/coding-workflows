@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_poll_test_sharding.py:MovedPromote10432StepsContractTest.jobs() | severity=low | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The jobs() method re-parses the large .github/workflows/ci.yml file on every call, and the test methods call it repeatedly inside loops over the 47 moved steps.\n  WHY: The repeated parsing slows the tests and adds CI runner time; the source rated it NIT, mapped here to low, and anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash said they were not re-reporting it because the same pattern exists in about 40 earlier classes and a prior round recorded it as non-blocking.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_ci_poll_test_sharding.py:MovedPromote10432StepsContractTest.jobs() | severity=NIT | confidence=4\n  PROBLEM: YAML parsing overhead in test suite\n  WHY: The jobs() method reparses the large .github/workflows/ci.yml file on every call. It is used repeatedly within loops for the 47 moved steps in multiple test methods, which significantly slows down test execution and increases CI runner time.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a29d6f8093935feda41505c6d7f9ebd21e821facb104a35862af1f79ba960361",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10434,
+    "run_id": "46698674177",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46698674177",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201194140_17ed7a1681",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10434,
+    "run_id": "46698674177"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T19:41:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:488 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `DEPENDENCY_WAIT_RESUME_ENABLED` row in the env var table says \"a repeat (or a third requeue in the same phase) goes to `ai:blocked` with `reason=already_resolved_repeat`\", which puts the per-phase cap one requeue too early. In the code, `ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE = 3` and `_requeue_resolved_outcome` blocks only when `phase_count >= ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE`, so three requeues post and only the fourth is blocked.\n  WHY: Nothing fails at runtime, but this operator-facing row contradicts the code, `test_requeue_resolved_posts_one_answer_then_repeats`, the README \"Dependency waits\" section, the changelog fragment and the agents fragment. All three reviewers rated it NIT, mapped here to low, so they did not disagree on severity. Reviewers raised it in earlier rounds and it is still unfixed. The fix is one word: change \"third\" to \"fourth\".\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:488 | severity=NIT | confidence=5\n  PROBLEM: Line 488, the `DEPENDENCY_WAIT_RESUME_ENABLED` row in the env var table: \"a repeat (or a third requeue in the same phase) goes to `ai:blocked` with `reason=already_resolved_repeat`\". It gives the per-phase cap one requeue too early. With `ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE = 3` and `_requeue_resolved_outcome` returning `repeat`/`cap` only when `phase_count >= ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE`, the third requeue still posts and only the fourth is blocked. `test_requeue_resolved_posts_one_answer_then_repeats` pins this behaviour.\n  WHY: The code is correct. The env var row contradicts the README \"Dependency waits\" section at line 4920, the changelog fragment (\"three per (issue, phase)\") and the agents fragment. Earlier rounds raised it as non-blocking and it is still unfixed. The fix is \"third\" \u2192 \"fourth\".\n- HARDENING (risk score 1): scripts/dependency_wait_resume.py `resume()`, lines 1198-1209, and `_requeue_resolved_outcome`, line 1623 (the `last_timed_out` branch).\n  PROBLEM: If the comment POST fails without a timeout and the rollback `gh.remove_label(issue.number, BLOCKED_LABEL)` at line 1205 then times out, `last_timed_out=True` is read as a comment timeout. That causes an unneeded GraphQL issue read and comments read, and logs `detail=comment_timeout` instead of `detail=resume`.\n  WHY: The result is still the `ai:blocked` path, so only diagnostics and API budget are affected. Suggested fix: store `gh.resume_comment_timed_out` right after `gh.comment(...)`, default it to False, and test it in `_requeue_resolved_outcome` instead of `last_timed_out` (about 4 lines).\n- The reviewer verified the last-run diff (the `resume_comment_attempted` flag at line 399, its reset at line 1167, its set at line 1197, and its check at line 1620) as correct. It reported no task gaps: all of the issue's deliverables are present.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:488 | severity=NIT | confidence=5\n  PROBLEM: The `DEPENDENCY_WAIT_RESUME_ENABLED` row in the env var table (line 488) says \"a repeat (or a third requeue in the same phase) goes to `ai:blocked` with `reason=already_resolved_repeat`\", which states the per-phase cap one requeue too early. With `ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE = 3` and `phase_count >= ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE`, three requeues post and the fourth is blocked. `test_requeue_resolved_posts_one_answer_then_repeats` pins this behaviour.\n  WHY: Nothing fails at runtime. An operator would expect the block one requeue earlier than it happens. The README \"Dependency waits\" section, the changelog fragment and the agents fragment all correctly say \"a fourth in the same phase\".\n- The reviewer checked the last-run diff (the `resume_comment_attempted` flag) and found no defect. It reported no hardening suggestions (HARDENING_RISK_SCORE: 0).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:488 | severity=NIT | confidence=5\n  PROBLEM: Line 488, the `DEPENDENCY_WAIT_RESUME_ENABLED` row, says \"a repeat (or a third requeue in the same phase) goes to `ai:blocked` with `reason=already_resolved_repeat`\", which states the per-phase cap one requeue too early. In the code, `ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE = 3` (line 191) and `_requeue_resolved_outcome` blocks only when `phase_count >= ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE` (line 1605), so only the fourth attempt is blocked. The module docstring (scripts/dependency_wait_resume.py:80), the README \"Dependency waits\" section (~line 4921: \"a fourth in the same phase\"), the changelog fragment and the agents fragment all match the code.\n  WHY: Nothing fails in the code. The operator-facing contract drifts: an operator would expect the loop to be cut one attempt earlier than the code allows. Reviewers flagged it in rounds 1 and 2, it was judged non-blocking, and it is still unfixed.\n- The reviewer judged the last-run diff (the `resume_comment_attempted` guard and `test_requeue_resolved_label_timeout_before_post_skips_the_reread`) correct. It reported no hardening suggestions (HARDENING_RISK_SCORE: 0).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "731c09c40cdcd5d1e2a0a19669b4045123c3737476216629ba75b7cad374ab68",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11541,
+    "run_id": "50507370189",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50507370189",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219164911_f79814bf19",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11541,
+    "run_id": "50507370189"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T16:49:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

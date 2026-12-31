@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/10889-tg-group-pool.md:1-10 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The merge-conflict resolution re-added a fragment whose content is already folded into agents.md:3049-3051, 6488-6489 and 7197-7198, and the folded body at agents.md:3051 still lists the stale `promo_copy` hourly kind. The result is two contradictory copies of the section.\n  WHY: `scripts/assemble_agents.py` `fold()`/`apply_block()` only append with no dedupe, so the next fold duplicates the section and registry entries. Meanwhile prompts that render pending fragments next to agents.md see both contradictory descriptions. The reviewers rated this MAJOR (mapped to high). The fix is to carry the fragment body into agents.md:3051 and delete the fragment.\n- agents.d/10889-tg-group-pool.md:6-10 (agents.md:6488-6489, 7197-7198) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The registry block re-adds the `TG_GROUP_POOL` and `TG_GROUP_POOL_ENGINE` bullets and their `LOG_PREFIX.name=` lines, which already exist in agents.md.\n  WHY: `apply_block` (scripts/assemble_agents.py:304-330) has no check for existing entries, so the next fold lists both prefixes twice in the contractual \"Stable log prefixes\" registry. The reviewers rated this NIT (mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Resolve the conflicts and merge this PR so the bug fix on `stable` is also present on `main`.\" The only listed conflict is agents.d/10889-tg-group-pool.md.\n  expected_change_site: agents.d/10889-tg-group-pool.md (delete it, as stable's fold did) and agents.md:3051 (carry main's current fragment body)\n  confidence=[4]\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: The merge head still contains agents.d/10889-tg-group-pool.md in full, and agents.md:3051 still holds stable's stale folded text naming `promo_copy`. The conflict was resolved by keeping both sides, not by reconciling them. (z-ai_glm-5_3-flash reported no task gap and judged the PR intent delivered.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/10889-tg-group-pool.md:1-10 | severity=MAJOR | confidence=5\n  PROBLEM: Stable's release fold had already folded this fragment into agents.md and deleted it. The resolution kept main's whole fragment instead of stable's deletion and did not carry main's newer body into agents.md. The head therefore has two contradicting copies: agents.md:3051 lists the old hourly kinds including `promo_copy`, and fragment line 4 lists the current kinds.\n  WHY: `assemble_agents.py` `fold()` (line 426) and `apply_block()` (lines 287-330) only append. The next fold appends a second section, and meanwhile prompts render both descriptions.\n- agents.d/10889-tg-group-pool.md:6-10 | severity=NIT | confidence=4\n  PROBLEM: The registry block re-adds the `TG_GROUP_POOL` and `TG_GROUP_POOL_ENGINE` bullets and `LOG_PREFIX.name=` lines that already exist at agents.md:6488-6489 and 7197-7198.\n  WHY: The fold is not idempotent, so the contractual registry lists both prefixes twice after the next fold.\n- TASK_GAP (CONSENSUS TASK GAPS shape): Requirement: \"Resolve the conflicts and merge this PR so the bug fix on `stable` is also present on `main`.\" Expected change site: agents.d/10889-tg-group-pool.md (delete) and agents.md:3051 (carry current body). Evidence of absence: the fragment is still present in full, and agents.md:3051 still holds the stale `promo_copy` text. | severity=MAJOR | confidence=4\n- HARDENING: replace agents.md line 3051 with fragment line 4, then delete the fragment (HARDENING_RISK_SCORE: 3).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/10889-tg-group-pool.md:1-10 | severity=MAJOR | confidence=5\n  PROBLEM: The merge retains a fragment whose content is already in agents.md (3049-3051, 6488-6489, 7197-7198). The folded section is also stale about `promo_copy` compared with the current fragment and the #11180 behavior update.\n  WHY: Agent context includes both the folded text and pending fragments, so readers get duplicate, inconsistent documentation now. The next assembly appends the fragment again, duplicating the section and the contractual log-prefix entries.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/10889-tg-group-pool.md:1-10 | severity=MAJOR | confidence=4\n  PROBLEM: The forward-merge resolution re-added the fragment although its content is already folded into agents.md. The registry block (lines 7-10) is identical to agents.md:6488-6489 and 7197-7198, and the body (line 4) matches agents.md:3051. `fold()` (scripts/assemble_agents.py:426-453) has no dedupe, and the `check` gate only validates parseability, so CI stays green. The designed `carry_fragment` path (assemble_agents.py:341-383, #11137) was not run. agents.md:3051 still lists `promo_copy`, which #11180 removed from every cadence (`tests/test_tg_group_pool.py:240-245`).\n  WHY: No crash today. The next release fold commits duplicate registry entries and a contradictory duplicate narrative section that needs manual cleanup. Prompts rendering pending fragments see both descriptions meanwhile.\n- agents.md:6488-6489, 7197-7198 (agents.d/10889-tg-group-pool.md:7-10) | severity=NIT | confidence=4\n  PROBLEM: The kept fragment re-carries the `TG_GROUP_POOL` and `TG_GROUP_POOL_ENGINE` registry bullets and `LOG_PREFIX.name=` lines, and `apply_block` (scripts/assemble_agents.py:304-330) inserts them again without checking.\n  WHY: After the next fold the contractual registry lists both prefixes twice, with no CI failure.\n- HARDENING: run the #11137 carry path (`python3 scripts/assemble_agents.py carry-main ...`) and delete the fragment (HARDENING_RISK_SCORE: 3).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d3144ee15096126fa883d8b90c9a88f43ee33be7c052be963c92a38bc906a8c4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11257,
+    "run_id": "49205372946",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49205372946",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214035900_d6f591ac80",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11257,
+    "run_id": "49205372946"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T03:59:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

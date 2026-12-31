@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: When the plan's implementation sections change, how should a held wave issue whose PR has not merged be re-planned, and when is the hold lifted?\nChoices:\nA) Automatic. The poller re-runs planning on each held issue, with the new plan text and the diff added to its context. The hold lifts once a new plan comment records the new plan blob SHA. If a wave's PR is open but not merged, the PR is held from merging until the issue has been re-planned and re-implemented on the same PR. (RECOMMENDED)\nB) Automatic re-planning for issues that are still before implementation. A wave with an open, unmerged PR keeps going and gets a fix-up issue after it merges, the same as a merged wave.\nC) Manual. The issue stays held until an operator re-plans it (for example with `/reclarify`). The poller only comments and holds.\nQ2: Goal 2 says the project-to-main PR stays blocked until the finding is closed **and** \"the fix has reached the integration branch.\" A plan fix such as #10913 merges into the plan branch, which never reaches `orchestrator/project-<N>`. What should count as the fix reaching the integration branch?\nChoices:\nA) Every re-plan or fix-up issue created by the plan change (Goal 1) that came after the finding has its PR merged into the integration branch. (RECOMMENDED)\nB) The merge commit of the finding's fix PR is an ancestor of the integration branch head. This only passes if that fix targeted the integration branch, or the plan branch was merged to main and synced in.\nC) The finding issue is closed and the integration branch has received any commit since it closed. No link to a specific fix is checked.\nQ3: In the dispatch guard (Goal 3), what should the command do when no `security-audit.yml` run exists for the plan PR's head? `security-audit.yml` is never started by a pull-request event.\nChoices:\nA) Dispatch `security-audit.yml` itself with `ref=<plan branch>` and `pr_number=<plan PR>`, wait for that run, then apply the high/critical check. (RECOMMENDED)\nB) Stop and report that the plan head has not been audited. Do not dispatch.\nC) Dispatch with a warning in the report that the plan head is unaudited.\nNote: if the plan is already on the default branch, or has no plan PR, the guard is skipped with a one-line note whatever you pick here.\nQ4: Where should the dispatch guard go? `/implement-plan-claude` only runs `/implement-plan-ai`'s steps 1\u20138 with two differences.\nChoices:\nA) In `.claude/commands/implement-plan-ai.md`, as a step before dispatch. Both `/implement-plan-ai` and `/implement-plan-claude` then get the guard. (RECOMMENDED)\nB) Only in `.claude/commands/implement-plan-claude.md`, as an extra difference, exactly as the issue's automation table says. `/implement-plan-ai` keeps dispatching without the guard.",
+  "fingerprint": "c18192607b5290920344eace5a547aed7b5c1f95a8df66cf6972b8a052387007",
+  "lineage": {
+    "issue_number": 10944,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48070588690",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48070588690",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261208134923_37efeb8771",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10944,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48070588690"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #10944 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-08T13:49:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

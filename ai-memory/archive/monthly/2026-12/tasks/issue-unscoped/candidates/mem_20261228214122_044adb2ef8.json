@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_gh_job_log_escape_flag_contract.py:63-99 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_violations()` (`if FLAG in _statement_window(lines, idx): continue`) accepts `--allow-escape-sequences` anywhere in the \u00b12-line `_statement_window()` (WINDOW_LINES = 2), and that window includes comment lines (which `_hits()` skips) and neighbouring calls; so a comment naming the flag, or a flagged neighbouring read, hides an unflagged job-log read. The PR's own comment at scripts/stable_e2e_step_wait_review.sh:447 sits in the window of the call at line 448, and `test_detector_flags_missing_flag` has no case for either pattern.\n  WHY: A later edit that drops the flag from such a call would still pass `test_every_gh_job_log_read_passes_escape_flag`; `gh` would then refuse the log, the caller would treat it as empty, and the silent log_unreadable / status-polling fallback from #12428 would come back. Reviewers agree the current tree is correct. Severity is disputed: z-ai_glm-5_3-flash rated it MAJOR (mapped to high here); the other three rated it NIT because nothing fails at runtime today.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_gh_job_log_escape_flag_contract.py:_statement_window() (start = min(start, max(0, idx - WINDOW_LINES)); end = min(len(lines), idx + WINDOW_LINES + 1); return \"\\n\".join(lines[start:end])), used by _violations() (\"if FLAG in _statement_window(lines, idx): continue\"), with WINDOW_LINES = 2 | severity=NIT | confidence=4\n  PROBLEM: The \u00b12-line window keeps comment lines (which _hits() drops) and neighbouring calls, so a comment naming the flag, or a nearby flagged call, lets an unflagged job-log read pass. The comment at scripts/stable_e2e_step_wait_review.sh line 447 falls in the window of the call at line 448. scripts/check_failure_triage.sh lines 2839-2841 follow the same comment-then-call pattern. test_detector_flags_missing_flag has no case for either pattern.\n  WHY: The current tree is correct (checked by grep), so CI is not affected today. If the flag is later removed from a call next to such a comment or flagged call, the contract test still passes, gh refuses the log, and the caller falls back as in #12428. The wait-review reads have a second, per-line check in tests/test_test_and_mark_stable_live_log_cooldown.py::test_live_log_fetches_pass_escape_flag; reads in other files do not. Rated NIT because nothing fails at runtime today.\n  HARDENING: in _statement_window(), drop \"#\"-prefixed window lines and lines other than idx that match JOB_LOG_ENDPOINT_RE (or stop the window at them); add two test_detector_flags_missing_flag cases (flag only in a preceding comment; bare call two lines after a flagged call). Estimated 8 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_gh_job_log_escape_flag_contract.py:`_statement_window()` and `_violations()` (`if FLAG in _statement_window(lines, idx): continue`), with `WINDOW_LINES = 2`. | severity=NIT | confidence=4\n  PROBLEM: The \u00b12-line window includes comment lines and neighbouring calls, so a bare job-log read passes if a flagged read or a comment naming the flag is within two lines of it. The comment at `scripts/stable_e2e_step_wait_review.sh:447` sits in the window of the call at line 448. `tests/test_gh_job_log_escape_flag_contract.py::test_detector_flags_missing_flag` has no case for either pattern.\n  WHY: Removing the flag from such a call would not fail `test_every_gh_job_log_read_passes_escape_flag`, so the silent fallback from #12428 would come back. In the wait-review script, `test_live_log_fetches_pass_escape_flag` still catches it; elsewhere the contract test is the only guard. This is a detection gap, not a present failure.\n  HARDENING: filter `#` lines out of the window; count a neighbour line only when it is a backslash continuation or part of the same bracketed call; add two detector cases. Estimated 6 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_gh_job_log_escape_flag_contract.py:Lines 69-74 and 99 | severity=NIT | confidence=5\n  PROBLEM: The detector counts any `--allow-escape-sequences` in a nearby line window as belonging to the job-log request, including the comment directly above the wait-review coverage read.\n  WHY: If that read loses the flag, the detector still finds it in the comment and passes; a nearby flagged request can mask an unflagged one in the same way. CI misses the regression and `gh` refuses the log read.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_gh_job_log_escape_flag_contract.py:`_statement_window` lines 63-74 and `_violations` line 99 (`if FLAG in _statement_window(lines, idx): continue`), with `_hits` line 82 excluding comment lines | severity=MAJOR | confidence=4\n  PROBLEM: The \u00b12-line window (plus backslash continuation lines) includes comment lines that `_hits` skips. scripts/stable_e2e_step_wait_review.sh:447 is the comment \"# Job logs carry ANSI colour codes; gh refuses such a body without --allow-escape-sequences.\" directly above the call at line 448, so dropping the flag from line 448 (or 910/1088) would still pass `test_every_gh_job_log_read_passes_escape_flag`. A bare read within 2 lines of a flagged read is masked the same way. `test_detector_flags_missing_flag` (lines 143-160) has no case for either shape.\n  WHY: A future edit that brings back an unflagged job-log read would pass CI; `gh` refuses the log and the wait silently falls back to status polling / `log_unreadable`, so the contract test fails at its sole purpose.\n  FIX: in `_violations`, search for FLAG only in the statement's own lines (the hit line plus its backslash continuations); keep the window only for multi-line Python calls; add a detector case with a flag-naming comment next to a bare call.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f8655f689eebde532e57350516bc722e411de6c0c518fac771d7d0247789cae7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12437,
+    "run_id": "52387677834",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52387677834",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228214122_044adb2ef8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12437,
+    "run_id": "52387677834"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T21:41:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10945,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10945\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10974\",\"pr_number\":10974,\"branch\":\"ai/issue-10945\",\"run_id\":\"48131598266\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48131598266\",\"changed_files\":[\".github/workflows/check_failure_triage.yml\",\".github/workflows/implement.yml\",\".github/workflows/issue_pr_status.yml\",\".github/workflows/test-and-mark-stable.yml\",\".github/workflows/update_workflows.yml\",\".github/workflows/validation-refresh.yml\",\"README.md\",\"agents.d/alert-relay-p2-senders.md\",\"changelog.d/alert-relay-p2-senders.md\",\"scripts/gh_helpers.sh\",\"scripts/implement_handle_guard_block.sh\",\"scripts/tg_helpers.sh\",\"tests/test_alert_relay_senders.py\",\"tests/test_alert_self_fix_break_glass.py\",\"tests/test_alert_triage_watchdog.py\",\"tests/test_implement_post_codex_recovery.py\",\"tests/test_runner_scaler_clients.py\",\"tests/test_tg_helpers_alert_inbox.py\",\"tools/runner_scaler/runner_scaler/alerts.py\"]}",
+  "fingerprint": "018964226dfa2a2d9adc6a989833c0021169612fb6f6b38a3a98aeab20bc0c1c",
+  "lineage": {
+    "issue_number": 10945,
+    "parent_ids": [],
+    "pr_number": 10974,
+    "run_id": "48131598266",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48131598266",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10974"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261208211007_eede8967dd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10945,
+    "level": "run",
+    "pr_number": 10974,
+    "run_id": "48131598266"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10945: https://github.com/shubhodeep1/coding-workflows/pull/10974",
+  "timestamps": {
+    "created_at": "2026-12-08T21:10:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

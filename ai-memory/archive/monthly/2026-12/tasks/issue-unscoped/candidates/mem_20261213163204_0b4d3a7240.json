@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_poll_test_sharding.py:7530-7531 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above MOVED_PROMOTE_10432_STEPS still says the self-test step runs on leg 4 and that leg 4 takes no #10432 step, but the self-test now runs on leg 6 and leg 4 takes two #10432 steps.\n  WHY: Future budget-watch moves rely on this comment and could overload leg 4 (severity NIT in all sources).\n- tests/test_ci_poll_test_sharding.py:6846-6849 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: A class docstring still names leg 4 as the self-test leg (\"since #11156 on leg 4.\") without the repair annotation.\n  WHY: The stale docstring misleads leg-placement decisions (severity NIT in all sources).\n- tests/test_ci_poll_test_sharding.py:7334-7336 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: A class docstring still says the step runs on leg 4 (see MovedSystemPythonLegFourteen11156StepsContractTest) without the repair annotation.\n  WHY: The stale docstring misleads leg-placement decisions (severity NIT in all sources).\n- .github/workflows/ci.yml:6059-6060 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The #10662 comment still says \"leg 4 is the validation self-test leg (leg 14\", but the self-test now runs on leg 6.\n  WHY: The comment gives wrong capacity guidance for the next budget-watch leg choice (severity NIT in both sources).\n- agents.d/11156-validation-selftest-leg-6.md:2 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The fragment says \"supersedes the leg named by the #11156 leg-4 fragment\", which points at a fragment file instead of an issue number.\n  WHY: Once fragments are folded into agents.md the reference points at nothing and the section holds two disagreeing CI_SUBTEST_* bullets (severity NIT). z-ai_glm-5_3-flash checked this and dropped it as style-only.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_ci_poll_test_sharding.py:7530-7531 (also 6849, 7336) | severity=NIT | confidence=4\n  PROBLEM: The registry comment and two docstrings still name leg 4 as the self-test leg and say leg 4 takes no #10432 step.\n  WHY: Leg 4 now carries 4 guarded steps, exactly the POLL_GROUP_ZERO_11196_MAX_GUARDED_STEPS_PER_LEG cap. A step added there on the strength of these comments would turn test_step_is_guarded_to_an_offload_leg red.\n- agents.d/11156-validation-selftest-leg-6.md:2 | severity=NIT | confidence=3\n  PROBLEM: The fragment references \"the #11156 leg-4 fragment\" instead of issue #11156.\n  WHY: After folding into agents.md the reference dangles, and the section keeps two disagreeing bullets.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:6059-6060; tests/test_ci_poll_test_sharding.py:6846-6849, 7334-7336, 7530-7531 | severity=NIT | confidence=4\n  PROBLEM: These comments still describe leg 4 as the validation self-test leg or say it takes no moved steps, but the workflow runs the self-test on leg 6.\n  WHY: The wrong capacity guidance can lead to adding work to an already-loaded leg.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_poll_test_sharding.py:7530-7531 | severity=NIT | confidence=4\n  PROBLEM: The comment above MOVED_PROMOTE_10432_STEPS says leg 4 takes none of the #10432 steps, but leg 4 now takes two of them plus the #10956 judges step.\n  WHY: The comment is the per-leg load guide for the next budget-watch move, and a wrong statement could repeat the collision this PR repairs.\n- tests/test_ci_poll_test_sharding.py:6848-6849, 7335-7336 | severity=NIT | confidence=4\n  PROBLEM: Two class docstrings still give leg 4 as the step's current leg with no repair annotation.\n  WHY: The PR annotated the sibling comments and missed these two.\n- .github/workflows/ci.yml:6059 | severity=NIT | confidence=4\n  PROBLEM: The #10662 comment still says \"leg 4 is the validation self-test leg (leg 14\".\n  WHY: Every other self-test-leg reference got the repair note, so this one misguides the next leg choice.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "36080779470367d24a6c79d86d1bcc4e2821acda006d5dc1569fe20c58e6f2b9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11236,
+    "run_id": "49133010028",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49133010028",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213163204_0b4d3a7240",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11236,
+    "run_id": "49133010028"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 4 multi-reviewer item(s) across 5 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T16:32:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

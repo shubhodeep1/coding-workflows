@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_enable_auto_merge.sh:471-473 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The opt-in `PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true` covers only the wait at line 452, so the post-wait freshness re-check's inline-merge call to `_pr_base_sync_inline_merge` at line 473 runs its inner wait (scripts/pr_checks_lib.sh:3801) without the opt-in. That inner wait returns `ok` even when an optional check on the update head failed, `INITIAL_HEAD_SHA` becomes `PR_BASE_SYNC_INLINE_HEAD`, and line 598 runs `gh pr merge --squash --auto --match-head-commit \"${INITIAL_HEAD_SHA}\"` with no opted-in wait having checked that head.\n  WHY: On an unprotected base where `ORCH_FINAL_MERGE_REQUIRED_CHECKS` is unset (the default/TFMS case), a failed optional check such as `ruff-exception-gate` on the inline update head still gets auto-merged, which repeats the #6627 failure. All reviewers said severity=MAJOR, mapped here to high. Suggested fix: prefix the line-473 call with `PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true`, and change the `text.count(\"PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true\") == 2` assertion in tests/test_pr_checks_lib_optional_failing_check.py::CallerOptsIn.test_review_enable_auto_merge_opts_in_on_its_wait to 3.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_enable_auto_merge.sh:Lines 471-473 (also 596-598; scripts/pr_checks_lib.sh line 3801) | severity=MAJOR | confidence=4\n  PROBLEM: The new opt-in `PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true` is only on the wait at line 452. When that wait polled and the base then moved, line 473 takes the inline-merge path. The Step 4 wait inside `_pr_base_sync_inline_merge` runs without the opt-in, never fills `PR_CHECKS_LAST_OPTIONAL_FAILED_COUNT`, and reaches the `ok` return at pr_checks_lib.sh lines 2458-2460. `INITIAL_HEAD_SHA` then becomes `PR_BASE_SYNC_INLINE_HEAD`, and no later wait runs before line 598 enables squash auto-merge. The line-427 path is safe because the line-452 wait runs again on the new head.\n  WHY: With an unprotected base and `ORCH_FINAL_MERGE_REQUIRED_CHECKS` unset, an optional check such as `ruff-exception-gate` can fail on the inline update head, and the PR still auto-merges at once, which is the #6627 failure. Fix: add the prefix to the line-473 `_pr_base_sync_inline_merge` call, and change the test count in tests/test_pr_checks_lib_optional_failing_check.py::CallerOptsIn.test_review_enable_auto_merge_opts_in_on_its_wait from 2 to 3, with an assertion for the line-473 call.\n- Task completeness: NONE. Plan steps 1, 2, 4 and 5 are delivered. Step 3 (`REVIEW_HEAD_GATE`) was excluded by AD-3, and the `deterministic-skip-merge` job is listed under \"Deferred scope\".\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_enable_auto_merge.sh:Lines 471-473 | severity=MAJOR | confidence=5\n  PROBLEM: The inline merge path calls `_pr_base_sync_inline_merge` without `PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true`, so it skips the new optional-failure gate.\n  WHY: The wait at `scripts/pr_checks_lib.sh:3801` runs without the opt-in, so a failed optional check on the update head does not block it. The helper can return success, and the script then reaches the auto-merge call at line 598 for that head.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_enable_auto_merge.sh:line 473 (inner wait at scripts/pr_checks_lib.sh:3801; merge at scripts/review_enable_auto_merge.sh:596-598) | severity=MAJOR | confidence=5\n  PROBLEM: The opt-in covers only the wait at line 452. On the line-473 inline path, the Step-4 wait at pr_checks_lib.sh:3801 runs without the prefix. `_pr_checks_completed` never fills `PR_CHECKS_LAST_OPTIONAL_FAILED_COUNT`, so the wait returns `ok`. `INITIAL_HEAD_SHA` is reassigned to `PR_BASE_SYNC_INLINE_HEAD`, the line-492/503 guards pass, and line 598 runs `gh pr merge --squash --auto` on a head that no opted-in wait evaluated. The opt-in does not leak past line 452 (`test_the_opt_in_does_not_leak_past_the_call` pins `OPTIN_AFTER=unset`).\n  WHY: On an unprotected base using the built-in default required set (the TFMS case), a head with a failed optional check (e.g. `ruff-exception-gate`) is merged at once, so TFMS PR #6627 repeats. Fix: prefix the line-473 call with `PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true`, and update `CallerOptsIn.test_review_enable_auto_merge_opts_in_on_its_wait` in tests/test_pr_checks_lib_optional_failing_check.py so its count goes from 2 to 3.\n- Task completeness: NONE. Step 3 (`REVIEW_HEAD_GATE`) was excluded by AD-3, and deterministic-skip-merge is documented as deferred scope. Steps 1, 2, 4 and 5 are delivered.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c7262e80ae2d321dbf695741bcd138ec31f933a1cf1ff5c508e353de5a8a6f63",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11283,
+    "run_id": "49281085421",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49281085421",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214121625_f9ac827a2f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11283,
+    "run_id": "49281085421"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T12:16:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

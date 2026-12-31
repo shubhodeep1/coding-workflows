@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Everything left on this heal issue is outside what it is allowed to change. How should it proceed?\nChoices:\nA) Close this heal issue as fully delivered within its scope by PR #11028. A maintainer files a normal issue in this repository with `files_touched:` set to `scripts/ai_engine.sh`, `scripts/implement_step_run_codex_implementation.sh`, `tests/test_ai_engine.py`, an implement-loop test file and a `changelog.d/` fragment. That issue carries fix 1 (the `reason=transfer_rejected` label and the cleaned-up `CODEX_ISOLATION` lines) and fix 2 (stop after two identical rejections, plus the retry note). The lockfile fix is filed in `shubhodeep1/fun-token-multi-chain`. Closing also lets a later failure report open a new heal generation with a fresh scope, instead of being added as another occurrence comment here. Note: open PRs #11015 (issue #11012) and #10954 already touch `scripts/ai_engine.sh` and `tests/test_ai_engine.py`, so the new issue should be ordered after them or checked against them. (RECOMMENDED)\nB) Keep this issue open and wait (`WAITING: release=shubhodeep1/coding-workflows@stable contains=shubhodeep1/coding-workflows#11028`) until the consumer syncs and fails again, so the archived `stderr-<account>.txt` names the real rejection cause, then reclarify. **Note:** fixes 1 and 2 stay out of scope even after that, so this only postpones the same question. While the issue stays open, new reports keep landing here as occurrence comments.\nC) Close this heal issue and accept the diagnostics-only result, with no follow-up issue for fixes 1 and 2. The consumer keeps spending 5 attempts per failing implement run until someone acts on the archived cause by hand.",
+  "fingerprint": "56c835480ae506da9ef82cff46f93d14a555b86cf02beb2bae7397704fcf6668",
+  "lineage": {
+    "issue_number": 11026,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48447174258",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48447174258",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261210014241_f101b0f7cb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11026,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48447174258"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11026 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-10T01:42:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

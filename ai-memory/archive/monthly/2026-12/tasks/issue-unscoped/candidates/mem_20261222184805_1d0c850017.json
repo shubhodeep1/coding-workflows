@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_codex_stall_guard_scripts.py:850-856 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `test_codex_stall_guard_forwarded_term_still_kills_term_ignoring_child`, the inline readiness loop sends SIGTERM as soon as the child's PID file appears; it does not wait for `heartbeats/codex-<child_pid>.json`, the file the guard writes only after its signal handlers are installed.\n  WHY: If SIGTERM arrives before `signal.signal` at `scripts/codex_stall_guard.sh:499-501`, the guard dies without forwarding the signal or arming its SIGKILL timer, so the TERM-ignoring child survives and the assertion at :863 fails intermittently; both reviewers rated it NIT (mapped to low), and anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 listed the same code only as a hardening suggestion (opus calls the race unreachable in practice).\n- tests/test_codex_stall_guard_scripts.py:892-895 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: In the `_start_forward_grace_guard` exception cleanup, `child_pid` can still be `None`, so `_kill_pid_if_running(child_pid)` returns without signalling the child.\n  WHY: The guard starts the child with `start_new_session=True` (scripts/codex_stall_guard.sh:378-384), so `proc.kill()` does not reach it, and the child (sleeping 30 s) keeps running on the CI runner and can overlap later tests; the reviewer rated it NIT (mapped to low), and anthropic_claude-opus-5_5 listed it only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a defect): tests/test_codex_stall_guard_scripts.py | `test_codex_stall_guard_forwarded_term_still_kills_term_ignoring_child`, lines 843-856 (the inline PID-file wait loop, then `proc.send_signal(signal.SIGTERM)`)\n  PROBLEM: The loop treats the child's PID file as proof the guard is ready instead of waiting for the heartbeat file, which makes it inconsistent with the hardened helper; the race is not reachable in practice.\n  WHY: Suggested fix is to replace the Popen call and loop with `_start_forward_grace_guard(tmp, \"guard_forward_kill_test\", child_body, \"1\", subprocess.DEVNULL)` (about 8 lines, a net reduction).\n- HARDENING (not a defect): tests/test_codex_stall_guard_scripts.py | `_start_forward_grace_guard`, the `except BaseException:` block at lines 892-896\n  PROBLEM: If the guard exits early or the deadline passes after the child wrote its PID file but before the loop read it, `child_pid` is None and `_kill_pid_if_running(None)` does not signal the child.\n  WHY: The child was started with `start_new_session=True` (scripts/codex_stall_guard.sh:383), so `proc.kill()` does not reach it; suggested fix is to retry the PID-file read once in the `except` block (2 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING: tests/test_codex_stall_guard_scripts.py | `test_codex_stall_guard_forwarded_term_still_kills_term_ignoring_child` inline wait loop\n  PROBLEM: SIGTERM can reach the guard before line 501 installs its handlers; the guard then dies with the default action, no SIGKILL timer is armed, and the TERM-ignoring child survives.\n  WHY: The child-PID assertion would fail intermittently on a loaded runner; suggested fix is to replace the loop with `_start_forward_grace_guard(tmp, \"guard_forward_kill_test\", child_body, \"1\", subprocess.DEVNULL)` (about 8 lines, a net reduction). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_codex_stall_guard_scripts.py:851-856 | severity=NIT | confidence=4\n  PROBLEM: The readiness loop sends SIGTERM as soon as the child PID file appears, without waiting for the guard's signal handlers to be installed; the updated `_start_forward_grace_guard` helper at lines 881-889 waits for the heartbeat for this reason, but this loop does not.\n  WHY: If SIGTERM arrives before `signal.signal` at `scripts/codex_stall_guard.sh:499-501`, the guard exits without forwarding the signal or starting its kill timer, the TERM-ignoring child stays alive, and the test fails intermittently at line 863.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_codex_stall_guard_scripts.py:`test_codex_stall_guard_forwarded_term_still_kills_term_ignoring_child`, lines 850-856 | severity=NIT | confidence=4\n  PROBLEM: The inline loop treats the child's PID file as proof the guard is ready and does not wait for `heartbeats/codex-<child_pid>.json`; the guard installs its TERM handlers at scripts/codex_stall_guard.sh:499-503 and writes the heartbeat only at :530, while the child (spawned at :378-384) writes its PID file earlier.\n  WHY: If SIGTERM at :856 lands before the handlers are installed, the guard dies with the default action and never arms the SIGKILL timer, the TERM-ignoring child survives, and the assertion at :863 (`not _pid_is_running(child_pid)`) fails intermittently on a loaded runner.\n- tests/test_codex_stall_guard_scripts.py:`_start_forward_grace_guard`, exception cleanup at lines 892-895; `_kill_pid_if_running` at lines 115-117 | severity=NIT | confidence=4\n  PROBLEM: When readiness times out before the child has written its PID file, `child_pid` is `None` and `_kill_pid_if_running` returns without signalling anything.\n  WHY: The child was launched with `start_new_session=True` (scripts/codex_stall_guard.sh:378-384), so on the failure path (the `AssertionError` at :891) the child keeps running on the CI runner after the test fails and can overlap later tests.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "52cdb0cecacadc340a8fe79ae1e6abed6af7b5786d5c52a0efa422305e451350",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11729,
+    "run_id": "51134560539",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51134560539",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222184805_1d0c850017",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11729,
+    "run_id": "51134560539"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T18:48:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

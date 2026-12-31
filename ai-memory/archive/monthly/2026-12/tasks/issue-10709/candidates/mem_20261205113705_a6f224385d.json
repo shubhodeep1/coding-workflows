@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10709,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10709\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10710\",\"pr_number\":10710,\"branch\":\"ai/issue-10709\",\"run_id\":\"47510178575\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47510178575\",\"changed_files\":[\".github/workflows/check_failure_triage.yml\",\".github/workflows/ci.yml\",\".github/workflows/orchestrate_poll.yml\",\"README.md\",\"agents.d/issue-dedup-gate-p3-check-triage.md\",\"changelog.d/issue-dedup-gate-p3-check-triage.md\",\"scripts/check_failure_triage.sh\",\"scripts/orchestrate_poll_process.sh\",\"tests/fixtures/issue_dedup_gate/triage_cases.json\",\"tests/test_check_failure_triage_transient_rerun.py\",\"tests/test_check_failure_triage_workflow_security.py\",\"tests/test_check_triage_dedup_gate.py\",\"tests/test_claude_engine_utility_roles.py\",\"tests/test_orchestrate_poll_workflow_contract.py\",\"tests/test_orchestrator_judges_claude_engine.py\",\"tests/test_poll_pat_budget.py\"]}",
+  "fingerprint": "41fb1b706e6f70b425e200de2e64838a4278b96864b01729014768498f6642fa",
+  "lineage": {
+    "issue_number": 10709,
+    "parent_ids": [],
+    "pr_number": 10710,
+    "run_id": "47510178575",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47510178575",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10710"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261205113705_a6f224385d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10709,
+    "level": "run",
+    "pr_number": 10710,
+    "run_id": "47510178575"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10709: https://github.com/shubhodeep1/coding-workflows/pull/10710",
+  "timestamps": {
+    "created_at": "2026-12-05T11:37:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/env_gap_check.py:93-100,214,221-229,234-239 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Client._open retries and then re-raises http.client.HTTPException, but the three except tuples in check() (lines 214, 227, 237) do not catch it. Most HTTPException subclasses are not OSError.\n  WHY: One such error aborts check() with a traceback. main() never writes the --output or --telegram-output files, and later repositories are never scanned. Gaps already found are lost. The workflow sends only the generic failure message. All three reviewers rated it NIT, so there is no severity disagreement.\n- tools/runner_scaler/env_gap_check.py:75-76,115-117,257,310 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The blob-storage log download in job_log now goes through _open, which increments self.calls. The reported api_calls figure therefore includes blob-storage requests and retries as well as GitHub API requests.\n  WHY: The api_calls telemetry is inflated. It does not affect exit codes or alerting. All three reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/env_gap_check.py:93,214,227,237 | severity=low | confidence=3\n  PROBLEM: Client._open re-raises http.client.HTTPException after one retry, but the three handlers in check() do not list it. BadStatusLine, LineTooLong and IncompleteRead are not OSError. IncompleteRead can also come from the body reads outside _open's retry (`json.load(response)` in get_json and `response.read()` in job_log). The gap predates the last run.\n  WHY: One such error ends check() with a traceback. The --output JSON and --telegram-output body are never written, later repositories are never scanned, and the workflow sends only the generic failure message. Suggested fix: add http.client.HTTPException to the three tuples (3 lines).\n- Hardening suggestion: tools/runner_scaler/env_gap_check.py, Client._open line 76 and job_log lines 116-117. The api_calls figure counts blob-storage requests and overstates GitHub API usage. Suggested fix: count only requests whose URL starts with API, or document the behaviour (1-2 lines).\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/env_gap_check.py:75-76,115-117,257,310 | severity=low | confidence=4\n  PROBLEM: The signed blob-storage download goes through _open(), which increments self.calls. The api_calls value therefore includes blob-storage requests as well as GitHub API requests.\n  WHY: The scan reports an inflated GitHub API call count, so its API-usage telemetry is inaccurate.\n- tools/runner_scaler/env_gap_check.py:93-100,214,221-229,234-239 | severity=low | confidence=4\n  PROBLEM: _open() retries and then re-raises http.client.HTTPException, but check() does not catch it in its listing, droplet-log or hosted-baseline handlers. Subclasses such as BadStatusLine are not necessarily OSError.\n  WHY: A malformed HTTP response can escape check(), abort the scan before the remaining repositories are processed, and skip the normal summary and Telegram-output handling.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/env_gap_check.py:76,116-117,257,310 | severity=low | confidence=4\n  PROBLEM: Client.job_log now routes the blob-storage download through self._open, which increments self.calls on every attempt. The api_calls field (line 257) and the ENV_GAP_CHECK outcome log line (line 310) therefore count blob downloads and retries alongside api.github.com requests.\n  WHY: This is not a scan or exit-code failure, but api_calls no longer means GitHub API calls. On a log-heavy scan it can roughly double, so operators read an inflated number.\n- tools/runner_scaler/env_gap_check.py:93,97-98,214,227,237 | severity=low | confidence=4\n  PROBLEM: Client._open catches http.client.HTTPException, retries once and re-raises it. HTTPException inherits from Exception, not OSError, so none of the three except tuples in check() catch it.\n  WHY: When the retry also raises HTTPException, the exception escapes check() and main() dies with a traceback before writing --output or --telegram-output. Later repositories are never scanned, found gaps are lost, and the workflow sends only the generic failure message. The logs_failed and repos_failed degradation path is bypassed.\n- Hardening suggestion: add http.client.HTTPException to the except tuples at lines 214, 227 and 237 (3 lines).\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dc35d89a3091975e45b6c0eb26388080cfe5fd4322e35eb0261089f1e4bb427d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11410,
+    "run_id": "49896036936",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49896036936",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216210229_f675bd68e9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11410,
+    "run_id": "49896036936"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T21:02:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11412,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11412\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11429\",\"pr_number\":11429,\"branch\":\"ai/issue-11412\",\"run_id\":\"49990443155\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/49990443155\",\"changed_files\":[\".github/actions/install-claude/action.yml\",\".github/workflows/review_autofix.yml\",\"agents.d/11412-claude-cli-install-log.md\",\"changelog.d/11412-claude-cli-install-log.md\",\"tests/test_install_claude_action.py\",\"tests/test_review_autofix_disk_headroom_contract.py\",\"tests/test_runner_scaler_bootstrap.py\"]}",
+  "fingerprint": "1b987aea48078969e88c28135b658493f807f19efcf8773123381937fe546bc9",
+  "lineage": {
+    "issue_number": 11412,
+    "parent_ids": [],
+    "pr_number": 11429,
+    "run_id": "49990443155",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49990443155",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11429"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261217070617_6e38961f36",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11412,
+    "level": "run",
+    "pr_number": 11429,
+    "run_id": "49990443155"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11412: https://github.com/shubhodeep1/coding-workflows/pull/11429",
+  "timestamps": {
+    "created_at": "2026-12-17T07:06:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

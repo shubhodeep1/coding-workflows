@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The fix needs changes to `scripts/stable_e2e_step_verify_cancel_on_close.sh` and `.github/workflows/internal-cancel-on-pr-close.yml`, which are outside this issue's heal scope. How should we proceed?\nChoices:\nA) Close this heal issue and file a normal, non-heal issue (target branch `stable`) whose scope covers both files plus the two Phase 7 test files and `changelog.d/*.md`. The implementation then lands the job-level check, the `heal-pr-reconcile` timeout and the regression tests together. (RECOMMENDED)\nB) Widen this issue's heal scope (an operator re-issues the scope marker through the heal intake) so it includes both files, and keep this issue.\nC) Ship only what fits the current scope: regression tests that reproduce the failure, with no source fix. **Note:** this cannot meet the issue's own rule that the test fails on the reported head and passes with the fix, and it leaves the release gate red.\nQ2: How should this fix relate to open PR #11499, which changes the same Phase 7 wait loop and budget clock in `scripts/stable_e2e_step_verify_cancel_on_close.sh`?\nChoices:\nA) Wait for #11499 to merge into the `stable` lineage, then add the cancel-job status check on top of its code. This avoids a merge conflict and a double change to how the budget clock starts. (RECOMMENDED)\nB) Go ahead now against the current head, and let whichever PR merges second resolve the conflict.\nC) Fold the job-level check into #11499 and close this issue as covered by it.",
+  "fingerprint": "1645ec3a9de5bfd7841bee135820d9070a404f69410442d823ef0c1303a92dbb",
+  "lineage": {
+    "issue_number": 11500,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50358341035",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50358341035",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261218182205_5afc3ba5ee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11500,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50358341035"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11500 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-18T18:22:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

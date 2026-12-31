@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1. Which part of the repository should this issue improve?\nChoices:\nA. One specific pipeline phase workflow (clarify, plan, implement, review/autofix, validate or orchestrate). Name which one in your answer. (RECOMMENDED)\nB. Shared helper scripts or prompts under `scripts/` / `prompts/`. Name the file or mode.\nC. Documentation only (README.md, docs/, agents.d fragments).\nD. Something else. Describe the component or file path.\nQ2. What kind of \"better\" is meant?\nChoices:\nA. Fix a specific bug or failure you have seen. Give the run URL, log line or symptom. (RECOMMENDED)\nB. Lower cost or runtime (fewer runner jobs, fewer API calls, fewer tokens).\nC. Reliability (fewer stalls, retries, flaky steps).\nD. Clearer docs or operator-facing output.\nE. A new capability. Describe the behaviour you want.\nQ3. How will we know the change is done?\nChoices:\nA. A specific failing run, test or symptom no longer happens. Give a reference to it. (RECOMMENDED)\nB. A measurable target, such as runtime, job count or token use falling by a stated amount.\nC. A specific new behaviour or output is present, checked by contract tests.",
+  "fingerprint": "4344c996576ee5b0e731c7d1e015bb721fe24d4bda727e2dbcc816ae6e6c3bda",
+  "lineage": {
+    "issue_number": 11660,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50935037827",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50935037827",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261222003011_60ac53c056",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11660,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50935037827"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11660 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-22T00:30:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

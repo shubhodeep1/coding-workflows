@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_unblock_judge.py:2067-2094 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In merge commit 744344182d0c, line 2090 of `test_only_the_listed_reads_are_wrapped_in_gh_retry` still asserts `== 8`, but the script now has 9 `gh_retry gh api` reads. This PR and #11007 each raised the count from 7 to 8 on the same line, so git merged them with no conflict.\n  WHY: All three reviewers rated this BLOCKER, which is recorded here as critical. The test evaluates `9 == 8` and raises AssertionError. That fails required final CI the same way as on d1fe450e1aef (tests-system-python shards 11, 14 and 19, plus the lint \"Require every CI job to succeed\" step), so the PR cannot merge. The fix: change the assertion to `== 9`, the docstring to \"nine wrapped reads\", and the comment to \"a tenth wrapped read\". No script change is needed.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_unblock_judge.py:line 2090, test_only_the_listed_reads_are_wrapped_in_gh_retry: `assert sum(1 for line in text.splitlines() if \"gh_retry gh api\" in line) == 8`. The docstring at line 2068 says \"the eight wrapped reads\", and the comment at lines 2088-2089 says \"a ninth wrapped read must be added\". | severity=BLOCKER | confidence=5\n  PROBLEM: Merge commit 744344182d0c is stale on this count. This PR added the delivered-hold recheck read (scripts/unblock_judge.sh:4350, `item_delivered_recheck.json`), and #11007 added the heal release wait events read (scripts/unblock_judge.sh:3295, `issues/${ITEM}/events?per_page=100`). Both sides raised the count from 7 to 8 on the same line, so the line still says 8. The script now has 9 `gh_retry gh api` lines, at 313, 3134, 3295, 3340, 3345, 3437, 4350, 4413 and 4551. The test's own tuple at lines 2074-2085 already lists 9 entries.\n  WHY: Every per-read `text.count(read) == 1` check passes, but the exhaustive check evaluates 9 == 8 and raises AssertionError. This is the same failure seen on d1fe450e1aef (judge entry[22]: tests-system-python shards 11, 14 and 19, plus the lint \"Require every CI job to succeed\" step). The fix is `== 9`, \"the nine wrapped reads\" and \"a tenth wrapped read\". No script change is needed: the CONSIST-001 header comments in scripts/unblock_judge.sh, lines 211-212 and 275-278, already name both reads.\n- TASK COMPLETENESS: NONE. The accepted-residual gap (comment-only PRs are left out of `cross_referenced_prs`, and only the 50-event / 20-PR window is read; iss_5697a27691529e30) is not re-raised. The judge deferred it in entries 9, 13, 15, 17 and 26. The merge kept every #10881 deliverable, and no conflict markers remain.\n- HARDENING_SUGGESTION: tests/test_unblock_judge.py, test_only_the_listed_reads_are_wrapped_in_gh_retry, lines 2073-2090. The hard-coded count is kept apart from the list it checks. Bind the tuple to `wrapped_reads = (...)` and assert `sum(...) == len(wrapped_reads)` (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_unblock_judge.py:2067-2090; scripts/unblock_judge.sh has nine `gh_retry gh api` reads at lines 313, 3134, 3295, 3340, 3345, 3437, 4350, 4413, and 4551. | severity=BLOCKER | confidence=5\n  PROBLEM: The contract test lists all nine wrapped reads but still asserts their total is eight at line 2090.\n  WHY: `test_only_the_listed_reads_are_wrapped_in_gh_retry` evaluates `9 == 8` and fails, so the test suite fails.\n- TASK COMPLETENESS: NONE\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_unblock_judge.py:line 2090 (`assert sum(1 for line in text.splitlines() if \"gh_retry gh api\" in line) == 8`), inside `test_only_the_listed_reads_are_wrapped_in_gh_retry` (lines 2067-2094); script counterpart scripts/unblock_judge.sh lines 313, 3134, 3295, 3340, 3345, 3437, 4350, 4413, 4551 | severity=BLOCKER | confidence=5\n  PROBLEM: Merge commit 744344182d0c kept #10881's delivered-recheck read (tests line 2079, script line 4350) and #11007's heal-release-wait events read (tests line 2085, script line 3295). Both sides raised the count from 7 to 8 identically, so the line stayed `== 8`, while the script has exactly 9 `gh_retry gh api` lines. The nine per-read `count == 1` checks pass, and only the exhaustive `9 == 8` check fails.\n  WHY: This is the same CONSIST-001 test that broke required CI on the previous head (judge decision entry[22]: tests-system-python shards 11/14/19 plus the lint \"Require every CI job to succeed\" step). Final CI on 7443441 will fail and block the merge. The fix: `== 9`, the docstring at line 2068 to \"nine wrapped reads\", and the comment at line 2088 to \"a tenth wrapped read\". No script change is needed: the header comments at scripts/unblock_judge.sh lines 211-212 and 275-278 already name both reads.\n- TASK COMPLETENESS: NONE. Every #10881 deliverable is present in the merged head. The comment-named-PRs gap in `cross_referenced_prs` is accepted-residual (iss_5697a2691529e30 / iss_cfc1f6e11bab5a65) and was deferred in entries 9, 13, 15, 17 and 26. The merge resolution is correct: no conflict markers, the CONSIST-001 header is the union of both sides, and no assertions are duplicated or dropped.\n- HARDENING_SUGGESTION: tests/test_unblock_judge.py line 2090, `test_only_the_listed_reads_are_wrapped_in_gh_retry`. The hard-coded literal is kept separately from the read list. Name the tuple `wrapped_reads = (...)` and assert `sum(...) == len(wrapped_reads)` (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ec028a15971f48eecc949528424fcdf549c2dee05801276570600d827dcc2742",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10885,
+    "run_id": "48399003910",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48399003910",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209213853_d5401ced73",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10885,
+    "run_id": "48399003910"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T21:38:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

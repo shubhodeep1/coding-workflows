@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How many times should `force_review` re-arm a terminal head while the `force-review` label (or `[force-review]` title) stays on the PR?\nChoices:\nA) Once per terminal state. The re-armed run records its re-arm reason in the `partial_finalize.json` it writes. If the selected cached terminal state was itself written by a run that `force_review` re-armed, the restore step leaves it terminal, as today, and logs that the re-arm was already used. `final_ci_failed` and `stall_retrigger` still re-arm whenever the gate sees a newer marker. (RECOMMENDED)\nB) Every dispatch. Each dispatch that carries the label starts a fresh round on a terminal head until someone removes the label. This means a full reviewer and editor run on every sweep tick for that PR.\nC) Once, then remove the label. After a run re-armed by `force_review`, the pipeline removes the `force-review` label from the PR. A `[force-review]` title cannot be removed, so it would behave as in B. This adds a GitHub write call.",
+  "fingerprint": "a39cd9f2ba2a96c3c7079bbfbdff2e7c5031aca39f9c466e159cfba5725acccf",
+  "lineage": {
+    "issue_number": 12039,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51869022128",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51869022128",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226001604_98eb583dad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12039,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51869022128"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12039 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T00:16:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/10912-judge-resume-integration-cap-reset.md:1-6 (and changelog.d/10912-judge-resume-integration-cap-reset.md:1-7; scripts/assemble_agents.py:343-370, 420-424) | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The same fragment files already exist on orchestrator/project-10453 (via #10918). If main folds and deletes them first, the integration branch keeps its copies and a later fold duplicates the agents.md and CHANGELOG.md entries and the LOG_PREFIX.name=JUDGE_RESUME_INTEGRATION_CAP_RESET line.\n  WHY: fold() has no check for text already in the target and main() unlinks fragments only on the branch where it runs. Reviewers rated this NIT (documentation-only damage, no pipeline logic affected), mapped to low here.\n- scripts/orchestrate_poll_process.sh:39636-39657 (jq/mv at line 39647; outcome log at 39650) | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The exit status of the `jq ... > \"${STATE_FILE}.tmp\" && mv ...` state write in the /judge_resume handler is never checked.\n  WHY: If jq fails, post_state_comment returns 0 through its skip-unchanged path (lines 4846-4858), so the handler logs `outcome=reset` and posts a resume comment although nothing was written. Reviewers rated this a NIT or a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/10912-judge-resume-integration-cap-reset.md:1-6 (and changelog.d/10912-judge-resume-integration-cap-reset.md:1-7) | severity=NIT | confidence=3\n  PROBLEM: The same fragments were already added to orchestrator/project-10453 by #10918. If main folds and deletes them first, the project branch keeps them and they get folded a second time, via scripts/assemble_agents.py fold() lines 343-370 and main() line 424.\n  WHY: agents.md would get duplicate bullets and a duplicate LOG_PREFIX.name=JUDGE_RESUME_INTEGRATION_CAP_RESET line, and CHANGELOG.md a duplicate entry. A log-prefix registry check that rejects duplicate names could fail on the second fold.\n- HARDENING_SUGGESTIONS: scripts/orchestrate_poll_process.sh /judge_resume handler lines 39636-39657 does not check whether the jq-then-mv state write succeeded. outcome=reset can be logged even though nothing was reset, because post_state_comment can return 0 through its skip-if-unchanged path (lines 4850-4857). Suggested fix: record the write result in a flag and log outcome=write_failed on failure (about 4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/10912-judge-resume-integration-cap-reset.md:1-6; changelog.d/10912-judge-resume-integration-cap-reset.md:1-7 | severity=NIT | confidence=3\n  PROBLEM: If main releases before the integration branch absorbs the fragment deletions, the integration branch keeps both fragments. A later assembly there appends the same agents and changelog entries again (scripts/assemble_agents.py:351-364, 420-424; scripts/assemble_changelog.py:435-453).\n  WHY: The release assemblers delete fragments only on the branch where they run, and merging main's deletion does not necessarily remove a copy that was added independently on the branch.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/assemble_agents.py:343-370, 420-424 | severity=NIT | confidence=3\n  PROBLEM: The fragments were also added to orchestrator/project-10453 by #10918 (this PR is a cherry-pick of d7a25abb). fold() does not check for text already in the target and main() unlinks each folded fragment. If a release folds them on main first, the add/add-identical merge keeps them on the integration branch and a later fold duplicates the agents.md bullet, the LOG_PREFIX.name=JUDGE_RESUME_INTEGRATION_CAP_RESET line and the CHANGELOG.md entry. assemble_changelog.py behaves the same.\n  WHY: Nothing dedups the folded output. The damage is documentation-only, with no runtime failure in the poller.\n- scripts/orchestrate_poll_process.sh:39647-39651 | severity=NIT | confidence=3\n  PROBLEM: The exit status of the jq/mv state write is never checked.\n  WHY: If jq fails, STATE_FILE is left unchanged but post_state_comment returns 0 through its skip-unchanged path (lines 4846-4858). The handler then logs outcome=reset (line 39650) and posts a comment claiming a reset that did not happen. Impact is bounded, since the next tick re-applies the reset, but the log line is wrong at emission time.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "44b6607f0d0ed6dc5de4b60c66fc195bb630cbef3615d033a6153338ef2a6913",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10981,
+    "run_id": "48185007106",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48185007106",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209010102_4c060fd136",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10981,
+    "run_id": "48185007106"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T01:01:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

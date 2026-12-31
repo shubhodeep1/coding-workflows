@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: C\nQ2: B\nQ3: A\n\nRATIONALE:\nQ1: The code confirms two separate defects, so both fixes are needed.\n- **Wrong reason.** On a non-200, non-403 broker answer, `scripts/claude_pool_token.sh` (lines 325-333) writes `broker_unavailable_<code>` into the reason file. `ai_engine_no_account_reason()` in `scripts/ai_engine.sh` (lines 298-322) then turns every token except `all_gated` into `no_credential`. `ai_engine_fallback_class()` (lines 269-275) counts only `all_gated|all_usage_limit` as capacity, so a throttled broker becomes `non_capacity` and the fallback is refused with exit 76. That matches the logs: `broker_unavailable code=429`, then `AI_ENGINE_FALLBACK_REFUSED role=IMPLEMENT reason=no_credential`.\n- **Wrong retry handling.** `scripts/implement_step_run_codex_implementation.sh` handles only `cmd_rc` 80 as a special case (lines 1101-1109). Exit 76 falls through to the empty-output streak, which spends a second attempt and reports \"stuck in exploration\" (lines 1457 and 1516).\n\nOption D is wrong because, even though the throttle itself is transient, the misclassification will turn every future broker throttle into a hard implement failure. Option C also adds the contract tests and changelog entry this repo expects.\n\nQ2: The broker retry loop in `scripts/claude_pool_token.sh` (line 316) retries only `^(000|429|5[0-9][0-9])$`. That is the repo's own definition of a transient broker failure, so capacity should use the same set. 403 (`broker_refused_*`) and any other code must stay `non_capacity`, so a broker refusal still fails closed.\n\nQ3: `ai_engine_no_account_reason` and `ai_engine_fallback_class` are shared by every role. Each caller already handles capacity: implement uses exit 80, and `ai_engine_tier_fallback` and `ai_engine_capacity_wait_enabled` cover the `core` profile, where capacity falls back to codex. That is the existing documented behaviour for `all_usage_limit`, so no new path is opened. Limiting the change to IMPLEMENT would mean role-specific branching in a shared classifier for no safety gain.\n\nEXECUTION PLAN (required for any non-letter decision):\n(Only lettered decisions, so no execution plan is required. Notes for the planner on Q1=C:)\n- **Scope.** Widen the heal scope (currently `.github/workflows/implement.yml,tests/**,changelog.d/*.md`) to add `scripts/ai_engine.sh` and `scripts/implement_step_run_codex_implementation.sh`. `.github/workflows/implement.yml` probably needs no edit.\n- **Part A (`scripts/ai_engine.sh`).**\n  - In `ai_engine_no_account_reason`, map a reason-file token matching `^broker_unavailable_(000|429|5[0-9][0-9])$` to a new reason token, for example `broker_unavailable`. Check that the name does not clash with anything existing.\n  - Add that token to the capacity case in `ai_engine_fallback_class`.\n  - Keep `no_credential` for every other token, and keep `all_gated` handled first. That leaves existing log values for other cases unchanged and does not rename any reason.\n  - Before choosing the token, grep `tests/` and `README.md` for parsers of `reason=no_credential`.\n- **Part B (`scripts/implement_step_run_codex_implementation.sh`).**\n  - Right after the `cmd_rc -eq 80` block, treat a Claude-engine `cmd_rc` of 76 (the public \"fallback refused\" exit) as terminal: no retry sleep and no empty-streak count.\n  - Log a distinct line that names the real reason, read from `AI_ENGINE_LAST_FALLBACK_REASON` or the fallback records file.\n  - Then go through the existing failure and diagnostics path. Do not weaken the refusal itself.\n- **Tests and changelog.** Add contract tests under `tests/` for:\n  - the reason mapping: 429, 503 and 000 count as capacity; 403, 404 and unset stay `no_credential`;\n  - fallback class and action, with capacity wait on and off;\n  - the implement loop stopping on exit 76 after one attempt with the new log line.\n\n  Add one `changelog.d/*.md` entry.\n\nESCALATION (required for any ESCALATE decision):\n(none)\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\n(none)",
+  "fingerprint": "06f9dda65c752f88d50d5f07416a2cf70f7f1703089357347eaf7a5c2873936d",
+  "lineage": {
+    "issue_number": 12080,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51893348526",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51893348526",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12080"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261226040329_bd5219931e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12080,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51893348526"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12080",
+  "timestamps": {
+    "created_at": "2026-12-26T04:03:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: C\nQ2: A\n\nRATIONALE:\nQ1: Option A can't be carried out by this pipeline. The planner and implementer only change repository files and open one pull request; they can't close this issue or file a new one. The heal design in `docs/plans/heal-scope-linked-runs-script-closure-plan.md` (\"Clarify (G5)\") also says a clarify step should never choose to re-issue or widen a heal scope. It says to plan inside the scope, or to state that the fix lies outside it so the plan gate holds it. Option B doesn't fix the cause. The defect is in `scripts/review_run_reviewers.sh`: the rescue condition at about lines 6317-6328 excludes `openai/gpt-6-luna` and ignores generic `failed`, and the non-retryable branch prints only a generic message. A YAML-level re-run of the whole script would duplicate the rescue logic, which breaks \"extend existing mechanisms, never compete with them\". It also can't make the run summary's `failure_class` or the `dominant_rc` stop reading `unknown`, and the fix constraints rule out a re-run as the fix. So the plan names the real fix, and `run_heal_plan_scope_gate` in `scripts/files_touched_scope_guard.py` (lines 2232-2239) will hold it with `heal_scope_plan_out_of_scope`. The hold message in `plan.yml` (lines 4231-4234) then sends it to a maintainer. That is the outcome the pipeline is designed to produce here.\nQ2: The existing sole-reviewer rescue already respects the circuit breaker: at lines 6327-6328 it calls `reviewer_health_dispatch_prepare` and gives up on `skip_open`. Option C would bypass a safety control, so it is ruled out. Option A keeps that health check. It uses the issue's own fallback rule (the next seeded model from `REVIEWER_MODELS`), at most one alternate reviewer actually runs, and no loop can start. That matches regression test 1 in the issue (\"exactly one alternate reviewer and does not loop\").\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. Both decisions are lettered. Binding notes for the planner on Q1=C and Q2=A:\n- The plan's \"Files likely to change\" section lists `scripts/review_run_reviewers.sh`, the new regression cases under `tests/` (next to the existing `tests/test_review_run_reviewers*` suites) and one `changelog.d/*.md` fragment.\n- `scripts/reviewer_failback_chains.json` is read-only. List it only if its `openai/gpt-6-luna` entry turns out to be missing.\n- The plan says outright that `scripts/review_run_reviewers.sh` is outside this issue's heal scope marker, so the heal plan gate will hold the plan. The plan contains no step that posts comments, closes or re-files issues, edits the issue body, or changes the scope marker.\n- Script change 1: add a new branch after the existing sole-reviewer rescue block and leave the existing rescue condition unchanged. It fires when there is exactly one pass model, that model is `openai/gpt-6-luna`, `pass_successful` is 0, `sf_status` is `failed`, and there is no PR-closed sentinel file. It resolves the failback entry (`openai/gpt-5.6-luna`) and runs `reviewer_health_dispatch_prepare`. On `skip_open`, or if the entry is missing, it takes the next seeded model from `REVIEWER_MODELS` that is not `openai/gpt-6-luna`, under the same health check. It runs at most one alternate reviewer in total, and on success updates `REVIEWER_ACTIVE_MODELS_FILE` the same way the existing rescue does.\n- Script change 2: in the non-retryable branch, keep the existing message and log tokens, and append the classified `failure_class`, `REVIEWER_ATTEMPT_CMD_RC` and the last redacted error line from the per-reviewer log. Feed the same values into the run summary's `failure_class` and the `dominant_rc` on the `AUTOFIX_REVIEWERS_FAILED` line.\n- Tests:\n  1. A sole `openai/gpt-6-luna` slot that fails non-retryably runs exactly one alternate reviewer.\n  2. When the failback model is `skip_open`, the next seeded model runs once and nothing more.\n  3. The summary and the `AUTOFIX_REVIEWERS_FAILED` line carry a class and rc that are not `unknown`.\n- Each test must fail on `194b6045ffb308f625bf1008aca09f8d7300ebf1` and pass with the fix.\n\nESCALATION (required for any ESCALATE decision):\nNone.",
+  "fingerprint": "474f192da344c8d10bd5d9041a6676ce10855501ee6543456191c4e46bc64aa2",
+  "lineage": {
+    "issue_number": 11841,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51390469376",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51390469376",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11841"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261223171906_79e0ec58c3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11841,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51390469376"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11841",
+  "timestamps": {
+    "created_at": "2026-12-23T17:19:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

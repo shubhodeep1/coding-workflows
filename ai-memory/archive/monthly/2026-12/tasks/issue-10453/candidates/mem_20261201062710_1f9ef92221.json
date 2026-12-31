@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Daily issue/PR audit: act on blocked items, and make human steps operator steps by default (plan phases 1, 2, 3, 4, 5a, 5b, 5c, 6, 7)\",\"issues\":[{\"id\":\"phase-1\",\"title\":\"Issue/PR audit act + operator steps: plan Phase 1\",\"priority\":1},{\"id\":\"phase-2\",\"title\":\"Issue/PR audit act + operator steps: plan Phase 2\",\"priority\":2},{\"id\":\"phase-3\",\"title\":\"Issue/PR audit act + operator steps: plan Phase 3\",\"priority\":3},{\"id\":\"phase-4\",\"title\":\"Issue/PR audit act + operator steps: plan Phase 4\",\"priority\":4},{\"id\":\"phase-5a\",\"title\":\"Issue/PR audit act + operator steps: plan Phase 5a\",\"priority\":5},{\"id\":\"phase-5b\",\"title\":\"Issue/PR audit act + operator steps: plan Phase 5b\",\"priority\":6},{\"id\":\"phase-5c\",\"title\":\"Issue/PR audit act + operator steps: plan Phase 5c\",\"priority\":7},{\"id\":\"phase-6\",\"title\":\"Issue/PR audit act + operator steps: plan Phase 6\",\"priority\":8},{\"id\":\"phase-7\",\"title\":\"Issue/PR audit act + operator steps: plan Phase 7\",\"priority\":9}],\"dependency_edges\":[{\"from\":\"phase-1\",\"to\":\"phase-2\"},{\"from\":\"phase-2\",\"to\":\"phase-3\"},{\"from\":\"phase-3\",\"to\":\"phase-4\"},{\"from\":\"phase-4\",\"to\":\"phase-5a\"},{\"from\":\"phase-5a\",\"to\":\"phase-5b\"},{\"from\":\"phase-5b\",\"to\":\"phase-5c\"},{\"from\":\"phase-5c\",\"to\":\"phase-6\"},{\"from\":\"phase-6\",\"to\":\"phase-7\"}]}",
+  "fingerprint": "16f6c9fd77f762225504de52bc9d75b92df1c1d4b73be7e78e4dc0670f1bfe64",
+  "lineage": {
+    "issue_number": 10453,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46588581982",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46588581982",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261201062710_1f9ef92221",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10453,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46588581982"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Daily issue/PR audit: act on blocked items, and make human steps operator steps by default (plan phases 1, 2, 3, 4, 5a, 5b, 5c, 6, 7)' into 9 issues (tracking #10453)",
+  "timestamps": {
+    "created_at": "2026-12-01T06:27:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

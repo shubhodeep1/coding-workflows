@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:20722 (contract at 31891-31903) | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new fail-closed regression test `test_sync_validation_fix_issues_fails_closed_without_trusted_login` takes pytest's `tmp_path` fixture, but the module's custom CI runner calls each `test_*` function with no arguments.\n  WHY: Orchestrate-poll shards 0 and 2 fail (`test_custom_runner_tests_need_no_pytest_arguments` and `missing 1 required positional argument: 'tmp_path'`), so the check stays red and the #11278 regression test never runs. The reviewers rated it BLOCKER, which is mapped here to the highest ledger level, critical. The fix is to drop `tmp_path` and use `tempfile.TemporaryDirectory()`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Fail closed when the trusted login cannot be resolved, filter comments by `user.login` equal to `UNBLOCK_TRUSTED_LOGIN`, and log ignored untrusted comments. The plan's done-check lists `test_sync_validation_fix_issues_fails_closed_without_trusted_login` as a deliverable.\n  expected_change_site: tests/test_orchestrate_poll_process.py::test_sync_validation_fix_issues_fails_closed_without_trusted_login\n  confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: The implementation in scripts/orchestrate_poll_process.sh `sync_validation_fix_issues_from_comments` is present (21546-21548, 21556-21558, 21568-21570). The test exists at tests/test_orchestrate_poll_process.py:20722 but cannot run under the CI runner because of the `tmp_path` parameter, so the done-check item is unverified. Severity was stated as MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:20722 (guard test at 31891-31903) | severity=BLOCKER | confidence=5\n  PROBLEM: The new fail-closed regression test takes the `tmp_path` fixture, but the CI runner calls each `test_*` function as `func()`. The guard test `test_custom_runner_tests_need_no_pytest_arguments` enforces this.\n  WHY: CI on head fa707121 failed in shard 0 (guard test) and shard 2 (`missing 1 required positional argument: 'tmp_path'`). The orchestrate-poll check stays red and the #11278 test never runs. Fix: drop `tmp_path` and use `with tempfile.TemporaryDirectory() as tmp:` with `state_file = Path(tmp) / \"state.json\"`.\n- Task completeness: NONE. All three requirements are present in `sync_validation_fix_issues_from_comments`, along with the changelog fragment, the agents.d fragment and the regression tests. The reviewer noted the last run changed only a comment and found no new defect.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_process.py:20722; custom-runner contract 31891-31903 | severity=BLOCKER | confidence=5\n  PROBLEM: The new test requires the `tmp_path` argument, but the custom runner invokes tests with no arguments and rejects tests that cannot be called as `func()`.\n  WHY: The orchestrate-poll CI shards fail with `missing 1 required positional argument: 'tmp_path'` and the contract test flags this test. The regression test does not run and the check remains red.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_poll_process.py:20722 (consumers at 20727/20751; contract 31891-31903) | severity=BLOCKER | confidence=5\n  PROBLEM: The new fail-closed regression test requires the `tmp_path` fixture, but the custom CI runner invokes tests with no arguments. Both the direct call and the guard test fail.\n  WHY: On head fa707121, shard 2 fails with `missing 1 required positional argument: 'tmp_path'` and shard 0 fails `test_custom_runner_tests_need_no_pytest_arguments`. The check is red and the #11278 test never executes. Fix: use `tempfile.TemporaryDirectory()` and `Path(tmp) / \"state.json\"`, the pattern already used at 31913-31916.\n- TASK_GAP: Requirement: Before selecting the comment, keep only comments whose `user.login` equals `UNBLOCK_TRUSTED_LOGIN`. Fail closed when the trusted login cannot be resolved, and log ignored untrusted comments (issue #11278). | Expected change site: scripts/orchestrate_poll_process.sh `sync_validation_fix_issues_from_comments` and tests/test_orchestrate_poll_process.py | Evidence of absence: None for the implementation (21546-21548, 21556-21558, 21568-21570 are present). The test at 20722 cannot run under the CI runner until `tmp_path` is removed, so the done-check item is unverified. | severity=MAJOR | ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8a2997339cb266681c80844d00af6ac364a4203b81e986398eb73affd79c9a4c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11280,
+    "run_id": "49292432801",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49292432801",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214132549_34ec409aa9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11280,
+    "run_id": "49292432801"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T13:25:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

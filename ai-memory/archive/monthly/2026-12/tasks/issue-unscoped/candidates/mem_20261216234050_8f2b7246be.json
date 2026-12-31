@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- N/A (CI check-run failure; no repository file was identified):N/A | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The `copilot-pull-request-reviewer` check (run `49930931375`) failed with `Prompt too big after adding system message` (`custom_instructions_too_large`) and exit code 1, so the automated review did not complete.\n  WHY: The log shows the review request was rejected with HTTP 422. Severity is NIT in the source, mapped to low. anthropic_claude-opus-5_5 noted the same failure as a CI note, not a finding. It called it an external reviewer configuration failure, not a code defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- N/A (CI check-run failure; no repository file was identified):`copilot-pull-request-reviewer`, run `49930931375` | severity=NIT | confidence=5\n  PROBLEM: The automated review check failed before producing a review.\n  WHY: The check-run log shows the review request was rejected with HTTP 422, so this run did not complete its review.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c480433c4df7da6c73fefa77a133e571c4d998e2502489a58c3d1ec55dcb7c21",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11414,
+    "run_id": "49930895530",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49930895530",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216234050_8f2b7246be",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11414,
+    "run_id": "49930895530"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-16T23:40:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

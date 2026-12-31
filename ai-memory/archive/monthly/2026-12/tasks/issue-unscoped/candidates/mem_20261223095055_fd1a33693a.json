@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit_run.sh:286-290 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The retry fallback in ipa_analyze compares how many action lines each report has, not which actionable items those lines cover.\n  WHY: Suppose the first report has an action for item A and the retry has an action for item B; each has one action line and the checker returns 3 for both, so the `>` comparison is false, the retry's `actions.json` is kept, and item A gets no action that run. The source severity was MAJOR. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 re-checked this and declined to report it: they say it is only a tie-break that loses no coverage on net, is no worse than before the change, and matches the rule in agents.d/10515-issue-pr-audit-actions-contract.md.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/issue_pr_audit_run.sh line 286, the keep-first branch. When both attempts exit 3, the log does not say which report was delivered or how many actions each had. Suggested fix: append `kept_first=true first_actions=<n> retry_actions=<n>` to the existing `ISSUE_PR_AUDIT_REPORT` line, which avoids a new log prefix. Estimated 2 lines changed. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/issue_pr_audit_run.sh, the keep-first branch around line 286. When both attempts exit 3, nothing in the log says which report was kept. The reviewer skipped the fix as not worth the cost, because it would need a new log line plus an agents.d fragment under \u00a725. Estimated 1 line changed. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_pr_audit_run.sh:286-290 | severity=MAJOR | confidence=5\n  PROBLEM: The fallback compares the number of action lines, not which actionable items they cover.\n  WHY: If the first report contains an action for item A and the retry contains an action for item B, both reports have one action line. The retry checker returns 3 for each, but the `>` comparison is false, so the retry's `actions.json` is kept and item A receives no action that run.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "5e0b2ba8553c6c15d6b18192da2d4df018d1354935d9149b77e441570444331d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10511,
+    "run_id": "51299027633",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51299027633",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223095055_fd1a33693a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10511,
+    "run_id": "51299027633"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-23T09:50:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

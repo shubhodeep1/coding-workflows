@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:3491-3492 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The neutral group title \"no review sandbox prepare failure recorded\" is chosen from `sbx_diag_sandbox` alone. A ChatGPT-slot prepare failure logs only `chatgpt_pool_unavailable` and `::error::Review ...` lines, so the title contradicts the cause line shown under it.\n  WHY: This misleads operators reading the job log. All four reviewers rated it NIT with no disagreement. Suggested fix: also use the sandbox title when `sbx_diag_cause` is 1, and optionally add `chatgpt_pool_unavailable` to the `sbx_diag_sandbox` grep (line 3481).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/review_autofix.yml:(step \"Show review sandbox prepare-failure evidence (failure only)\", `sbx_diag_title` lines) | severity=NIT | confidence=4\n  PROBLEM: The neutral title says no sandbox prepare failure was recorded, but a ChatGPT slot prepare failure (see scripts/review_run_reviewers.sh:6113-6118, chatgpt_finish 6028-6047) leaves `sbx_diag_sandbox` at 0 while `sbx_diag_cause` is 1.\n  WHY: The header contradicts the evidence under it. Fix: `{ [ \"${sbx_diag_sandbox}\" -eq 0 ] && [ \"${sbx_diag_cause}\" -eq 0 ]; } || sbx_diag_title=...`, plus a seeded ChatGPT log test.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/review_autofix.yml:(step \"Show review sandbox prepare-failure evidence (failure only)\", `sbx_diag_title` lines) | severity=NIT | confidence=3\n  PROBLEM: The title is picked from `sbx_diag_sandbox` alone. The ChatGPT slot logs `chatgpt_pool_unavailable` (scripts/review_run_reviewers.sh:6070, :6117) and `review_untrusted_sandbox.sh:257` emits `::error::Review ChatGPT support missing`, so the title is wrong.\n  WHY: The wrong header can mislead the reader of the job log. Fix: use the sandbox title when `sbx_diag_cause` is 1 as well.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/review_autofix.yml:3491-3492 | severity=NIT | confidence=4\n  PROBLEM: The title says no sandbox prepare failure was recorded when `sbx_diag_sandbox` is false. A ChatGPT sandbox prepare failure logs `::error::Review ChatGPT support missing` and `chatgpt_pool_unavailable`, which do not set `sbx_diag_sandbox`.\n  WHY: The sandbox cause is shown under a title that denies a sandbox failure, which misleads operators.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/review_autofix.yml:3491-3492 (and 3481) | severity=NIT | confidence=4\n  PROBLEM: The neutral title is keyed on `sbx_diag_sandbox` (patterns at line 3481). A ChatGPT slot prepare failure logs `chatgpt_pool_unavailable` (scripts/review_run_reviewers.sh:6113-6119, 6042, 6047) and may emit `::error::Review isolation requires Docker and Python`, so `sbx_diag_cause`=1 while the title says no failure was recorded.\n  WHY: The header contradicts the evidence and steers diagnosis away from the sandbox cause. The impact is diagnostic output only. Fix: use the sandbox title when `sbx_diag_cause` or `sbx_diag_sandbox` is 1, optionally add `chatgpt_pool_unavailable` to the line 3481 grep, and add a ChatGPT-slot log test.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4d72cbd45228bc62e90e6103aaf9893dd90fde8f288f087afc556502b5eb0c9f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11692,
+    "run_id": "50982253827",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50982253827",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222061020_08ff44922b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11692,
+    "run_id": "50982253827"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T06:10:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

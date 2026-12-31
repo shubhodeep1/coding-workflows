@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_merge_topology_gate.sh:56-69 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6_2-sol, z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: The REVIEW_LEDGER_PATH case filter (same filter in scripts/review_autofix_step_detect_merge_conflicts.sh:56-69 and scripts/review_conflict_prepare.sh:125-137) drops overrides containing literal `*`, `?`, `[` or `\\`, so the first `git clean -ffdx` deletes a restored ledger at such a path (e.g. `.ai/review?ledger.txt`).\n  WHY: README.md:3196 says overrides are honored verbatim and the stage-in step copies the path literally; escaping the metacharacters would keep the file. Severity is NIT in the two reviewers that rated it. anthropic_claude-opus-5_5 did not raise it as a defect and listed it only under hardening, as an unlikely precondition and not a regression.\n- scripts/review_autofix_step_merge_topology_gate.sh:61-64 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: When REVIEW_LEDGER_PATH is skipped (absolute, contains `..`, or contains a wildcard), the skip branch logs nothing, so the resulting ledger loss has no diagnostic trace. The same block is in scripts/review_autofix_step_detect_merge_conflicts.sh.\n  WHY: An operator cannot tell \"override skipped\" from \"override honored\" in the workflow log.\n- scripts/review_autofix_step_merge_topology_gate.sh:62-63 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The wildcard skip changes the behaviour README.md:3196 documents (\"Explicit overrides are honored verbatim\"), but the README row was not updated. Only the changelog fragment records it. The same applies to scripts/review_autofix_step_detect_merge_conflicts.sh and scripts/review_conflict_prepare.sh.\n  WHY: The README contract and the actual behaviour disagree for wildcard-containing overrides.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- No defects reported in any lens. Two hardening suggestions are listed below (HARDENING_RISK_SCORE: 1).\n- scripts/review_autofix_step_merge_topology_gate.sh and scripts/review_autofix_step_detect_merge_conflicts.sh, comment block at about lines 52-55 | hardening\n  PROBLEM: The comment claims the normalisation matches `normalize_rel_path` (scripts/review_commit_changes.sh:906-908). That function does not collapse `/./` and strips the leading `./` before collapsing `//`, so `.//x` becomes `/x` there but `x` here.\n  WHY: A future editor who trusts the comment could re-sync the two functions and reintroduce the `/./` miss.\n- scripts/review_autofix_step_merge_topology_gate.sh, scripts/review_autofix_step_detect_merge_conflicts.sh and scripts/review_conflict_prepare.sh, case arm `*'*'*|*'?'*|*'['*|*'\\'*` | hardening\n  PROBLEM: An override path containing a gitignore metacharacter is dropped from the excludes, so a literal ledger at that path is still deleted.\n  WHY: README calls the override a verbatim path. The suggested fix is to escape `\\` first, then `*`, `?` and `[`, and build `-e \"/${escaped}\"`.\n- TASK COMPLETENESS / INTENT GAPS: NONE. The reviewer noted the diff also changes the \"Detect merge conflicts\" cleans, which the description says are unchanged; it called this scope beyond the description, not a gap.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- scripts/review_autofix_step_merge_topology_gate.sh:56-69 | severity=NIT | confidence=5\n  PROBLEM: The REVIEW_LEDGER_PATH case filter and first git clean drop valid ledger filenames containing literal Git pattern characters. The same filter is in scripts/review_autofix_step_detect_merge_conflicts.sh:56-69 and scripts/review_conflict_prepare.sh:125-137.\n  WHY: README.md:3196 says overrides are honored verbatim and .github/workflows/review_autofix.yml:2941-2953 copies the path literally. A restored ledger at `.ai/review?ledger.txt` is deleted by the first `git clean -ffdx` and again by the late clean, so the next review loses its prior ledger entries. The reviewer suggests escaping the metacharacters instead of dropping the path.\n- HARDENING_SUGGESTIONS: NONE (HARDENING_RISK_SCORE: 0)\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_merge_topology_gate.sh:61-64 | severity=NIT | confidence=4\n  PROBLEM: When REVIEW_LEDGER_PATH is skipped (absolute, contains `..`, or contains a wildcard), the skip branch emits no log line, so the ledger loss has no diagnostic trace. The same block is in scripts/review_autofix_step_detect_merge_conflicts.sh.\n  WHY: For example, `.ai/review?ledger.txt` fails the case match at line 62 and the first `git clean -ffdx` at line 69 deletes it after stage-in restored it. Nothing in the log tells \"override skipped\" from \"override honored\".\n- scripts/review_autofix_step_merge_topology_gate.sh:62-63 | severity=NIT | confidence=4\n  PROBLEM: The wildcard skip changes the behaviour README.md:3196 documents, but only the changelog fragment records it, not the README. The same loop is in scripts/review_autofix_step_detect_merge_conflicts.sh and scripts/review_conflict_prepare.sh.\n  WHY: The README contract and the actual behaviour now disagree about the same variable.\n- Hardening: scripts/review_autofix_step_merge_topology_gate.sh and scripts/review_autofix_step_detect_merge_conflicts.sh, lines 52-55. The comment's `normalize_rel_path` parity claim is wrong (review_commit_changes.sh:906-908 strips the leading `./` first, never collapses interior `/./`, and returns `/x` for `.//x`). Suggested fix: reword the comment to describe the three steps directly.\n- Hardening: scripts/review_autofix_step_merge_topology_gate.sh and scripts/review_autofix_step_detect_merge_conflicts.sh, line 62 skip branch. Suggested fix: when the value is non-empty, echo one stable log line such as `REVIEW_LEDGER_CLEAN_KEEP skip_override ...`.\n- HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS / INTENT GAPS: NONE\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b32cf7ad1d878cd35ccc75115225c1df4b1e7ffb41670b6327b931c1a5d2de17",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10870,
+    "run_id": "47912801488",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47912801488",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207205333_e9add5eabe",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10870,
+    "run_id": "47912801488"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T20:53:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

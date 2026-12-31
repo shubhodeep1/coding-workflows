@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:4014-4017 (constant) and 47033 + 47048 (only consumer) | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: `security_pass_held` is added to `ISSUELESS_REVIEW_RETRY_REASONS_JSON`, but that JSON's only consumer is the failure-marker whitelist in `_issueless_review_retry_decide` (`($reasons | index($f.reason)) == null then \"none|||\"`, line 47048). So a trusted `review-autofix-failure:v1 ... reason=security_pass_held` marker would now go through the failure path (waiting_for_release / eligible \u2192 dispatch) instead of failing closed as `none`. This contradicts the added comment saying the reason \"is never a failure-marker reason\".\n  WHY: No current code posts a failure marker with that reason, so nothing reproduces today. The defect is the comment-vs-code contradiction plus the unintended whitelist widening, which a future or hand-posted trusted marker would trigger. The reviewer rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cFor an issue-less open PR ... whose newest review run for that head is success and older than REVIEW_DEAD_PR_RETRY_AFTER_MINUTES, dispatch one review per head.\u201d\n  expected_change_site: scripts/orchestrate_poll_process.sh, _issueless_review_retry_decide\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The retry decision checks only that gate_status is PENDING and that its created_at exceeds the age threshold (lines 47093-47097). It does not verify the newest review run\u2019s conclusion. The code comments explicitly use the stale pending gate in place of that requirement (lines 47074-47078), and _dispatch_review_for_conflicts only excludes an active run. So a failed or cancelled run without a failure marker can qualify for this retry. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly did not report this as a gap: they treat it as a documented stand-in forced by the issue's \"No new API reads per PR\" constraint.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cFor an issue-less open PR ... whose newest review run for that head is success and older than REVIEW_DEAD_PR_RETRY_AFTER_MINUTES, dispatch one review per head.\u201d\n  Expected change site: scripts/orchestrate_poll_process.sh, _issueless_review_retry_decide\n  Evidence of absence: The retry decision checks only that gate_status is PENDING and that its created_at exceeds the age threshold (lines 47093-47097). It does not verify the newest review run\u2019s conclusion. The code comments explicitly use the stale pending gate in place of that requirement (lines 47074-47078), and _dispatch_review_for_conflicts only excludes an active run. So a failed or cancelled run without a failure marker can qualify for this retry.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:4014-4017 (constant) and 47033 + 47048 (only consumer) | severity=NIT | confidence=3\n  PROBLEM: `security_pass_held` is appended to `ISSUELESS_REVIEW_RETRY_REASONS_JSON`, whose only consumer is the failure-marker whitelist in `_issueless_review_retry_decide` (line 47048). The whitelist now accepts a trusted `review-autofix-failure:v1 ... reason=security_pass_held` marker and sends it through the failure path (waiting_for_release / eligible \u2192 dispatch) instead of failing closed as `none`. This contradicts the added comment that the reason \"is never a failure-marker reason\", and the held branch never uses the list.\n  WHY: No current code posts a failure marker with that reason, so nothing reproduces today. The defect is the comment-vs-code contradiction plus the unintended whitelist widening, which a future or hand-posted trusted marker would trigger (a retry dispatch under the failure path's rules instead of the held-pass branch).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b53db745954030bde6ff6391ddbe9602488a8c0f44b25bc8ee301a752d910f54",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11110,
+    "run_id": "48732970043",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48732970043",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211074208_1e664d165d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11110,
+    "run_id": "48732970043"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T07:42:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

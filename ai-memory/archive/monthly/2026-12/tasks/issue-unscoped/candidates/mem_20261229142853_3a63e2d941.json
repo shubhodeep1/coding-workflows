@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_targeted_file_context.py:1044-1062 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `_shell_semble_fallback_cause` parity harness does not pin RUNTIME_DIR, RUNNER_TEMP, GITHUB_RUN_ID or GITHUB_RUN_ATTEMPT. Sourcing scripts/semble_helpers.sh (line 13) therefore derives a default state-file path from the ambient environment, while the Python helper is given no path.\n  WHY: If an ambient state file holds state=failed, the shell prints prior_bootstrap_failed and Python prints unknown, so `assert shell_token == python_token` fails for a reason unrelated to the code under test. Severity disagreement: the reviewers rated it NIT (opus, sonnet, luna) or MAJOR (glm). The highest is used. The suggested fix is `shell_env[\"RUNTIME_DIR\"] = str(cwd)`.\n- scripts/targeted_file_context.py:198 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_semble_fallback_cause_token` reads only an explicit SEMBLE_BOOTSTRAP_STATE_FILE. It does not derive the default path that scripts/semble_helpers.sh:13 derives, and the implement step runs targeted_file_context.py without sourcing semble_helpers.sh.\n  WHY: In that case the Python emitter reports cause=unknown where the shell emitter in the same job reports prior_bootstrap_failed. Severity: luna rated it NIT, while opus and glm gave it only as a hardening suggestion (risk score 1). sonnet advised leaving it as is.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_targeted_file_context.py:1044-1062 | severity=NIT | confidence=2\n  PROBLEM: `_shell_semble_fallback_cause` pops SEMBLE_BOOTSTRAP_STATE_FILE but leaves RUNTIME_DIR, RUNNER_TEMP, GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT inherited. The shell therefore checks a default path built from the ambient environment, while Python returns unknown.\n  WHY: This only fails on a host that already ran a lazy Semble bootstrap for the same run id and attempt and left state=failed there. The pre-push gate runs under `env -i` in docker and cannot hit it. Fix: `shell_env[\"RUNTIME_DIR\"] = str(cwd)`.\n- HARDENING scripts/targeted_file_context.py:198 (`_semble_fallback_cause_token`): scripts/implement_step_run_codex_implementation.sh (lines 393-402) runs the script without sourcing semble_helpers.sh, so Python can never report prior_bootstrap_failed there. Suggested fix: derive the default path from RUNTIME_DIR/RUNNER_TEMP, GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT (about 5 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_targeted_file_context.py:1044-1062 | severity=NIT | confidence=3\n  PROBLEM: The parity cases that leave SEMBLE_BOOTSTRAP_STATE_FILE unset or empty, such as `({**lazy, \"SEMBLE_BOOTSTRAP_STATE_FILE\": \"\"}, \"unknown\")` and `(dict(lazy), \"unknown\")`, let the shell read a default path (semble_helpers.sh line 13) built from RUNTIME_DIR, RUNNER_TEMP, GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT. None of these is pinned.\n  WHY: If an ambient state file holds state=failed, the shell returns prior_bootstrap_failed and Python returns unknown, so the parity assertion fails for an unrelated reason. Fix: `shell_env[\"RUNTIME_DIR\"] = str(cwd)`.\n- HARDENING scripts/targeted_file_context.py:198 (`_semble_fallback_cause_token`): leave as is, because the issue asks for an exact mirror of the env-var mapping. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/targeted_file_context.py:198 (also scripts/semble_helpers.sh:13) | severity=NIT | confidence=4\n  PROBLEM: Python treats an unset or empty SEMBLE_BOOTSTRAP_STATE_FILE as no state file, while the sourced shell helper defaults it to `${RUNTIME_DIR:-${RUNNER_TEMP:-/tmp}}/semble_bootstrap-${GITHUB_RUN_ID:-$BASHPID}-${GITHUB_RUN_ATTEMPT:-1}.state`.\n  WHY: implement_step_run_codex_implementation.sh invokes targeted_file_context.py without sourcing semble_helpers.sh. In lazy mode with state=failed at the default path, Python logs cause=unknown where the shell logs cause=prior_bootstrap_failed.\n- tests/test_targeted_file_context.py:1044-1050 (also scripts/semble_helpers.sh:13) | severity=NIT | confidence=4\n  PROBLEM: The parity test clears SEMBLE_BOOTSTRAP_STATE_FILE but does not isolate RUNTIME_DIR, RUNNER_TEMP, GITHUB_RUN_ID or GITHUB_RUN_ATTEMPT.\n  WHY: The shell derives a default state-file path from those inherited variables. If that file holds state=failed, a case such as `dict(lazy)` fails based on ambient runner state.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_targeted_file_context.py:1044-1062 (parity cases at lines 1092, 1103-1104, 1116-1117) | severity=MAJOR | confidence=4\n  PROBLEM: The shell harness copies the ambient environment and never pins RUNTIME_DIR, RUNNER_TEMP, GITHUB_RUN_ID or GITHUB_RUN_ATTEMPT. Three parity cases leave SEMBLE_BOOTSTRAP_STATE_FILE unset, so the shell reads a default path from the ambient environment while Python sees no path and returns unknown.\n  WHY: On an Actions runner, where those variables are always set, a failed lazy bootstrap in the same run leaves state=failed at the default path. The shell then prints prior_bootstrap_failed, Python prints unknown, and the three unknown parity cases become environment-dependent flakes.\n- HARDENING scripts/targeted_file_context.py:198 (`_semble_fallback_cause_token`): when SEMBLE_BOOTSTRAP_STATE_FILE is unset and GITHUB_RUN_ID is decimal, build the same default path as semble_helpers.sh:13 (about 6 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "be0ce745c4ff50663abc9b0faa82f2c75394f84f5464d41a5164d1f4507f26ad",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12516,
+    "run_id": "52535686682",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52535686682",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229142853_3a63e2d941",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12516,
+    "run_id": "52535686682"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T14:28:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

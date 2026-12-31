@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The script bears out the question's point. `scripts/review_autofix_step_prepush_test_gate.sh` reads the first run's counts at line 1362 (`read -r initial pr_caused inherited`). It then starts the repair turn only when `initial = fail` and `pr_caused > 0` (line 1366). At line 1400 it overwrites `pr_caused` with the count from the run after repair, before the summary line at 1401 logs `failures=`. So Step 2 as written (option B) can never fire on a run that reaches repair, because a first run with zero parsable failures never starts repair. Option C fires too late and only in one case. Option D drops what the issue wants to see: which test the repair turn was aiming at. Option A records the first run's failing-test IDs and the first 40 lines of the failing shard's output each time a repair turn is about to start. That would have caught the PR #6182 case (`pre_failures=1`) and fulfils the intent of the issue's \"make the cause visible\" step. It needs no outside data.\n\nBinding notes for the planner (they follow from option A and the code above):\n- The new line `PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL` goes in the repair branch at lines 1371-1373, just before `review_prepush_test_gate_repair \"${final}\"` runs. It reads the first run's result (`${run1}/result.json`), not the re-run. That way it also logs when the repair is followed by a re-run that gets skipped, as happened in PR #6182.\n- The line carries at least `phase=`, `failures=<count from the first run>`, and the parsed failing-test IDs (capped and truncated in the same way as the `before_paths` / `after_paths` lists on `PREPUSH_REPAIR_CHANGES`). It is followed by at most 40 lines of the failing shard's output, taken from the first run's output files.\n- Keep the existing `PREPUSH_TEST_GATE ... initial= failures=` line as it is (naming immutability). It still reports the counts after repair.\n- Step 1's `outcome=fail reason=repair_reverted_review_edit` keeps the first run's failing-test list, since that is the run that actually failed. Steps 1 and 3 go ahead unchanged.\n- Register the new prefix through an `agents.d/` fragment, as the issue's file list already plans.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. Q1 is a letter decision.",
+  "fingerprint": "c76668ffb772cc42b5465aad31a14aac6c4ae0d86cabc1b0c128321108c43a6c",
+  "lineage": {
+    "issue_number": 10978,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48176019347",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48176019347",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261208231038_2b9c1353b4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10978,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48176019347"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10978",
+  "timestamps": {
+    "created_at": "2026-12-08T23:10:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12428,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12428\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12437\",\"pr_number\":12437,\"branch\":\"ai/issue-12428\",\"run_id\":\"52384696051\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52384696051\",\"changed_files\":[\"changelog.d/12428-wait-review-job-log-escape-flag.md\",\"scripts/stable_e2e_step_wait_review.sh\",\"tests/test_gh_job_log_escape_flag_contract.py\",\"tests/test_test_and_mark_stable_live_log_cooldown.py\"]}",
+  "fingerprint": "69c5c54798a229156932babeb767af4d313c3ee7b170a9499e5b97c53a18907f",
+  "lineage": {
+    "issue_number": 12428,
+    "parent_ids": [],
+    "pr_number": 12437,
+    "run_id": "52384696051",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52384696051",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12437"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261228211839_e5b796e03e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12428,
+    "level": "run",
+    "pr_number": 12437,
+    "run_id": "52384696051"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12428: https://github.com/shubhodeep1/coding-workflows/pull/12437",
+  "timestamps": {
+    "created_at": "2026-12-28T21:18:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

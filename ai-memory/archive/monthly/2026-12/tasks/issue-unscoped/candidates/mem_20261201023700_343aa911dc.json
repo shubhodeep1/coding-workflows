@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:21205 | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The new `qlt_visible` guard returns 1 (no hold) if `qlt_visible` is 0.\n  WHY: If `ACTIONS_QUEUED_TOTAL` is positive but the truncated page read shows 0 rows, the queued runs may lie outside the current page; failing open here could cause the re-dispatch problem the backpressure hold is meant to prevent when the queue is deep.\n- scripts/orchestrate_poll_process.sh:20743 | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The 304 fallback for `_load_actions_runs_cached` does not remove the temporary files created during the failed fresh read.\n  WHY: When `mktemp` or the fresh read fails and the code falls back to a cache hit, the fresh-read temp files stay behind, and over many ticks this could fill the temporary directory.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Stop runner-image drift... and queue-driven re-dispatch from jamming the pipeline\" (Refs #9421)\n  expected_change_site: orchestrate_poll.yml / plan.yml (scripts/persist_budget.py `decide`)\n  confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: Phase 3c (persistence-budget pause) appears largely implemented in `scripts/orchestrate_poll_process.sh` and `orchestrate_poll.yml`. `persist_budget.py` itself has only the new `decide` arguments and the `record-pause` CLI; it is not verified that `decide` actually uses those intervals for interval subtraction (SEVERITY: NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/orchestrate_poll_process.sh:21205 | confidence=2\n  PROBLEM: The new `qlt_visible` guard returns 1 (no hold) if `qlt_visible` is 0.\n  WHY: A positive `ACTIONS_QUEUED_TOTAL` with 0 visible rows means the queued runs are outside the current page, not that none exist; failing open may cause the re-dispatch problem the backpressure hold targets when the queue is deep.\n- scripts/orchestrate_poll_process.sh:20743 | confidence=4\n  PROBLEM: The 304 fallback for `_load_actions_runs_cached` does not remove the temporary files created during the failed fresh read.\n  WHY: On `mktemp` or read failure followed by a cache-hit fallback, the temp files are left behind and could fill the temporary directory over many ticks.\n- TASK_GAP\n  Requirement: \"Stop runner-image drift... and queue-driven re-dispatch from jamming the pipeline\" (Refs #9421)\n  Expected change site: orchestrate_poll.yml / plan.yml\n  Evidence of absence: `persist_budget.py` has only the new `decide` arguments and the `record-pause` CLI; it is not verified that `decide` uses those intervals for interval subtraction (Phase 3c is otherwise largely in `scripts/orchestrate_poll_process.sh` and `orchestrate_poll.yml`).\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "02bc80c9dec0ef67ba6c05b5af29acfaed87a676308894c0c30dd2ca4eda9933",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 9442,
+    "run_id": "46558133127",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46558133127",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201023700_343aa911dc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 9442,
+    "run_id": "46558133127"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T02:37:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

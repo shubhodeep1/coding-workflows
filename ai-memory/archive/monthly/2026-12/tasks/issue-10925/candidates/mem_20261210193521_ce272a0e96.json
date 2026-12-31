@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10925,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10925\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11084\",\"pr_number\":11084,\"branch\":\"ai/issue-10925\",\"run_id\":\"48621063267\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48621063267\",\"changed_files\":[\".github/workflows/ci.yml\",\"README.md\",\"agents.d/10925-delta-foreign-rerun.md\",\"changelog.d/10925-delta-foreign-rerun.md\",\"scripts/ci_cancelled_rerun.py\",\"scripts/pr_checks_lib.sh\",\"scripts/review_final_ci_failed.sh\",\"tests/test_review_final_ci.py\"]}",
+  "fingerprint": "c7c25a7864d5c423052accfcc1f395211566177b472899553542a3509cba1fa1",
+  "lineage": {
+    "issue_number": 10925,
+    "parent_ids": [],
+    "pr_number": 11084,
+    "run_id": "48621063267",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48621063267",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11084"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261210193521_ce272a0e96",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10925,
+    "level": "run",
+    "pr_number": 11084,
+    "run_id": "48621063267"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10925: https://github.com/shubhodeep1/coding-workflows/pull/11084",
+  "timestamps": {
+    "created_at": "2026-12-10T19:35:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

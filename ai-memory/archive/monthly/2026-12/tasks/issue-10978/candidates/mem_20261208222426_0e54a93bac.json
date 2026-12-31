@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The first gate run in PR #6182 had one PR-caused failure (`pre_failures=1`), not zero. The `failures=0` comes from the re-run after repair, which was skipped because the code change was gone. What should Step 2 (`PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL`) log, and when?\nChoices:\nA) Log it whenever the first gate run fails and a repair turn is about to run, whatever the failure count. It records the parsed failing-test IDs plus the first 40 lines of the failing shard's output, so the test the repair targeted is always in the log. (RECOMMENDED)\nB) Keep Step 2 exactly as written: log only when the first run fails with zero parsable failing tests. It would not have fired for PR #6182.\nC) Log the detail only when the new `repair_reverted_review_edit` guard fires.\nD) Drop Step 2 and its new log prefix from this issue. Steps 1 and 3 still go ahead.",
+  "fingerprint": "cb18ec06ac47b98a1844e36851d5b69c164476ccf0d914f3a7bc07337cbfd9ae",
+  "lineage": {
+    "issue_number": 10978,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48169818091",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48169818091",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261208222426_0e54a93bac",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10978,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48169818091"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10978 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-08T22:24:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

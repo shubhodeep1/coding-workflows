@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/alert-relay/src/buffer.ts:277-290 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: AlertBuffer.checkRate() reads the per-bot rate counter and updates it in separate storage operations, so the read-modify-write is not atomic.\n  WHY: Concurrent `/append` requests for the same bot could both read a count below the limit, both store the same incremented count and both be accepted, letting the bot exceed `CAPTURE_PER_BOT_PER_MIN`. The source severity was MAJOR, mapped here to high. This is uncertain: anthropic_claude-opus-5_5 checked the same code and said checkRate does a storage get then a put with no non-storage await in between, so Durable Object input gates serialise it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tools/alert-relay/src/buffer.ts, AlertBuffer.fetch, the checkRate call (line 240) followed by append (line 243)\n  PROBLEM: checkRate writes the bot's counter before append stores the record, so if append throws on a storage error, the bot loses one slot for that minute even though nothing was buffered.\n  WHY: The effect is small, one slot for one minute. Suggested fix: split checkRate into a read-only check before append and the counter put after append returns, both inside the same Durable Object request (about 4 lines).\n- HARDENING_SUGGESTION (not a finding): tools/alert-relay/src/index.ts, capture(), gate c (lines 516-522)\n  PROBLEM: For a message sent to a channel, Telegram usually leaves out `result.from`, so a bot whose allow-listed chat is a channel never captures anything, and the skip is logged as `chat_not_allowed`.\n  WHY: This follows the issue spec and is documented in the README, but an operator cannot tell it apart from a wrong chat id. No code change is needed now; at activation, check that each allow-listed chat id is a group or supergroup, not a channel, before setting ALERT_CAPTURE_ALLOWLIST.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/alert-relay/src/buffer.ts:277\u2013290 | severity=MAJOR | confidence=4\n  PROBLEM: AlertBuffer.checkRate() reads and updates the per-bot counter in separate storage operations, without an atomic read-modify-write.\n  WHY: Concurrent `/append` requests for the same bot can both read a count below the limit and both store the same incremented count. Those requests are accepted, allowing the bot to exceed `CAPTURE_PER_BOT_PER_MIN`.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tools/alert-relay/src/buffer.ts, checkRate before append in the `/append` handler (lines ~240-243)\n  PROBLEM: The per-minute slot is consumed before the record is stored, so a storage failure in `append` costs the bot one slot for that minute.\n  WHY: No fix is required now. If revisited, increment the counter only after a successful record write, inside the same serialized handler (about 3 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6314bbea51fb9dbc66bcbb435d27d87f0d8b62b3d6f688826188f4c6662f30c0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10953,
+    "run_id": "48088604775",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48088604775",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208162031_9c6ef1866e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10953,
+    "run_id": "48088604775"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T16:20:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The issue names the `tg_send_report_msg` path that the Claude pool report uses. In `scripts/tg_helpers.sh` (lines 244\u2013280), only `ALERT_MSG_LEVEL=SILENT` suppresses that helper; it adds no level prefix and returns the Telegram message_id. The once-a-day marker logic in the issue relies on that id (\"saves a marker only when `run` reports `today_sent=true`\"). Option B's `tg_send_msg ... WARNING` path has a problem here. With alert-inbox route mode on (lines 185\u2013189), a WARNING goes to the inbox instead of Telegram and returns an empty id, so the marker would never be saved and the check would retry on every tick. That is the same failure Option C has by design. Option A matches how `scripts/claude_pool_daily_usage.sh` works (lines 18, 89, 215). The \"WARNING\" in the issue becomes a label in the message text, so `ALERT_MSG_LEVEL=CRITICAL` cannot silently hide a spend jump that the operator explicitly asked to be told about.\n\nEXECUTION PLAN (required for any non-letter decision):\n(none: Q1 is a lettered decision)\n\nBinding notes for the planner on Q1 = A:\n- Send both messages (`today` and `models`) with `tg_send_report_msg` from `scripts/tg_helpers.sh`. If no `TG_BOT_SECRET` or chat ID is configured, the helper returns an empty id. Follow the shell no-op fallback pattern of `scripts/claude_pool_daily_usage.sh` (line 112).\n- Each message starts with a text label, for example `\u26a0\ufe0f WARNING \u2014 OpenRouter spend`. Do not call `tg_send_msg` or `tg_send_msg_direct`, and do not apply a level threshold other than SILENT.\n- With `ALERT_MSG_LEVEL=SILENT`, the script logs `OPENROUTER_SPEND_ALERT check=<today|models> outcome=skipped reason=alert_silent` and reports `<check>_sent=false`. It sends nothing and saves no marker. This matches the claude_pool_daily_usage SILENT handling (line 89), where the slot is not due while SILENT.\n- Set `today_sent=true` / `models_sent=true` only when a non-empty message_id comes back. On an empty id, log `outcome=error reason=telegram_failed`, exit 0, and save no marker, so a later tick that day retries.\n- Tests in `tests/test_openrouter_spend_alert.py` cover three cases: SILENT sends nothing and saves no marker; `ALERT_MSG_LEVEL=CRITICAL` still sends; an empty message_id leaves `*_sent=false`.",
+  "fingerprint": "d518a73f0ef866ffd5bde2118e9a89919ecd79fd3514b8f092e1a5a8638006a6",
+  "lineage": {
+    "issue_number": 10829,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47748995227",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47748995227",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10829"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261207043157_c1112dff56",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10829,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47748995227"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10829",
+  "timestamps": {
+    "created_at": "2026-12-07T04:31:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: B\nQ3: A\n\nRATIONALE:\nQ1: Fix 1 only makes sense in `scripts/promote_main_cycle.sh`. The gate poll loop is at lines 2312-2328, and the `smoke_gate_timeout` exit is at line 2334. That file is not in this issue's `ai:workflow-heal-scope:v1` paths, and implement treats that marker's `paths=` list as a hard scope (`scripts/implement_step_run_codex_implementation.sh:212-216`). A decision scope grant cannot widen it either, because grants hold on a heal route (`decision_scope_grant_hold=heal_route`, agents.d/10735). B depends on Q3:B, which this decision rejects. C needs a maintainer to re-issue the heal. A is the conservative option that needs no data from anyone: this heal records the failure as environmental, and the early-stop fix is recorded as separate follow-up work. The planner adds no steps that close or open issues.\nQ2: Per GITHUB FACTS, #10897 delivers issue #10886, \"Promote cycle: retry the same day after a forward-merge clears a base_not_ancestor skip\". That is a skip/retry path that runs before the gate. It is not the smoke-gate poll loop and not gate-failure detection. The two PRs may touch the same files, but they change different behaviour, so they are unrelated. Any later work rebases if #10897 merges first.\nQ3: B would require someone to paste job logs that are not in the repository or in GITHUB FACTS, and the data-provision guard forbids picking it. The evidence points to runner saturation: `PROMOTE_CYCLE_RUNNER_WAIT_CHECK outcome=bound_reached`, about 1 hour before the first heavy jobs started, a 94-minute runner wait for `review___gate`, and `codex-agent` still with no runner at `runner=none`. The heal constraints say to name a transient cause instead of inventing a fix. Candidate 2 is recorded as unverified.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/promote_main_cycle.sh:2308-2353 (poll loop; the `smoke_gate_timeout` exits at 2330/2334; the existing `smoke_gate_failed` path with `gate_failure_location` at 2350-2352)\n    - scripts/implement_step_run_codex_implementation.sh:212-216 (the heal-scope marker is the implement scope)\n    - this issue's `ai:workflow-heal-scope:v1` paths (`.github/workflows/promote-main-to-stable.yml`, `.github/workflows/test-and-mark-stable.yml`, `scripts/gh_helpers.sh`, `tests/**`, `changelog.d/*.md`)\n  steps:\n    - The plan for this issue concludes that run 47965141027 failed for an environmental reason. The hosted runner queue was saturated, and the runner-wait check had reached its bound (`bound_reached`), so it dispatched the gate into that queue on purpose. Candidate 2, a real defect in `clarify-rejects-unsolvable-test` or `e2e-alt-model-test`, is unverified because those job logs are not available.\n    - The plan makes no edits to in-scope files to work around the out-of-scope fix. It does not cancel sibling jobs in `test-and-mark-stable.yml` when one fails: that would turn a red gate into `smoke_gate_cancelled`, a skip, which hides a real failure. It does not raise `PROMOTE_CYCLE_GATE_WAIT_SECS`. It does not change `scripts/gh_helpers.sh` to fake a completed state.\n    - The plan records the follow-up specification as text, with no issue-filing or closing steps. Scope: `scripts/promote_main_cycle.sh`, `tests/test_promote_main_cycle.py` and `changelog.d/`. Behaviour:\n      - Inside the poll loop, once `gate_run_id` is known, read `actions/runs/<id>/jobs?filter=latest&per_page=100` once every 5th poll.\n      - If any job has the conclusion `failure` or `timed_out`, end through the existing `fail_cycle smoke_gate_failed` path with the `gate_failure_location` output. Reuse the existing reason token; add no new token.\n      - If the jobs read fails, keep polling as today.\n      - Tests: (a) a mocked in-progress gate whose jobs list has one failed job exits with `smoke_gate_failed` before the deadline; (b) a failed jobs read keeps polling until completion or timeout.\n    - Rebase on #10897 if it merges first (see Q2).\n  replaces_acceptance_criterion: \"Fix 1 implemented under this heal issue\" becomes \"this heal records the environmental cause, and fix 1 is specified as out-of-scope follow-up work\"\n  equivalence_argument: Fix 1 would not have turned this cycle green, because the gate was red either way. It only would have ended the cycle about 3.5 hours earlier with an accurate reason. So this run's root cause is environmental, and the fix-1 improvement is kept with its exact design and tests instead of being forced through a scope this issue cannot grant.\n  reversibility: A maintainer can still re-issue the heal with `scripts/promote_main_cycle.sh` added to the scope and post `/reclarify` (option C). The follow-up specification above can be used as-is. If job logs later show a real gate defect, a new heal for `test-and-mark-stable.yml` can fix it (option B).",
+  "fingerprint": "7df0f0c69b4bf3c64535476fce8da1c1a46265090bee333f23305516bd6357bc",
+  "lineage": {
+    "issue_number": 10922,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48010920021",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48010920021",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10922"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261208075501_974ae2338f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10922,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48010920021"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10922",
+  "timestamps": {
+    "created_at": "2026-12-08T07:55:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

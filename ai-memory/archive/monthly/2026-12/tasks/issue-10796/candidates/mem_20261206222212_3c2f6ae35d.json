@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should kind 8 (a workflow failing on the default branch that nothing tracks) be routed? The existing intake cannot take it as written. `workflow-templates/ai-check-failure-triage.yml` only starts triage for a failure tied to a pull request (`check_run.pull_requests[0] != null`) or a `workflow_run` with `branches-ignore: [main, master]`. `check_failure_triage.yml` can only be called from another workflow (`workflow_call`) and is keyed on a PR or a historical PR run. It has no default-branch mode. The poller also holds `GH_PAT`, not `CHECK_TRIAGE_ISSUES_TOKEN`.\nChoices:\n- A: The poller opens one `ai:check-triage`-labelled issue in that repository itself. It goes through the existing duplicate-issue gate (#10646), using a fingerprint of repo, workflow name and default branch, and lists the failing run links. The normal pipeline then picks it up. There is no model triage step, and no new workflow or dispatch. For a workflow that comes from coding-workflows, only the heal payload is sent here. (RECOMMENDED)\n- B: Add a default-branch mode to `check_failure_triage.yml` (new inputs) and a dispatch trigger to the consumer triage wrapper, and have the poller dispatch it. This gives model-written root-cause analysis but adds a workflow dispatch from the poller, which conflicts with the issue's non-goal of \"no workflow dispatches beyond what already exists\".\n- C: Leave kind 8 out of this issue and file it as a follow-up. The watchdog ships kinds 1-7 only.\nQ2: Kind 1 (an issue that never entered the pipeline) has no age limit. As written, every open issue without a pipeline label and with no clarify run in the completed-runs window counts as stalled. That includes issues opened before a consumer was onboarded, or long before the window. Each would get the `retrigger_pipeline` ladder, limited only by `PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK`. Which issues should kind 1 consider?\nChoices:\n- A: Only issues created within a new `PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS` (default 72, matching the completed-runs window), and older than `STALL_THRESHOLD_NO_LABELS_MINUTES`. Older unlabelled issues are ignored. (RECOMMENDED)\n- B: No age limit. Every qualifying open issue is enrolled, only limited per tick by `PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK`.\n- C: Only issues carrying an engine label (`ai:engine-claude` / `ai:codex`), whatever their age. Trusted-author issues without an engine label are ignored.\nQ3: Kind 5 says to add \"the phase's existing `ai:<phase>-failed` label (from the `unblock_ledger.py` label set)\". `BLOCK_LABELS` (`scripts/unblock_ledger.py:156-176`) has `ai:clarify-failed`, `ai:plan-failed` and `ai:review-autofix-failed`, but no implement label. `ai:implementation-failed` is left out on purpose: the comment says the poller re-issues it itself. It is also a kind-2 dedicated-handler phase. Which label should a failed implement run with no failure label get?\nChoices:\n- A: `ai:implementation-failed`. The poller's existing re-issue path handles it, and kind 2's `PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES` budget sends it to the unblock judge if it sits too long. (RECOMMENDED)\n- B: `ai:implement-diagnose-failed`, which is in `BLOCK_LABELS`, so the unblock scan sees it straight away.\n- C: No label for implement. The watchdog writes the item straight to `UNBLOCK_WATCHDOG_ITEMS_FILE`, the same way as kind 2.",
+  "fingerprint": "eafc4cd67740030edf72a1a18a5988370f12dddc4d287ed6391421f62321050c",
+  "lineage": {
+    "issue_number": 10796,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47708959458",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47708959458",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261206222212_3c2f6ae35d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10796,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47708959458"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10796 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-06T22:22:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

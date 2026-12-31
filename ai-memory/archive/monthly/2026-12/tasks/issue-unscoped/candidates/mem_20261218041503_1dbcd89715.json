@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_pytest_git_env_isolation.py:212-244 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: GITHUB_OUTPUT_PROBE_TESTS, _run_github_output_probes and the two nested probe tests (test_nested_pytest_without_github_output_passes_review_judge_probes, test_nested_pytest_with_runner_github_output_leaves_it_untouched) no longer pin the conftest fixture, because both _render_rb_judge_prompt helpers (tests/test_review_rereview_and_approval_rubric.py:226, tests/test_review_surface_prompt_hardening.py:228) now set GITHUB_OUTPUT themselves.\n  WHY: The nested probes pass even with fixture _isolate_github_output_file deleted, so the PR description, the conftest docstring and agents.d/11476-github-output-test-isolation.md overstate coverage; the reviewers rated it NIT, and no reviewer noted a severity disagreement.\n- External check copilot-pull-request-reviewer (run 50216847006, job 154874590651) | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The check failed with custom_instructions_too_large (HTTP 422) before producing a review, and no repository file is implicated.\n  WHY: The source rated it MAJOR. The other reviewers noted the same failure but said it is not a repository finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: PR description: \"All three fail when the fixture is disabled.\"\n  expected_change_site: tests/test_pytest_git_env_isolation.py::_run_github_output_probes and its nested probe tests\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: tests/test_review_rereview_and_approval_rubric.py:223-226, tests/test_review_surface_prompt_hardening.py:225-229 set GITHUB_OUTPUT directly, so the nested probes pass independently of the conftest fixture; only test_github_output_points_at_a_private_per_test_file checks that fixture\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_pytest_git_env_isolation.py:GITHUB_OUTPUT_PROBE_TESTS / _run_github_output_probes | severity=NIT | confidence=4\n  PROBLEM: Both judge-prompt helpers (tests/test_review_rereview_and_approval_rubric.py line 226, tests/test_review_surface_prompt_hardening.py) now set GITHUB_OUTPUT themselves, so the two nested probe tests are vacuous and pass even when the conftest fixture _isolate_github_output_file is deleted.\n  WHY: Only test_github_output_points_at_a_private_per_test_file still catches a broken fixture; the PR description, agents.d/11476-github-output-test-isolation.md and the tests/conftest.py docstring overstate coverage. Suggested fix: add a probe running bash -c 'set -u; echo k=v >> \"$GITHUB_OUTPUT\"' with env=os.environ.copy(), or reword the docs.\n- HARDENING_SUGGESTIONS: tests/test_test_and_mark_stable_clarify_wait.py, _run_alt_wait, comment above \"GH_HOST\": \"github.invalid\" (lines 447-448). The comment names only the timeout-wrapped gh call, so reword it to cover every call that starts gh as a program. About 1 line. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_pytest_git_env_isolation.py:GITHUB_OUTPUT_PROBE_TESTS / _run_github_output_probes (nested probe tests) | severity=NIT | confidence=4\n  PROBLEM: Both _render_rb_judge_prompt helpers (tests/test_review_rereview_and_approval_rubric.py env.update around line 226, tests/test_review_surface_prompt_hardening.py around line 228) set their own GITHUB_OUTPUT, so both nested tests pass even if _isolate_github_output_file in tests/conftest.py is deleted.\n  WHY: Only test_github_output_points_at_a_private_per_test_file still fails without the fixture. This is a test coverage gap, not a runtime defect, and the PR description, the conftest docstring and the agents.d fragment overstate coverage.\n- HARDENING_SUGGESTIONS: tests/test_test_and_mark_stable_clarify_wait.py, _run_alt_wait, comment above \"GH_HOST\": \"github.invalid\". Extend the comment to cover any subprocess that runs the real gh. About 1 line. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- External check copilot-pull-request-reviewer, run 50216847006, job 154874590651 | severity=MAJOR | confidence=5\n  PROBLEM: The check failed with custom_instructions_too_large before producing a review.\n  WHY: The request was rejected with HTTP 422 and the check exited with code 1. The log does not identify a changed-code failure.\n- TASK_GAP:\n  Requirement: The PR description states, \"All three fail when the fixture is disabled.\"\n  Expected change site: tests/test_pytest_git_env_isolation.py::_run_github_output_probes and its nested probe tests.\n  Evidence of absence: Both nested probes run test helpers that now set GITHUB_OUTPUT directly in tests/test_review_rereview_and_approval_rubric.py:223-226 and tests/test_review_surface_prompt_hardening.py:225-229, so they pass independently of the conftest fixture; only test_github_output_points_at_a_private_per_test_file checks that fixture.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_pytest_git_env_isolation.py:212-233 (GITHUB_OUTPUT_PROBE_TESTS, _run_github_output_probes; probe tests at lines 236 and 244) | severity=NIT | confidence=4\n  PROBLEM: The helpers' env.update (tests/test_review_rereview_and_approval_rubric.py:226, tests/test_review_surface_prompt_hardening.py:228) overrides the ambient GITHUB_OUTPUT that the conftest fixture _isolate_github_output_file (tests/conftest.py:230-242) installs. Both nested probes pass even if the fixture is deleted, and the runner-sentinel assertion passes trivially.\n  WHY: No runtime failure. Only test_github_output_points_at_a_private_per_test_file (line 203) still pins the fixture, so a future fixture breakage would go uncaught. This contradicts the PR description and overstates the tests/conftest.py:87-101 docstring and agents.d/11476-github-output-test-isolation.md.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6428c608944f12dea7a2e5033d1440d6d97d342403c9f04a1eb8b7042d1e8583",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11476,
+    "run_id": "50216834599",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50216834599",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218041503_1dbcd89715",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11476,
+    "run_id": "50216834599"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T04:15:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

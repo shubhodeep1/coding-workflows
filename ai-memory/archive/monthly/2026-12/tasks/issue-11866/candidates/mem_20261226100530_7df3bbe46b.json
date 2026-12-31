@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11866,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11866\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12194\",\"pr_number\":12194,\"branch\":\"ai/issue-11866\",\"run_id\":\"51914084397\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51914084397\",\"changed_files\":[\"agents.d/11866-core-budget-from-headers.md\",\"changelog.d/11866-core-budget-from-headers.md\",\"scripts/gh_api_retry.py\",\"scripts/gh_helpers.sh\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_core_budget_from_headers.py\",\"tests/test_gh_api_retry.py\",\"tests/test_gh_api_retry_py.py\",\"tests/test_rate_limit_requeue.py\"]}",
+  "fingerprint": "f517012299138589661e0dc4e2f1ff50939456f3a22f8cf343b992e9f902c43b",
+  "lineage": {
+    "issue_number": 11866,
+    "parent_ids": [],
+    "pr_number": 12194,
+    "run_id": "51914084397",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51914084397",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12194"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226100530_7df3bbe46b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11866,
+    "level": "run",
+    "pr_number": 12194,
+    "run_id": "51914084397"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11866: https://github.com/shubhodeep1/coding-workflows/pull/12194",
+  "timestamps": {
+    "created_at": "2026-12-26T10:05:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

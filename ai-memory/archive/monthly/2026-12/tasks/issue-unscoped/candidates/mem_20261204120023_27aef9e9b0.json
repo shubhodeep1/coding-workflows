@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- scripts/issue_dedup_gate.py:1007 | HARDENING_SUGGESTION (advisory; HARDENING_RISK_SCORE: 1)\n  location: load_candidates, line 1007 (json.dumps(candidate, ensure_ascii=False).encode(\"utf-8\"))\n  PROBLEM: If a candidates file has an escaped lone surrogate such as \"\\ud800\", json.loads accepts it, but the per-candidate size check then raises UnicodeEncodeError, which is not an InputError. cmd_check then ends in a traceback with exit 1 instead of the documented exit 2 and error=unusable_input line.\n  WHY: The workflow still fails without writing verdicts_json, and the caller treats that as create, so only the exit code and log contract are affected. This was raised earlier as advisory, and the last run did not change it.\n  suggested minimal fix: wrap the encode in try/except UnicodeEncodeError and raise InputError(\"candidate text not encodable\"); estimated lines changed: 3-4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f9c6e82ce0f476209523bcdb8fa7611f8973a52fa4057b2a72b6cc37066ea2e8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10653,
+    "run_id": "47326653109",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47326653109",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204120023_27aef9e9b0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10653,
+    "run_id": "47326653109"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-04T12:00:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

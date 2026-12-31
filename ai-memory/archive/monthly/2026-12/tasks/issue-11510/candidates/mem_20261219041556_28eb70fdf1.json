@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: Option A matches what the issue asks for. Step 1 says a lost run must not count toward the per-cycle cap or the harness hold. Step 2 asks for a re-dispatch after a back-off through the existing dispatch path, with a `runner_lost` hold once a cycle loses 3 runs. Step 3 requires a test for that hold after three lost runs. The cap check is in `scripts/orchestrate_poll_process.sh`, and today's behaviour is fixed by `test_stale_validation_redispatch_counts_dispatches_per_cycle` and `test_stale_validation_redispatch_stops_at_cap_as_harness_error` in `tests/test_orchestrate_poll_process.py` (around lines 21582\u201321622). So the lost-run count has to be a separate per-cycle counter that sits next to `validation_cycle_dispatch_count`, and that existing counter keeps its current meaning. B and C would break the Plan step 3 test.\nQ2: Option A gives what step 2 asks for: the project resumes by itself once runners recover, with no operator, no `/revalidate` and no heal filing. It also adds no label, which keeps the change surgical (\u00a79). B would put `ai:validation-failed` back on a project that has no harness verdict. That is the false signal this issue removes, and it can still send the project into the failure and heal paths. C adds a new label name for no benefit, because state plus the `VALIDATION_RUN_LOST` log line already make the hold visible.\nQ3: Option A keeps scope to what the issue asks for. The issue only asks for forward-going accounting, and its Section 18.E rules out new recovery machinery. The GITHUB FACTS show tele-funtoken-msg-scoring #6797 and #6790 are still open, so `/revalidate` can resume them today. B would have to read past runs' job data, which the evidence shows may not be readable (no log, BlobNotFound). C would wrongly count a preflight failure as a lost runner.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. Every decision is a lettered choice. The plan phase should treat these points as binding:\n- Q1/A:\n  - Find lost runs inside the existing stale and verdict-less re-dispatch branch of `scripts/orchestrate_poll_process.sh`, the one that logs `VALIDATION_DISPATCH_CAP outcome=redispatch|exhausted`.\n  - A lost run is one whose `validate / validate` job ended `cancelled`, or `failure` with no completed `Run validation` step, and that either ran to its `timeout-minutes` or has no log.\n  - For a lost run, emit `VALIDATION_RUN_LOST run=<id> runner=<name> reason=runner_lost`, add 1 to a new per-cycle lost-run counter that resets on a new cycle (the same way `test_validation_dispatch_count_resets_on_new_cycle` does today), and leave `validation_cycle_dispatch_count` alone.\n  - Re-dispatch after the existing back-off. On the third lost run in the cycle, enter the `runner_lost` hold.\n  - Fetch the job data with the batched or prefetched calls already in that code path where possible (\u00a714). If the job read fails, treat the run the way the code does today: it counts toward the cap. This keeps current behaviour for anything that is not confirmed lost.\n  - Pick new state-key names that clash with nothing in that file (\u00a710).\n- Q2/A:\n  - During the `runner_lost` hold the status stays `validating` and the labels stay `ai:validating` only.\n  - Do not use `validation_recovery_count`. Do not add `ai:validation-failed` or `ai:harness-broken`.\n  - Record a distinct hold reason, `runner_lost`, never `harness_error`.\n  - On each poll, once the back-off has passed, dispatch one probe run. When any run reaches a verdict label, clear the hold and the lost-run counter and carry on with the cycle as normal.\n  - A run that completed its steps but has no verdict keeps counting toward `MAX_VALIDATION_DISPATCHES_PER_CYCLE` and still ends as `harness_error`, as it does today.\n  - Tests go in `tests/test_orchestrate_poll_process.py`:\n    - a lost run is not counted;\n    - three lost runs give a hold with reason `runner_lost` and no harness labels;\n    - a later run that reaches a verdict clears the hold;\n    - the existing harness-error cap test passes unchanged.\n  - Add a README row for the new behaviour next to `MAX_VALIDATION_DISPATCHES_PER_CYCLE`. Add new log prefixes as an `agents.d/` fragment, not by editing `agents.md` (\u00a725).\n- Q3/A: No backfill or retroactive re-read of runs that are already parked. Projects parked before this change resume with `/revalidate`.\n\nESCALATION (required for any ESCALATE decision):\nNone.",
+  "fingerprint": "b6f3085e0ede59c6b61e2fe56d3e0d997a658b79fee73eb2eab2386fff4ccf2d",
+  "lineage": {
+    "issue_number": 11510,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50441349511",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50441349511",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11510"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261219041556_28eb70fdf1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11510,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50441349511"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11510",
+  "timestamps": {
+    "created_at": "2026-12-19T04:15:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

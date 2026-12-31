@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:1943-1949 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The MERGE_HEAD check in _resolver_prepush_gate_scope_prepare accepts a whitespace-truncated conflicted-path entry. The snapshot comes from `awk '{print $4}'` at scripts/review_conflict_prepare.sh:2924, so a conflicted path `foo bar` lands in the snapshot as `foo`, and `foo` is accepted if it exists at MERGE_HEAD.\n  WHY: The real conflicted path is never reverted in the synthetic base, so the scoped gate can pass without testing that resolution. Severity disagreement: the two reviewers above said MAJOR, which maps to high. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 judged it unreachable or not reportable and did not raise it.\n- scripts/review_conflict_resolve.sh:~1620 (_resolver_prepush_test_gate, before the run1 gate call) | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The step helper's mode_off and module_absent exits do not clear --out. A stale run1/result.json could make a skipped result look like scope_selected_none, which triggers an unneeded full re-run or an `unverified` result.\n  WHY: This is a hardening suggestion only. RUNTIME_DIR is per-run today, so the stale file is hypothetical. The suggested fix is `rm -rf -- \"${gate_dir}/run1\"` before the run1 call.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Each [regression test] must fail on 9315b2056e58 and pass with the fix ... Record in the PR that you ran it both ways.\"\n  expected_change_site: PR description acceptance table (still lists all tests as \"not run\")\n  confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: No hunk or PR-body update records a run against 9315b2056e58, the commit is absent from the sandbox, and the PR body is not editable from the pipeline. Prior rounds accepted this as residual (TASK_GAP_DEFERRED / RESIDUAL ISSUE 004). Listed as NIT for completeness only.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- (No findings reported.) The reviewer checked the MERGE_HEAD whitespace-truncation finding and judged it unreachable at runtime. The touched-set guard and the index guard both refuse the run first.\n- TASK_GAP: Requirement: \"Each [regression test] must fail on 9315b2056e58 and pass with the fix ... Record in the PR that you ran it both ways.\" | Expected change site: PR description acceptance table | Evidence of absence: no run against 9315b2056e58 is recorded | SEVERITY: NIT | ISSUE_CONFIDENCE: 3\n- HARDENING: scripts/review_conflict_resolve.sh, _resolver_prepush_test_gate before the run1 call (~1620). A stale run1/result.json could trigger an unneeded re-run. Fix: rm -rf -- \"${gate_dir}/run1\" \"${gate_dir}/run1.status\". HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- (No findings reported.) The reviewer considered the MERGE_HEAD whitespace-truncation finding and dropped it, because it could not show a concrete trigger (confidence 2).\n- TASK_GAP: Requirement: \"Each regression test must fail on 9315b2056e58 and pass with the fix\u2026 Record in the PR that you ran it both ways.\" | Expected change site: PR description acceptance table | Evidence of absence: the table still reads \"not run\" | SEVERITY: NIT | ISSUE_CONFIDENCE: 2\n- HARDENING: scripts/review_conflict_resolve.sh, _resolver_prepush_test_gate before the run1 call. A stale run1/result.json is hypothetical. Fix: rm -rf -- \"${gate_dir}/run1\". HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_conflict_resolve.sh:1943-1949 | severity=MAJOR | confidence=4\n  PROBLEM: The MERGE_HEAD check validates the path token from CONFLICTED_PATHS_FILE. The producer at scripts/review_conflict_prepare.sh:2924 uses `awk '{print $4}'`, which truncates paths containing spaces. If the truncated token names a path in MERGE_HEAD, the check accepts it.\n  WHY: For a conflict on `foo bar`, the snapshot can contain only `foo`. If `foo` exists in MERGE_HEAD and another conflicted path makes the scoped tree non-empty, the synthetic base leaves `foo bar` at its resolution version. The gate's changed set then omits `foo bar`, allowing a scoped pass without testing that conflict.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_conflict_resolve.sh:1936-1949 (_resolver_prepush_gate_scope_prepare, fed by scripts/review_conflict_prepare.sh:2924) | severity=MAJOR | confidence=4\n  PROBLEM: The MERGE_HEAD acceptance lets a truncated conflicted-path entry be accepted as valid. `foo bar` lands in the snapshot as `foo`, and `foo` is accepted via `cat-file -e \"MERGE_HEAD:foo\"` at 1943-1944. Line 1949 then `--force-remove`s `foo` from the scope index and `continue`s, so the real conflicted path `foo bar` is never reverted to its pre-merge PR head version in the synthetic base.\n  WHY: The scoped gate can return `pass` while the resolution of the actual conflicted file is untested. Before this run, the same entry produced `scope_path_invalid` and fell back to the full selection.\n- TASK_GAP: Requirement: \"Each [regression test] must fail on 9315b2056e58 and pass with the fix. Record in the PR that you ran it both ways.\" | Expected change site: PR description acceptance table / validation record for the regression tests in tests/test_review_conflict_resolve_sandbox_only.py | Evidence of absence: no hunk records a run against base 9315b2056e58, and the table remains \"not run\". The reviewer notes prior rounds accepted this as residual, because the commit is absent from the sandbox and the PR body is not editable from the pipeline. | SEVERITY: NIT | ISSUE_CONFIDENCE: 4\n- HARDENING: scripts/review_conflict_resolve.sh:1925-1966 (or right after the file is read at 1898). Exact-match each scope_path against `git ls-files -u -z` paths and set `scope_path_invalid` on a mismatch. About 8 lines.\n- HARDENING: scripts/review_conflict_resolve.sh, _resolver_prepush_test_gate before the run1 call (~1620). A stale run1/result.json is hypothetical. Fix: rm -rf -- \"${gate_dir}/run1\". About 1 line. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "aedc9e875edda2d066c795c0bd8d53c4a556a2b091f1d9e3fae7d6cc875430bd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12313,
+    "run_id": "52211802426",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52211802426",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228032024_a7c6e8ce20",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12313,
+    "run_id": "52211802426"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T03:20:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

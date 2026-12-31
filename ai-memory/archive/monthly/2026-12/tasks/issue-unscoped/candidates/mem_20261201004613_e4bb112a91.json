@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_budget_watch.py:293-297 | severity=high | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `_headroom_rows`, the new success-only filter (`if job.get(\"conclusion\") != \"success\": continue`) leaves failed, cancelled, timed_out and other non-success jobs out of the headroom table even when they have a timeout, ran steps and have usable times.\n  WHY: Issue #10433 says to leave out only skipped jobs, jobs that ran no step and jobs with unusable times, and `job_duration_findings` (lines 195-205) applies only those exclusions, so planners lose figures for qualifying jobs and may pick the wrong target; the new test also locks in the wider exclusion. Severity disagreement: gemini, minimax and gpt-6-luna rated it MAJOR, glm rated it NIT as a documented and defensible interpretation, and anthropic_claude-sonnet-5_5 rejected it as not a defect because jobs that stopped early would show false headroom.\n- agents.d/10433-ci-budget-issue-step-timings.md:1 | severity=high | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The fragment is placed under the \"Workflow file size limit\" section.\n  WHY: The planning-figures text could land in the wrong section of agents.md and mislead readers. Disputed: anthropic_claude-sonnet-5_5, minimax_minimax-m3 and z-ai_glm-5_3-flash report that agents.md:2996-3008 (\"Workflow file size limit\") already documents `scripts/ci_budget_watch.py`, so they judge the placement correct.\n- (external check run, no repository file):check run 46541917548, job 142282530563 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `copilot-pull-request-reviewer` check run failed with `custom_instructions_too_large` / 422 \"Prompt too big after adding system message\" and produced no review.\n  WHY: The failure comes from the Copilot action's prompt assembly and maps to no changed file; it is reported only so the editor can confirm it is unrelated. anthropic_claude-sonnet-5_5 and minimax_minimax-m3 also judged it unrelated to this PR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/ci_budget_watch.py:lines 293-297 (in _headroom_rows) | severity=MAJOR | confidence=5\n  PROBLEM: The new success-only filter excludes failed and cancelled jobs from the headroom table even when they have usable timing data.\n  WHY: Jobs with usable times are left out, so the planner may pick a target with less real headroom, which breaks the requirement to list every other qualifying job (excluding only skipped, no-step or unparsable jobs).\n- agents.d/10433-ci-budget-issue-step-timings.md:line 1 | severity=MAJOR | confidence=5\n  PROBLEM: The fragment is incorrectly placed under the section \"Workflow file size limit\".\n  WHY: The budget-watch planning-figures text will appear in the wrong section of agents.md and mislead readers if that section covers a different topic.\n- HARDENING: scripts/ci_budget_watch.py:_planning_figures_text (line ~353-354) | HARDENING_RISK_SCORE=1\n  PROBLEM: The run URL is put into the sentence without escaping.\n  WHY: Suggested fix is to wrap it as `{_escape_command_data(figures_run)}` for consistency (estimated 1 line changed).\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/ci_budget_watch.py:lines 293-297 (the `if job.get(\"conclusion\") != \"success\": continue` block added in `_headroom_rows` by the last run) | severity=MAJOR | confidence=4\n  PROBLEM: This adds a fourth exclusion that is neither in issue #10433 step 3 nor in `job_duration_findings` (lines 195-205). It drops failure, cancelled, timed_out, action_required, neutral, stale and missing/None conclusions, and test_job_duration_body_headroom_table_sorted_and_filtered locks this in.\n  WHY: Timed-out jobs, and jobs that failed late near the limit, have accurate \"no room\" figures that the planner needs, and the false-headroom reasoning applies only to some of the newly excluded conclusions.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_budget_watch.py:_headroom_rows, lines 293-297 | severity=MAJOR | confidence=5\n  PROBLEM: The success-only filter omits failed and cancelled jobs from the headroom table, even when they have a timeout, ran steps, and have usable times.\n  WHY: The requested table covers every other job with usable times and leaves out only skipped, no-step and unusable-time jobs, so hiding these jobs leaves planners with an incomplete comparison.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_budget_watch.py:`_headroom_rows`, lines 293-297 (`if job.get(\"conclusion\") != \"success\": continue`) | severity=NIT | confidence=3\n  PROBLEM: The success-only filter drops failed and cancelled jobs with usable timing data, which departs from the issue's headroom-table spec. Example: a 30-minute gate leg that failed in 5 minutes has about 25 minutes of real room but is not shown.\n  WHY: Nothing fails at runtime, but the table is narrower than the issue's wording. The reviewer judges this a defensible, documented interpretation and records it for a final decision.\n- (external check run, no repository file):check run 46541917548, job 142282530563 (`copilot-pull-request-reviewer`), log_tail ends in `custom_instructions_too_large` / 422 \"Prompt too big after adding system message\". | severity=NIT | confidence=4\n  PROBLEM: The failed check run never produced a review, and the log maps the failure to no file changed in this PR.\n  WHY: The external reviewer process exits 1 before creating its review request, so no repository behavior is affected.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "565af87f1acbc91ae1e7e7b1dfa34bfe562240154c29725fc3441ba933a724bb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10435,
+    "run_id": "46541903686",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46541903686",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201004613_e4bb112a91",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10435,
+    "run_id": "46541903686"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T00:46:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_validation_streaming_output.py:116-126 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The importorskip calls in the shared _render() helper skip the new whitespace regression tests and four existing streaming/exit-status cases when jinja2, pyyaml or jsonschema is missing.\n  WHY: The pre-push gate treats exit code 0 as a pass (.claude/hooks/prepush_affected_tests.py:787), so the \"met\" acceptance status is not backed by execution. Severity is MAJOR from both reviewers. anthropic_claude-opus-5_5 did not carry this forward: the repo already uses the same importorskip pattern and CI runs the tests for real.\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:16-54 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The plain SKIP_TESTS fallback interpolates the raw value into JSON quotes without escaping, so a literal tab or double quote makes json.loads fail before the new strip() runs.\n  WHY: The decoder exits without writing the NUL delimiter, so `read` fails under set -e and validation aborts instead of reporting the command as skipped. This contradicts the changelog claim in changelog.d/10859-repo-checks-skip-whitespace.md:3. Severity is MAJOR from both reviewers. anthropic_claude-opus-5_5 dropped this because the template is not in its checkout.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: add a test where CUSTOM_TESTS and SKIP_TESTS hold the same value with surrounding spaces (linked issue #10859)\n  expected_change_site: tests/test_validation_streaming_output.py, test_repo_checks_skip_matches_command_with_surrounding_spaces and test_repo_checks_plain_skip_var_matches_command_with_surrounding_spaces\n  confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  EVIDENCE: lines 241-242 and 254-255 pad the two variables differently, and no test gives both the identical string padded at both ends. Severity is NIT. anthropic_claude-opus-5_5 judged the asymmetric tests a stricter version of the requirement and not a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- tests/test_validation_streaming_output.py:116-126 | severity=MAJOR | confidence=5\n  PROBLEM: The new importorskip calls skip all three whitespace regression cases and four existing streaming and exit-status cases when a renderer dependency is missing.\n  WHY: Pytest skips those cases and exits 0, which the pre-push gate counts as a pass (.claude/hooks/prepush_affected_tests.py:787,1256-1264), so \"met\" does not show the whitespace assertions ran.\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:16-22,32-54 | severity=MAJOR | confidence=5\n  PROBLEM: The plain fallback wraps SKIP_TESTS in JSON quotes without escaping its contents, so a command padded with a literal tab never reaches the new strip() call.\n  WHY: json.loads rejects the raw tab and the decoder exits without the NUL delimiter, so `read` fails under set -e and validation exits instead of reporting the command as skipped. This contradicts changelog.d/10859-repo-checks-skip-whitespace.md:3.\n- TASK_GAP\n  Requirement: Add a test where CUSTOM_TESTS and SKIP_TESTS hold the same value with surrounding spaces.\n  Expected change site: tests/test_validation_streaming_output.py, test_repo_checks_plain_skip_var_matches_command_with_surrounding_spaces().\n  Evidence of absence: Lines 254-255 give CUSTOM_TESTS only a trailing space and SKIP_TESTS only a leading space, and the JSON case at lines 241-242 does not give both variables the identical padded string either.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:20-22,48-52 | severity=MAJOR | confidence=4\n  PROBLEM: The fallback builds SKIP_TESTS_JSON by raw interpolation, so a literal tab or double quote in a plain SKIP_TESTS value breaks json.loads.\n  WHY: The runner dies at the skip-list read instead of reporting the command as skipped. The new strip() only helps values that survive JSON parsing, so the changelog claim is untrue for tab- or quote-padded plain entries.\n- tests/test_validation_streaming_output.py:120-122 | severity=MAJOR | confidence=4\n  PROBLEM: The importorskip calls in the shared _render helper skip both new whitespace tests and four pre-existing streaming/exit-status cases when jinja2, pyyaml or jsonschema is missing.\n  WHY: The gate records returncode 0 as \"pass\" (.claude/hooks/prepush_affected_tests.py:787), so the PR body's \"met\" rows are not backed by execution in the gate. The tests only run in CI, where ci.yml installs the deps (e.g. ci.yml:414).\n- TASK_GAP\n  Requirement: \"add a test where CUSTOM_TESTS and SKIP_TESTS hold the same value with surrounding spaces\" (linked issue #10859)\n  Expected change site: tests/test_validation_streaming_output.py, `test_repo_checks_skip_matches_command_with_surrounding_spaces` and `test_repo_checks_plain_skip_var_matches_command_with_surrounding_spaces`.\n  Evidence of absence: Both delivered tests pad the two variables differently, and no test gives both the identical string padded at both ends. This is minor, since str.strip() is symmetric.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e790d4057d3e616e871279bc815b9d37c5c80c07f4e3c26323883a69831f8dd3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10860,
+    "run_id": "47835960449",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47835960449",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207144947_dff8a2e0ec",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10860,
+    "run_id": "47835960449"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T14:49:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

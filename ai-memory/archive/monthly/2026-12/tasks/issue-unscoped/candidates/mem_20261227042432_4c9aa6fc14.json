@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (advisory, not raised as a finding): agents.d/11710-validation-dispatch-integration-sync.md:line 5, \"Gate order\" bullet\n  ISSUE: The bullet still says \"the one listing asks for 30 runs\" and \"the stale re-dispatch branch's repo-wide 5-run check\". The merged code reads the 100-run listing from validation_runs_listing_cached, which is cached for the tick and records truncation in _VALIDATION_RUNS_LISTING_TRUNCATED. This was raised in earlier rounds and is held as advisory.\n  FIX: Reword both phrases to describe the 100-run listing cached for the tick, its truncation tracking, and the project-scoped one-argument check that fails open. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (advisory, non-blocking NIT): agents.d/11710-validation-dispatch-integration-sync.md:line 5, \"Gate order\" bullet | severity=NIT | confidence=4\n  ISSUE: The text still says \"the one listing asks for 30 runs\" and \"repo-wide 5-run check\". The merged code uses the tick-memoized 100-run `validation_runs_listing_cached`, and the stale re-dispatch check is project-scoped and fails open (#11711). This affects documentation only.\n  FIX: Reword those two phrases to describe the 100-run memoized listing with truncation tracking. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- NOTE: HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0. The stale wording at agents.d:5 (\"asks for 30 runs\" / \"repo-wide 5-run check\" versus the #11711 tick-memoized 100-run listing) remains an accepted-residual advisory. It is not re-flagged because the last run did not touch that file. No CI failures on head a4003f6.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ebb2a3051ebd2b7612ccce89f20009f51b6f39b168f4133594aaf1d130c2495e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12166,
+    "run_id": "52055051688",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52055051688",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227042432_4c9aa6fc14",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12166,
+    "run_id": "52055051688"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T04:24:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

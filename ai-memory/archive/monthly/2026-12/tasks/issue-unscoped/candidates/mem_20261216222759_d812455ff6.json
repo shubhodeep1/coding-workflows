@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/env_gap_check.py:161-168 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: hosted_baseline (called per marker-bearing job from check() line 197) has no cache keyed by (repo, workflow_id, job_name) and walks up to 50 workflow runs, one jobs call per run, for each lookup.\n  WHY: Worst case is roughly 2,800-3,700 GitHub REST calls an hour on the shared GH_PAT, and backoff can push the job past timeout-minutes: 30 and trigger the \"failed to run\" alert. A fully migrated consumer also gets a baseline of None, so every marker becomes a gap. Both reviewers rated it MAJOR; confidence differs (4 vs 3), and the higher is used.\n- docs/INVENTORY.md:104 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The runner-image-rebake entry says \"when it is a week old or the boot script changed\", and changelog.d/9725-runner-boot-reports.md repeats this, but rebake.sh and the workflow default to 20 hours.\n  WHY: The doc contradicts the shipped default, so operators will read daily rebakes as a fault. Both reviewers rated it NIT. The line cited for the changelog differs: line 2 (opus) vs line 3 (glm).\n- .github/workflows/runner-env-gap-check.yml:56-65 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: A non-integer workflow_dispatch since_minutes makes argparse exit with code 2, which the \"Scan do-runner job logs\" step reads as \"droplet-only markers found\".\n  WHY: The run stays green with a misleading warning, and the Telegram step then sends the \"failed to run\" fallback. Opus raised this only as a hardening suggestion; glm rated it NIT.\n- .github/workflows/runner-env-gap-check.yml:27-31 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The new hourly scheduled job env-gap-check (cron '41 * * * *') has no comment above it explaining why it cannot join an existing job, as \u00a726 requires.\n  WHY: 24 runner slots a day go unexplained, and \u00a726 treats that as a review-blocker. The sibling runner-image-rebake.yml has the comment.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- docs/INVENTORY.md:104 (also changelog.d/9725-runner-boot-reports.md line 2) | severity=NIT | confidence=5\n  PROBLEM: The documented rebake age (\"a week old\") does not match the code default of 20 hours in rebake.sh and runner-image-rebake.yml.\n  WHY: Nothing breaks, but operators will read the daily rebakes as a fault.\n- tools/runner_scaler/env_gap_check.py:161-168 | severity=MAJOR | confidence=4\n  PROBLEM: hosted_baseline is uncached and walks up to 50 runs with a jobs call each, for every marker-bearing droplet job (called at line 197).\n  WHY: Worst case is about 2,856 calls an hour on the shared GH_PAT, with 0.25 s sleeps and backoff risking the 30-minute timeout. A None baseline turns every marker into a gap (line 213). Suggested fix: cache per (repo, workflow_id, job_name) and cap the run walk.\n- .github/workflows/runner-env-gap-check.yml:27-31 | severity=NIT | confidence=4\n  PROBLEM: The new hourly scheduled job has no \u00a726 comment above it.\n  WHY: The 24 extra runner slots a day go unexplained.\n- HARDENING: .github/workflows/runner-env-gap-check.yml, \"Scan do-runner job logs\" step\n  PROBLEM: A non-integer since_minutes exits argparse with code 2, which the step reads as \"droplet-only markers found\".\n  WHY: The run stays green and the Telegram step sends the \"failed to run\" fallback. Suggested fix: add a `case` integer check before the python3 call.\n- HARDENING: .github/workflows/runner-env-gap-check.yml, Checkout repository step\n  PROBLEM: The checkout persists GITHUB_TOKEN in .git/config although no later step uses git credentials.\n  WHY: Suggested fix: add persist-credentials: false. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- docs/INVENTORY.md:104 (also changelog.d/9725-runner-boot-reports.md line 3) | severity=NIT | confidence=5\n  PROBLEM: The documented rebake trigger (\"a week old\") contradicts the 20-hour default in rebake.sh and runner-image-rebake.yml.\n  WHY: It is a doc/code contradiction introduced by this PR's own files, and operators will misread daily rebakes as misfiring.\n- .github/workflows/runner-env-gap-check.yml:56-65 | severity=NIT | confidence=4\n  PROBLEM: Exit code 2 means \"droplet-only gaps found\" in env_gap_check.py but is also argparse's exit code for a bad --since-minutes, so the step cannot tell them apart.\n  WHY: A dispatch with since_minutes: soon gives a green run plus an ERROR alert, masking the misconfiguration.\n- tools/runner_scaler/env_gap_check.py:161-168 (called from check() line 197; recent_droplet_jobs lines 128-141) | severity=MAJOR | confidence=3\n  PROBLEM: hosted_baseline has no cache keyed by (repo, workflow_id) and fetches jobs run by run across up to 50 workflow runs per lookup.\n  WHY: Worst case is roughly 2,800-3,700 API calls per hourly run on the shared GH_PAT budget, and backoff can push the scan past the 30-minute timeout. Suggested fix: cache per (repo, workflow_id, job_name) and/or reuse the runs listing from recent_droplet_jobs.\n- HARDENING: .github/workflows/runner-env-gap-check.yml, \"Scan do-runner job logs\" step (~line 55)\n  PROBLEM: A non-numeric since_minutes collides with the script's exit code 2 semantics.\n  WHY: Suggested fix: add a `case` integer check before the python3 call. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "634b197aecf3caa9cf14df9c1bd6866192a73e861750451da6191107ccc1c287",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11414,
+    "run_id": "49914743087",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49914743087",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216222759_d812455ff6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11414,
+    "run_id": "49914743087"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T22:27:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

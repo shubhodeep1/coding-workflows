@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The issue's expected-files section names tests/test_render_prompt_foundation.py, tests/test_workflow_log_analysis_failure_contract.py and tests/test_workflow_log_analysis_since_last_report.py, and says to update them in the same change.\n  expected_change_site: tests/test_render_prompt_foundation.py, tests/test_workflow_log_analysis_failure_contract.py, tests/test_workflow_log_analysis_since_last_report.py\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR diff changes only tests/test_collect_workflow_logs.py and has no hunks in the three named test files. Both reviewers rated this a NIT. z-ai_glm-5_3-flash (confidence 2) verified that none of the three files references runner_wait, runner_slot or job_count, and recommends no edit. anthropic_claude-opus-5_5 considered the same point and did not count it as a gap, because the issue lists the files as advisory.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: The linked issue's expected-files section names `tests/test_render_prompt_foundation.py`, `tests/test_workflow_log_analysis_failure_contract.py`, and `tests/test_workflow_log_analysis_since_last_report.py`, and says to update them in the same change.\n  Expected change site: The three named test files.\n  Evidence of absence: The PR diff changes only `tests/test_collect_workflow_logs.py`; it contains no changes to the three named test files.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: The issue's \"Expected files (advisory...)\" section lists `tests/test_render_prompt_foundation.py`, `tests/test_workflow_log_analysis_failure_contract.py` and `tests/test_workflow_log_analysis_since_last_report.py` with \"Update them in the same change.\"\n  Expected change site: The three named test files.\n  Evidence of absence: The PR diff contains no hunks in those three files. Verified against the working tree that none of them references `runner_wait`, `runner_slot` or `job_count`, so the advisory list's qualifying condition does not hold for this additive collector change; reported for completeness only, no edit recommended.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7f670f209f9d948f4d8bb8b7a8f755764819e54849ff1a4e67601f0cc5c2be97",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11191,
+    "run_id": "48945967732",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48945967732",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212073019_7dd1c96e8a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11191,
+    "run_id": "48945967732"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T07:30:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

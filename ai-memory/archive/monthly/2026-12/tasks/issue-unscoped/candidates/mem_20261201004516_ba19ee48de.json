@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Implement red-base approval hold in plan.yml (Phase 2 of stuck-backlog plan, Refs #9421).\n  expected_change_site: .github/workflows/plan.yml\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The change is present and verified on disk in .github/workflows/plan.yml. (This requirement is met; documenting as requested by prompt instructions).\n- requirement: Implement queue backpressure hold in poller (Phase 3 of stuck-backlog plan, Refs #9421).\n  expected_change_site: scripts/orchestrate_poll_process.sh\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The change is present and verified on disk in scripts/orchestrate_poll_process.sh. (This requirement is met; documenting as requested by prompt instructions).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: Implement red-base approval hold in plan.yml (Phase 2 of stuck-backlog plan, Refs #9421).\n  Expected change site: .github/workflows/plan.yml\n  Evidence of absence: The change is present and verified on disk in .github/workflows/plan.yml. (This requirement is met; documenting as requested by prompt instructions).\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: Implement queue backpressure hold in poller (Phase 3 of stuck-backlog plan, Refs #9421).\n  Expected change site: scripts/orchestrate_poll_process.sh\n  Evidence of absence: The change is present and verified on disk in scripts/orchestrate_poll_process.sh. (This requirement is met; documenting as requested by prompt instructions).\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c346faf639e295fa401837618c6186ad945f4f6e12b1b16643b5b82d66bc2701",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 9442,
+    "run_id": "46541355887",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46541355887",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201004516_ba19ee48de",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 9442,
+    "run_id": "46541355887"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T00:45:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

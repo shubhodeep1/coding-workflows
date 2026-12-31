@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:2206-2215 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The header comment at lines 2206-2209 (\"Since #11763 group 2 runs heal part 2 and group 0 runs heal part 3\") still states in the present tense that group 0 runs heal part 3, which this PR moved out, and the paragraph at 2210-2215 contradicts it.\n  WHY: The change is comment-only with no runtime effect, but it can mislead readers. All three reviewers rated it NIT, so low is the nearest scale value.\n- .github/workflows/ci.yml:2452-2463 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment block above \"Workflow failure heal contract and driver tests (moved part 2)\" still says \"parts 2 and 3 of tests-heal-plan-and-validation's ...\", \"Both steps reuse the kept step's body\" and \"Their env:\", although the poll job now holds only one moved heal step.\n  WHY: The change is comment-only and could mislead a later rebalancing. All three reviewers rated it NIT, so low is the nearest scale value.\n- tests/test_ci_poll_test_sharding.py:10997-11000 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The comment \"#11763 appended the two moved heal parts at the end of the job on purpose.\" sits above an assertion that appends `HEAL_11763_MOVED_PARTS`, which now holds only part 2.\n  WHY: The change is comment-only, but the comment misstates how many heal steps the poll job runs. Severity was given as NIT. anthropic_claude-sonnet-5_5 could not find this text in the file.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:2452-2463 and 2206-2209 | severity=NIT | confidence=4\n  PROBLEM: The comments still say \"Both steps\" and \"Their env:\", and the header at 2206-2209 describes group 0 running part 3 in the present tense, although the poll job now holds only one heal step.\n  WHY: The change is comment-only and could mislead a later rebalancing.\n- Hardening note (not a finding): the \"(moved part 3)\" step's `if:` (around line 1211) has no status function, so it implies `success()` and part 3 is skipped when part 1 fails. The reviewer notes an earlier round declined this as a deliberate trade-off and made no change. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:2206-2209 and 2452 | severity=NIT | confidence=3\n  PROBLEM: Both comments still describe part 3 as running in group 0.\n  WHY: The change is comment-only. The workflow is correct and the contract tests pin the real placement.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:2206-2209 | severity=NIT | confidence=4\n  PROBLEM: \"Since #11763 group 2 runs heal part 2 and group 0 runs heal part 3\" is in the present tense and names a placement this PR removed. Line 2210 in the same comment block contradicts it.\n  WHY: The change is comment-only with no runtime effect.\n- tests/test_ci_poll_test_sharding.py:10997-11000 | severity=NIT | confidence=4\n  PROBLEM: The comment \"#11763 appended the two moved heal parts...\" sits above an assertion that appends `HEAL_11763_MOVED_PARTS`, which now holds only part 2. \"Both steps reuse the kept step's body\" at `.github/workflows/ci.yml:2458` has the same residue.\n  WHY: The change is comment-only, but the comments misstate how many heal steps the poll job runs.\n- TASK_GAP: Requirement: move the slowest steps into the job with the most headroom, unchanged, with no `timeout-minutes` increase and no new required job names. Expected change site: `.github/workflows/ci.yml`, `tests/test_ci_poll_test_sharding.py`. Evidence of absence: none, because all deliverables are present. ISSUE_CONFIDENCE: 5 (no gap)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6732346dae55f82fe3bbd82c92b5173bb4e7b9a7316a99ec2e882d529aed70ef",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12308,
+    "run_id": "52197139458",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52197139458",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228011050_fa11a79638",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12308,
+    "run_id": "52197139458"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T01:10:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:2181 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The rewritten release-gate bullet still says \"Checkout, Python setup, `Install Python test dependencies` and the checkout diagnostic run in both.\" The `validate-scripts` job is now an 11-leg matrix (5 `orchestrate-poll` and 6 `unit-tests` entries), so these steps run in all 11 legs.\n  WHY: This is documentation only and nothing fails at runtime. The paragraph contradicts its own 11-leg description and can mislead operators reading a leg's logs. All four reviewers rated it NIT, which maps to low. Suggested fix: change \"in both\" to \"in every leg\".\n- agents.md:7397 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The rewritten `orchestrate-poll` matrix paragraph keeps two stale fragments.\n    - It opens with \"The release gates carry the same sharded step in one runner:\", which contradicts the clause saying `test-and-mark-stable.yml` runs it in 5 `orchestrate-poll` legs.\n    - \"Its budget is 135 minutes since test-and-mark-stable run 44689548109\" now reads as test-and-mark-stable's budget. That job's limit is 45 minutes (.github/workflows/test-and-mark-stable.yml:1909 `timeout-minutes: 45`, and agents.md:2181 says \"timeout-minutes: 45 since #11674\"). Only mark-stable.yml keeps 135.\n  WHY: This is documentation only and nothing fails at runtime. One file now gives two different budgets for the same job. All three reviewers rated it NIT, which maps to low. Suggested fix: apply \"in one runner\" only to mark-stable.yml, and limit the 135-minute history to mark-stable.yml's serial job.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.md:line 7397 | severity=NIT | confidence=5\n  PROBLEM: The paragraph still opens with \"in one runner\", which contradicts the 5-leg clause in the same sentence. \"Its budget is 135 minutes since test-and-mark-stable run 44689548109\" now reads as the budget for both release gates. In fact .github/workflows/test-and-mark-stable.yml sets `timeout-minutes: 45`, agents.md:2181 says \"timeout-minutes: 45 since #11674\", and tests/test_ci_poll_test_sharding.py::test_validate_scripts_job_has_headroom_over_the_sharded_runtime checks 135 for mark-stable and exactly 45 for test-and-mark-stable.\n  WHY: This is documentation only. It gives two different budgets for the same job. Suggested fix: apply \"in one runner\" only to mark-stable.yml, and limit the 135-minute history to mark-stable.yml (and to test-and-mark-stable before #11674).\n- agents.md:line 2181 | severity=NIT | confidence=4\n  PROBLEM: The text says the setup steps run \"in both\", but they have no `if:` (tests/test_release_validate_scripts_legs.py::test_each_step_runs_in_the_intended_leg), so they run in all 11 legs. The sentence was carried over from the old 2-leg text.\n  WHY: This is documentation only and contradicts the 11-leg layout. Suggested fix: change \"in both\" to \"in every leg\".\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.md:line 2181 (\"Checkout, Python setup, `Install Python test dependencies` and the checkout diagnostic run in both.\") and line 7397 (\"The release gates carry the same sharded step in one runner: ... Its budget is 135 minutes since test-and-mark-stable run 44689548109 ...\") | severity=NIT | confidence=4\n  PROBLEM: The last run rewrote both paragraphs for the 11-leg layout but left old wording behind.\n    - Line 2181 says \"in both\"; the steps now run in all 11 legs.\n    - Line 7397 opens with \"in one runner\", which contradicts the 5-leg clause.\n    - \"Its budget is 135 minutes\" reads as test-and-mark-stable's budget, but that job's limit is 45 (`timeout-minutes: 45`; \"timeout-minutes: 45 since #11674\"). Only `mark-stable.yml` keeps 135.\n  WHY: Nothing breaks at runtime, but readers get conflicting statements about the gate's layout and budget. Suggested fix: a small in-place wording change.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.md:2181 | severity=NIT | confidence=5\n  PROBLEM: The release-gate documentation says checkout, Python setup, dependency installation and the checkout diagnostic run \"in both\", although the `validate-scripts` matrix now has 11 legs.\n  WHY: The workflow still runs correctly, but the stale description misstates which matrix legs perform setup and can mislead operators diagnosing a leg's logs.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:line 2181 (the \"Release gate `validate-scripts` legs (#10220)\" bullet, rewritten by the last run) | severity=NIT | confidence=4\n  PROBLEM: The text still says the setup steps \"run in both\", while the same bullet describes \"an 11-leg matrix ... 5 `orchestrate-poll` and 6 `unit-tests` entries\".\n  WHY: There is no runtime failure. The paragraph contradicts itself two sentences apart and misleads operators and agents.\n- agents.md:line 7397 (the `orchestrate-poll` matrix paragraph, rewritten by the last run) | severity=NIT | confidence=5\n  PROBLEM: Two stale fragments survived the rewrite.\n    - (1) \"in one runner:\" is immediately followed by \"`test-and-mark-stable.yml` runs it in 5 `orchestrate-poll` legs\".\n    - (2) \"Its budget is 135 minutes since test-and-mark-stable run 44689548109 ... was cancelled at 90 minutes\" reads as the current budget. The actual limit is 45 (.github/workflows/test-and-mark-stable.yml:1909 `timeout-minutes: 45`; agents.md:2181 \"timeout-minutes: 45 since #11674\").\n  WHY: This is documentation only. The two statements conflict and point readers to a budget that no longer applies to that workflow.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "adc6eaab9fe529987bffa1b8fd18f1f3c8b648569bc1903a36a491cf4550b201",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11703,
+    "run_id": "51009128784",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51009128784",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222090713_9451d5472b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11703,
+    "run_id": "51009128784"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T09:07:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

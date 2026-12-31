@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .claude/docs/s31-pr-size-guard.md:20 (twin: workflow-templates/.claude/docs/s31-pr-size-guard.md:20) | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Line 20 in both copies of the binding s31 reference doc still says \"fail when only one copy changes). Until that edit lands the hook does not run.\" This is stale, because both settings copies already wire pr_size_guard.py.\n  WHY: Hook behaviour is unaffected, but the binding doc now contradicts CLAUDE.md \u00a731.A, the changelog, the agents.d fragment and the actual wiring, so readers are told the guard is inactive. All three reviewers rated this NIT, which maps to low. The fix is to delete the sentence from both copies in one edit so they stay byte-identical. Reviewers disagree on who can make that edit: one says the autofix sandbox cannot write the live twin, another says the live copy is writable in this repo.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- workflow-templates/.claude/docs/s31-pr-size-guard.md (its twin .claude/docs/s31-pr-size-guard.md has the same text; the PR diff adds both with the same blob hash, ccea17a15335):line 20, \"fail when only one copy changes). Until that edit lands the hook does not run.\" | severity=NIT | confidence=5\n  PROBLEM: This sentence is out of date. workflow-templates/.claude/settings.json lines 155 and 165 carry the pr_size_guard.py command, and the PR diff adds the same two entries to .claude/settings.json at lines 150-169. The last autofix run removed the same wording from CLAUDE.md \u00a731.A, changelog.d/11285-pr-size-guard.md and agents.d/11285-pr-size-guard.md, but left it in this doc. Lines 3-4 of the doc call it binding.\n  WHY: Hook behaviour does not change, but the binding doc contradicts CLAUDE.md \u00a731.A, the changelog, the agents.d fragment and the wiring. Fix: delete the sentence from both copies in one edit so they stay byte-identical, as test_live_copies_match_templates_unless_pending and test_claude_template_live_parity require. The autofix sandbox cannot write the live twin, so someone who can write `.claude/**` has to make the edit.\n- Non-findings noted: the PreToolUse entries are gated to PR creation, the hook never returns allow, it fails open with a systemMessage, and there is no off switch a session can set. tests/test_pr_size_guard.py::test_settings_wire_the_guard_under_both_matchers hard-asserts both matchers. All deliverables for #11285 are present. No docs/scripts-pending-removal.md entry is needed, because pr_watch_guard.py has none. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .claude/docs/s31-pr-size-guard.md; workflow-templates/.claude/docs/s31-pr-size-guard.md:Line 20 in both copies | severity=NIT | confidence=5\n  PROBLEM: The reference says, \"Until that edit lands the hook does not run,\" but both settings files now register the hook.\n  WHY: The hook still runs. The binding reference is stale and tells readers the guard is inactive, which contradicts the actual enforcement and the updated CLAUDE.md.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .claude/docs/s31-pr-size-guard.md (byte-identical twin: workflow-templates/.claude/docs/s31-pr-size-guard.md):line 20 \u2014 \"fail when only one copy changes). Until that edit lands the hook does not run.\" | severity=NIT | confidence=5\n  PROBLEM: The sentence is stale. .claude/settings.json lines 156/166 and workflow-templates/.claude/settings.json lines 155/165 each carry the two PreToolUse entries (matchers Bash and mcp__.*__create_pull_request) in commit 58376296. The last autofix run removed the equivalent wording from CLAUDE.md \u00a731.A, changelog.d/11285-pr-size-guard.md and agents.d/11285-pr-size-guard.md, but left it in this binding doc.\n  WHY: There is no code failure; this is documentation drift. An operator or session consulting the binding doc would misjudge whether the enforcement prompt applies. Fix: delete or rewrite the sentence in both copies in the same edit so they stay byte-identical, as test_live_copies_match_templates_unless_pending and tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates require. The live copy is writable in this repo, so the paired edit is feasible here.\n- Non-findings noted: the trust boundary is properly gated, test_settings_wire_the_guard_under_both_matchers hard-asserts both copies after the xfail removal, and every issue deliverable is present (live twins landed in 35f21a4). No docs/scripts-pending-removal.md entry is needed, because pr_watch_guard.py has none. \u00a731.A was not renumbered.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "05bb2ccb61ba0b6b4d3a38e88001a76bff1d59edccb810d36a7a063aa7f971c3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11286,
+    "run_id": "50086740944",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50086740944",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217153838_ee77755ba5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11286,
+    "run_id": "50086740944"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-17T15:38:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

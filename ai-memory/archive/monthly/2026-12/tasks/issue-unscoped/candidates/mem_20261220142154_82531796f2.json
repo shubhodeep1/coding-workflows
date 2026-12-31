@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"`_pr_final_ci_overflow` ... keeps `self_hosted=true` only while `hosted_oldest_queued_seconds` is at least `CI_OVERFLOW_MINUTES` \u00d7 60\" must hold on every same-repository final-CI dispatch path that sent self_hosted=true before this PR\n  expected_change_site: .github/workflows/review_autofix.yml lines 1214-1226 (`.codex-freshness-src` sparse-checkout list), .github/workflows/orchestrate_poll.yml line 321 and .github/workflows/cancel_on_pr_close.yml line 164 (helper copy loops)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: none of the three lists contains scripts/final_ci_overflow.sh (only stage_workflow_support.sh OPTIONAL_BOOTSTRAP_SCRIPTS stages it), so _pr_final_ci_overflow (scripts/pr_checks_lib.sh ~1985-1996) logs reason=helper_missing and sets final_ci_self_hosted=\"false\", and those paths never reach droplets. Severity MAJOR from all four reviewers.\n- requirement: \"Override: `CI_OVERFLOW_MINUTES=0` restores always-droplets.\"\n  expected_change_site: `CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '15' }}` in env: blocks of review_autofix.yml, review_autofix_sweep.yml, orchestrate_poll.yml, cancel_on_pr_close.yml, and the ci.yml final-ci-failed step\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: no occurrence of CI_OVERFLOW_MINUTES in .github/workflows, so scripts/final_ci_overflow.sh:17 always uses default 15 and the override cannot be set via a repository variable; the changelog now discloses this. Severity disagreement: opus and glm say NIT, sonnet and luna say MAJOR; highest is MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\nTASK_GAP:\n- Requirement: \"`_pr_final_ci_overflow` ... keeps `self_hosted=true` only while `hosted_oldest_queued_seconds` is at least `CI_OVERFLOW_MINUTES` \u00d7 60.\"\n  Expected change site: .github/workflows/review_autofix.yml lines 1214-1226, .github/workflows/orchestrate_poll.yml line 321, .github/workflows/cancel_on_pr_close.yml line 164\n  Evidence of absence: none of the lists contains scripts/final_ci_overflow.sh; scripts/pr_checks_lib.sh ~1985-1996 takes reason=helper_missing and sets final_ci_self_hosted=\"false\".\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\nTASK_GAP:\n- Requirement: \"Override: `CI_OVERFLOW_MINUTES=0` restores always-droplets.\"\n  Expected change site: env: blocks in review_autofix.yml, review_autofix_sweep.yml, orchestrate_poll.yml, cancel_on_pr_close.yml, ci.yml final-ci-failed step\n  Evidence of absence: no CI_OVERFLOW_MINUTES in .github/workflows; scripts/final_ci_overflow.sh line 17 always uses default 15.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\nHARDENING_SUGGESTIONS: tests/test_review_final_ci.py, test_overflow_signal_unknown_or_stale_stays_hosted parametrize list: add cases 1e20 for hosted_oldest_queued_seconds and age_seconds to cover the 9-digit bound. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\n- Requirement: final CI overflows to droplets whenever hosted wait is at or above the threshold, on every path that dispatched self_hosted=true before this PR.\n  Expected change site: .github/workflows/review_autofix.yml (around lines 1214-1227), orchestrate_poll.yml, cancel_on_pr_close.yml helper copy loops\n  Evidence of absence: no `final_ci_overflow` match in .github; scripts/pr_checks_lib.sh (~1985-1996) logs overflow=hosted reason=helper_missing and sets final_ci_self_hosted=false.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\nTASK_GAP:\n- Requirement: \"Override: `CI_OVERFLOW_MINUTES=0` restores always-droplets.\"\n  Expected change site: `CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '15' }}` in env: blocks of review_autofix.yml, review_autofix_sweep.yml, orchestrate_poll.yml, cancel_on_pr_close.yml, ci.yml final-ci-failed step\n  Evidence of absence: no CI_OVERFLOW_MINUTES match in .github; default 15 always applies.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\nHARDENING_SUGGESTIONS: tests/test_review_final_ci.py around line 3617, test_overflow_signal_unknown_or_stale_stays_hosted: add 1e20 cases for both fields, expecting overflow=hosted reason=signal_unknown. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: Same-repository final-CI dispatches should use droplets when the hosted wait reaches the configured threshold.\n  Expected change site: .github/workflows/review_autofix.yml, `.codex-freshness-src` sparse-checkout list and its deterministic-skip dispatch path\n  Evidence of absence: lines 1214-1227 include pr_checks_lib.sh but not final_ci_overflow.sh; dispatcher called at line 1505; scripts/pr_checks_lib.sh:1987-1992 logs reason=helper_missing.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\nTASK_GAP:\n- Requirement: \u201cCI_OVERFLOW_MINUTES=0 restores always-droplets.\u201d\n  Expected change site: workflow environment for the dispatchers, including .github/workflows/ci.yml final-ci-failed step\n  Evidence of absence: no workflow maps a repository variable to CI_OVERFLOW_MINUTES; helper defaults to 15 at scripts/final_ci_overflow.sh:17.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\n- Requirement: PR description: \"Dispatcher: `_pr_final_ci_overflow` (`scripts/pr_checks_lib.sh`) ... keeps `self_hosted=true` only while `hosted_oldest_queued_seconds` is at least `CI_OVERFLOW_MINUTES` \u00d7 60\" must reach every same-repository final-CI dispatch path.\n  Expected change site: .github/workflows/review_autofix.yml lines 1214-1226, .github/workflows/orchestrate_poll.yml line 321, .github/workflows/cancel_on_pr_close.yml line 164\n  Evidence of absence: none of the three lists names scripts/final_ci_overflow.sh; scripts/pr_checks_lib.sh:1985-1990 takes the reason=helper_missing branch and sets final_ci_self_hosted=\"false\". Carried over from rounds 1-3.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\nTASK_GAP:\n- Requirement: PR description: \"Override: `CI_OVERFLOW_MINUTES=0` restores always-droplets\"\n  Expected change site: env: blocks of review_autofix.yml, review_autofix_sweep.yml, orchestrate_poll.yml, cancel_on_pr_close.yml, ci.yml final-ci-failed step (lines ~6521-6556)\n  Evidence of absence: no CI_OVERFLOW_MINUTES under .github/workflows/; scripts/final_ci_overflow.sh:17 always uses default 15; changelog now discloses this.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e62429ff7b3a0336f0dbf15e372a57da7f22cc8b3402fc9d08cb84d413733681",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11585,
+    "run_id": "50629783394",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50629783394",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220142154_82531796f2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11585,
+    "run_id": "50629783394"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T14:21:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

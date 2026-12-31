@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_sweep_round_cap.sh:600-603,844-856 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: review_sweep_head_desync_check returns `in_sync` in two different cases: when the branch tip really equals the snapshot head, and when a live read shows the PR head moved from snapshot head A to tip B (line 601, `outcome=in_sync reason=snapshot_stale`). review_sweep_head_desync_idle_pass cannot tell these apart, so it records A as checked and does not skip the stale row.\n  WHY: Both reviewers rated it MAJOR. If B is pushed after the tick-start snapshot, the dispatch loop works from A's stale data. It can dispatch a duplicate internal-review.yml round next to B's queued synchronize run, with round-cap accounting keyed to A, or label the PR ai:needs-human through .github/workflows/review_autofix_sweep.yml:1029-1051 for rounds spent on A. The suggested fix is to return snapshot_stale to the idle caller and keep in_sync for a genuine tip==snapshot match. anthropic_claude-opus-5_5 checked this and declined to raise it, saying the capped path already treats this case the same way, the result is no regression, and head B is checked again on the next tick.\n- .github/workflows/review_autofix_sweep.yml:404,826-830,856-860,1291 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-astra]\n  PROBLEM: The PR snapshot is saved at line 404. After a successful idle resync moves the head from A to B, line 1291 still passes that original snapshot to final CI, so A's review approval is treated as current.\n  WHY: Rated MAJOR. scripts/review_final_ci_sweep.sh:585-615 accepts A's approval, and scripts/pr_checks_lib.sh:1703 dispatches on the branch, which now points to B. The head_sha input does not pin execution (.github/workflows/ci.yml:43-47), so final CI runs on B before B has passed review. The suggested fix is to exclude idle-handled PRs from that tick's final-CI snapshot. anthropic_claude-opus-5_5 checked this and declined to raise it as a hazard older than this PR that the idle pass does not create.\n- agents.md:5750 | severity=low | confidence=2\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `state_oversize` registry parenthetical (\"also carries `bytes=<n>`: the state was trimmed to 700 entries before the write\") describes only the success path. On the still-oversize path at scripts/review_sweep_round_cap.sh:915, nothing is written and `state_write_failed` fires.\n  WHY: This is documentation drift on a path that cannot be reached today (~90 bytes x 700 < 65,000), so it was rated NIT. anthropic_claude-opus-5_5 also judged the path impossible and noted that the code comment at line 914 is accurate.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- .github/workflows/review_autofix_sweep.yml:The enumerate step saves the PR snapshot at line 404. Lines 826-830 and 856-860 skip idle-handled PRs in the review loop, but line 1291 passes the original snapshot to final CI. | severity=MAJOR | confidence=5\n  PROBLEM: A successful resync invalidates the saved head SHA, but the final-CI step still treats that head's review approval as current.\n  WHY: If head A passed review but has no final-CI run, and the idle pass moves the PR to head B, scripts/review_final_ci_sweep.sh:585-615 accepts A's approval. scripts/pr_checks_lib.sh:1703 then dispatches on the branch, which now points to B. The head_sha input does not pin execution (.github/workflows/ci.yml:43-47), so final CI starts on B before B passes review. Suggested fix: exclude idle-handled PRs from the final-CI dispatch snapshot for that tick.\n- scripts/review_sweep_round_cap.sh:review_sweep_head_desync_check, lines 600-603; review_sweep_head_desync_idle_pass, lines 844-854. | severity=MAJOR | confidence=5\n  PROBLEM: When a live read proves the PR has already moved from snapshot head A to branch tip B, the idle check logs snapshot_stale but returns in_sync. The caller records A as checked and does not skip the stale row.\n  WHY: If B is pushed after the active-run snapshot, the dispatch loop still sees A's review counts and no active review for B. If A was at the round cap, .github/workflows/review_autofix_sweep.yml:1029-1051 can label the PR ai:needs-human for rounds spent on A. Suggested fix: return snapshot_stale to the idle caller in this branch, keep in_sync when the tip really equals the snapshot SHA, and leave the capped caller unchanged.\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_sweep_round_cap.sh:review_sweep_head_desync_check lines 600-603, read by review_sweep_head_desync_idle_pass (the `in_sync` branch, ~lines 851-856) | severity=MAJOR | confidence=4\n  PROBLEM: The check prints `in_sync` both for a genuine tip==snapshot match and for a moved head (line 601, `outcome=in_sync reason=snapshot_stale`), and the idle caller cannot tell the two apart. In the moved-head case it records A as checked without the `desync` flag and does not print the PR. The dispatch loop then dispatches `internal-review.yml` for B while B's own `synchronize` run is already queued. The check's comment at lines 606-608 shows that the intended handling is `skipped reason=snapshot_stale`.\n  WHY: A push that lands after the tick-start snapshot triggers this, which is the scenario the feature targets (stall-recovery push at 15:49 after a 14:11 snapshot). The result is a duplicate review round plus round-cap accounting keyed to stale head A. The impact is bounded by the round cap, but it repeats on every push that lands inside a tick window.\n- agents.md:5750 | severity=NIT | confidence=2\n  PROBLEM: The documentation has drifted. The parenthetical \"`state_oversize` also carries `bytes=<n>`: the state was trimmed to 700 entries before the write\" describes only the success path. On the still-oversize path at scripts/review_sweep_round_cap.sh:915, the trim output is discarded, nothing is written, and `state_write_failed` fires alongside it.\n  WHY: The path cannot be reached with the current entry shape (~90 bytes x 700 < 65,000), so the reviewer downgraded this to a doc-accuracy note and left the fix decision to the editor.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5dfb701c067b69c2c8b6e19302d988d6d1e822bbdb5df38c20a64aced70fae22",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10741,
+    "run_id": "47721483977",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47721483977",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207004913_df5f421461",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10741,
+    "run_id": "47721483977"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T00:49:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

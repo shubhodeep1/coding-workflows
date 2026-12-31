@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:1881-1887 | severity=low | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The comment block says \"Name and body unchanged; only the group guard is new\", which is stale because #10443 dropped the group guard entirely in `tests-heal-plan-and-validation`.\n  WHY: The comment could mislead future maintainers into re-adding an `if: strategy.job-index == 1` guard, which would skip the step entirely. The reviewer rated this NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise `timeout-minutes` and do not split tests into new required job names.\"\n  expected_change_site: `.github/workflows/ci.yml` (selection of the steps moved from `orchestrate-poll` group 1), with pins in `tests/test_ci_poll_test_sharding.py`\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  EVIDENCE: The step timings for run 46550415136 could not be read, so the picks rest on test and subprocess counts, as stated at `.github/workflows/ci.yml:1931-1939`, `.github/workflows/ci.yml:3966-3972`, `tests/test_ci_poll_test_sharding.py:7144-7146` and in the changelog fragment. All explicit constraints are met. Severity disagreement: gemini rated MAJOR, and the other three rated NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\nTASK_GAP:\nRequirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise `timeout-minutes` and do not split tests into new required job names.\"\nExpected change site: `.github/workflows/ci.yml` (`orchestrate-poll` group 1 steps), with the pinning tests in `tests/test_ci_poll_test_sharding.py`.\nEvidence of absence: The explicit constraints are met. The only residual is that the picks rest on test and subprocess counts, because the step timings could not be read.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/ci.yml:1881-1887 | severity=NIT | confidence=4\n  PROBLEM: The comment block is stale. It claims \"Name and body unchanged; only the group guard is new\", but #10443 dropped the group guard entirely in `tests-heal-plan-and-validation`.\n  WHY: It could mislead maintainers into re-adding an `if: strategy.job-index == 1` guard, which would skip the step entirely.\nTASK_GAP:\nRequirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names.\"\nExpected change site: `.github/workflows/ci.yml` (selection of steps moved from `orchestrate-poll` group 1)\nEvidence of absence: The comments at `.github/workflows/ci.yml:1931-1939` say the step timings could not be read, so the selection was estimated from test and subprocess counts. This does not fulfil the \"see the run's step timings\" intent.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\nTASK_GAP:\nRequirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise `timeout-minutes` and do not split tests into new required job names.\"\nExpected change site: `.github/workflows/ci.yml` selection of which steps to move from `orchestrate-poll` group 1; documented in `tests/test_ci_poll_test_sharding.py::MovedPollGroupOne10443StepsContractTest` and `changelog.d/10443-poll-group-one-budget-move.md`.\nEvidence of absence: The picks rest on test and subprocess counts, not the run's step timings (`tests/test_ci_poll_test_sharding.py:7144-7146`, `.github/workflows/ci.yml:1933-1934`). Every other explicit constraint is met and pinned.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\nTASK_GAP:\nRequirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom\" out of `orchestrate-poll (1)`.\nExpected change site: `.github/workflows/ci.yml`, selection of the two steps moved from orchestrate-poll group 1.\nEvidence of absence: The step timings for run 46550415136 were unreadable, so the picks rest on test and subprocess counts (`.github/workflows/ci.yml:3966-3972`, `.github/workflows/ci.yml:1930-1939`). Every explicit constraint is met. The reviewer calls this an accepted residual with no runtime failure path.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "59911370f855ab2ffd647ac07e6c551e2e3541566255ced3b562a8fceac324e4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10447,
+    "run_id": "46696895876",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46696895876",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201183252_effbdeaa78",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10447,
+    "run_id": "46696895876"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T18:32:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:857-880 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Forward-merge overlap filtering is skipped when either PR's head ref is unavailable because the detail fetch is capped at `max_detail_items` (peer head refs are populated only at 1347-1353), so plain title equality stays and sequential forward-merge PRs can still get `duplicate_title`.\n  WHY: Severity disagreement: openai_gpt-6-luna rated it MAJOR (mapped to high) and z-ai_glm-5_3-flash rated it NIT (mapped to low); the highest is used. The code comment at 874-878 documents it as a coverage limit. anthropic_claude-opus-5_5 examined it and chose not to report it, because it matches the old behavior and a fix would need new API calls.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_pr_audit.py:857-880 (peer head refs populated at 1347-1353) | severity=high | confidence=4\n  PROBLEM: Forward-merge interval filtering is skipped when either PR's head ref is unavailable, so the code falls back to title equality and can flag sequential forward-merge PRs.\n  WHY: Detail fetching is capped at `max_detail_items` (1072-1073). When the cap omits either PR's details, its head ref is absent, so the `auto/forward-merge-stable-*` check does not run and the false `duplicate_title` remains.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/issue_pr_audit.py:872-881 (classify wiring at 1347-1353) | severity=low | confidence=3\n  PROBLEM: The forward-merge overlap check only runs when both PRs' head refs are resolvable. `peer_head_refs` is populated only for peers whose GraphQL detail was fetched, so a peer or item beyond the detail cap, or a failed detail batch, leaves the head ref empty and `same` stays True from title equality.\n  WHY: Sequential forward-merge PRs still get `duplicate_title` when either head ref is missing. The reviewer rates this a residual gap, not a blocker. The code comment at :874-878 documents it as a coverage limit, forced by the issue's \"no new API calls\" constraint.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "aecfa7f0074198a8a8f730f714219d22a75477c43482020d72e1573ee93e61cf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11215,
+    "run_id": "49029082950",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49029082950",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212215740_bac204dc18",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11215,
+    "run_id": "49029082950"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T21:57:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

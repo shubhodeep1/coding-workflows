@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: C\n\nRATIONALE:\nQ1: Option A can't be used. It needs the per-step timings of runs 52069827207 and 52080014577, and no file in the repository contains them (a search for both run IDs found nothing). Choosing A without the numbers would just send the question back for another round. Option C is the last option that works with what is available, and it needs no new API call: `scripts/ci_budget_watch.py` already reads the current run's `actions/runs/{run_id}/jobs?per_page=100` listing, including step timings (around lines 704\u2013746 and 1766), so it can print all 32 measured rows from data it already has. A later PR that changes only the table can then copy those rows in, and that PR does not touch `ci.yml`.\n\nEXECUTION PLAN:\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - `tests/ci_system_python_leg_load.json`: 32 entries, leg index 0\u201331, each with a value of 0 seconds\n    - `scripts/ci_budget_watch.py`: the job listing of the current run that it already reads, with step timings (`steps[].started_at` / `completed_at`, as used by `_slowest_steps`, around line 542)\n    - `.github/workflows/ci.yml`: the `tests-system-python` matrix size (32) and the step name \"System-Python test shard\"\n  steps:\n    - Commit the table with exactly 32 entries, each set to 0. Zero is a valid value: the table is not missing, malformed or the wrong length, so it does not trigger the fallback.\n    - In `scripts/ci_system_python_shard.py`, when every value in the table is the same (including all zeros), produce exactly today's assignment (`NR % total == n`). The printed line should say which split was used, for example `split=equal reason=uniform_table`. A missing, malformed or wrong-length table also uses the equal split, with a line naming its own reason. Today's CI behaviour therefore stays the same, byte for byte, until real values arrive.\n    - In `scripts/ci_budget_watch.py`, for `tests-system-python` legs only: from the current run's job listing it already holds, work out each leg's pinned-work seconds (job duration minus the duration of the \"System-Python test shard\" step). Print one line per leg, plus a single JSON object in the table's format, to the log and to the job summary. Do this on every run that has those legs, not only when a leg is over the warning line. Add no new API call. Legs that have no step data are skipped, and the output says which ones.\n    - Keep the plan's other budget-watch changes: open a warning-level issue only after two runs in a row are over the line; a timeout opens an issue at once; the issue carries the measured table row; an unreadable previous run behaves as today.\n    - Tests in `tests/test_ci_system_python_shard.py` use the committed all-zero table to check that it gives the same output as the equal split, and use random non-uniform tables to check that a leg with more load gets fewer functions. `tests/test_ci_budget_watch.py` checks that the 32-row table output is built from a sample job listing that has steps, and that no extra API read happens.\n  replaces_acceptance_criterion: \"Fill it from the step timings of runs 52069827207 and 52080014577, using the mean of the two.\"\n  equivalence_argument: Those timings are not in the repository. The all-zero table keeps today's balance exactly, so nothing gets worse. Budget-watch then publishes measured rows on every run, and a later table-only PR can copy them in without touching `ci.yml`. That keeps the issue's goal: no more `ci.yml` edits, and no more stopped final CI runs (`stale_workflow_definition` / `ci_wiring_behind`).\n  reversibility: Anyone with the two runs' timings can open a PR that changes only the table and replaces the zeros at any time. Reverting the script call in `ci.yml` brings back the `awk` split.",
+  "fingerprint": "27980f04d65fe7d7216a689dd28ed50adfe4c0279a084869dc53a994de325a7e",
+  "lineage": {
+    "issue_number": 12256,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52091323585",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52091323585",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12256"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261227100526_d5b9d0cb07",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12256,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52091323585"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12256",
+  "timestamps": {
+    "created_at": "2026-12-27T10:05:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

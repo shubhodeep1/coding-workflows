@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11120,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11120\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11122\",\"pr_number\":11122,\"branch\":\"ai/issue-11120\",\"run_id\":\"48779127846\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48779127846\",\"changed_files\":[\"changelog.d/10987-promote-runner-wait-bound-skips-self-cancelled-gates.md\",\"scripts/promote_main_cycle.sh\",\"tests/test_promote_main_cycle.py\"]}",
+  "fingerprint": "5f00a3600d941ef83d0155e3d1e69deacd930637e73be7eb002deecbe01a41f8",
+  "lineage": {
+    "issue_number": 11120,
+    "parent_ids": [],
+    "pr_number": 11122,
+    "run_id": "48779127846",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48779127846",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11122"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261211124846_2449270a9c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11120,
+    "level": "run",
+    "pr_number": 11122,
+    "run_id": "48779127846"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11120: https://github.com/shubhodeep1/coding-workflows/pull/11122",
+  "timestamps": {
+    "created_at": "2026-12-11T12:48:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

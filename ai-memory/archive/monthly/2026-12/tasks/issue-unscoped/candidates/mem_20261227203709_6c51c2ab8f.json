@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Make the ops safe when the sync run does happen (a PR without a conflict): both paths end with the issue closed, with no second comment from the judge on a repeat.\"\n  expected_change_site: `scripts/unblock_actions.py::_source_issue_ops` and `source_issue_facts`; coverage in `tests/test_unblock_judge.py`\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: `_source_issue_ops` emits a comment whenever the fetched issue is open, but `source_issue_facts` reads only the issue's state and labels, not its comments or the `ai:unblock-source-issue:v1` marker, so if the comment succeeds and the issue close fails, the issue stays open (`scripts/unblock_judge.sh`, source-issue close failure branch) and a repeated judge run can post the comment again; the failed-close retry case is not de-duplicated, and `tests/test_unblock_judge.py::test_judge_pr_reissue_source_issue_failures_never_undo_the_replacement` does not exercise a repeat; both reviewers rate it SEVERITY: NIT; anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly did not re-report it (earlier editor rounds rejected it as residual: the PR is already closed and the `already_closed` skip covers the sync path)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- scripts/unblock_judge.sh:2887 | HARDENING_SUGGESTION (advisory, not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: location: unblock_run_ops, close case, line 2887 (`[[ \"${created}\" =~ ^[0-9]+$ ]]`). This bare read under `set -u` is safe only because the `\"${issue}\" != \"${ITEM}\"` check before it short-circuits.\n  WHY: A later change that adds a close of a PR other than the item, with no `create_issue` before it, would bring back the `unbound variable` crash the last run fixed at line 2862. Suggested fix: use `\"${created:-}\"`, matching line 2862 (1 line).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"Make the ops safe when the sync run does happen (a PR without a conflict): both paths end with the issue closed, with no second comment from the judge on a repeat.\"\n  Expected change site: `scripts/unblock_actions.py::_source_issue_ops`\n  Evidence of absence: the code does not stop a second comment when the first comment succeeded and the issue close failed. `source_issue_facts` reads only the issue's state and labels, not its comments or the `ai:unblock-source-issue:v1` marker. The sync-run case is covered by the `already_closed` skip; the failed-close retry case is not de-duplicated.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- scripts/unblock_judge.sh:2887 | HARDENING_SUGGESTION (advisory, not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: line 2887, `[[ \"${created}\" =~ ^[0-9]+$ ]]`. This read stays safe only while the `${issue} != ${ITEM}` check short-circuits before it.\n  WHY: Another change could break that and bring back the `set -u` crash. Suggested fix: use `\"${created:-}\"`, as at line 2862 (1 line).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Make the ops safe when the sync run does happen (a PR without a conflict): both paths end with the issue closed, with no second comment from the judge on a repeat.\"\n  Expected change site: `scripts/unblock_actions.py::_source_issue_ops` and `source_issue_facts`; coverage in `tests/test_unblock_judge.py`.\n  Evidence of absence: `_source_issue_ops` emits a comment whenever the fetched issue is open, but `source_issue_facts` does not fetch existing comments or check the `ai:unblock-source-issue:v1` marker. If the comment succeeds and the issue close fails, the issue remains open (`scripts/unblock_judge.sh`, source-issue close failure branch); a repeated judge run can post the comment again. The close-failure test at `tests/test_unblock_judge.py::test_judge_pr_reissue_source_issue_failures_never_undo_the_replacement` does not exercise a repeat.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- scripts/unblock_judge.sh:2887 | HARDENING_SUGGESTION (advisory, not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: line 2887, `[[ \"${created}\" =~ ^[0-9]+$ ]]` inside the PR-close branch is the same unguarded `set -u` read the last run just fixed at line 2862.\n  WHY: It is safe today only because `[ \"${issue}\" != \"${ITEM}\" ]` short-circuits every PR close op that can run without a preceding `create_issue`. Suggested fix: change to `[[ \"${created:-}\" =~ ^[0-9]+$ ]]`, matching line 2862 (1 line).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1e2bafdfe67a1ab41eb51fe457228a2557de1313df60ce9201e33d6cb65c9710",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12184,
+    "run_id": "52166321180",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52166321180",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227203709_6c51c2ab8f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12184,
+    "run_id": "52166321180"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T20:37:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

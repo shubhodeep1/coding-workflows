@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12447,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12447\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12453\",\"pr_number\":12453,\"branch\":\"ai/issue-12447\",\"run_id\":\"52415928249\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52415928249\",\"changed_files\":[\".github/workflows/review_autofix.yml\",\"agents.d/12447-review-autofix-step-scripts-size.md\",\"changelog.d/12447-review-autofix-step-scripts-size.md\",\"docs/INVENTORY.md\",\"scripts/review_autofix_step_cache_linked_issues.sh\",\"scripts/review_autofix_step_conflict_resolver_commit.sh\",\"scripts/review_autofix_step_detect_break_glass.sh\",\"scripts/review_autofix_step_editor_changes_lost_warning.sh\",\"scripts/review_autofix_step_mark_outage_review_blocked.sh\",\"scripts/review_autofix_step_materiality_advisory.sh\",\"scripts/review_autofix_step_rb_judge_decision.sh\",\"scripts/review_autofix_step_record_reviewer_consensus.sh\",\"scripts/review_autofix_step_reviewer_memory_context.sh\",\"scripts/review_autofix_step_sandbox_prepare_evidence.sh\",\"scripts/review_autofix_step_slop_scan_findings.sh\",\"scripts/review_autofix_step_stage_ledger_cache_save.sh\",\"scripts/review_autofix_step_stage_ledger_partial_cache_save.sh\",\"scripts/stage_workflow_support.sh\",\"tests/review_autofix_step_scripts.py\",\"tests/test_ai_label_precreation_contract.py\",\"tests/test_review_autofix_provider_outage_contract.py\",\"tests/test_review_autofix_sandbox_prepare_diagnostics.py\",\"tests/test_review_conflict_resolve_retry_state.py\",\"tests/test_review_ledger_cache_path_stability.py\",\"tests/test_review_prepush_test_gate.py\",\"tests/test_review_rb_judge_head_binding.py\",\"tests/test_workspace_cache_maintenance.py\"]}",
+  "fingerprint": "fc83e1a1d49d1b1c2c5f8cd8f1c92fc9ddeaf618a9ed1e2a8a42a6485518e4d1",
+  "lineage": {
+    "issue_number": 12447,
+    "parent_ids": [],
+    "pr_number": 12453,
+    "run_id": "52415928249",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52415928249",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12453"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261229030639_a957e23855",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12447,
+    "level": "run",
+    "pr_number": 12453,
+    "run_id": "52415928249"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12447: https://github.com/shubhodeep1/coding-workflows/pull/12453",
+  "timestamps": {
+    "created_at": "2026-12-29T03:06:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

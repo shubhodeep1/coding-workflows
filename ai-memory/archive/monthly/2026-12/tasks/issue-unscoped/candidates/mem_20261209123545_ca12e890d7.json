@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cOtherwise keep today's blocked comment, with reason=no_tests.\u201d\n  expected_change_site: scripts/plan_nothing_to_implement_verify.sh, the failed follow-up check in the no-tests branch.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: When an eligible follow-up fails a check, lines 422-426 emit a new detail-specific Verify note instead of the existing PNTI_NOTE_NO_TESTS comment. The issue remains blocked with reason=no_tests, but its blocked comment changes. (reviewer severity: NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cOtherwise keep today's blocked comment, with reason=no_tests.\u201d\n  Expected change site: scripts/plan_nothing_to_implement_verify.sh, the failed follow-up check in the no-tests branch.\n  Evidence of absence: When an eligible follow-up fails a check, lines 422-426 emit a new detail-specific Verify note instead of the existing PNTI_NOTE_NO_TESTS comment. The issue remains blocked with reason=no_tests, but its blocked comment changes.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "043e356deffed1c6c68ff88f87cd664af4a1aad43d9c4c38e7e66d1a9eb22fd6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10995,
+    "run_id": "48288174998",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48288174998",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209123545_ca12e890d7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10995,
+    "run_id": "48288174998"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T12:35:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

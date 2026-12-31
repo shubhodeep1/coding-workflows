@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #10459, Change item 5: \"update the README or agents text that states the 20-minute limit of this job, if any does.\"\n  expected_change_site: agents.d/9233-ci-runtime-python.md line 9, in the \"Failure modes\" list of the block that describes tests-system-python (lines 3-9)\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: Line 9 still reads \"A shard nears 20 minutes. `budget-watch` reports it; add entries to the matrix list.\" (confirmed on the current ref by anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash), the job limit is now 30 minutes and budget-watch warns at 22m30s (0.75 x 30), no hunk in the PR diff or the last-run diff touches agents.d/, the plan grant includes agents.d/* so the fix is in scope, and the suggested one-line fix is \"A shard nears 30 minutes (budget-watch warns at 22m30s). `budget-watch` reports it; add entries to the matrix list.\"; all four reviewers rated it SEVERITY: NIT; google_gemini-3_1-flash-lite says earlier passes agreed it is non-blocking and needs no edit in this PR, while anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash raise it again because the linked issue names this deliverable explicitly\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: Issue #10459, Change item 5: \"update the README or agents text that states the 20-minute limit of this job, if any does.\"\n  Expected change site: agents.d/9233-ci-runtime-python.md line 9, in the \"Failure modes\" list of the block that describes tests-system-python (lines 3-9).\n  Evidence of absence: Line 9 still reads \"A shard nears 20 minutes. `budget-watch` reports it; add entries to the matrix list.\" After this PR the limit is 30 minutes and budget-watch warns at 22m30s (0.75 x 30). No hunk in the PR diff or the last-run diff touches agents.d/. The plan grant covers agents.d/*. Suggested fix: \"A shard nears 30 minutes (budget-watch warns at 22m30s). `budget-watch` reports it; add entries to the matrix list.\" An earlier round recorded this as non-blocking with one reviewer; it is raised again because the linked issue names this deliverable explicitly.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- All other categories NONE. The last-run edits are prose only: changelog.d/10459-system-python-timeout-30.md and the comment at tests/test_ci_job_split_contract.py line 56. tests/test_ci_job_split_contract.py:57 lists \"tests-system-python\": 30, which passes test_timeout_exceptions_are_pinned (lines 367-374). In tests/test_ci_poll_test_sharding.py, SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459 = 30 is defined at line 73 and used at line 6848, and the tests at lines 6919 and 7006 read 30. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: Update README or agents text that states the 20-minute limit of the job (Issue #10459).\n  Expected change site: agents.d/9233-ci-runtime-python.md:9\n  Evidence of absence: The referenced file still contains text mentioning a 20-minute limit. The reviewer says earlier passes agreed this documentation update is non-blocking (NIT) and needs no edit in this PR.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Update the README or agents text that states the 20-minute limit of this job, if any does.\"\n  Expected change site: `agents.d/9233-ci-runtime-python.md`, Failure modes, line 9.\n  Evidence of absence: The fragment still says \"A shard nears 20 minutes. `budget-watch` reports it\"; the PR diff does not update this text. The job limit is now 30 minutes, and the budget-watch warning threshold is 22m30s.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: Issue #10459, change item 5: \"Add a `changelog.d/` fragment; update the README or agents text that states the 20-minute limit of this job, if any does.\"\n  Expected change site: agents.d/9233-ci-runtime-python.md:9 (the \"Failure modes\" list under the `tests-system-python` description).\n  Evidence of absence: The fragment line still reads \"A shard nears 20 minutes. `budget-watch` reports it; add entries to the matrix list.\" (verified on the current ref). The job limit is now 30 minutes, with budget-watch warning at 22m30s. Neither the PR diff nor the last-run diff touches agents.d/. The plan grant includes `agents.d/*`, and the issue has no deferral language for this item. Suggested fix: reference 30 minutes (budget-watch warns at 22m30s). This was recorded as \"Not blocking (one reviewer)\" in the previous round and is raised again because the issue names this deliverable explicitly.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- All other categories NONE. The changelog wording \"(at most 20 minutes)\" matches the job limits in .github/workflows/ci.yml, and the typo fix in tests/test_ci_job_split_contract.py:56 changes a comment only. The stale comment at tests/test_ci_poll_test_sharding.py:6844 (\"about 11-12 of its 20 minutes\") was accepted as won't-fix in earlier rounds and is not flagged again.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ae4257b166cad7099588a37807ce1e64f36fe2dc212d93aa45659e7a9a9a384b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10462,
+    "run_id": "46746706787",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46746706787",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201223231_56775b599f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10462,
+    "run_id": "46746706787"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T22:32:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

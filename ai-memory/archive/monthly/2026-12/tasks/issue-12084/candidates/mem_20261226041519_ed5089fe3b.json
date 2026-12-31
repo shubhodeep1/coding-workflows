@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should an operator be warned the same day when a reply cannot be read (`not_json`, `bad_reply`, `bad_requests`)? Today the analysis job has no Telegram secret on purpose and nowhere to keep a daily marker.\nChoices:\nA) Add optional `TG_BOT_SECRET` and `TG_ADMIN_CHAT_ID` secrets (`required: false`) to `tg_group_pool.yml`. Use them only in a new step that runs after the \"Analyze the Telegram group\" step, never in the agent step. Keep the once-a-day marker in a cache entry. Update the workflow's trust-model comment, and add `.github/workflows/tg_group_pool.yml` to `files_touched`. The alert does nothing until the consumer's `ai-tg-group-pool.yml` passes the two secrets. (RECOMMENDED)\nB) Add only the `::warning::` annotation and a step-summary line in `tg_group_pool.sh`. Send no Telegram message, so the \"no Telegram secret\" trust model and `files_touched` stay as they are. Note: this does not meet \"an operator is warned the same day\" in the Acceptance section.\nC) Add a new reusable-workflow output, for example `unreadable_reason`, next to `proposals`. The consumer's `deliver` job, which already holds credentials, sends the alert. The Telegram part then lands in the consumer repository, not here.\nQ2: Can the change also touch files outside the current `files_touched` list that steps 2 and 3 need?\nChoices:\nA) Yes. Add `scripts/templates/tg_group_pool_common.md` for the firmer \"exactly one JSON object\" instruction. Also allow the smallest needed change so a recovered `bridge_requests` object is accepted: preferably inside `scripts/tg_group_pool.py` by handing `cs_verdict` the re-serialized object, and only if that cannot work, a change in `scripts/cs_verdict.py`. (RECOMMENDED)\nB) Only add `scripts/templates/tg_group_pool_common.md`. Recovery stays limited to the final `proposals` reply, and a wrapped `bridge_requests` reply keeps ending as `bad_requests`.\nC) No. Keep `files_touched` as written: skip the prompt change in step 3, and recover only `proposals` replies.",
+  "fingerprint": "402866f93a9b070692e9048eb209a19905bbd2742c696f92b765455ff318a344",
+  "lineage": {
+    "issue_number": 12084,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51894634847",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51894634847",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226041519_ed5089fe3b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12084,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51894634847"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12084 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T04:15:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

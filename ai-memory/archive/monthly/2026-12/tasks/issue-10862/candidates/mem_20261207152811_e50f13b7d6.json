@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10862,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10862\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10866\",\"pr_number\":10866,\"branch\":\"ai/issue-10862\",\"run_id\":\"47844266375\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47844266375\",\"changed_files\":[\".github/workflows/implement.yml\",\"README.md\",\"agents.d/10862-lockfile-regen-phase.md\",\"changelog.d/10862-lockfile-regen-phase.md\",\"prompts/_templates/mode-implement.txt\",\"prompts/mode-implement.txt\",\"scripts/codex_isolated_exec.sh\",\"scripts/codex_isolated_workspace.py\",\"scripts/implement_step_post_codex_syntax_repair.sh\",\"scripts/implement_step_run_codex_implementation.sh\",\"tests/codex_isolation_fakes.py\",\"tests/test_codex_isolated_exec.py\",\"tests/test_codex_isolated_exec_docker_e2e.py\",\"tests/test_codex_isolated_workspace.py\"]}",
+  "fingerprint": "847f91d2b995d54fb2baca29eaff87d3f0ce5b9ca1f357c604619f2ccaf7edf9",
+  "lineage": {
+    "issue_number": 10862,
+    "parent_ids": [],
+    "pr_number": 10866,
+    "run_id": "47844266375",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47844266375",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10866"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261207152811_e50f13b7d6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10862,
+    "level": "run",
+    "pr_number": 10866,
+    "run_id": "47844266375"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10862: https://github.com/shubhodeep1/coding-workflows/pull/10866",
+  "timestamps": {
+    "created_at": "2026-12-07T15:28:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

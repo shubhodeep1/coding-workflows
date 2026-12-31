@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_main_delta.sh:843-881 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The per-leg ceiling loop (lines 866-871, at-cap decision at 873-881) only checks legs whose heaviest file is at or below leg_weight (450). A leg whose top file is above 450 is never compared with shard_weight (600) and never triggers an extra leg, so it stays sharded. A lighter leg (top 440, load 630) goes to the full suite via shard_leg_over_cap.\n  WHY: On a push to main, such a leg can run far over MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT under the fixed 600 s deadline, the failure from #11937. Severity disagreement: anthropic_claude-opus-5_5, openai_gpt-6-luna and z-ai_glm-5_3-flash said MAJOR. anthropic_claude-sonnet-5_5 said NIT, calling it a documented known limit and not a regression.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Give script-run files (ci_main_delta_ci_runs_as_script) and files that call subprocess/bash a weight floor or multiplier, so a leg like 7/8 is split or spread across legs.\" (Issue #11937, suggested fix step 2, first bullet)\n  expected_change_site: scripts/ci_main_delta.sh, ci_main_delta_test_weight\n  confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: ci_main_delta_test_weight counts only `def test_` and parametrize lines, never calls ci_main_delta_ci_runs_as_script and never checks for subprocess or bash. No hunk adds a floor or multiplier. Earlier editor rounds recorded this as an accepted residual, and the new shard_file_secs notes will supply the data to set a floor later.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ci_main_delta.sh:866-881 | severity=high | confidence=4\n  PROBLEM: The per-leg ceiling loop skips legs whose top file is above leg_weight, so filler stacked on a heavy file is never bounded or logged. A 460-weight file plus about 190 of filler (load about 650) stays sharded, while a 440-top leg with load 630 goes to the full suite via shard_leg_over_cap.\n  WHY: A delta shard leg can carry far more than MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT under the fixed 600 s deadline, which is the #11937 failure. The planner adds no leg and reports nothing. (Source severity: MAJOR.)\n- TASK_GAP: requirement: \"Give script-run files (ci_main_delta_ci_runs_as_script) and files that call subprocess/bash a weight floor or multiplier...\" | expected_change_site: scripts/ci_main_delta.sh, ci_main_delta_test_weight | confidence=4 | severity=NIT\n  EVIDENCE: ci_main_delta_test_weight never calls ci_main_delta_ci_runs_as_script and never checks for subprocess or bash. No hunk adds a floor or multiplier. Earlier editor rounds recorded it as an accepted residual.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/ci_main_delta.sh:866-881 | severity=low | confidence=3\n  PROBLEM: A leg whose top file is above 450 is never checked against 600, while a leg with a top file at or below 450 goes to the full suite when its load is above 600. For example, 460+189 filler (649) stays sharded and 440+189 (629) runs the full suite.\n  WHY: The decision is not monotonic in load. It matters only at the 8-leg cap or one leg per file, it is the documented known limit, and it is not a regression. No concrete new failure was found. (Source severity: NIT.)\n- TASK_GAP: requirement: \"Give script-run files (`ci_main_delta_ci_runs_as_script`) and files that call `subprocess`/`bash` a weight floor or multiplier...\" | expected_change_site: scripts/ci_main_delta.sh, ci_main_delta_test_weight | confidence=3 | severity=NIT\n  EVIDENCE: The function adds only the parametrize count and never calls ci_main_delta_ci_runs_as_script or looks for subprocess or bash. The 25% headroom and the parametrize weight address the same under-estimate indirectly. It was recorded as an accepted residual.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_main_delta.sh:866-881 | severity=high | confidence=4\n  PROBLEM: The balancing loop only considers an over-weight leg when its heaviest file is at or below leg_weight. If the heaviest file exceeds that value, leg_over_load stays zero and the loop exits before checking whether the leg exceeds shard_weight.\n  WHY: With default weights, a leg with a 460-weight file and enough other files to exceed 600 is ignored. Even at the shard limit the selection can stay sharded and remain exposed to the timeout. (Source severity: MAJOR.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_main_delta.sh:843-881 | severity=high | confidence=4\n  PROBLEM: The loop inspects only legs with leg_loads[i] > leg_weight and leg_tops[i] <= leg_weight (line 866), so a leg whose top file is between 450 and 600 is exempt from every check, including the shard_weight check at line 873. For example, a 460-definition file plus filler gives load 650, which stays sharded. The new test tests/test_ci_main_delta.py:890-914 sends a lighter leg (top=440, load=630) to the full suite via shard_leg_over_cap.\n  WHY: On a push to main this leg can run past 600 under the fixed 600 s deadline, the overload that timed out leg 7/8 in run 51544200335. The comment at 846-848 says every such leg is checked against shard_weight, and the comment at 851-853 mis-cites #11601. (Source severity: MAJOR.)\n- TASK_GAP: skipped. The reviewer noted the weight floor or multiplier for script-run files and subprocess/bash files is absent from the diff. It did not re-flag it, because two editor rounds recorded it as an accepted residual (ledger iss_6cffed03dc445f16).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7cf911072a465c04065485af2c137a41dfa4061e41d2e180f46e378413363eaa",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11939,
+    "run_id": "51573069881",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51573069881",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224112818_e3b23e5d81",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11939,
+    "run_id": "51573069881"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T11:28:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

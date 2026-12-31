@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_post_editor_summary.sh:500-501 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `counts()`, the line `if (id in ledger_unreachable_ids) return (open_blocks > 0)` counts a carried-over `unreachable` ledger id as open whenever `review_issues.txt` has any open block, without checking that the block matches the id named in the editor bullet.\n  WHY: `review_issue_ledger.sh` keeps unseen prior-round `unreachable` rows at lines 2724-2774, so an editor decline of that stale id during a run with an unrelated open block (for example an ADVISORY block) writes the non-retryable review_editor_sandbox_path_excluded marker and parks the head with ai:needs-human (the #12218 failure again), which breaks the issue's ID-matching rule. The test at `tests/test_review_editor_sandbox_excluded_escalation.py:717-721` asserts this case writes a marker. Severity disagreement: anthropic_claude-opus-5_5 and openai_gpt-6-luna rated it MAJOR, while z-ai_glm-5_3-flash rated it NIT as a deliberate, conservative #8321 tradeoff; the highest rating is used. anthropic_claude-sonnet-5_5 reviewed it and did not report it, judging the rule intended.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_autofix_step_post_editor_summary.sh:lines 500-501 in the awk function counts(): `if (id in ledger_unreachable_ids) return (open_blocks > 0)`. The set is filled at line 556 (`else if (st == \"unreachable\") ledger_unreachable_ids[lid] = 1`), and open_blocks is raised at lines 540-542 for every ISSUE, ISSUE PASSTHROUGH, ADVISORY ISSUE and UNREACHABLE ISSUE header. | severity=MAJOR | confidence=4\n  PROBLEM: A carried-over `unreachable` row still counts when this run has any open block, even a block for a different finding. The only real decline this path needs to keep is a security-hold block: a non-security current-round unreachable gets an `=== UNREACHABLE ISSUE ===` stub with `LEDGER_ISSUE_ID:` (scripts/review_issue_ledger.sh lines 2703-2711, emit_unreachable_stub at lines 702-709), so its id is already in open_ids through line 537. A security finding stays `=== ISSUE <n> ===` with `UNREACHABLE: security-hold` (line 760). Prior-round rows copied at lines 2724-2774 have no block.\n  WHY: Suppose a convergence round has an `=== ADVISORY ISSUE 001 ===` block, a carried-over `iss_X<TAB>unreachable` row, and an editor line `- CONSOLIDATOR_OVERRIDDEN: iss_X \u2014 ... (sandbox-excluded path)`. Then counts(\"iss_x\") returns 1, the step writes the review_editor_sandbox_path_excluded marker, and the head is parked with ai:needs-human. This is the #12218 failure again, and it breaks the rule that an id counts \"only when that id has a finding block in this run's review_issues.txt\". Suggested fix: in the BEGIN loop, count /^UNREACHABLE: security-hold/ lines in open blocks into a new hold_blocks counter, change line 501 to `return (hold_blocks > 0)`, and add a test where an ADVISORY block plus a carried-over unreachable row gives outcome=no_open_finding.\n- HARDENING: scripts/review_autofix_step_post_editor_summary.sh comment block at lines 385-389 should say the unreachable-row rule exists for security-hold blocks, which keep no LEDGER_ISSUE_ID (review_issue_ledger.sh lines 2704-2708 and 760). Estimated lines changed: 2. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_post_editor_summary.sh:500-501 | severity=MAJOR | confidence=5\n  PROBLEM: A carried-over `unreachable` ledger ID counts as open whenever `review_issues.txt` contains any open block, without checking that the block matches the ID named in the editor bullet.\n  WHY: `review_issue_ledger.sh` keeps unseen prior `unreachable` rows at lines 2724-2774, so declining that stale ID while an unrelated finding is open writes a failure marker and parks the head, contrary to the task's ID-matching requirement. The test at `tests/test_review_editor_sandbox_excluded_escalation.py:717-721` asserts that this unrelated-block case writes a marker.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_post_editor_summary.sh:lines 500-501 (`counts()`, the `ledger_unreachable_ids` branch) | severity=NIT | confidence=3\n  PROBLEM: A carried-over `unreachable` ledger id counts as a decline of \"a finding open in this run\" whenever `review_issues.txt` has any open block, without checking that the block relates to that id. The state is reachable, verified against `review_issue_ledger.sh:2520-2527`, `:2710` and `:2771-2774`.\n  WHY: The reviewer calls this the conservative direction for the #8321 protection: an open block means an unfixed finding with `Changes made: none`, and with no open block the marker is skipped. It judges this a documented tradeoff with no demonstrated wrong outcome. Suggested improvement: add one comment line at the branch stating that any open block makes a carried-over unreachable id count.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7c37a4f221fc9ba6928528427d0f11ee90e233d83851a2b200f336193eb23a58",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12244,
+    "run_id": "52090156564",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52090156564",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227100717_548285f3a4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12244,
+    "run_id": "52090156564"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T10:07:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

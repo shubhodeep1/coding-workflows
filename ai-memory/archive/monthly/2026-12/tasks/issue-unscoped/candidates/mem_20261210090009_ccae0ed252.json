@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:37893 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `test_unblock_scan_fixup_states_fetch_shape_and_fail_open(tmp_path)` takes pytest's `tmp_path` fixture as a required argument, but the file's custom runner calls every `test_*` function as `func()` with no arguments (line 31020). This also breaks the guard `test_custom_runner_tests_need_no_pytest_arguments` (lines 31287-31299).\n  WHY: CI on head 784b0dfc fails in three places: orchestrate-poll shard 2 fails with \"missing 1 required positional argument: 'tmp_path'\", and orchestrate-poll shard 3 and tests-system-python shard 14 fail with \"AssertionError: ['test_unblock_scan_fixup_states_fetch_shape_and_fail_open']\". The aggregate `lint` job then fails and the PR is blocked. All three reviewers rated this SEVERITY: BLOCKER, mapped here to critical.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:line 37893, `def test_unblock_scan_fixup_states_fetch_shape_and_fail_open(tmp_path):`. The rule it breaks is enforced by `test_custom_runner_tests_need_no_pytest_arguments` at line 31287. The custom runner calls each test as `func()` (line 31020, under `main()` at line 32520). | severity=BLOCKER | confidence=5\n  PROBLEM: The file's custom runner calls every `test_*` function with no arguments, but the new test needs pytest's `tmp_path` fixture, so the runner cannot call it. The test also breaks the guard test, which checks that every `test_*` function can be called with no arguments.\n  WHY: CI on head 784b0dfc fails in three places: orchestrate-poll shard 2 with \"missing 1 required positional argument: 'tmp_path'\", and orchestrate-poll shard 3 and tests-system-python shard 14 with \"AssertionError: ['test_unblock_scan_fixup_states_fetch_shape_and_fail_open']\". The aggregate `lint` job then fails and the PR cannot merge. Suggested fix: drop the parameter and wrap the body in `with tempfile.TemporaryDirectory() as tmp_dir:` with `tmp_path = Path(tmp_dir)`, the pattern already used at lines 7981, 9463 and 10556. `_run_fixup_states_helper` at line 37867 can keep its `tmp_path` argument.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_process.py:37893, `test_unblock_scan_fixup_states_fetch_shape_and_fail_open(tmp_path)` | severity=BLOCKER | confidence=5\n  PROBLEM: The test requires a `tmp_path` argument, but the file's custom runner invokes tests as `func()` (line 31020), and the runner contract checks that every test can be called without arguments (lines 31287\u201331299).\n  WHY: The custom runner raises `TypeError` when it calls this test without `tmp_path`, and the contract check also fails. CI confirms failures in the orchestrate-poll and system-Python jobs, which blocks the aggregate check.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_poll_process.py:line 37893, `def test_unblock_scan_fixup_states_fetch_shape_and_fail_open(tmp_path):`; contract enforced by `test_custom_runner_tests_need_no_pytest_arguments` at lines 31287-31299 | severity=BLOCKER | confidence=5\n  PROBLEM: The test declares a required positional `tmp_path` pytest fixture, but the CI runner invokes each `test_*` function as `func()`. In the guard test, `inspect.signature(func).bind()` raises TypeError for this function.\n  WHY: Every CI job that runs this file through the custom runner (orchestrate-poll, tests-system-python) raises TypeError. CI on head `784b0dfc` shows it: orchestrate-poll shard 2 fails with `missing 1 required positional argument: 'tmp_path'`, orchestrate-poll shard 3 and tests-system-python shard 14 fail with `AssertionError: ['test_unblock_scan_fixup_states_fetch_shape_and_fail_open']`, and the `lint` aggregate job fails. Suggested fix: drop the parameter and wrap the body in `tempfile.TemporaryDirectory()` with `tmp_path = Path(tmp)`, as at line 31309. `_run_fixup_states_helper(tmp_path, ...)` at line 37867 can keep its argument, and the sibling test at 37837 is unaffected.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "29821ba4f9f21d28591585cedd56c3af18739a0b32a32c4ed821cce85ef6b990",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10989,
+    "run_id": "48500513854",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "48500513854",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210090009_ccae0ed252",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10989,
+    "run_id": "48500513854"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T09:00:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

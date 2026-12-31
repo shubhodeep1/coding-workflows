@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The fix must ... ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  expected_change_site: PR description acceptance table / validation record for tests/test_implement_isolation_stderr_surface.py::test_stage_step_archives_claude_run_stderr (red-on-base)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: PR body lists the test as \"not run\" with no record of a run on the base head or the fixed head, tests/test_implement_isolation_stderr_surface.py:307 (test added), tests/test_implement_isolation_stderr_surface.py:322-341. Severity disagreement: NIT (anthropic_claude-opus-5_5, confidence 2, notes a gate may fill the record automatically) vs MAJOR (openai_gpt-6-luna, z-ai_glm-5_3-flash); highest is MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: \"The fix must ... ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\nExpected change site: PR description, acceptance table row `tests/test_implement_isolation_stderr_surface.py::test_stage_step_archives_claude_run_stderr` (red-on-base)\nEvidence of absence: The PR body lists this test as \"not run\" and gives no result from a run on the base or the head. The test would fail on base, because its first assertion is `\"claude-run-*/stderr-*.txt\" in step`, and that text is not in the base step. The table also says \"Status stays 'not run' until a gate runs it\", and the repository has red-on-base gates (`scripts/implement_step_prepush_test_gate.sh`, `scripts/review_autofix_step_prepush_test_gate.sh`, `scripts/acceptance_check.py`). So the missing record may be filled in automatically rather than being a defect in the code.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: \"The fix must ... ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\nExpected change site: Validation evidence for `tests/test_implement_isolation_stderr_surface.py::test_stage_step_archives_claude_run_stderr`.\nEvidence of absence: The test is added at `tests/test_implement_isolation_stderr_surface.py:307`, but the PR description's acceptance table marks the red-on-base test \"not run\" and provides no evidence that it failed on the reported head and passed with this change.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\nExpected change site: PR body / description validation record for tests/test_implement_isolation_stderr_surface.py::test_stage_step_archives_claude_run_stderr (the acceptance table marks it `test (red-on-base)`).\nEvidence of absence: The PR description's acceptance table lists every test, including the red-on-base `test_stage_step_archives_claude_run_stderr`, with status \"not run\", and the PR body contains no \"ran both ways\" record (no local-run output for the failing base head and the fixed head). The diff itself adds the test at tests/test_implement_isolation_stderr_surface.py:322-341 but the issue's explicit recording requirement is unmet. This is not covered by the PR's deferral list (which defers only the `reason=transfer_rejected` label, the two-attempt retry stop, and the consumer lockfile fix).\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "73e21f3f62b440d182ba715a513eb0092c78cf2be75109487079c700017fd0fa",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11028,
+    "run_id": "48405590874",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48405590874",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209215824_5d6fb3b23d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11028,
+    "run_id": "48405590874"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T21:58:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

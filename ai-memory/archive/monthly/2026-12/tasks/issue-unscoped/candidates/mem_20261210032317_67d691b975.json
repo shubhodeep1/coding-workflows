@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) | file: agents.d/alert-relay-p1-worker.md | location: the \"Cloudflare resources\" table row for alert-relay, in its Notes column | HARDENING_RISK_SCORE: 1\n  PROBLEM: the row lists only the INBOX_GITHUB_TOKEN secret and says \"deploying and setting the secret is an operator step\", but the Worker now also needs the ALERT_CAPTURE_ALLOWLIST secret (see agents.d/alert-relay-capture-gate.md and the wrangler.toml header).\n  WHY: an operator who reads only this row would deploy without the allow-list, and every capture would then be skipped with reason allowlist_missing; Telegram forwarding still works, so nothing breaks at runtime; suggested minimal fix: name ALERT_CAPTURE_ALLOWLIST next to INBOX_GITHUB_TOKEN in that cell and change \"the secret\" to \"the secrets\" (estimated lines changed: 1).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9bd13f84d67531d565ebf58bc345492c2a8d06f7c4dba6769d6cfdcfd8fc3afe",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10940,
+    "run_id": "48455108325",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48455108325",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210032317_67d691b975",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10940,
+    "run_id": "48455108325"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T03:23:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

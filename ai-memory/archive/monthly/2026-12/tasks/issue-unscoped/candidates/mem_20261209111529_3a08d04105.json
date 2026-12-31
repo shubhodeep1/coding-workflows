@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal_intake.sh:4814-4818 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: No test in tests/test_workflow_failure_heal.py covers the new truncation-marker branch, which prints `[... gate run evidence truncated ...]` when the gate-run evidence file is over 8000 bytes.\n  WHY: A regression in the marker, such as breaking the `wc -c` comparison or moving or removing the `printf`, would land with no test failing, and the diagnosis model would again treat a cut block as complete. Both reviewers gave SEVERITY: NIT, which is mapped to low here. anthropic_claude-opus-5_5 confirmed the same gap but filed it only as a hardening suggestion, not a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_workflow_failure_heal.py, at test_intake_release_blocker_cycle_stale_gets_gate_run_block or a sibling test that uses _run_promote_blocker_intake\n  PROBLEM: Nothing tests the `[... gate run evidence truncated ...]` marker that scripts/workflow_failure_heal_intake.sh:4816-4818 prints when the gate-run file is over 8000 bytes. If someone changes the cap in only one of the two places (`head -c 8000` / `-gt 8000`), the marker could silently stop printing or stop matching the cut.\n  WHY: The reviewer did not raise this as a defect, because NOT-TO-FLAG rules exclude test-coverage requests when no failing runtime path is shown. Suggested fix: add a `_gate_run_jobs()` variant with 20 jobs and 10 steps each (names of about 100 characters), assert that the marker is in the prompt, and assert that the small-fixture test does not contain it. Estimated lines changed: 8. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_workflow_failure_heal.py; scripts/workflow_failure_heal_intake.sh:4814-4817 | severity=NIT | confidence=4\n  PROBLEM: The new branch that appends a marker when gate-run evidence exceeds 8000 bytes has no regression test.\n  WHY: A regression could again leave the diagnosis prompt with cut-off evidence presented as complete, and the existing gate-run tests do not assert behavior for evidence larger than the limit.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_workflow_failure_heal.py (no test exercises scripts/workflow_failure_heal_intake.sh:4816-4818) | severity=NIT | confidence=4\n  PROBLEM: No test covers the truncation-marker branch that prints `[... gate run evidence truncated ...]` when the gate-run evidence file exceeds 8000 bytes. No test refers to the marker text, and no gate-run fixture is over 8000 bytes: `test_render_gate_run_evidence_caps_jobs_and_computes_queue_delay` stays under the cap, and the intake end-to-end fixtures use 2 jobs.\n  WHY: A regression in the marker (a broken `wc -c` comparison, or a moved or removed `printf`) would land with no test failing, silently bringing back the defect. The trigger is reachable: 20 failed jobs with 120-character names and 10 step names each exceeds 8000 bytes.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5f053ee88c825f4267501d8af112db4046f4d95a56a3bd8b3d511de63cc0dd2c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10997,
+    "run_id": "48275017291",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48275017291",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209111529_3a08d04105",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10997,
+    "run_id": "48275017291"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T11:15:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11121,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11121\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11127\",\"pr_number\":11127,\"branch\":\"ai/issue-11121\",\"run_id\":\"48790516267\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48790516267\",\"changed_files\":[\".github/workflows/ci.yml\",\"README.md\",\"agents.d/11121-ci-budget-leg-cooldown.md\",\"changelog.d/11121-promote-part1-rebalance.md\",\"scripts/ci_budget_watch.py\",\"tests/test_ci_budget_watch.py\",\"tests/test_ci_poll_test_sharding.py\"]}",
+  "fingerprint": "8697ab9d2ac0dace0feda859af01dc5743f4d112eea9a514dbb86d68249080de",
+  "lineage": {
+    "issue_number": 11121,
+    "parent_ids": [],
+    "pr_number": 11127,
+    "run_id": "48790516267",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48790516267",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11127"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261211134858_6cb6c9ce22",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11121,
+    "level": "run",
+    "pr_number": 11127,
+    "run_id": "48790516267"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11121: https://github.com/shubhodeep1/coding-workflows/pull/11127",
+  "timestamps": {
+    "created_at": "2026-12-11T13:48:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

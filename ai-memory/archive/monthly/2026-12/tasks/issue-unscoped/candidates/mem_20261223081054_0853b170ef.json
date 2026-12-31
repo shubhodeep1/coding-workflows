@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:427 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The README `MERGE_TRAIN_PRIORITY_LABELS` row and `changelog.d/11757-pr-label-priority-lane.md` (opus cites line 6, glm cites line 5) still describe the old linked-issue bypass. Since the last-run change at scripts/review_merge_train.sh:678-680, `_mt_pr_is_priority` returns 1 (not priority) for a cached `cross_repo == true` fork PR on an `ai/issue-<M>` head whose issue M carries a wanted label, and only `agents.d/11757-pr-label-priority-lane.md` documents this fork rule.\n  WHY: Nothing fails at runtime and the code matches the jq lane, but operators reading the README or changelog would expect such a fork PR to get the blocker bypass, which the code no longer grants. Both reviewers reported severity NIT, mapped here to low; they disagree only on confidence (opus=3, glm=4).\n- scripts/review_merge_train.sh:675-680 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The new `cross_repo == true` check in `_mt_pr_is_priority` changes the existing linked-issue rule: a fork PR with an `ai/issue-<M>` head and a wanted label on issue M now returns \"not priority\", but the issue plan requires the linked-issue rules to stay unchanged.\n  WHY: When a same-repository priority PR meets that fork PR as an overlapping blocker (blocker handling at lines 478\u2013488), the new result becomes `cand_priority=no` and the blocker is skipped; before this change it was treated as priority and kept as a blocker. The reviewer reported severity NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:the `MERGE_TRAIN_PRIORITY_LABELS` row (around line 427), plus `changelog.d/11757-pr-label-priority-lane.md` line 6 (\"A fork head never gets priority this way\") | severity=NIT | confidence=3\n  PROBLEM: In `scripts/review_merge_train.sh`, lines 678-680, a fork PR on an `ai/issue-<M>` head whose issue M carries a wanted label now returns 1 (not priority); before this change it returned 0. The README row still lists only the head, closing-reference and issue-label conditions. The changelog limits the fork exclusion to the PR's own label, and only `agents.d/11757-pr-label-priority-lane.md` describes the new linked-issue fork rule.\n  WHY: Nothing crashes and the code is correct and consistent with the lane, but the operator docs describe the old merge-train result. Such a fork PR no longer bypasses blockers, and a verified priority PR now skips it as a blocker. A fork head named `ai/issue-<M>` will be rare in practice.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_merge_train.sh:`_mt_pr_is_priority`, lines 675\u2013680; blocker handling at lines 478\u2013488 | severity=NIT | confidence=4\n  PROBLEM: The new `cross_repo == true` check changes the existing linked-issue rule: a fork PR with an `ai/issue-<M>` head and a wanted label on issue M now returns \"not priority\", but the issue plan requires the linked-issue rules to stay unchanged.\n  WHY: When a same-repository priority PR meets that fork PR as an overlapping blocker, the new result becomes `cand_priority=no` and the blocker is skipped; before this change the linked-issue rule treated it as priority and kept it as a blocker.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:line 427 (`MERGE_TRAIN_PRIORITY_LABELS` row); also changelog.d/11757-pr-label-priority-lane.md:5 | severity=NIT | confidence=4\n  PROBLEM: The last-run change in `_mt_pr_is_priority` (scripts/review_merge_train.sh:678-680) now returns 1 for a cached `cross_repo == true` before the linked-issue rules. A fork PR on an `ai/issue-<M>` head whose linked issue carries a wanted label therefore no longer gets the bypass, yet the README row states the bypass with no same-repository/fork condition. The changelog limits the fork exclusion to the own-label path, and only agents.d/11757-pr-label-priority-lane.md:4 documents the linked-issue fork rule.\n  WHY: No runtime failure, and the code is correct and matches the jq lane, but an operator reading the README row or changelog would expect such a fork PR to receive the bypass, which the code no longer grants.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ca0fef131e2fc20f8040ab1a0be91746da29445ac1f51299370462fd54d169ee",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11759,
+    "run_id": "51278160618",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51278160618",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223081054_0853b170ef",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11759,
+    "run_id": "51278160618"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T08:10:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

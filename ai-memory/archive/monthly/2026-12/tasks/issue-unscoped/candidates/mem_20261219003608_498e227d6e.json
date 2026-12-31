@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:6595-6678 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `orchestrate-poll (0)` shard 2 check (run 50406477058, head 2b8fd73b) failed in test_staged_support_latch_release_is_source_only_and_compensates_comment_failure because a poller did not exit within 180s and its process group was killed.\n  WHY: All four reviewers rate it a NIT. They found no link to the PR diff, since the env pops at lines 4289-4290 do not change a pull_request run, and they suggest re-running the failed leg. Confidence differs: 2 from opus, sonnet and glm, and 5 from luna, who rates the failure as verified but its cause as unestablished. Confidence is 5 here as the maximum.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:6595 (also `_run_latch_release_tick` lines 6199-6241) | severity=NIT | confidence=2\n  PROBLEM: The check `orchestrate-poll (0)` shard 2 (run 50406477058, head 2b8fd73b) failed because the poller did not exit within 180s. The reviewer says the cause is not in this PR's diff.\n  WHY: The only runtime change is the env pop at lines 4289-4290. GITHUB_EVENT_NAME is read only at scripts/gh_helpers.sh:1447 and scripts/orchestrate_poll_process.sh:20490, and both compare it only to \"schedule\". The reviewer says the failure fits a slow runner and recommends re-running the failed leg.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_orchestrate_poll_process.py:6595 | severity=NIT | confidence=2\n  PROBLEM: The only failed check on head 2b8fd73 is \"orchestrate-poll (0)\" shard 2, run 50406477058. The poller did not exit within 180s and its process group was killed (34 passed, 1 failed).\n  WHY: The reviewer could not link it to this PR. The pops at lines 4289-4290 change nothing on a pull_request run, because the poller only compares GITHUB_EVENT_NAME to \"schedule\" (orchestrate_poll_process.sh:20490), and ci.yml sets neither idle variable. About 32 other CI jobs were queued or running, which fits runner contention. The reviewer recommends re-running the failed leg.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_process.py:6595-6678 | severity=NIT | confidence=5\n  PROBLEM: The `orchestrate-poll (0)` check failed because a poller invocation exceeded the 180-second timeout and its process group was killed.\n  WHY: The check log records the timeout but does not establish its cause or link it to the environment filtering at lines 4283-4290. The failure is verified and unresolved, and it is not evidence that the change caused it.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_poll_process.py:6595 | severity=NIT | confidence=2\n  PROBLEM: The only failed check on the PR head (check-run \"orchestrate-poll (0)\" shard 2, run 50406477058, head 2b8fd73b) is this test's poller not exiting within 180s (\"poller did not exit within 180s; process group killed\").\n  WHY: The reviewer found no mechanism linking it to the diff. The pops at lines 4289-4290 do not change poller behavior on a pull_request run, because the poller only branches on GITHUB_EVENT_NAME == \"schedule\" (scripts/gh_helpers.sh:1447, scripts/orchestrate_poll_process.sh:20490). A postmortem of the same flake class exists (docs/postmortems/2026-10-11-pr-6894-orchestrate-poll-group-3-shard-1.md). The reviewer recommends confirming on a re-run.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c0e1e0112b74c57e5c257b113e155fbf151adbf441eb7f8561b7ff02096520ab",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11503,
+    "run_id": "50416380532",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50416380532",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219003608_498e227d6e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11503,
+    "run_id": "50416380532"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T00:36:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

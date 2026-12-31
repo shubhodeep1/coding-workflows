@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- .github/workflows/ci.yml:the comment above \"Stall-recovery PR-lookup unit tests\" in tests-system-python (\"leg 7 runs the validation self-test step (#10413, about 16.2 of its 20 minutes)\") | HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 0)\n  PROBLEM: since #10459 merged, this job's limit is 30 minutes, so \"of its 20 minutes\" is out of date.\n  WHY: The comment is documentation only and changes no runtime behaviour; suggested minimal fix: change \"of its 20 minutes\" to \"of the 20 minutes it had then; 30 since #10459\" (estimated lines changed: 1).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6ed3f44232a4b57570e411dff2ff639ccd5b795cfbcca097ce2716d7943d2731",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10434,
+    "run_id": "46866843306",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46866843306",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202112411_7249fef7ed",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10434,
+    "run_id": "46866843306"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T11:24:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"API calls (\u00a715): none added beyond the annotation reads already budgeted.\" (linked issue #11974, Automation section)\n  expected_change_site: scripts/ci_cancelled_rerun.py, classify_runner_shutdown, stale-definition branch (lines 1114-1127)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  EVIDENCE: Two workflow_file_at_ref Contents API GETs remain at line 1119 (head) and line 1126 (base), and that helper issues a `gh api` request at lines 642\u2013645. The annotation budget does not cover these calls. Both reviewers rated this SEVERITY: NIT. anthropic_claude-opus-5_5 records it as a known deviation kept on purpose for security (so the PR cannot forge the verdict), not a runtime defect. anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash saw the same gap but did not raise it, calling it a documented trade-off and accepted residual (scripts/ci_cancelled_rerun.py:1086-1090).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"API calls (\u00a715): none added beyond the annotation reads already budgeted.\" (linked issue #11974, Automation section)\n  Expected change site: scripts/ci_cancelled_rerun.py, classify_runner_shutdown, stale-definition branch (lines 1114-1127)\n  Evidence of absence: The branch makes two workflow_file_at_ref calls, at line 1119 (head) and line 1126 (base). Each is a Contents API GET that the annotation budget does not cover. Earlier rounds kept these calls on purpose so the PR cannot forge the verdict. The docstrings at lines 1081-1082, the header of scripts/review_final_ci_failed.sh and agents.d line 3 document them. The call-site comment at lines 1112-1113 says only that the annotation reads stay within the limit. agents.d/final-ci-stale-definition-base-sync.md line 5 still says \"No new variable, log prefix, job or API call\". Recorded as a known deviation for the security trade-off, not a runtime defect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- Note: the last run's docstring addition at scripts/ci_cancelled_rerun.py lines 1086-1090 (\"Accepted residual\") matches the code. Lines 1119-1125 check the live head blob, which matches scripts/ci_final_merge_ref_fresh.sh line 389. STALE_DEFINITION_MESSAGE has no capture group for the tested (base-side) blob, so it is not checked. Impact is limited to the stale-workflow marker and a sync capped by FINAL_CI_SWEEP_BASE_SYNC_MAX.\n- HARDENING: agents.d/final-ci-stale-definition-base-sync.md line 5, last sentence: \"No new variable, log prefix, job or API call\" contradicts line 3, which mentions two contents GETs (workflow_file_at_ref, head then base). Suggested fix: \"No new variable, log prefix or job; the only new API calls are the two contents GETs above.\" (1 line)\n- HARDENING: scripts/ci_cancelled_rerun.py classify_runner_shutdown docstring, lines 1081-1082: the docstring omits the rule that every quoted head blob must equal the live head blob (lines 1120-1125), and that the base GET is skipped when that check fails. Suggested fix: add \"Every head blob the verify jobs quote must equal the live head blob (else \"unverified\", no base GET).\" (1 line)\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"API calls (\u00a715): none added beyond the annotation reads already budgeted.\"\n  Expected change site: `scripts/ci_cancelled_rerun.py`, `classify_runner_shutdown`.\n  Evidence of absence: The classifier adds two Contents API reads at lines 1119 and 1126 via `workflow_file_at_ref`; that helper issues a `gh api` request at lines 642\u2013645. These calls exceed the task's stated API-call budget.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_cancelled_rerun.py:1086-1090 | severity=NIT | confidence=5 (that the note is correct)\n  PROBLEM: None. The added \"Accepted residual\" note is accurate: scripts/ci_cancelled_rerun.py:1126-1127 only checks `head_blob != base_blob`, and the verdict leads only to a capped sweep base sync and a fresh final CI run.\n  WHY: N/A. No defect was found in the last-run edit, which changes only a comment.\n- Advisory (not re-raised as blocking; judged \"not blocking\" in rounds 2-3): agents.d/final-ci-stale-definition-base-sync.md contradicts itself. Line 3 says the verdict \"is then confirmed with two contents GETs (`workflow_file_at_ref`, head then base)\", while line 5 ends \"No new variable, log prefix, job or API call.\" Suggested one-line correction. SEVERITY: NIT, ISSUE_CONFIDENCE: 5.\n- TASK COMPLETENESS: NONE. The API-call requirement is deliberately unmet (two `workflow_file_at_ref` contents GETs at scripts/ci_cancelled_rerun.py:1119 and 1126), but the deferral is for security and is documented as an accepted residual (scripts/ci_cancelled_rerun.py:1086-1090). Cited deferral, no gap raised.\n- HARDENING: scripts/ci_cancelled_rerun.py, docstring of `classify_runner_shutdown`, lines 1076-1085: the docstring omits the rule that each quoted head blob must equal the live head blob (lines 1120-1125, else \"unverified\"). Suggested one-sentence addition. (1 line)\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ba4eab4a64aada9ffa0a9ac8ca4c8570ff7dd282a9c279f26af9a4750178ce98",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11976,
+    "run_id": "51726358761",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51726358761",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225050036_cbb5d9b304",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11976,
+    "run_id": "51726358761"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T05:00:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

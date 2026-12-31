@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_workflow_checkout_integration_ref_audit.py:28-96 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new `.github/workflows/runner-image-rebake.yml` uses `actions/checkout@v7` but is in neither REQUIRED_RESOLVER_WORKFLOWS nor ALLOWLIST_EXCEPTIONS (lines 28-75), so `test_checkout_workflows_are_all_classified` (assert at line 96) fails with \"Unclassified actions/checkout workflows: ['runner-image-rebake.yml']\".\n  WHY: The tests-system-python job and the lint aggregate gate fail, so the forward-merge PR cannot merge. All three reviewers rated it BLOCKER, which is mapped to critical here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Resolve the conflicts and merge this PR so the bug fix on `stable` is also present on `main`\" (forward-merge of stable SHA 87e6c7380725767a84f5ef80e2dec46260212107)\n  expected_change_site: ALLOWLIST_EXCEPTIONS dict in tests/test_workflow_checkout_integration_ref_audit.py\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: Neither the PR diff nor the last run diff touches tests/test_workflow_checkout_integration_ref_audit.py, so runner-image-rebake.yml stays unclassified and final CI on head c6a2e4db9537 fails, so the PR cannot merge.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_workflow_checkout_integration_ref_audit.py:28-75, 96 | severity=BLOCKER | confidence=5\n  PROBLEM: runner-image-rebake.yml, added by this PR with an `actions/checkout@v7` step, is not in REQUIRED_RESOLVER_WORKFLOWS or ALLOWLIST_EXCEPTIONS. `test_checkout_workflows_are_all_classified` therefore fails.\n  WHY: tests-system-python shard 12 (run 49828333636) and shard 30 (run 49792987614) fail, and so does the lint gate. The fix is one ALLOWLIST_EXCEPTIONS entry with a non-empty rationale.\n- TASK_GAP: Requirement: \"Resolve the conflicts and merge this PR so the bug fix on `stable` is also present on `main`\"\n  Expected change site: ALLOWLIST_EXCEPTIONS dict in tests/test_workflow_checkout_integration_ref_audit.py\n  Evidence of absence: Neither the PR diff nor the last run diff touches the test file. CI on head c6a2e4db9537 fails, so the PR cannot merge.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n- The reviewer also reported no issues in tools/runner_scaler/bootstrap/rebake.sh (prune loop). No other findings.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/runner-image-rebake.yml:42-43 (and tests/test_workflow_checkout_integration_ref_audit.py:28-75, 91-96) | severity=BLOCKER | confidence=5\n  PROBLEM: The new checkout workflow is not classified by the checkout integration-ref audit.\n  WHY: `test_checkout_workflows_are_all_classified` fails with `Unclassified actions/checkout workflows: ['runner-image-rebake.yml']`. The system-Python test job and the final CI gate fail, which blocks the PR.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP: Requirement: the forward-merge PR must pass CI so the conflict resolution lands on main. The PR adds `.github/workflows/runner-image-rebake.yml`, which runs `actions/checkout@v7` (workflow line 40).\n  Expected change site: tests/test_workflow_checkout_integration_ref_audit.py lines 28-75 (ALLOWLIST_EXCEPTIONS dict), failing assertion at line 96\n  Evidence of absence: The workflow is in neither REQUIRED_RESOLVER_WORKFLOWS (lines 18-24) nor ALLOWLIST_EXCEPTIONS (lines 28-75). `test_checkout_workflows_are_all_classified` fails in tests-system-python shards 12 and 30 (runs 49792987614 and 49828333636), which fails the `lint` gate. No diff hunk touches the test file, and the `tools/runner_scaler/bootstrap/rebake.sh` changes do not address it. The fix is an ALLOWLIST_EXCEPTIONS entry for runner-image-rebake.yml with a non-empty rationale.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fe6cfb14ce6508094b791409e31e14a7ff8607d55ebe538aff5a1c28e7093c95",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11375,
+    "run_id": "49857331656",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "49857331656",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216181914_bb99e82a6c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11375,
+    "run_id": "49857331656"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T18:19:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

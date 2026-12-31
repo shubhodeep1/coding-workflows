@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/gh_helpers.sh:3833-3836 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The in-loop exit-75 give-up path in `gh_retry`, taken when `_gh_rate_limit_wait_for --max-wait` reports the wait exceeds the limit, runs `rm -f \"${stderr_file}\" \"${stdout_file}\"` and `return 75` without printing the `::warning::  stderr:` excerpt that the last run added to the post-loop exit-75 block (lines 3860-3862).\n  WHY: In the most common give-up case the Actions log loses GitHub's rate-limit message, which an operator needs when a cancel run reports `outcome=gave_up reason=rate_limit`; the defect is diagnostic only, exit code and caller handling are correct, and the source rated it SEVERITY: NIT (mapped to low); anthropic_claude-sonnet-5_5 noted the same path under ERROR PATHS but classified it NONE and non-blocking because the `_gh_rate_limit_give_up_over_max` warning already names the cause.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #12200 plan step 4: \"List every other job with a limit of 15 minutes or less that calls `gh_retry`, and set the variable where the wait could outlast the job.\"\n  expected_change_site: The workflow files for the other short jobs: `auto-release-stable.yml`, `ci.yml`, `clarify.yml`, `implement.yml`, `plan.yml`, `validate.yml`, `forward-merge-stable-to-main.yml`, `issue_pr_status.yml`, `mark-stable.yml`, `test-and-mark-stable.yml`, `promote-main-to-stable.yml`, `validation-improvements-intake.yml`, `workflow-failure-heal-intake.yml`, `workflow-log-analysis.yml` and `workflow_failure_heal.yml`.\n  confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  EVIDENCE: GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS is added only in .github/workflows/cancel_on_pr_close.yml, at lines 208 and 769, and none of the listed workflows is in the PR's changed files; the listing half is done in the PR description's ai:partial-delivery:v1 \"Deferred scope\" block, and the \"set the variable\" half is deferred by the PR, not by the issue; the issue's files_touched names only cancel_on_pr_close.yml among workflows; earlier rounds accepted this item as residual and non-blocking; both reviewers rated it SEVERITY: NIT (z-ai_glm-5_3-flash says an explicitly declared deferral is not a gap and reported NONE).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Issue #12200 plan step 4: \"List every other job with a limit of 15 minutes or less that calls gh_retry, and set the variable where the wait could outlast the job.\"\n  Expected change site: The short jobs named in the PR's \"Deferred scope\" block. They are in auto-release-stable.yml, ci.yml, clarify.yml, implement.yml, plan.yml, validate.yml, forward-merge-stable-to-main.yml, issue_pr_status.yml, mark-stable.yml, test-and-mark-stable.yml, promote-main-to-stable.yml, validation-improvements-intake.yml, workflow-failure-heal-intake.yml, workflow-log-analysis.yml and workflow_failure_heal.yml.\n  Evidence of absence: GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS is added only in .github/workflows/cancel_on_pr_close.yml, at lines 208 and 769. None of the listed workflows is in the PR's changed files. The listing half is done in the PR description's ai:partial-delivery:v1 block. The \"set the variable\" half is deferred by the PR, not by the issue. The issue's files_touched names only cancel_on_pr_close.yml among workflows, and earlier rounds accepted this item as residual.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: Issue #12200 plan step 4: \"List every other job with a limit of 15 minutes or less that calls `gh_retry`, and set the variable where the wait could outlast the job.\"\n  Expected change site: The workflow files for the other short jobs: `auto-release-stable.yml`, `ci.yml`, `clarify.yml`, `implement.yml`, `plan.yml`, `validate.yml`, `forward-merge-stable-to-main.yml`, `issue_pr_status.yml`, `mark-stable.yml`, `test-and-mark-stable.yml`, `promote-main-to-stable.yml`, `validation-improvements-intake.yml`, `workflow-failure-heal-intake.yml`, `workflow-log-analysis.yml` and `workflow_failure_heal.yml`.\n  Evidence of absence: Only `cancel_on_pr_close.yml` sets the variable. The PR description lists the other jobs under an `ai:partial-delivery:v1` \"Deferred scope\" block, so the deferral is declared. The issue's `files_touched` names only `cancel_on_pr_close.yml` among workflows. Earlier editor rounds treated this as deferred and non-blocking.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/gh_helpers.sh:3833-3836 (in-loop give-up path inside `gh_retry`) | severity=NIT | confidence=4\n  PROBLEM: The last run added the `::warning::  stderr:` excerpt to the post-loop exit-75 block (lines 3860-3862) but not to the in-loop exit-75 path. When `_gh_rate_limit_wait_for --max-wait` reports the wait exceeds the limit, lines 3834-3835 run `rm -f \"${stderr_file}\" \"${stdout_file}\"` and `return 75` with no stderr excerpt, unlike the exit-1 path at lines 3870-3873.\n  WHY: The failure is diagnostic, not control flow. In the most common give-up case the Actions log loses GitHub's rate-limit message, which an operator needs when a cancel run reports `outcome=gave_up reason=rate_limit`. Hardening suggestion (HARDENING_RISK_SCORE: 1): before `rm -f`, add `if [ -s \"${stderr_file}\" ]; then echo \"::warning::  stderr: $(_gh_actions_escape \"$(_gh_final_stderr_excerpt \"${stderr_file}\")\")\" >&2; fi` (est. 3 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1f37e80c52625bdba6946fccbebb6fcf235a681a4c0988b5d9a323cff918e682",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12388,
+    "run_id": "52366648146",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 2,
+    "run_id": "52366648146",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228193144_ab997226b3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12388,
+    "run_id": "52366648146"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T19:31:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Gate only the new code path behind `GATE_IMAGE_JINJA2_ENABLED` as an off switch. Unset, empty or `true` (any case) keeps it on; `false` turns it off; any other value also turns it off and logs a warning.\"\n  expected_change_site: scripts/review_sandbox/Dockerfile and scripts/codex_isolated_exec.sh image setup\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Both image setup changes install `python3-jinja2` unconditionally, and the variable appears only in comments. Neither site reads the variable, applies the specified value behavior, or logs a warning. The issue also says to install the package unconditionally and use the variable name only in a comment, which conflicts with this requirement. (Severity stated by the reviewer: MAJOR. Three other reviewers explicitly rejected this gap because the issue says the switch needs no runtime wiring.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cGate only the new code path behind `GATE_IMAGE_JINJA2_ENABLED` as an off switch. Unset, empty or `true` (any case) keeps it on; `false` turns it off; any other value also turns it off and logs a warning.\u201d\n  Expected change site: `scripts/review_sandbox/Dockerfile` and `scripts/codex_isolated_exec.sh` image setup.\n  Evidence of absence: Both image setup changes install `python3-jinja2` unconditionally, and the variable appears only in comments. Neither site reads the variable, applies the specified value behavior, or logs a warning. The issue also says to install the package unconditionally and use the variable name only in a comment, which conflicts with this requirement.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c1401ce4d639dd3c8026a2f58cb551dd53d69e690787050a2b3cbbec72ce32a4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11653,
+    "run_id": "50877994065",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50877994065",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221193455_8e516cb63e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11653,
+    "run_id": "50877994065"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-21T19:34:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

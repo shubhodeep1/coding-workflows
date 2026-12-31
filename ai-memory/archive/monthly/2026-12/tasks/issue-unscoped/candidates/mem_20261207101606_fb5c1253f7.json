@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The sentence \"an empty tier variable pins the account slot rather than the PR-seeded draw\" says one account slot is pinned, but `reviewer_chatgpt_tier_pin` (scripts/review_run_reviewers.sh:1839-1877) pins every account slot (`reviewer_is_account_slot`, lines 1782-1787, matches both `anthropic/claude-*` and `chatgpt/*`). Lite runs two reviewers, and standard pins both and still fills the remaining seats with a PR-seeded draw.\n  WHY: An operator planning pool load or cost from this text would expect one lite reviewer. In fact lite runs two, and the shipped three-model panel runs all three on standard, including paid OpenRouter GLM. Reviewers rated this NIT (low).\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The text \"(a listed `openai/gpt-6.2-sol` already maps to that slot)\" is unconditional. The mapping applies only when the configured slug equals `REVIEWER_CHATGPT_REPLACES_RESOLVED` (scripts/review_run_reviewers.sh:1985-1992, mapping at 1987-1989).\n  WHY: With `REVIEWER_CHATGPT_REPLACES` set to another panel slug (for example `z-ai/glm-5.3-flash`), a listed Sol still runs on OpenRouter as well as the account slot. Reviewers rated this NIT (low); confidence was 4-5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=5\n  PROBLEM: The sentence says one account slot is pinned, but `reviewer_chatgpt_tier_pin` (scripts/review_run_reviewers.sh:1839-1845) pins every account slot, and `reviewer_is_account_slot` (1782-1787) matches both `anthropic/claude-*` and `chatgpt/*`. With an empty `REVIEW_TIER_LITE_REVIEWER_SLUG`, lines 1848-1851 run both the Claude and ChatGPT slots. Standard (lines 1854-1877) pins both and still draws the remaining seats, seeded by PR number.\n  WHY: Nothing crashes, but cost and pool-load planning would be wrong. Lite would run two reviewers, and shipped-panel standard would run all three, including GLM on OpenRouter.\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=4\n  PROBLEM: \"(a listed `openai/gpt-6.2-sol` already maps to that slot)\" holds only when the slug equals `REVIEWER_CHATGPT_REPLACES_RESOLVED` (scripts/review_run_reviewers.sh:1987-1989). With another replaces value, a listed Sol stays on OpenRouter.\n  WHY: An operator would get Sol on OpenRouter as well as the account slot. The surrounding text limits the impact. Fix: make the mapping conditional on `REVIEWER_CHATGPT_REPLACES` being `openai/gpt-6.2-sol`.\n- TASK COMPLETENESS: NONE. Hardening suggestion: reword changelog line 13 (HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=5\n  PROBLEM: The sentence understates how many reviewers run. With ChatGPT replacing Sol, an empty lite pin selects both Claude and ChatGPT. An empty standard list selects both and fills the remaining seat with GLM.\n  WHY: `reviewer_chatgpt_tier_pin` at scripts/review_run_reviewers.sh:1839-1877 selects every account slot and still uses a PR-seeded draw for the remaining standard seats. An operator expecting one account reviewer gets two on lite and all three on standard, including a paid OpenRouter call.\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=5\n  PROBLEM: A Sol pin maps to ChatGPT only when `REVIEWER_CHATGPT_REPLACES` names Sol. Enabling the ChatGPT slot alone does not establish that mapping.\n  WHY: `resolve_review_tier_active_models` at scripts/review_run_reviewers.sh:1985-1992 rewrites only the configured replacement slug. With `REVIEWER_CHATGPT_REPLACES=z-ai/glm-5.3-flash`, ChatGPT replaces GLM and a configured Sol pin still runs on OpenRouter.\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=5\n  PROBLEM: Two factual errors about resolver behavior in the ChatGPT-slot sentence. (1) \"an empty tier variable pins the account slot\" (singular) understates it: `reviewer_chatgpt_tier_pin` pins every account slot (`reviewer_is_account_slot` matches both `anthropic/claude-*` and `chatgpt/*`). Lite runs both the Claude and ChatGPT slots, and standard pins both and draws the remaining seats from the PR-seeded draw (`REVIEW_TIER_ACTIVE_MODELS_SOURCE=pinned_standard`). (2) \"(a listed `openai/gpt-6.2-sol` already maps to that slot)\" is unqualified. The mapping applies only when the configured slug equals `REVIEWER_CHATGPT_REPLACES_RESOLVED`. With `REVIEWER_CHATGPT_REPLACES` naming any other panel slug, a pinned Sol still runs on OpenRouter.\n  WHY: No crash. An operator would mis-plan reviewer count and pool load per lite/standard run, and would expect a Sol pin to hand work to the ChatGPT slot when it does not. These are documentation-accuracy defects only.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fc65dce38784b747ef897684c2d63950667294822262f8386b7b513c8301f0d9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10815,
+    "run_id": "47787116482",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47787116482",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207101606_fb5c1253f7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10815,
+    "run_id": "47787116482"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T10:16:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:647; agents.d/10912-judge-resume-integration-cap-reset.md:5; scripts/orchestrate_poll_process.sh:41888-41921, 41961-41970 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The docs say `write_failed` is logged when the resume state write, status flip or state comment fails, but both `write_failed` emission sites only run when JUDGE_RESUME_CAP_RESET is \"true\". With the switch off, only `outcome=disabled` is logged, even if the state write or state comment fails. The agents.d text also says the #11212 helper still resets the counters, but the handler `continue`s at line 41921 before the helper runs.\n  WHY: Operators see `disabled` and may conclude the counters were reset. All three reviewers rated this NIT, which is mapped to low. The behaviour is safe because the next tick retries, so only the documented log contract is wrong.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:647 and agents.d/10912-judge-resume-integration-cap-reset.md:5 (code: scripts/orchestrate_poll_process.sh:41888-41892, 41916-41921, 41929, 41965-41970) | severity=NIT | confidence=4\n  PROBLEM: The doc text does not match the code when the switch is off. Only `disabled` is logged, even if the resume state write fails. The agents.d claim that \"the #11212 helper still resets the counters\" is also false, because the handler stops at the `continue` on line 41921 before the helper runs.\n  WHY: Operators may conclude the counters were reset when they were not. The behaviour is safe because the next tick retries. Suggested fix: add one clause saying `disabled` is printed before the resume's writes and `write_failed` is logged only while the flip is enabled.\n- HARDENING_SUGGESTIONS: the README.md line 647 and agents.d line 5 descriptions of `disabled` and `write_failed` should be updated. Estimated 2 lines changed. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:647; agents.d/10912-judge-resume-integration-cap-reset.md:5; scripts/orchestrate_poll_process.sh:41888-41921, 41961-41970 | severity=NIT | confidence=5\n  PROBLEM: The docs say `write_failed` is logged on a resume state write or state comment failure, without noting that those branches only run when `JUDGE_RESUME_CAP_RESET` is `true`. With the switch off, the handler logs `outcome=disabled`.\n  WHY: Operators see `disabled` even when persistence failed, which contradicts the documented log contract.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:647; agents.d/10912-judge-resume-integration-cap-reset.md:5 (code: scripts/orchestrate_poll_process.sh:41888-41892, 41916-41920, 41946-41960, 41961-41970) | severity=NIT | confidence=5\n  PROBLEM: The docs say unconditionally that `write_failed` is logged on a state write, status flip or state comment failure. Both emission sites (line 41918 and line 41965) are gated on JUDGE_RESUME_CAP_RESET being \"true\", so with the switch off only `outcome=disabled` is emitted.\n  WHY: An operator grepping for `outcome=write_failed` finds nothing and the log hides the persistence failure. This is log-contract drift, not a functional bug, and the generic `::warning::` at line 41917 still fires for the state-write case.\n- HARDENING_SUGGESTIONS: scripts/orchestrate_poll_process.sh lines 41916-41920 and 41961-41970. Either move the `write_failed` emission out of the `JUDGE_RESUME_CAP_RESET` gate, or qualify the README/agents.d text with \"when the switch is on\". Estimated 2-6 lines changed. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "27fb00ae20ff76996254225e11b26c7c3c9264c5894467bfc85a903d398b7651",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11343,
+    "run_id": "49691288525",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49691288525",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216013256_cd99ee5a24",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11343,
+    "run_id": "49691288525"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T01:32:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

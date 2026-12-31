@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_stable_tag_support_peel.py:276-311 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The discovery guard's `_STABLE_REF_READ` and `_TAG_OBJECT_READ` regexes also match the peel's command text inside shell comments, so the guard counts commented text as a real API read.\n  WHY: A future stable resolver could carry the peel only as commented text, pass `test_every_stable_resolve_step_peels_the_tag` without an executable `git/ref/tags/stable` read, and then fail the trusted-support checkout comparison on scheduled `@stable` runs; current PR code is unaffected. Both reviewers rated this NIT, mapped here to low. anthropic_claude-opus-5_5 chose not to re-report this pass-1 NIT because the precondition is contrived.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_stable_tag_support_peel.py:276, 278, 310-311 | severity=NIT | confidence=5\n  PROBLEM: The discovery guard treats matching command text inside shell comments as real API reads.\n  WHY: A new stable resolver can omit both API calls but include the matching endpoint text in comments. The guard then passes without verifying the peel, so that workflow reaches consumers with the tag-object SHA and fails the trusted-support checkout comparison.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_stable_tag_support_peel.py:lines 276-278 (`_STABLE_REF_READ`, `_TAG_OBJECT_READ`) and the guard at line 311 | severity=NIT | confidence=5\n  PROBLEM: Both regexes match the peel's command text inside shell comments, for example `# e.g. gh api repos/shubhodeep1/coding-workflows/git/ref/tags/stable`. The last-run fix narrowed the text-only match but did not strip comments.\n  WHY: The discovery guard is the only safety net for workflows not listed in `WORKFLOWS`. A new resolver with only commented peel text passes `test_every_stable_resolve_step_peels_the_tag` and then fails at \"Verify trusted Telegram group pool support\" on every scheduled `@stable` run. Current PR code is unaffected because all seven real peels are executable calls.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "557532b927666c740fdf9df85712f193bde028e9d383b2eca77336048b7dd8fe",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11622,
+    "run_id": "50729317484",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50729317484",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221050147_aa6779c3fa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11622,
+    "run_id": "50729317484"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T05:01:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

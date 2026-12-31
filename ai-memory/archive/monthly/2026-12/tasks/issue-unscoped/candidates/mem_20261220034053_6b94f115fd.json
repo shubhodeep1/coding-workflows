@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:1259-1292 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `prepare-ephemeral` stderr now goes to a temp file and is copied into `${log_file}` only after the helper exits, so a poll job cancelled or timed out mid-prepare loses the partial stderr from `${log_file}` and leaves `rb-prepare-stderr-XXXXXXXX` in `${RUNTIME_DIR}`, because no trap cleans it up.\n  WHY: Before this change the bytes were streamed into `${log_file}` live, so a run killed mid-prepare kept its partial output; now that diagnostic is lost, which is the same failure mode the PR set out to fix. The source severity is NIT, shown here as low. anthropic_claude-opus-5_5 and openai_gpt-6-luna raised the same stderr-loss issue as non-blocking HARDENING_SUGGESTIONS (HARDENING_RISK_SCORE: 1), not as findings; they did not mention the temp-file leak.\n- scripts/orchestrate_poll_process.sh:1228-1292 | severity=low | confidence=2\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The PR's pre-push gate reports a `shellcheck` failure caused by this change, but the failure maps to no line in the diff, and the head's completed check-runs show failed_count=0. CI runs shellcheck with `--severity=error` (.github/workflows/ci.yml:554).\n  WHY: If a severity=error shellcheck finding exists in `scripts/orchestrate_poll_process.sh`, the `lint` check on the final CI dispatch will fail and block the PR. The code cannot confirm it, because the new code mirrors the passing sanitizer at scripts/orchestrate_poll_process.sh:9189. The source severity is NIT, shown here as low. anthropic_claude-opus-5_5 noted the same pre-push report but could not tie it to an error-level problem and did not report it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/orchestrate_poll_process.sh | _poller_rb_judge_sandbox_attempt, line 1260 (the redirect into the temp file) and lines 1261 and 1291 (the copies into `${log_file}`)\n  ISSUE: The helper's stderr reaches `${log_file}` only after prepare-ephemeral exits, so if the poll job is cancelled or times out mid-prepare, the partial stderr never reaches `${log_file}`. This affects only runs killed mid-prepare.\n  FIX: Optional. Either leave the code as is, or send stderr through `tee -a \"${rb_prepare_stderr_file}\" >> \"${log_file}\"` via process substitution and remove the two later copy lines. The process substitution must finish before the file is read, and the mktemp-failure fallback must be kept. Estimated lines changed: 3-4. HARDENING_RISK_SCORE: 1\n- NOTE: The reviewer could not tie the pre-push \"shellcheck\" failure to an error-level problem in the changed lines, found failed_count=0 in check-runs, and did not run shellcheck.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/orchestrate_poll_process.sh | `_poller_rb_judge_sandbox_attempt`, lines 1260-1261 and 1290-1292\n  ISSUE: Stderr is written to the temp file and copied to `log_file` only after `prepare-ephemeral` returns, so a cancelled or terminated run loses the partial stderr from `log_file`.\n  FIX: Tee stderr to both the temp file and `log_file` as it is emitted, and make sure the tee finishes before reading the tail. Estimated lines changed: 3-4. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:lines 1259-1261 and 1290-1292 (`_poller_rb_judge_sandbox_attempt`) | severity=NIT | confidence=3\n  PROBLEM: The PR reroutes the `prepare-ephemeral` stderr from a live append to `${log_file}` into a temp file that is copied only after the helper exits (failure branch line 1261, success branch line 1291). A cancel or timeout mid-prepare loses the partial stderr and leaves `rb-prepare-stderr-XXXXXXXX` in `${RUNTIME_DIR}`, because no trap covers it.\n  WHY: Before this change the bytes were streamed into `${log_file}` as the helper produced them; now a kill mid-prepare loses the diagnostic entirely, the same failure mode this PR exists to fix.\n- scripts/orchestrate_poll_process.sh:whole changed file (diff hunks at lines 1228, 1254-1292) | severity=NIT | confidence=2\n  PROBLEM: The pre-push gate reports a `shellcheck` failure on this change that maps to no diff line. The head's check-runs show failed_count=0, and CI runs shellcheck `--severity=error` (.github/workflows/ci.yml:554). The new code mirrors the passing sanitizer at scripts/orchestrate_poll_process.sh:9189.\n  WHY: If a severity=error shellcheck finding exists in `scripts/orchestrate_poll_process.sh`, the `lint` check on the final CI dispatch will fail on this head and block the PR.\n- HARDENING_SUGGESTION: scripts/orchestrate_poll_process.sh | `_poller_rb_judge_sandbox_attempt`, lines 1260 and 1261/1290-1291\n  ISSUE: A job killed mid-prepare loses the helper's stderr from `${log_file}` and leaves the temp file behind.\n  FIX: Use `2> >(tee -a \"${rb_prepare_stderr_file}\" >> \"${log_file}\")` and drop the two later `cat >> \"${log_file}\"` lines, or add `rm -f \"${rb_prepare_stderr_file}\"` to the existing cleanup path. Leaving the code as is is also acceptable. Estimated lines changed: 3-4. HARDENING_RISK_SCORE: 1\n- NOTE: The TASK COMPLETENESS section reports NONE; the reviewer says all five plan items were checked and delivered.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "023ae3840a7f3cef83f0c9e59697558a48c17695c2cb7a6dc5b057322a2c8088",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11565,
+    "run_id": "50574464235",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50574464235",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220034053_6b94f115fd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11565,
+    "run_id": "50574464235"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-20T03:40:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

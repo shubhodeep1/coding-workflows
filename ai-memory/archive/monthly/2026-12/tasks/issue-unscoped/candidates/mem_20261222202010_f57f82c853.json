@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_workflow_failure_heal_prompt_size_log.py:36-97 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: `_snippet()` (lines 36-41) extracts only the comments and final `log` statement and omits the assignments that define `heal_prompt_bytes`, `heal_logs_bytes`, `heal_runs_token` and `heal_kind_token`.\n  WHY: `_run()` (lines 89-97) runs that snippet with `set -u`, so expanding the unset `heal_prompt_bytes` ends the shell and the runtime tests fail. The source labelled this MAJOR, which maps to high here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_workflow_failure_heal_prompt_size_log.py:_snippet() lines 36-41; _run() lines 89-97 | severity=MAJOR | confidence=5\n  PROBLEM: `_snippet()` extracts only the comments and final `log` statement, omitting the assignments that define `heal_prompt_bytes`, `heal_logs_bytes`, `heal_runs_token`, and `heal_kind_token`.\n  WHY: `_run()` executes that incomplete snippet with `set -u` (line 90). Expanding the unset `heal_prompt_bytes` in the log statement terminates the shell, so the runtime tests fail instead of validating the prompt-size behavior.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "090eb582b3327b642b1f70a8a1c274dde68894a3a1682e65bf2a343f6985b6ef",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11749,
+    "run_id": "51154604193",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51154604193",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222202010_f57f82c853",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11749,
+    "run_id": "51154604193"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-22T20:20:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

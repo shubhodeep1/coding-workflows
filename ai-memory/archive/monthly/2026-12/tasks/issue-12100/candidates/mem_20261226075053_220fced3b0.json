@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12100,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12100\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12126\",\"pr_number\":12126,\"branch\":\"ai/issue-12100\",\"run_id\":\"51912573674\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51912573674\",\"changed_files\":[\".github/workflows/issue_pr_status.yml\",\"agents.d/12100-partial-delivery-reopen.md\",\"changelog.d/12100-partial-delivery-reopen.md\",\"scripts/partial_delivery.py\",\"tests/test_issue_pr_status_partial_delivery.py\",\"tests/test_issue_pr_status_payload_fallback_contract.py\"]}",
+  "fingerprint": "d43880fcb51a2782301322caae299a579433ec08a0514101adf68ce9789b0a0d",
+  "lineage": {
+    "issue_number": 12100,
+    "parent_ids": [],
+    "pr_number": 12126,
+    "run_id": "51912573674",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51912573674",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12126"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226075053_220fced3b0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12100,
+    "level": "run",
+    "pr_number": 12126,
+    "run_id": "51912573674"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12100: https://github.com/shubhodeep1/coding-workflows/pull/12126",
+  "timestamps": {
+    "created_at": "2026-12-26T07:50:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

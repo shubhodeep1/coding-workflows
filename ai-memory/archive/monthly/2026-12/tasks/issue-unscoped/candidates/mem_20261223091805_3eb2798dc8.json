@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_budget_watch.py:532-543 (used at 538-543, 586-592) | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_ran_under_older_limit` treats every `success` job whose duration exceeds the checkout's `timeout-minutes` as having run under an older gate file. It does not check whether the job's layout changed, so a lowered limit on unchanged work is counted in `stale_jobs=` and no `ai:ci-budget` issue is filed.\n  WHY: The early warning the module docstring promises is lost, and the first signal can become a cancelled gate run. All reviewers rated it NIT. Confidence ranged from 2 to 3.\n- scripts/ci_budget_watch.py:22-28 and README.md:3447 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The module docstring and the README row still define `stale_jobs=N` as counting only pre-split bare-id matrix jobs. Line 592 (`stale_jobs += len(older_limit_jobs)`) now also counts `success` jobs that ran over the checkout's limit.\n  WHY: Nothing breaks and no script parses `stale_jobs=`, but an operator could misread the count. All reviewers rated it NIT. Confidence ranged from 3 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ci_budget_watch.py:538-543, 590-592 | severity=NIT | confidence=3\n  PROBLEM: `_ran_under_older_limit` does not check whether the job's layout changed. A lowered `timeout-minutes` on unchanged work (for example 67 to 45) is dropped from measured jobs and counted in `stale_jobs`, and no issue is filed.\n  WHY: `job_duration_findings` used to report this case as an early warning. Now the first sign is a cancelled gate run.\n- README.md:3447 and scripts/ci_budget_watch.py:23-28 | severity=NIT | confidence=4\n  PROBLEM: Both places still define `stale_jobs=` as counting only pre-split bare-id matrix jobs, but line 592 now also counts over-limit `success` jobs.\n  WHY: Nothing breaks, but an operator could look for a pre-split job that is not in the run.\n- HARDENING: scripts/ci_budget_watch.py, `gate_job_findings` after line 590. Print a `::notice::` per dropped job, with the name escaped by `_escape_command_data` (about 3 lines).\n- HARDENING: scripts/ci_budget_watch.py, `_ran_under_older_limit` line 543. `took > minutes * 60` has no tolerance, so add a named grace-seconds constant (for example 120) (about 2 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/ci_budget_watch.py:~543, 590-592 | severity=NIT | confidence=2\n  PROBLEM: Any `success` job over its limit in the checkout is skipped without a layout check. If main lowers `timeout-minutes` for unchanged work, the job is counted in `stale_jobs=` and no issue is filed.\n  WHY: There is no early warning for a lowered limit. The reviewer calls this a deliberate trade-off in the PR.\n- scripts/ci_budget_watch.py:22-28 and README.md:3447 | severity=NIT | confidence=3\n  PROBLEM: The docstring (line 27) still describes `stale_jobs` as counting only pre-split jobs, but line 592 now also adds over-limit `success` jobs. The reviewer could not read the README wording.\n  WHY: Nothing fails, but an operator would misread a larger count.\n- HARDENING: scripts/ci_budget_watch.py, `gate_job_findings` after line 590. Print a `::notice::` per dropped job, with the name escaped by `_escape_command_data` (3-4 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_budget_watch.py:538-543, 590-592 | severity=NIT | confidence=3\n  PROBLEM: Every successful job whose duration exceeds the checkout's timeout is classified as stale, without determining whether the gate workflow changed in a way that makes the old run inapplicable.\n  WHY: When the timeout is lowered on unchanged work, the early budget warning is suppressed. The first signal can then be a cancelled gate run.\n- scripts/ci_budget_watch.py:24-28; README.md:3447 | severity=NIT | confidence=4\n  PROBLEM: The existing descriptions say `stale_jobs=` counts only jobs found by the pre-split matrix-name check. The new code also increments it for successful jobs over the checkout timeout.\n  WHY: Operators can misdiagnose why measured jobs were omitted.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_budget_watch.py:532-543, 590-592 | severity=NIT | confidence=3\n  PROBLEM: The inference keys only on `success` plus duration over the checkout's limit. When main lowers a gate job's `timeout-minutes` and the latest completed gate run predates the merge, the job is dropped into `stale_jobs=` and no issue is filed.\n  WHY: The next gate run cancels the job at the lowered limit and turns the release gate red, with no prior `ai:ci-budget` issue.\n- scripts/ci_budget_watch.py:24-28 | severity=NIT | confidence=4\n  PROBLEM: The module docstring still presents the pre-split case as the sole meaning of `stale_jobs=N`. Line 592 now also counts over-limit `success` jobs.\n  WHY: No script parses `stale_jobs=`, but an operator would misread the counter's composition.\n- README.md:3447 | severity=NIT | confidence=4\n  PROBLEM: The `CI_BUDGET_JOB_WARN_RATIO` row still describes `stale_jobs=N` as counting only pre-split bare-id jobs.\n  WHY: The agents.d fragment covers the agents.md narrative, but README.md was not updated, so operators could misread a nonzero `stale_jobs=`.\n- HARDENING: scripts/ci_budget_watch.py, `gate_job_findings` after line 592. Print one `::notice::` per dropped job with the name escaped (4 lines). HARDENING_RISK_SCORE: 1.\n- HARDENING: scripts/ci_budget_watch.py, `_ran_under_older_limit` line 543. Require a margin, for example `took > minutes * 60 + 120` via a named constant (2 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ca11ba889e82f271022de29b1834804ffd585a4ab25a00e31e75c646a70cef67",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11792,
+    "run_id": "51291897826",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51291897826",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223091805_3eb2798dc8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11792,
+    "run_id": "51291897826"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T09:18:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

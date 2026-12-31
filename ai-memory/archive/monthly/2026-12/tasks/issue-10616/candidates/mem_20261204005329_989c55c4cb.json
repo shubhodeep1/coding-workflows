@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan for #10616: update the smoke canary file\n\nPlanning ref: `018655a332e9a53b7c2950f81d4b7307d2d9abff` on branch `main`. The integration branch mismatch line reads `unknown`, not `true`, so the plan goes ahead.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check test\nACCEPTANCE: post-merge none: the change only edits a data fixture and no workflow runs after merge to check it\n\n## Functions or modules to implement\nNone. This is a content-only edit. The file has two lines now (`status: ok` and `decompose-run: 41445772297`). Replace them with exactly:\n```\nstatus: ok\nrun_id: alt-47237174709\nupdated-by: ai-pipeline\n```\nKeep a single trailing newline, as the current file has.\n\n## Data structures affected\nNone.\n\n## API or interface changes\nNone. Several tests mention this file by name (for example `tests/test_review_autofix_smoke_editor_override.py`), but a search found no test that reads its contents or checks for the old `decompose-run` line.\n\n## Decisions\n### D1 \u2014 Content and line ending\n- Chosen: write the three lines exactly as the issue gives them, with one trailing newline, and change no other file.\n- Alternatives considered: no trailing newline; also updating `tests/e2e_smoke_canary_b.txt`, which has the same `decompose-run` line.\n- Why: the issue says to modify only `tests/e2e_smoke_canary.txt`, and the existing file ends with a newline.\n\n## Security considerations\nNo trust boundary, endpoint, secret or money state is involved. The file is a static fixture.\n\n## Potential risks or edge cases\n- A stray blank line or trailing space would break the \"exactly three lines\" requirement. Check with `cat -A`.\n- `tests/e2e_smoke_canary_b.txt` stays unchanged on purpose.\n\n## Testing considerations\n- `cat -A tests/e2e_smoke_canary.txt` should show three lines, each ending in `$`, with nothing extra.\n- `git diff --stat` should list only this file.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a single-file content change, so there is nothing to widen or reduce. The plan edits the existing file in place and adds no new code.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "6d549e6aa72671f6417effc6eb9a17924af13c71a3a1b114c0589d3518d647b1",
+  "lineage": {
+    "issue_number": 10616,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47238573753",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47238573753",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10616"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261204005329_989c55c4cb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10616,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47238573753"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10616",
+  "timestamps": {
+    "created_at": "2026-12-04T00:53:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

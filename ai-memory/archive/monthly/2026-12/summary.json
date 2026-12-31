@@ -1,0 +1,10 @@
+{
+  "archived_candidates": 6565,
+  "archived_ledgers": 11827,
+  "generated_at": "2026-12-31T03:47:47Z",
+  "month": "2026-12",
+  "prune": true,
+  "removed_candidates": 171,
+  "removed_ledgers": 11824,
+  "schema_version": "ai_memory_compaction_summary.v1"
+}

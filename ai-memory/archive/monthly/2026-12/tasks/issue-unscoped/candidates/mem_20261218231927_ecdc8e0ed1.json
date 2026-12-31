@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:413-430 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The final CI run on head b039aeb75be6 is red. The poller subprocess times out after 180s at tests/test_orchestrate_poll_process.py:425 (the `raise AssertionError(` line). tests/test_runner_scaler_bootstrap.py:749 reports `FAIL docker_rootless_missing`. Two system-python shards hit HTTP 503 during `actions/checkout`. The reviewers also cite tests/test_promote_cycle_infra_crash_escape.py::test_poller_and_follower_agree_on_count_and_limit as timing out.\n  WHY: These failures keep the final CI gate red, but they are in files and paths this PR does not touch (scripts/cost_audit.py and its tests). The reviewers attribute them to infrastructure flakiness or a missing runner capability and advise re-running CI rather than editing PR files. Severity is NIT in every source; the stated ISSUE_CONFIDENCE ranges from 2 to 5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:425 | severity=low | confidence=2\n  PROBLEM: The final CI run on head b039aeb75be6 failed 14 checks. Visible causes are poller subprocess timeouts (`test_standalone_clarification_with_questions_keeps_auto_respond`, `tests/test_promote_cycle_infra_crash_escape.py::test_poller_and_follower_agree_on_count_and_limit`), `FAIL docker_rootless_missing` at tests/test_runner_scaler_bootstrap.py:749, and HTTP 503 errors in `actions/checkout` on system-python shards 0 and 1. None of these paths use `cost_audit`. The `tests-release-and-log-analysis` job also failed, but its log tail was cut off, so the reviewer could not trace it to a file.\n  WHY: The failing jobs keep the final CI gate red. The reviewer says the causes are infrastructure flakiness and a missing runner capability, not this diff. They advise re-running final CI and checking the `tests-release-and-log-analysis` log for any `test_collect_workflow_logs` or `test_analyze_workflow_logs` failure before changing files. The source labels this SEVERITY: NIT.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_orchestrate_poll_process.py:425 | severity=low | confidence=2\n  PROBLEM: Final CI is red on environment-related failures in files this PR does not touch. The reviewer cites the poller timeout `AssertionError` at line 425, tests/test_runner_scaler_bootstrap.py:749 and the HTTP 503 checkout failures. No link to the PR's changes is evidenced.\n  WHY: The required CI gate stays red until those jobs pass on a re-run, and no change to the PR's files would fix it. The source labels this SEVERITY: NIT.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_process.py:413-430; tests/test_runner_scaler_bootstrap.py:744-750 | severity=low | confidence=5\n  PROBLEM: The final CI run for head b039aeb75be6 is red. Its logs show poller tests hitting the 180-second timeout assertion, a runner bootstrap test failing with `docker_rootless_missing`, and checkout failures with HTTP 503.\n  WHY: These failures keep the final CI gate red. They are in paths outside this PR's changed files, and the supplied logs do not connect them to the cost-audit changes. The source labels this SEVERITY: NIT.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests-system-python CI shards (tests/test_promote_cycle_infra_crash_escape.py, tests/test_orchestrate_poll_process.py, tests/test_runner_scaler_bootstrap.py); poller timeout path tests/test_orchestrate_poll_process.py:425; docker-rootless assertion tests/test_runner_scaler_bootstrap.py:749 | severity=low | confidence=4\n  PROBLEM: The final CI run on head b039aeb75be6 is red. The failures are poller subprocess timeouts (\"poller did not exit within 180s\"), `FAIL docker_rootless_missing` in the runner-bootstrap test, and two shards failing at `actions/checkout` on HTTP 503 from github.com. None of the failing paths touch any file in this PR (scripts/cost_audit.py, tests/test_cost_audit_*.py, changelog fragment).\n  WHY: The failing jobs exit nonzero, so the `lint` gate job reports \"CI jobs that did not succeed\" and the final CI gate stays red. The 503s are GitHub-side fetch failures and the docker-rootless gap is a runner-capability issue. The reviewer advises letting these flaky or infra failures re-run rather than editing PR files. The source labels this SEVERITY: NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "745eb7143095ed223420c59f1db953d31bdd6a0b8e2a4df226253683466e2c77",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11486,
+    "run_id": "50404313436",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "50404313436",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218231927_ecdc8e0ed1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11486,
+    "run_id": "50404313436"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T23:19:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:(failed check run `review / codex-agent` on head fff13bf9ea61e4d4bc8991bb9ea18d44a9166592) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The only failed check on the head SHA is the reviewer job itself. A runner shutdown sent it SIGTERM partway through pass 1: \"Process completed with exit code 143\" / \"The runner has received a shutdown signal\".\n  WHY: This is an infrastructure cancellation, not a test or lint failure, and it maps to no diff hunk, so it needs a re-run, not a code change. The source severity is NIT, mapped here to low. minimax_minimax-m3 and z-ai_glm-5_3-flash noted the same thing outside the review contract, not as formal entries.\n- scripts/review_run_judge_interim.sh:358-370 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: No defect found. The new `support_missing` arm correctly mirrors `sandbox_refuse_unsourced` (scripts/review_untrusted_sandbox.sh:737-748). Its record format matches `unsourced_fallback_record` (line 738) and `ai_engine.sh:335`. Under the always policy it sets rc=75 and falls through to OpenCode; under the capacity policy it prints `::error::AI_ENGINE_FALLBACK_REFUSED` and logs `claude_refused`.\n  WHY: N/A: the reviewer verified there is no divergence. The source severity is NIT, mapped here to low.\n- scripts/review_run_judge_interim.sh:361-363 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: No defect. The new identifiers `judge_interim_unsourced_policy`, `judge_interim_unsourced_action` and `judge_interim_unsourced_records` are unique and shadow nothing. No `JUDGE_INTERIM_*` contract identifier was renamed, and the `REVIEW_UTILITY_ISOLATION role=JUDGE_INTERIM engine=codex` line is unchanged.\n  WHY: N/A: the reviewer verified there is no collision. The source severity is NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/review_autofix.yml:(failed check run `review / codex-agent` on head fff13bf9ea61e4d4bc8991bb9ea18d44a9166592; end of the check-run log, 13:31:12Z: \"Process completed with exit code 143\" / \"The runner has received a shutdown signal\") | severity=NIT | confidence=4\n  PROBLEM: The only failed check on the head SHA is the reviewer job itself. A runner shutdown sent it SIGTERM partway through pass 1, while the reviewer slots were still running normally.\n  WHY: This is an infrastructure cancellation, not a test or lint failure. It does not map to any hunk in the diff, so it needs a re-run, not a code change.\n- HARDENING_SUGGESTION: scripts/review_run_judge_interim.sh:the no-account check, `bash -c 'source \"$0\" >/dev/null 2>&1 || exit 2; ai_engine_tier_fallback ...'` (sourced-helper arm, ~line 350)\n  PROBLEM: If the helper is a regular file but fails to source, the subshell exits with 2. That becomes `claude_refused`, but no `AI_ENGINE_FALLBACK` line and no fallback record are written, unlike the unsourced arm, which now records `support_missing`.\n  WHY: The run still fails closed, so this is a gap in observability only, and it was introduced before the last run. Suggested fix: when `judge_interim_no_account_rc` is 2, take the same `support_missing` record-and-policy path (3-5 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n- Out-of-band note (not a contract finding): The CI check-run failure is a runner shutdown (exit 143 / SIGTERM from `The runner has received a shutdown signal`). It does not map to a code defect and does not require a diff change. The reviewer also verified that the unsourced-helper arm in `scripts/review_run_judge_interim.sh` mirrors `sandbox_refuse_unsourced`. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_run_judge_interim.sh:358-370 (unsourced-helper arm of the no-account check) | severity=NIT | confidence=5\n  PROBLEM: No defect found. The new `support_missing` arm correctly mirrors `sandbox_refuse_unsourced` (scripts/review_untrusted_sandbox.sh:737-748), and the record format matches `unsourced_fallback_record` (line 738) and `ai_engine.sh:335`. The always policy gives rc=75 and the OpenCode path; the capacity policy gives REFUSED and `claude_refused`.\n  WHY: N/A: verified no divergence.\n- scripts/review_run_judge_interim.sh:361-363 | severity=NIT | confidence=5\n  PROBLEM: No defect. The `judge_interim_unsourced_*` identifiers are unique (grep-verified, 3 occurrences each) and nothing was renamed. `REVIEW_UTILITY_ISOLATION role=JUDGE_INTERIM engine=codex` is unchanged via the `${2:-codex}` default in `judge_interim_isolation_refuse`.\n  WHY: N/A: verified no collision.\n- Additional observation (not a code defect): The failed check run on the head SHA (`review / codex-agent`, run 47112080976, exit 143, \"The runner has received a shutdown signal\") is an infrastructure cancellation, and it needs a re-run rather than a code change.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e2a9e2f8085233c66a173b56209a95542bebaa59a75906c8cbb22fb424a6ead2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10592,
+    "run_id": "47117723583",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47117723583",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203142157_73f95eaf8e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10592,
+    "run_id": "47117723583"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-03T14:21:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

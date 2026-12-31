@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_claude_template_live_parity.py:49 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite]\n  PROBLEM: `assert drift == []` in test_live_copies_match_their_templates fails because the live `.claude/hooks/prepush_affected_tests.py` no longer matches `workflow-templates/.claude/hooks/prepush_affected_tests.py`. That fails the required check-run tests-hooks-and-orchestrator (run 47249323904, head 5eef4ae4).\n  WHY: The parity test fails on every CI run of this head, so the required job stays red and the merge is blocked. Both reviewers rated it MAJOR (mapped to high), and both say the drift comes from main, not from the PR diff. The fix has to be made by hand: copy the template over the live hook, or add an entry for it in `.github/ai/claude_template_divergence.json`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_claude_template_live_parity.py:line 49, `assert drift == []` in test_live_copies_match_their_templates (check-run tests-hooks-and-orchestrator, run 47249323904, head 5eef4ae4) | severity=MAJOR | confidence=5\n  PROBLEM: The live `.claude/hooks/prepush_affected_tests.py` no longer matches `workflow-templates/.claude/hooks/prepush_affected_tests.py`. This PR changes neither file, so the drift comes from main.\n  WHY: The parity test fails on every CI run of this head, so the required job stays red and the merge is blocked. The fix is manual and outside the editor sandbox: copy the template over the live hook, or add an entry in `.github/ai/claude_template_divergence.json`. Reported so it is not missed, not as a defect this PR introduced.\n- HARDENING (not an issue): .github/workflows/test-and-mark-stable.yml, e2e-smoke-test job, E2E conservative serial budget check (lines 849-858)\n  PROBLEM: The serial budget leaves out soft-error analyser time. With Claude, each of the 6 analyser calls can take up to 345 s, about 40 minutes in total counting the pool steps, and the job is already at the 360-minute cap with a 20-minute finalization reserve. This only bites if every Claude call times out.\n  WHY: Suggested minimal fix: add a fixed analyser allowance term to the budget sum, for example `SOFT_ERROR_ANALYZER_BUDGET_MINUTES` with default 0 so behaviour does not change. Estimated lines changed: 3. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_claude_template_live_parity.py:49 | severity=MAJOR | confidence=5\n  PROBLEM: The check-run `tests-hooks-and-orchestrator` fails with an `AssertionError` in `test_live_copies_match_their_templates`.\n  WHY: The live `.claude/hooks/prepush_affected_tests.py` differs from `workflow-templates/.claude/hooks/prepush_affected_tests.py` because of drift inherited from `main`. This is a required CI gate that blocks merging, though the PR diff did not cause it.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9b3371ed2690ad189e610469ff01a5a61160c6dd7ae7d0c6a5fd8c5c14c67a68",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10487,
+    "run_id": "47249330741",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47249330741",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204023324_e6ab4aee33",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10487,
+    "run_id": "47249330741"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T02:33:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"When every completed final-CI run on the head concluded `cancelled` or `startup_failure` and nothing is in flight, keep the waiter eligible with `MERGE_LEASE_CI_ACTIVE=false`.\"\n  expected_change_site: `scripts/pr_checks_lib.sh::_merge_lease_pr_eligible`, with safe grant behavior in `scripts/review_merge_train.sh`\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The new eligibility path requires `MERGE_LEASE_GATE_CONFIRMED=true` at `scripts/pr_checks_lib.sh:8452`, and `tests/test_merge_lease_ready_grant.py::test_cancelled_final_ci_judge_decision_waiter_is_not_granted` confirms that an otherwise eligible `judge_decision` waiter with cancelled final CI is still skipped as `final_ci_failed` instead of being kept for a new final-CI run. The linked issue's requirement does not exclude that waiter category. (Disputed: anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each rejected this gap. They say the exclusion is required by plan step 4, \"Such a head must never merge on the cancelled run\", because `scripts/review_merge_train.sh:3261` and `tm_first_confirmed` grant unconfirmed waiters without the `ci/final` readiness check.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/pr_checks_lib.sh | the issue #12119 paragraph in the `_merge_lease_pr_eligible` header comment (the hunk at about lines 8244-8257)\n  PROBLEM: The header lists the conditions for keeping a waiter but leaves out the confirmed head-gate condition, which was added at line 8452 and documented only in the inline comment and the agents fragment.\n  WHY: The function's documented contract no longer matches its code. Fix: add \"the head gate is confirmed (MERGE_LEASE_GATE_CONFIRMED=true; a judge_decision waiter keeps final_ci_failed)\"; about 2 lines. HARDENING_RISK_SCORE: 0\n- NOTE: Rejected pass-1 TASK_GAP (openai_gpt-6-luna) as required by plan step 4. Unconfirmed waiters skip the `ci/final` check at scripts/review_merge_train.sh lines 3258-3263 and through `tm_first_confirmed`. The guard at scripts/pr_checks_lib.sh line 8452 reads a current value: it is reset at line 8268 and set at line 8324 before the wait call at line 8393, so no stale leak is possible.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): `scripts/pr_checks_lib.sh` | the `_merge_lease_pr_eligible` header comment for #12119, about lines 8244-8257\n  PROBLEM: The header's list of conditions leaves out the confirmed-head-gate requirement, which the inline comment and the agents fragment do name.\n  WHY: Fix: add \"and the head gate is confirmed (`MERGE_LEASE_GATE_CONFIRMED=true`; a `judge_decision` waiter keeps `final_ci_failed`)\"; about 2 lines. HARDENING_RISK_SCORE: 0\n- NOTE: Rejected pass-1 TASK_GAP (openai_gpt-6-luna). `scripts/review_merge_train.sh` line 3261 skips the `ci/final` readiness check for unconfirmed waiters, and so does `tm_first_confirmed` at lines 4264 and 4564. Without the guard, a `judge_decision` waiter would be granted with a red `lint` and then revoked as `revoked_final_ci_failed`.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"When every completed final-CI run on the head concluded `cancelled` or `startup_failure` and nothing is in flight, keep the waiter eligible with `MERGE_LEASE_CI_ACTIVE=false`.\"\n  Expected change site: `scripts/pr_checks_lib.sh::_merge_lease_pr_eligible`, with safe grant behavior in `scripts/review_merge_train.sh`.\n  Evidence of absence: The new eligibility path requires `MERGE_LEASE_GATE_CONFIRMED=true` at `scripts/pr_checks_lib.sh:8452`. The added `tests/test_merge_lease_ready_grant.py::test_cancelled_final_ci_judge_decision_waiter_is_not_granted` confirms that an otherwise eligible `judge_decision` waiter with cancelled final CI is still skipped as `final_ci_failed`, rather than kept for a new final-CI run. The linked issue's requirement does not exclude that waiter category.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/pr_checks_lib.sh | the `_merge_lease_pr_eligible` issue-#12119 header comment, lines 8244-8257\n  PROBLEM: The header's condition list omits the confirmed-head-gate requirement added by the last run, though the inline comment at lines 8448-8450 and the agents fragment do state it.\n  WHY: The function-level contract summary is incomplete for a future reader. Fix: after \"none is in flight (PR_CHECKS_RUNS_PENDING_LIVE=0)\", add \"the head gate is confirmed (MERGE_LEASE_GATE_CONFIRMED=true; a judge_decision waiter keeps final_ci_failed)\"; about 2 lines. HARDENING_RISK_SCORE: 0\n- NOTE: Refuted the cross-pollination TASK_GAP (gpt-6-luna). At `scripts/review_merge_train.sh:3261`, the condition short-circuits the ready check for unconfirmed waiters, and `tm_first_confirmed` does the same in the multi-holder tick. Keeping such a waiter would grant the lease on a red head and get it revoked as `final_ci_failed`, which reintroduces the loop the issue fixes.\n- NOTE: The flag-copy sites (`tick_first_cxl` at 3236/3307, `tm_first_cxl` at 4258-4259/4327) are correctly scoped, with no stale-flag path.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0b944269fe262ca1c4e1ab2e08bd218d470a8d78d5d5752b704c5104f773fbff",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12233,
+    "run_id": "52074914802",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52074914802",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227074403_0df1e054f8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12233,
+    "run_id": "52074914802"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T07:44:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

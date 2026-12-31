@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:`#### Variables` rows for REVIEW_DEAD_PR_RETRY_ENABLED / REVIEW_DEAD_PR_RETRY_AFTER_MINUTES / REVIEW_DEAD_PR_MAX_RETRIES; agents.d/10739-review-dead-pr-retry.md:2 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The README \"Used by\" column and the agents fragment still list only the two poller steps, but the last run added a third forwarding site, the idle-tick step \"Run standalone PR sweeps without active projects\" (orchestrate_poll.yml:2458-2460).\n  WHY: The docs understate the forwarding surface and could mislead operators tuning or disabling the pass. The reviewer rated this a NIT with no runtime failure.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:`#### Variables` rows for REVIEW_DEAD_PR_RETRY_ENABLED / REVIEW_DEAD_PR_RETRY_AFTER_MINUTES / REVIEW_DEAD_PR_MAX_RETRIES; agents.d/10739-review-dead-pr-retry.md:2 | severity=low | confidence=4\n  PROBLEM: The README \"Used by\" column and the agents fragment still list only the two poller steps, but the last run added a third forwarding site, the idle-tick step \"Run standalone PR sweeps without active projects\" (orchestrate_poll.yml:2458-2460).\n  WHY: The docs understate the forwarding surface and could mislead operators tuning or disabling the pass. The reviewer rated this a NIT with no runtime failure.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "66b452d4cc379d4120a36c12a5e6b3c4be2a757364e1e0c8b4aaea69c84bfb08",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10937,
+    "run_id": "48045597719",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48045597719",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208114628_c896813aaf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10937,
+    "run_id": "48045597719"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T11:46:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

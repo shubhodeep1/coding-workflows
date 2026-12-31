@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:5231 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The mid-bullet defaults sentence says \"`standard` draws four reviewers\" with no cap, which contradicts the bullet's opening \"`standard` (4 reviewers, capped at the panel size)\". With the three-model panel, standard runs three reviewers.\n  WHY: Execution is unaffected, because scripts/review_run_reviewers.sh:1901-1903 clamps `random_count` to the pool size. Readers of the documentation will expect four reviewers. All reviewers rated this NIT, which is mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR description says \"Standard tier now runs all three reviewers. It asks for four and is capped at the panel size, so it is the same as full.\"\n  expected_change_site: agents.md line 5231, the defaults sentence \"`standard` draws four reviewers and `lite` draws one from the whole `REVIEWER_MODELS` panel\"\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  EVIDENCE: The last-run diff for agents.md edited only the bullet's opening phrase and the cap-aware table rows, so the mid-bullet clause at agents.md:5231 is unchanged and still gives the uncapped count of four.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.md:5231 | severity=NIT | confidence=4\n  PROBLEM: The last run changed the start of the bullet to \"`standard` (4 reviewers, capped at the panel size)\". The defaults sentence in the same bullet still says \"`standard` draws four reviewers\" with no cap, so the bullet contradicts itself.\n  WHY: Execution is not affected, because scripts/review_run_reviewers.sh lines 1901-1903 clamp `random_count` to `${#pick_pool_models[@]}`. With the three-model panel, standard runs three reviewers, not four.\n- TASK_GAP:\n  Requirement: The PR description says the standard tier \"asks for four and is capped at the panel size\". The docs edits describe it that way everywhere else (README.md lines 3203, 3206 and 3207, agents.md lines 5295, 5298 and 5299, review_autofix.yml line 212, review_run_reviewers.sh line 2034).\n  Expected change site: agents.md line 5231, the defaults sentence \"`standard` draws four reviewers and `lite` draws one\".\n  Evidence of absence: The last-run diff for agents.md edited only the bullet's opening phrase and the cap-aware table rows. The mid-bullet clause is unchanged and still gives the uncapped count.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- agents.md:5231 | severity=NIT | confidence=4\n  PROBLEM: Inconsistent description of standard-tier reviewer panel size.\n  WHY: The text says the standard tier \"draws four reviewers\", while the panel size is now three. The bullet's introductory clause correctly says \"4 reviewers, capped at the panel size\", so the later sentence is inconsistent and misleading.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP:\n  Requirement: The PR description states \"Standard tier now runs all three reviewers. It asks for four and is capped at the panel size, so it is the same as full.\"\n  Expected change site: agents.md:5231 (mid-bullet clause inside the standard-tier bullet the previous autofix edited)\n  Evidence of absence: The bullet's opening was updated to \"`standard` (4 reviewers, capped at the panel size)\", but the mid-bullet still reads \"`standard` draws four reviewers and `lite` draws one from the whole `REVIEWER_MODELS` panel\" with no cap qualifier. With the three-model panel the actual fan-out is three reviewers (`scripts/review_run_reviewers.sh:1901-1903` clamps `random_count` to the pool size, and `tests/test_review_autofix_review_pipeline_contract.py` asserts `len(set(standard_result[\"active_models\"])) == min(4, len(reviewer_models))`). The mid-bullet therefore contradicts both the bullet's opening and the PR description. The reviewer notes this is the same inconsistency the other reviewers (gpt-6-luna, glm-5.3-flash) flagged.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.md:5231 | severity=NIT | confidence=4\n  PROBLEM: The same sentence describes the standard tier as drawing four reviewers, despite noting earlier that it is capped at the panel size.\n  WHY: The resolver caps the selection to the available pool. With the three-model panel configured in `.github/workflows/review_autofix.yml`, standard runs three reviewers, so the documentation gives readers an incorrect fan-out expectation.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:5231 | severity=NIT | confidence=4\n  PROBLEM: The mid-bullet clause \"With `REVIEW_TIER_STANDARD_REVIEWER_SLUGS` and `REVIEW_TIER_LITE_REVIEWER_SLUG` both empty (the defaults), `standard` draws four reviewers and `lite` draws one from the whole `REVIEWER_MODELS` panel\" states the uncapped fan-out. The bullet's opening, updated by the last run, says \"standard (4 reviewers, capped at the panel size)\", so the two statements in one bullet contradict each other.\n  WHY: This is documentation drift only. scripts/review_run_reviewers.sh:1901-1902 clamps `random_count` to `${#pick_pool_models[@]}`, so with the shipped three-model panel the standard tier runs three reviewers, not four. Execution is unaffected.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8dd990aa6f9dc52cdd7cbf60ce2faebe48007d32520a1acdd7fba1720b01d8c6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10708,
+    "run_id": "47505660580",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47505660580",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205095633_519f11e277",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10708,
+    "run_id": "47505660580"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T09:56:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

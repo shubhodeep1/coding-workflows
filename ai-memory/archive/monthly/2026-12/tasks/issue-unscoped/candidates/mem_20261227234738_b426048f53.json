@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (non-blocking, not a finding; HARDENING_RISK_SCORE: 1): workflow-templates/.claude/hooks/prepush_affected_tests.py \u2014 `_changed_large_test_functions`, the `test_parents` check (lines 640-641)\n  ISSUE: The check looks only at a changed class's direct parents. An intermediate non-`Test*` class with no `test*` methods that inherits from an in-file `Test*` class (`class Mid(TestBase)`, then `class TestChild(Mid)`) is not in `test_parents`. If only `TestChild`'s frame changes, the inherited `TestChild::test_base` is not listed and the gate runs a subset. The reviewer calls this layout uncommon.\n  SUGGESTED FIX: Grow `test_parents` to a fixed point from `head[\"class_parents\"]` / `base[\"class_parents\"]`, the same way the helper fixed point works (about 5 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (non-blocking, not a finding; HARDENING_RISK_SCORE: 2): workflow-templates/.claude/hooks/prepush_affected_tests.py \u2014 lines 640-642 (`test_parents` / reverse-inheritance fallback in `_changed_large_test_functions`)\n  ISSUE: The fallback checks only direct plain-name parents. In a chain like `class TestA(Mid)`, where `class Mid(Shared)` and `Shared` defines `test_shared`, the check is skipped. pytest still collects `TestA::test_shared` with the edited frame, so the subset could pass while the full file fails in final CI. The reviewer puts this in the same family as the already-recorded non-blocking item about attribute or imported bases, and notes that the check only ever fails toward running the whole file.\n  SUGGESTED FIX: Expand `class_parents` transitively to a fixed point, with a bounded while-loop like the existing helper and class fixed points at lines 591-598 and 609-614 (about 6 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "133609b1fa791f80619c5dba269a703f75a87afc5804cddb0e0a824a18933923",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12285,
+    "run_id": "52188054038",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52188054038",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227234738_b426048f53",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12285,
+    "run_id": "52188054038"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T23:47:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

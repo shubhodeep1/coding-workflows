@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The guard test scans `scripts/*.sh` and `.github/workflows/*.yml` for `printf '%s\\n' ... | grep -...q` so new racy pipes are rejected.\n  expected_change_site: `tests/test_no_multiline_pipe_into_grep_q.py`, `_racy_lines` and the `RACY` regex\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: `_racy_lines` applies `RACY` to each physical line separately (lines 64-68), while `RACY` requires the `printf` and `grep` portions on that same line (line 21), so a continued pipeline (`printf '%s\\n' \"$x\" |` or `printf '%s\\n' \"$paths\" | \\` with `grep -Fxq ...` / `grep -qF \"$target\"` on the next line) is not detected and does not fail the ratchet; the last autofix run's own `git show ... \\| grep -Eq` hunk was a continued pipe of this kind that the guard would not have flagged; both reviewers rated it SEVERITY: NIT, and anthropic_claude-sonnet-5_5 says it is a coverage limit, not a missing deliverable, because the issue's plan names single-line forms\n- requirement: \"`tests/test_review_final_ci.py`, `tests/test_merge_lease.py`, `tests/test_orchestrate_poll_process.py` and the `tests/test_review_*` suites pass.\"\n  expected_change_site: Verification results for the named acceptance suites\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description marks the named acceptance tests as \"not run\", and its pre-push gate lists relevant suites as timed out or unverified; the available check-run summary reports no failures but does not establish that these suites passed (SEVERITY: NIT; anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each explicitly call this a verification-status gap, not missing code)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: The new guard test scans `scripts/*.sh` and `.github/workflows/*.yml` for `printf '%s\\n' ... | grep -...q` so new racy pipes are rejected.\n  Expected change site: `tests/test_no_multiline_pipe_into_grep_q.py`, `_racy_lines` and the `RACY` regex.\n  Evidence of absence: `_racy_lines` applies the regex to one physical line at a time. A continued pipeline, such as `printf '%s\\n' \"$x\" |` with `grep -Fxq ...` on the next line, is not counted, so the ratchet would not catch that form. The last autofix run's own `git show ... \\| grep -Eq` hunk was a continued pipe of this kind, and the guard would not have flagged it either. The issue's plan names single-line forms, so this is a coverage limit of the ratchet, not a missing deliverable.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: The guard test scans `scripts/*.sh` and `.github/workflows/*.yml` for `printf '%s\\n' ... | grep -...q` so new racy pipes are rejected.\n  Expected change site: `tests/test_no_multiline_pipe_into_grep_q.py`, `_racy_lines`.\n  Evidence of absence: `_racy_lines` applies `RACY` to each physical line separately (lines 64-68), while `RACY` requires the `printf` and `grep` portions on that same line (line 21). A continued pipeline with `printf '%s\\n' \"$paths\" | \\` followed by `grep -qF \"$target\"` is not detected, so adding it does not fail the ratchet.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \"`tests/test_review_final_ci.py`, `tests/test_merge_lease.py`, `tests/test_orchestrate_poll_process.py` and the `tests/test_review_*` suites pass.\"\n  Expected change site: Verification results for the named acceptance suites.\n  Evidence of absence: The PR description marks the named acceptance tests as \"not run\", and its pre-push gate lists relevant suites as timed out or unverified. The available check-run summary reports no failures but does not establish that these suites passed.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1) tests/test_no_multiline_pipe_into_grep_q.py:RACY regex (line 21) and _racy_lines (lines 64-68)\n  PROBLEM: The regex is applied per physical line, so a future racy pipe written as a shell continuation (`printf '%s\\n' \"$x\" |` on one line, `grep -q ...` on the next) gets past the ratchet entirely.\n  WHY: The issue's plan step 2 specifies a single-line scan, which the test implements. The only existing multi-line continuation (scripts/orchestrate_poll_process.sh:49939) pipes into a non-quiet grep whose output `sort -un` consumes, so the reviewer rates this as hardening, not a gap. Suggested fix: join continued lines before scanning (e.g. `text.replace(\"\\\\\\n\", \" \")` in _racy_lines), 1-2 lines, with no BASELINE changes.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a308d241d49f8814becf225431ddbe6246b55c747627549fdf4d635c1bfb1095",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11867,
+    "run_id": "51469645004",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51469645004",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224002937_9a1aa20822",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11867,
+    "run_id": "51469645004"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T00:29:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

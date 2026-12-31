@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:_stall_review_settling_reason function logic | severity=low | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The new guard reads the stashed file `_STALL_DI_RUNS_STASH_FILE` to avoid extra API calls, so it depends on the integrity of `RUNNER_TEMP` and assumes no other process interferes with `stall_di_runs.*` while poller runs overlap.\n  WHY: If the temporary directory or file is hijacked, the stall recovery logic could be manipulated, but the guard uses this only to skip settling, so the worst case is failing to re-trigger a review; the reviewer stated no severity, so low is assumed from its own limited-impact description.\n- .github/workflows/orchestrate_poll.yml:(CI check-runs) review / codex-agent (run 46814358414) and copilot-pull-request-reviewer (run 46814376260) | severity=low | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: CI had infrastructure and tooling failures: process exit code 143 and a Copilot tool HTTP 422 error caused by prompt size.\n  WHY: These are infrastructure timeouts and external tool limits, not defects in this PR's code changes (reviewer severity NIT).\n- .github/workflows/review_autofix.yml:job `codex-agent` (line 1913); check-run `review / codex-agent`, run 46814358414, head 36c1ca95f0e36a47453d2760becb7ede82cb09d9 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The check-run failed mid-review with exit code 143 (\"The runner has received a shutdown signal\", 2026-12-02T05:34:41Z) and does not map to any hunk in LAST RUN DIFF.\n  WHY: The cause is a runner-infrastructure shutdown, not a defect in the changed code; it is reported so the editor does not treat the red check as a regression (reviewer severity NIT).\n- (no code site \u2014 external tool):check-run `copilot-pull-request-reviewer`, run 46814376260, head 36c1ca95f0e36a47453d2760becb7ede82cb09d9 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The external Copilot reviewer tool failed with HTTP 422 `custom_instructions_too_large` (\"Prompt too big after adding system message\") and does not map to any hunk in LAST RUN DIFF.\n  WHY: This is a prompt-size limit of the external tool, and no code change in this PR applies (reviewer severity NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/orchestrate_poll_process.sh:_stall_review_settling_reason function logic | confidence=2\n  PROBLEM: The new guard relies on the stashed file `_STALL_DI_RUNS_STASH_FILE` to avoid extra API calls. It uses `mktemp` and cleanup correctly, but overlapping poller runs depend on the integrity of `RUNNER_TEMP` and assume no other process interferes with `stall_di_runs.*`.\n  WHY: If the temporary directory or file is hijacked, the stall recovery logic could be manipulated. The guard uses this only to skip settling, so the impact is limited to failing to re-trigger a review; no unauthorized action can run.\n- .github/workflows/orchestrate_poll.yml (CI check-runs):review / codex-agent (run 46814358414) and copilot-pull-request-reviewer (run 46814376260) | severity=NIT | confidence=4\n  PROBLEM: Infrastructure/tooling failure during CI (process exit code 143; Copilot tool HTTP 422 error due to prompt size).\n  WHY: These are infrastructure timeouts and external tool limits, not defects in this PR's code changes.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/review_autofix.yml:job `codex-agent` (line 1913); check-run `review / codex-agent`, run 46814358414, head 36c1ca95f0e36a47453d2760becb7ede82cb09d9 | severity=NIT | confidence=4\n  PROBLEM: The check-run failed mid-review with exit code 143 (\"The runner has received a shutdown signal\", 2026-12-02T05:34:41Z). It does not map to any hunk in LAST RUN DIFF, so no code change applies.\n  WHY: A runner-infrastructure shutdown, not a defect in the changed code; reported per check-run policy so the editor does not treat the red check as a regression.\n- (no code site \u2014 external tool):check-run `copilot-pull-request-reviewer`, run 46814376260, head 36c1ca95f0e36a47453d2760becb7ede82cb09d9 | severity=NIT | confidence=4\n  PROBLEM: The external Copilot reviewer tool failed with HTTP 422 `custom_instructions_too_large` (\"Prompt too big after adding system message\"). It does not map to any hunk in LAST RUN DIFF and is a limit of the external tool, not of this repository's changed code.\n  WHY: An external tool prompt-size limit; no code change in this PR applies.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "eb4e00bd167716aa6d140dbe5f16922d2218611086b5a8ca7a1b494b8ace70e0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10507,
+    "run_id": "46818705741",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46818705741",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202065955_9fb2aee714",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10507,
+    "run_id": "46818705741"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 4 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T06:59:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

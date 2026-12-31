@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nRefs #11608. Planning ref is `ai/cw-internal-droplet-overflow` at `5984ce5ad1b75b9a071416da06287409b6619e99`, and the integration branch mismatch line reads `false`. The work goes on PR #11607's head branch. That PR does not need to merge first.\n\nThe finding holds. That branch adds `vars.CW_DO_OVERFLOW == 'true'` to the `runs-on` lines of many workflows (for example `audit_consumer_drift.yml:29`, `mark-stable.yml:45`, `clarify.yml:48` and `update_workflows.yml:55`). `TRUE_RE` in `tests/test_consumer_activation_gates.py` (line 33) matches that text. `test_every_default_off_switch_is_classified` (lines 183\u2013197) then fails because `CW_DO_OVERFLOW` is in neither `gates` nor `not_consumer_opt_in` in `.github/ai/consumer_activation_gates.json`.\n\n## Files likely to change\n\n- `.github/ai/consumer_activation_gates.json`\n\n## Acceptance\n\nACCEPTANCE: test tests/test_consumer_activation_gates.py::test_every_default_off_switch_is_classified red-on-base\nACCEPTANCE: test tests/test_consumer_activation_gates.py::test_shipped_gate_list_validates_and_variables_are_unique\nACCEPTANCE: test tests/test_cw_do_overflow_contract.py\nACCEPTANCE: post-merge none: this one-line data fix goes onto the head branch of PR #11607, so that PR's own CI checks it\n\n## Functions or modules to implement\n\nNo code changes. This is a data edit to the `not_consumer_opt_in` array in `.github/ai/consumer_activation_gates.json`:\n\n- Add one object with the same shape as the existing `CI_SELF_HOSTED_ENABLED` entry (around lines 63\u201366).\n- Put it in alphabetical order: after the `CONSOLIDATOR_REJECT_SCHEMA_ENABLED` entry and before the `DOCS_DECISION_LINT_ENABLED` entry.\n- Proposed content:\n  - `\"variable\": \"CW_DO_OVERFLOW\"`\n  - `\"reason\": \"source_repo_only: runs-on overflow switch kept by the runner scaler for coding-workflows' own jobs; every runs-on expression that reads it also requires github.repository == 'shubhodeep1/coding-workflows', so in consumers the branch is always false and they never route to do-runner-ci\"`\n- Keep the file's 2-space JSON indentation, commas and trailing newline.\n\n## Data structures affected\n\n- The `not_consumer_opt_in` list in the `consumer_activation_gates.v1` file gets one new entry. The schema and the `gates` list do not change.\n- `scripts/consumer_activation_gates.py` `validate_gate_list` already accepts this shape (`variable` plus a non-empty `reason`, unique across both lists).\n\n## API or interface changes\n\nNone. `scripts/consumer_activation_gates.py sync` never opens an operator step for `not_consumer_opt_in` entries, so consumers see no change.\n\n## Decisions\n\n### D1 \u2014 Classify CW_DO_OVERFLOW as `not_consumer_opt_in` with the `source_repo_only` category\n- Chosen: one `not_consumer_opt_in` entry whose reason starts with `source_repo_only:`.\n- Alternatives considered: (a) a `gates` entry, which would wrongly open a `consumer-gate-cw-do-overflow` operator step in every consumer; (b) a `tuning` or `rollout_flag` category, which describes it less accurately; (c) changing the workflows' `runs-on` text so `TRUE_RE` stops matching, which would break the byte-for-byte pin in `tests/test_cw_do_overflow_contract.py` and is outside this follow-up's scope.\n- Why: every `runs-on` branch that reads the variable is guarded by `github.repository == 'shubhodeep1/coding-workflows'`, so it can never be true in a consumer. This matches the `CI_SELF_HOSTED_ENABLED` precedent (issue #11421). `test_shipped_gate_list_validates_and_variables_are_unique` (line 154) only allows the prefixes `source_repo_only`, `rollout_flag`, `emergency`, `safety_control` and `tuning`.\n\n### D2 \u2014 No changelog or agents.d fragment\n- Chosen: edit only the JSON.\n- Alternatives considered: adding a line to the PR's existing `changelog.d/cw-internal-droplet-overflow.md` or `agents.d/cw-internal-droplet-overflow.md`.\n- Why: this is a test-registry classification with no user-visible behaviour, and those fragments already document the variable. Keeping the change small follows \u00a79.\n\n## Security considerations\n\n- Trust boundaries: none touched. No new workflow, secret, permission or endpoint.\n- Authorization: not applicable, because no new surface is added.\n- External input: the JSON is committed repository data, and `validate_gate_list` checks it on load.\n- Abuse case: putting the variable in `gates` by mistake would add misleading operator steps to every consumer. D1 avoids that. The reason text contains no secrets.\n\n## Risks and edge cases\n\n- Invalid JSON (for example a missing comma) would fail every test that loads the file. Check by running the tests.\n- A duplicate name would fail the uniqueness assertion. `CW_DO_OVERFLOW` is not in the file today (checked with grep).\n- Reason prefix: it must be one of the five allowed categories. `source_repo_only` is one of them.\n- The reviewer text was cut off. The finding and its suggested fix are complete enough to act on, so this is not a blocker.\n\n## Testing considerations\n\n- Run `PYTHONDONTWRITEBYTECODE=1 python -m pytest tests/test_consumer_activation_gates.py tests/test_cw_do_overflow_contract.py -q`.\n- The classification test should pass and the overflow contract test should be unaffected.\n- No new tests: the existing prevention test already covers this.\n\nScope-mode: Hold Scope\nReuse-audit: extends not_consumer_opt_in\nScope-mode justification: The finding asks for exactly one missing classification entry so that the existing prevention test passes on PR #11607's head branch. The plan adds that entry using the existing `CI_SELF_HOSTED_ENABLED` pattern, with no workflow, script or test changes. The fuller option (also rewording the documentation fragments) would add little. Under \u00a76 (Security > Correctness & safety > Backward compatibility > Operational clarity > Performance > Speed), the gain in correctness comes entirely from this one entry.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-20T18:50:10Z newest=2026-12-20T18:49:54Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this one-line data fix goes onto the head branch of PR #11607, so that PR's own CI checks it\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"test_every_default_off_switch_is_classified\",\"path\":\"tests/test_consumer_activation_gates.py\",\"red_on_base\":true},{\"name\":\"test_shipped_gate_list_validates_and_variables_are_unique\",\"path\":\"tests/test_consumer_activation_gates.py\",\"red_on_base\":false},{\"name\":\"\",\"path\":\"tests/test_cw_do_overflow_contract.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "cc28d76d052fa2294c109880cd7c54ec164fafd2fe11cd19b1e76b63fa620853",
+  "lineage": {
+    "issue_number": 11608,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50665536331",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50665536331",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11608"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261220185544_3efa94a41c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11608,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50665536331"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11608",
+  "timestamps": {
+    "created_at": "2026-12-20T18:55:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

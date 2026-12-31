@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/dependency_registry_proxy.py:610-620 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In WebBrokerHandler.handle_tunnel, the check of `server.web_egress_recorder.failed` at line 612 is read without `WebEgressRecorder.lock` and is not synchronized with `connect_global()` at line 620. Another worker's failed append in WebEgressRecorder.write (lines 519-533) can set `failed` inside that window.\n  WHY: ThreadingUnixServer (64 workers) runs requests concurrently, so an upstream connection can open after the recorder has failed and its decision is never recorded (`outcome=unrecorded`). This breaks the fail-closed contract in agents.d/10805-web-egress-p1-proxy.md. Both reviewers rated it MAJOR, mapped here to high. anthropic_claude-opus-5_5 did not report it as a defect: it judged the window to be only a few instructions and listed it as a hardening suggestion only.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Use a new `splice_capped` function that counts client-to-server bytes and closes the tunnel at the tier cap.\"\n  expected_change_site: scripts/dependency_registry_proxy.py `splice_capped`; coverage in tests/test_dependency_registry_proxy.py\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: In `splice_capped`, lines 173\u2013181, an upload chunk exactly equal to the remaining cap is forwarded and processing continues. `tests/test_dependency_registry_proxy.py::test_web_broker_upload_of_exactly_the_cap_keeps_tunnel_open` checks that the tunnel stays open. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash both declined to re-flag this as an accepted won't-fix. They cite the editor's earlier declines (ISSUE 008, ISSUE 004) and the splice_capped docstring (scripts/dependency_registry_proxy.py:141-160).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a defect): scripts/dependency_registry_proxy.py, WebBrokerHandler.handle_tunnel, the recheck of the recorder's failed flag (line 612) and the start of the established tunnel just after it\n  PROBLEM: The failed flag is read without the recorder lock, and the upstream connection opens afterwards. An append failure on another worker in between still lets this tunnel open, and its final record then cannot be written.\n  WHY: Suggested fix: inside connect_global's `with` block, check `server.web_egress_recorder.failed` again just before sending `200 Connection established`, and raise OSError if it is set (2-3 lines). The reviewer rated this a hardening item, not a defect: the window is small, fail-closed still holds afterwards, and the lost record is logged as `WEB_EGRESS outcome=unrecorded reason=records_error`. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/dependency_registry_proxy.py:WebBrokerHandler.handle_tunnel, lines 610\u2013620; WebEgressRecorder.write, lines 519\u2013533 | severity=MAJOR | confidence=4\n  PROBLEM: The recorder failure recheck is not synchronized with opening the upstream connection.\n  WHY: Another handler can fail an append and set `failed` after this handler passes the check at line 612 and before it calls `connect_global()`. The upstream connection then opens even though the broker can no longer record its decision, and `ThreadingUnixServer` processes requests concurrently.\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \"Use a new `splice_capped` function that counts client-to-server bytes and closes the tunnel at the tier cap.\"\n  Expected change site: `scripts/dependency_registry_proxy.py`, `splice_capped`; coverage in `tests/test_dependency_registry_proxy.py`.\n  Evidence of absence: In `splice_capped`, lines 173\u2013181, an upload chunk exactly equal to the remaining cap is forwarded and processing continues. `tests/test_dependency_registry_proxy.py::test_web_broker_upload_of_exactly_the_cap_keeps_tunnel_open` verifies that the tunnel stays open, so the tunnel is not closed when the cap is reached.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/dependency_registry_proxy.py:WebBrokerHandler.handle_tunnel, lines 610-620 (the `failed` recheck at line 612 vs `connect_global` at line 620); WebEgressRecorder.write failure path, lines 519-533 | severity=MAJOR | confidence=4\n  PROBLEM: The recheck reads `server.web_egress_recorder.failed` without holding `WebEgressRecorder.lock`, and the read is not synchronized with `connect_global(addresses)`. A concurrent `os.write` failure can set `self.failed = True` between line 612 and line 620. The guard tested by `test_web_broker_rechecks_failed_recorder_before_connect` (tests/test_dependency_registry_proxy.py:756-786) narrows this window but does not close it.\n  WHY: With 64 workers, a records-file ENOSPC lets a real upstream connection open with its decision never recorded. The tunnel's own write at line 632/635/637 returns False and logs `outcome=unrecorded`. This violates the fail-closed contract in agents.d/10805-web-egress-p1-proxy.md. Suggested fix: add `WebEgressRecorder.is_failed()`, which reads `self.failed` under `self.lock`, and do the recheck and refuse while holding the lock immediately before `connect_global`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1fa9fa0a4d58c896324d003b6b6bed4ff201bcf55758e99de9ee45f803e9b504",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10911,
+    "run_id": "48027918422",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48027918422",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208095613_220328023e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10911,
+    "run_id": "48027918422"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T09:56:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

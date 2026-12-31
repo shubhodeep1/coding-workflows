@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:412-430 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Final CI run 50383015857 failed because two tests in tests-system-python (test_final_merge_conflict_sets_merge_conflict_status and test_staged_support_latch_release_is_source_only_and_compensates_comment_failure) hit the 180s poller subprocess timeout. The helper then raised AssertionError.\n  WHY: The lint gate stays red, but the reviewers found no link to any hunk in this PR, so it looks like load or infrastructure. Severity is NIT in every source. Confidence ranged from 2 to 5, and the highest is kept. Reviewers also noted that tests-main-delta-shards (1) and (3) in run 50374753416 failed with HTTP 503 at git fetch or checkout before any test ran.\n- scripts/stable_e2e_step_verify_cancel_on_close.sh:494-497 | severity=low | confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The new `elif [ -n \"${NEW_RUN_ID}\" ]` diagnostic branch only logs and leaves STATUS and NEW_CONCLUSION unchanged.\n  WHY: The reviewer says this is intentional and informational only, not a defect (NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:412-425 | severity=NIT | confidence=2\n  PROBLEM: Final CI run 50383015857 failed in tests-system-python. Shard 26 failed test_staged_support_latch_release_is_source_only_and_compensates_comment_failure and shard 5 failed test_final_merge_conflict_sets_merge_conflict_status. Both hit the 180s poller timeout and raised AssertionError. Run 50374753416 also had tests-main-delta-shards (1) and (3) fail at git fetch with HTTP 503.\n  WHY: The failure blocks the final CI gate, but neither the tests nor scripts/orchestrate_poll_process.sh is in the PR's changed files. It looks like runner load, a flaky test or infrastructure, and a re-run is the remedy.\n- HARDENING: tests/test_test_and_mark_stable_phase7_pin_cancel_run.py, test_run_missing_from_listing_is_logged. Add `assert proc.returncode == 1` and `assert \"status=timeout\" in out.splitlines()` (about 2 lines). A previous round declined this. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/stable_e2e_step_verify_cancel_on_close.sh:494 | severity=NIT | confidence=1\n  PROBLEM: The `elif [ -n \"${NEW_RUN_ID}\" ]` diagnostic branch only logs and leaves STATUS and NEW_CONCLUSION unchanged.\n  WHY: The reviewer says this is intentional, matches the PR's stated behaviour and does not fail. It is informational only.\n- tests/test_orchestrate_poll_process.py:425 | severity=NIT | confidence=2\n  PROBLEM: tests-system-python shards 5 and 26 failed on the 180s poller subprocess timeout (test_final_merge_conflict_sets_merge_conflict_status and test_staged_support_latch_release_is_source_only_and_compensates_comment_failure). `lint` is red only because it aggregates tests-system-python. The tests-main-delta-shards (1) and (3) failures in run 50374753416 were HTTP 503 errors from git fetch.\n  WHY: Neither the tests nor the poller script is among the PR's changed files, and the PR's own tests passed. These are load and infrastructure failures, and re-running final CI is the right action.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_process.py:413-430 | severity=NIT | confidence=5\n  PROBLEM: Two tests in tests-system-python time out after 180 seconds, and the timeout handler raises an AssertionError.\n  WHY: Both failures leave the final CI run red, and the `lint` gate reports tests-system-python as unsuccessful. They are outside this PR's changed files, and the supplied evidence does not connect them to this change.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_poll_process.py:425-426 | severity=NIT | confidence=2\n  PROBLEM: Final CI run 50383015857 failed the lint gate because tests-system-python shards 5 and 26 each had one poller test (test_final_merge_conflict_sets_merge_conflict_status, test_staged_support_latch_release_is_source_only_and_compensates_comment_failure) exceed the 180s POLLER_SUBPROCESS_TIMEOUT_SEC. Run 50374753416's tests-main-delta-shards (1) and (3) failed at actions/checkout with HTTP 503 before any test ran.\n  WHY: These failures block mergeability through the lint aggregation, but no hunk in this PR touches scripts/orchestrate_poll_process.sh or the poller test flow. The 503s are checkout infrastructure, and a re-run is the remedy.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f7c58bb85684df2c4b9c1e3ac96f76a48bd3ceea018acfb5de3456a23908e63c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11499,
+    "run_id": "50414292828",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "50414292828",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219003521_74a7a42fda",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11499,
+    "run_id": "50414292828"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T00:35:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

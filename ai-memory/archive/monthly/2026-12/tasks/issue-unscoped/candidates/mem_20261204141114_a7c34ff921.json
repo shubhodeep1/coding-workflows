@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"One open activation-fix issue per unresolved gap, not one per merged PR.\"\n  expected_change_site: scripts/activation_verify.sh, activation_main issue-creation path.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The creation path in activation_main puts every index in new_indexes into one issue body and makes a single issue-creation call, so a verdict with several unrelated new gaps produces one issue that holds all of them.\n- requirement: \"Reuse one search call per run (\u00a715): the existing search/issues query can drop the source= term and filter locally.\"\n  expected_change_site: scripts/activation_verify.sh, activation_open_fix_issues_json() and activation_main.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: activation_open_fix_issues_json() runs one search. When new gaps remain, activation_main then calls activation_lookup_fix_issue before it creates an issue, so the path makes two search calls instead of reusing one search response and filtering locally.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"One open activation-fix issue per unresolved gap, not one per merged PR.\"\n  Expected change site: scripts/activation_verify.sh, activation_main issue-creation path.\n  Evidence of absence: The creation path combines every index in new_indexes into one issue body, then makes one issue-creation call. It does not create a separate issue for each new gap, so a verdict with multiple unrelated new gaps produces one issue holding all of them.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \"Reuse one search call per run (\u00a715): the existing search/issues query can drop the source= term and filter locally.\"\n  Expected change site: scripts/activation_verify.sh, activation_open_fix_issues_json() and activation_main.\n  Evidence of absence: The new open-fix listing performs a search, and when new gaps remain activation_main also calls activation_lookup_fix_issue before creating an issue. That path therefore makes two search calls, rather than reusing one search response and filtering locally.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "028ca4a599749508ff490f4299f29dc05527327247b0a93fcf7495c9efd1411c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10650,
+    "run_id": "47347304246",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47347304246",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204141114_a7c34ff921",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10650,
+    "run_id": "47347304246"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-04T14:11:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

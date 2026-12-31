@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:8394-8424 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: In `_merge_lease_gate_multi`, `_merge_lease_reported_holder` (lines 7814-7828) only checks the primary holder `MERGE_LEASE_PR` against the open-PR listing. When the primary PR has merged but its row has not expired, and another live holder's PR is still open, the helper reports `holder=-`.\n  WHY: The `queued_behind` log line and its `MERGE_LEASE_METRIC` row say `holder=-` while also saying ` holders=2` (from `MERGE_LEASE_HOLDER_COUNT`), even though an open PR holds the lease. This is the #11342 misreport in the opposite direction, but it affects logs and metrics only, and the gate still decides correctly. Both reviewers rated it NIT. Suggested fix (anthropic_claude-opus-5_5): when the primary is missing and `MERGE_LEASE_HOLDER_COUNT` > 1, report the first open row in `MERGE_LEASE_HOLDER_ROWS`/`gm_row_arr`, using the same jq select on `gm_pulls_json`, with no new API call (about 6-8 lines).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Report `holder=-` when the record's holder is released or its PR is closed or merged.\" (issue #11342, plan step 3)\n  expected_change_site: scripts/pr_checks_lib.sh, in `_merge_lease_gate_multi` the holder-cap `held` wait (lines 8341-8344) and the `holder_shares_paths` wait (lines 8348-8357), plus the single-holder `held` / `holder_shares_paths` waits in `_merge_lease_gate`\n  confidence=2\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: These wait paths return before the open-PR listing is fetched (line 8363 in the multi path) and log `holder=${MERGE_LEASE_PR}` unchanged, so a live record whose holder PR merged is still named as holder. The editor deferred this on purpose because fixing it would need a new `GET pulls` call. In these paths the holder is also `blocker=`, so `holder=-` would contradict it. The reviewer rated it NIT and noted that pass 1 had rated it MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/pr_checks_lib.sh:_merge_lease_gate_multi, lines 8394-8395 (gm_rep_holder=\"$(_merge_lease_reported_holder \"${gm_pulls_json}\")\"), used at lines 8402 and 8424; helper _merge_lease_reported_holder, lines 7814-7828; _merge_lease_log, lines 7835-7846 | severity=NIT | confidence=3\n  PROBLEM: In the multi-holder path, `_merge_lease_reported_holder` checks only the primary live row `MERGE_LEASE_PR`, which is set at lines 5527-5539. If the primary has merged but has not expired and a second holder is still open, the wait line prints `... reason=queued_behind holder=- blocker=<n> holders=2`, and the `MERGE_LEASE_METRIC` row also says `holder=-`.\n  WHY: Logs and metrics only; the gate still decides correctly. The output says nobody holds the lease while an open PR does, and contradicts ` holders=2`. This is the #11342 misreport in the opposite direction, introduced by the last run's change to the multi-holder path. Fix: when the primary is not in the listing and `MERGE_LEASE_HOLDER_COUNT` > 1, report the first row in `MERGE_LEASE_HOLDER_ROWS` that the listing shows open, and fall back to `-` only when none is open (about 6-8 lines, no API call).\n- TASK_GAP\n  Requirement: \"Report `holder=-` when the record's holder is released or its PR is closed or merged.\" (issue #11342, plan step 3)\n  Expected change site: scripts/pr_checks_lib.sh. In `_merge_lease_gate_multi`: the holder-cap `held` wait (lines 8341-8344) and the `holder_shares_paths` wait (lines 8348-8357). Also the single-holder `held` / `holder_shares_paths` waits in `_merge_lease_gate`.\n  Evidence of absence: These paths return before the open-PR listing loads (line 8363 in the multi path) and log `holder=${MERGE_LEASE_PR}` unchanged. The editor explicitly deferred this because it would need a new `GET pulls` call. The holder is also the `blocker=`, so `holder=-` would contradict it. The released-record case (`holder=10861`) is fixed on the `queued_behind` / `final_ci_pending` paths and in the verdict-wait alert. Low impact and deliberately deferred, so rated NIT, not MAJOR as pass 1 did.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- HARDENING: scripts/pr_checks_lib.sh, _merge_lease_gate_multi, after line 8395 (gm_rep_holder computation). If gm_rep_holder is `-` and `MERGE_LEASE_HOLDER_COUNT` > 1, go through `gm_row_arr` and use the first `gm_h` the listing shows open, with the same jq select on `gm_pulls_json`. Estimated 6-8 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/pr_checks_lib.sh:`_merge_lease_gate_multi`, lines 8394-8395 and 8402, 8424; `_merge_lease_reported_holder`, lines 7817-7826. | severity=NIT | confidence=4\n  PROBLEM: The multi-holder update path checks only the primary holder when choosing which holder to report. If that PR is missing from the open-PR listing while another live holder is still open, it reports `holder=-` even though a holder is active.\n  WHY: `_merge_lease_read` keeps unexpired holder rows and sets `MERGE_LEASE_HOLDER_COUNT` from them. The helper returns `-` when the primary is missing without checking the other rows, so the queued-behind log and metric can say `holder=-` next to `holders=2` while an open PR holds the lease.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "e6d41a53c55edf198fed050dd943244632c4ec0026d895c946229cfd9ae529ad",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11396,
+    "run_id": "49825318769",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49825318769",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216152949_1fca97a4dd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11396,
+    "run_id": "49825318769"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T15:29:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

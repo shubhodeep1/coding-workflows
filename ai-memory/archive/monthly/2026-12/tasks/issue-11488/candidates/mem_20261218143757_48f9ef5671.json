@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Plan for issue #11488: rewrite `tests/e2e_smoke_canary.txt`\n\nPlanning ref: `main` @ `4ab28f1c848460482161e3b431c6b3f9caf73b79`. The integration branch mismatch line reads `unknown`, not `true`, so planning goes ahead.\n\nThe file currently holds these two lines:\n\n```\nstatus: ok\ndecompose-run: 41445772297\n```\n\nThe issue asks for different content. Nothing in the issue conflicts with the repository.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: this is a data-only canary file and no post-merge workflow depends on its content\n\n## Functions or modules to implement\n- None. Replace the whole file with exactly three lines, in UTF-8 with LF line endings and one trailing newline. That matches the file's current style, where every line ends in `$` in `cat -A`.\n  - `status: ok`\n  - `run_id: alt-50297419672`\n  - `updated-by: ai-pipeline`\n- The line `decompose-run: 41445772297` is removed.\n\n## Data structures affected\n- Only the text of the canary file.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Line endings\n- Chosen: LF endings with a single trailing newline, the same as the current file.\n- Alternatives considered: no trailing newline; CRLF endings.\n- Why: it keeps the existing file convention and gives a clean diff. The issue's \"exactly these three lines\" refers to what the lines say, and a trailing newline does not add a line.\n\n## Security considerations\n- No trust boundary, endpoint or secret is involved. The content is fixed text taken from the issue. `tests/test_e2e_editor_smoke_canary.py` asserts at line 128 that the file contains no `E2E_EDITOR_BAIT_` text, and the new content does not.\n\n## Potential risks or edge cases\n- `tests/test_e2e_editor_smoke_canary.py` compares the file byte for byte with an expected value (around line 137). The expected value appears to come from the run's inputs, so the test may be skipped when those inputs are absent. The new content must match the issue text exactly: no extra spaces and no blank lines.\n- Other tests mention this file, such as the smoke contract tests. They appear to refer to it only by path, but the implementer should run them to confirm.\n\n## Testing considerations\n- Run `pytest tests/test_e2e_editor_smoke_canary.py` plus the smoke tests that mention the canary file.\n- Run `git diff --stat` and confirm only one file changed.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a rewrite of a single file's content, with no new code, helpers or wiring, so the scope stays exactly as requested.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-18T14:32:27Z newest=2026-12-18T14:30:36Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this is a data-only canary file and no post-merge workflow depends on its content\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "ad368940e9c9c872ecf45e622362408d40504dcaccfb35a7dd12ab6dc3f16c2a",
+  "lineage": {
+    "issue_number": 11488,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50314835228",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50314835228",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11488"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261218143757_48f9ef5671",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11488,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50314835228"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11488",
+  "timestamps": {
+    "created_at": "2026-12-18T14:37:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

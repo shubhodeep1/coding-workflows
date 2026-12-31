@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Done condition and rollback: as the plan lists them for Phase 5b. Quote both in the PR body.\" (linked issue #10696)\n  expected_change_site: PR body / description (Acceptance section or a new \"Phase 5b done condition / rollback\" section); this is a pipeline-composed artefact, not a repository file\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR body's \"## Acceptance\" section contains only a test-status table plus a Post-merge note. It quotes neither the plan's Phase 5b \"Done when\" text nor its \"Rollback\" text (docs/plans/issue-pr-audit-act-and-operator-steps-plan.md:233-234; cited as :231-235 by gemini, minimax and glm). The repository diff does implement both clauses (scripts/setup_required_operator_step.sh:78-258, README.md:219, prompts/mode-plan.txt, prompts/mode-implement.txt and their _templates copies, .github/workflows/{plan,implement}.yml), so only the quotation in the body is missing. The PR-body composer still owes this deliverable because the editor role cannot write the PR body. Reviewers disagree on severity: sonnet, luna and glm say NIT; gemini and minimax say MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 5b. Quote both in the PR body.\" (linked issue #10696, Scope)\n  Expected change site: the PR description, a pipeline-composed artefact rather than a repository file.\n  Evidence of absence: The PR body's \"## Acceptance\" section has only a status table of test targets and does not quote the plan's Phase 5b \"Done when\" or \"Rollback\" text (docs/plans/issue-pr-audit-act-and-operator-steps-plan.md:233-234). The repository diff implements both clauses (the helper in scripts/setup_required_operator_step.sh; the SETUP_OPERATOR_STEP_ENABLED switch in the helper, README.md and three workflows; the prompt wording in four prompt files plus two runner heredocs). Only the quotation in the body is missing, and whoever composes the PR description owns it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- The reviewer found no other findings. It verified that the comment-only change in scripts/orchestrate_parse_and_post_answer.sh is accurate (.github/workflows/orchestrate_clarify_respond.yml:1507-1528, :1535-1536, :1559-1561). It also confirmed that the secrets are stripped with env -u, and that the SETUP_OPERATOR_STEP_ENABLED switch is wired in at :1521 with a default in the helper. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 5b. Quote both in the PR body.\"\n  Expected change site: PR Description/Body.\n  Evidence of absence: The PR description does not quote the Phase 5b Done condition or Rollback text from the linked plan (docs/plans/issue-pr-audit-act-and-operator-steps-plan.md:231-235). The repository diff implements the logic, but the PR body does not document these requirements as the issue asks.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 5b. Quote both in the PR body.\" (Linked issue #10696, Scope section; source text in docs/plans/issue-pr-audit-act-and-operator-steps-plan.md:231-235.)\n  Expected change site: PR body / description (Acceptance section or a new \"Phase 5b done condition / rollback\" section)\n  Evidence of absence: The Acceptance section is a 5-row test-status table followed by a Post-merge note. It does not quote the Phase 5b Done when text or the Rollback text. The repository diff implements both clauses (scripts/setup_required_operator_step.sh, README.md:219, prompts/_templates/mode-{plan,implement}.txt, .github/workflows/{plan,implement}.yml), so only the quoted restatement is missing. The previous editor deferred this because the editor role cannot write the PR body, but the PR-body composer still owes it.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 5b. Quote both in the PR body.\"\n  Expected change site: PR description/body.\n  Evidence of absence: The PR description's Acceptance section lists test-gate statuses but does not quote the Phase 5b done condition or rollback from `docs/plans/issue-pr-audit-act-and-operator-steps-plan.md:233-234`.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 5b. Quote both in the PR body.\" (Linked issue #10696, Constraints; plan text at docs/plans/issue-pr-audit-act-and-operator-steps-plan.md:231-235.)\n  Expected change site: PR description/body (author-controlled pipeline artefact composed by the PR-body step, not a repository file).\n  Evidence of absence: The \"## Acceptance\" section contains only a test-status table and quotes neither the Phase 5b done condition nor the rollback. The repository diff fully implements both clauses (scripts/setup_required_operator_step.sh:78-258, README.md:219, prompts/mode-plan.txt, prompts/mode-implement.txt and their _templates copies), so only the quotation in the body is missing.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- The reviewer found no other findings. It verified the comment-only change at scripts/orchestrate_parse_and_post_answer.sh:319-324 against :296-317, :325-327 and .github/workflows/orchestrate_clarify_respond.yml:1535, :1536 and :1559-1561, and found no ordering hazard.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b8a7e5d903d8a2a86ae5cf258cd7759936c16bbc3e46c172cab406026c89cf4f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10702,
+    "run_id": "47508238564",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 2,
+    "run_id": "47508238564",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205113343_10a4c1d9b7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10702,
+    "run_id": "47508238564"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T11:33:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

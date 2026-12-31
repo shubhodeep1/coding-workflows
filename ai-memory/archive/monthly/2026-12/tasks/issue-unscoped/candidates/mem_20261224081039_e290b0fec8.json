@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/dependency_wait_resume.py:1662-1678 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `audited_pull_requests` runs `AUDITED_PR_LINE_RE.findall(body)` on the whole issue body instead of only the audit header above `## Findings`, so a `- Pull request: #<N>` line inside model-written finding text also counts as an audited PR.\n  WHY: A valid wait on that PR is refused as `audited_pr` and sent down the `ai:blocked` path (plan.yml:3475 / clarify.yml:2522) instead of being parked; all three reviewers rated this NIT (mapped to low), and say the failure is rare, visible and recoverable; anthropic_claude-opus-5_5 raised the same point only as a hardening suggestion.\n- tests/test_dependency_wait_resume.py:81-89 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `FakeGitHub.graphql` branch `if \"viewer\" in query and park_issue:` matches every query built from `PARK_ISSUE_QUERY_TEMPLATE` (the call sites at scripts/dependency_wait_resume.py:1859, 1907, 2165), not just park's own-issue read, and returns a made-up node (`state: OPEN`, no labels, no comments).\n  WHY: Only test fidelity is at risk and no current test fails; both reviewers rated this NIT (mapped to low), and their confidence differs (2 vs 4), so the max is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/dependency_wait_resume.py `audited_pull_requests`, the regex loop at lines 1674-1677\n  PROBLEM: The regex searches the whole body, so a bare `- Pull request: #N` line in model-written \"Exploit scenario\"/\"Recommendation\" text (scripts/security_audit.sh lines 3743-3783) would count as an audited PR and send a valid wait to `ai:blocked`.\n  WHY: Suggested fix is to match only `body.split(\"\\n## Findings\", 1)[0]`; this fails toward the safe side and matches how `plan_security_link` already behaves.\n- HARDENING_SUGGESTION (not a finding): scripts/dependency_wait_resume.py `_park_audited_pr` (lines 1693-1703), plus `_park_command` line 1801\n  PROBLEM: A failed audit read returns the same `read_failed` as a failed target read, and the log detail is empty.\n  WHY: An operator can't tell which read failed; suggested fix is to log `detail=audit_read_or_target` or add a separate internal status.\n- HARDENING_SUGGESTION (not a finding): scripts/dependency_wait_resume.py, the comment above `AUDITED_PR_LINE_RE`, line 351\n  PROBLEM: Per-finding follow-up bodies (security_audit.sh lines 3709-3732) carry no `- Pull request: #<N>` line, so the guard can't see their PR.\n  WHY: The issue limited the rule to the PR line, so this is not a gap; suggested fix is to document it in the comment.\n- NOTE: Ignored the pass-1 test-fake fidelity finding as test-only (`HealFakeGitHub.graphql` at tests/test_dependency_wait_resume.py lines 1227-1239 overrides that branch). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/dependency_wait_resume.py:~1674-1677 | severity=NIT | confidence=3\n  PROBLEM: `AUDITED_PR_LINE_RE.findall(body)` in `audited_pull_requests` runs over the whole issue body, not just the trusted audit header above `## Findings` (scripts/security_audit.sh:3749-3755).\n  WHY: A follow-up whose model-generated finding text contains such a line for an unrelated PR is refused as `audited_pr` and takes the `ai:blocked` path; this is rare, visible and recoverable, and the fix is to cut the body at the first `## Findings`.\n- tests/test_dependency_wait_resume.py:~81-89 | severity=NIT | confidence=2\n  PROBLEM: The `FakeGitHub.graphql` branch `if \"viewer\" in query and park_issue:` also matches the `PARK_ISSUE_QUERY_TEMPLATE % (n, _ISSUE_FIELDS)` reads at scripts/dependency_wait_resume.py lines 1859, 1907 and 2165, and returns a fixed `state: OPEN` node with no labels or comments.\n  WHY: Only test fidelity is at risk; there is no current failure.\n- HARDENING_SUGGESTION (not a finding): scripts/dependency_wait_resume.py `audited_pull_requests`: match only on `body.split(\"## Findings\", 1)[0]`. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/dependency_wait_resume.py:1671-1677 | severity=NIT | confidence=4\n  PROBLEM: `audited_pull_requests` (`AUDITED_PR_LINE_RE.findall(body)`) scans the whole issue body for \"- Pull request: #N\" lines instead of only the audit metadata.\n  WHY: security_audit.sh appends generated finding text under \"## Findings\"; a matching bullet there for a different PR makes the helper refuse a valid wait, and the issue goes down the ai:blocked path.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/dependency_wait_resume.py:1662-1678 | severity=NIT | confidence=4\n  PROBLEM: The `- Pull request: #<N>` match (`AUDITED_PR_LINE_RE.findall(body)` at 1675, pattern at 354) is taken from the whole body, not only the metadata block before `## Findings`, so a matching line in later finding text is treated as the audited PR.\n  WHY: `park` returns `audited_pr` whenever `wait[\"number\"]` is in that set (scripts/dependency_wait_resume.py:1706), and the workflows then append \"(dependency wait not parked: invalid)\" (plan.yml:3475 / clarify.yml:2522); this follows the existing sibling `_PLAN_SECURITY_PR_LINE_RE.findall(body)` (orchestrate_lib.py:6226), and the refusal is visible and recoverable.\n- tests/test_dependency_wait_resume.py:81-89 | severity=NIT | confidence=4\n  PROBLEM: The `FakeGitHub.graphql` branch `if \"viewer\" in query and park_issue:` matches every `PARK_ISSUE_QUERY_TEMPLATE` query (the reads at scripts/dependency_wait_resume.py:1859, 1907, 2165) and returns a made-up node (hardcoded `\"state\": \"OPEN\"`, no `labels`, no `comments`).\n  WHY: No current test breaks, but future requeue-resolved or heal-park tests through this fake would run against made-up data, which could hide real bugs.\n- HARDENING_SUGGESTION (not a finding): scripts/dependency_wait_resume.py `audited_pull_requests`, line 1675: `int(match)` runs on an unbounded digit string before the `AUDITED_PR_MAX` check, so a body with 4301+ digits would raise ValueError and crash park; suggested fix is to check `len(match) <= 10` first. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "84714a826a011609dfdd94ddd90a05e35ab5a9c7a4514589eac15987f5157292",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11931,
+    "run_id": "51540178932",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51540178932",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224081039_e290b0fec8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11931,
+    "run_id": "51540178932"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T08:10:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

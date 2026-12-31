@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:1656-1658 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The job header comment still says \"20 leaves room for a cold runner\" while the job's timeout is now 30 (hosted) and 90 (droplet), so the same job block names two different limits.\n  WHY: No runtime failure, because no test parses the comment. The stale budget note can mislead future timeout changes. All three reviewers rated it NIT, which is mapped to low here. Reviewer line references were 1656-1658, 1657 and 1657-1658. z-ai_glm-5_3-flash reviewed this same comment and dismissed it, citing repo precedent.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR raises the `tests-promote-stall-and-review` CI job's time limit from 20 to 30 minutes. Repo precedent (#9916, #10400, #10459) ships a changelog fragment and a compensating agents.md note for the stale \"CI job layout (#4707)\" bullet. The PR description claims \"CI only, so there is no changelog fragment\".\n  expected_change_site: a new `changelog.d/<n>-*.md` fragment and an `agents.d/<n>-*.md` fragment (section \"CI job layout (#4707)\" area)\n  confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: `pr_changed_files.txt` lists only `.github/workflows/ci.yml`, `tests/test_ci_job_split_contract.py` and `tests/test_ci_poll_test_sharding.py`, the PR diff has no `changelog.d/` or `agents.d/` hunk, agents.md:7396 still reads \"tests-promote-stall-and-review ... 20 minutes each\", and agents.md has no compensating \"tests-promote-stall-and-review time limit\" bullet\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:1656-1658 | severity=NIT | confidence=3\n  PROBLEM: The job header still gives a 20-minute budget, but line 1692 now sets 30 (hosted) and 90 (droplet). The new comment at lines 1675-1679 states 30, so the same job block names two different limits.\n  WHY: It doesn't fail at runtime, because no test or script parses the comment. The only cost is a misleading budget note. Suggested fix: make it a historical note.\n- Task completeness: none reported. The reviewer found all three PR deliverables covered. Hosted limit 20 to 30 and droplet limit 60 to 90 are at ci.yml:1692. The pinning tests are updated at tests/test_ci_job_split_contract.py:66 and tests/test_ci_poll_test_sharding.py:7957 and :9762. The reviewer noted that agents.md line 7396 still says \"20 minutes each\" but called it not a gap (\u00a725 forbids direct agents.md additions).\n- HARDENING_SUGGESTIONS: ci.yml lines 1656-1658, change the header to a historical note pointing to lines 1675-1679 (about 2 lines). HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:1657 | severity=NIT | confidence=3\n  PROBLEM: The comment names a 20-minute budget, but this job's limit is now 30. The new comment a few lines below gives the new value, so the file has two numbers for the same limit.\n  WHY: It doesn't fail at runtime, because the comment is text only and no test parses it. The same wording also sits at lines 572, 1317 and 1953, which belong to other jobs that were not checked, so it may be shared header text.\n- Task completeness: none reported. The reviewer found the hosted 20 to 30 raise, the droplet 60 to 90 raise and the pinning-test updates all delivered. HARDENING_SUGGESTIONS: none. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:1657-1658 | severity=NIT | confidence=4\n  PROBLEM: The job comment says \"20 leaves room for a cold runner,\" but the timeout is now 30 minutes, and the comment below records runs that were cancelled at 20 minutes.\n  WHY: There is no current runtime failure. The contradictory budget rationale can mislead future timeout changes and risks restoring a limit that already cancelled runs. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- Review finding on the stale \"20 leaves room for a cold runner\" sentence at ci.yml:1657: dismissed. The three earlier raises (#9916, #10400, #10459) left the historical #4707 header untouched, and agents.md:7512/7522 document that pattern as accepted. The new comment at ci.yml:1675-1679 states the current value and cites the pinning test. The reviewer reported no code findings.\n- TASK_GAP 1\n  Requirement: The PR raises the `tests-promote-stall-and-review` CI job's time limit from 20 to 30 minutes. Repo precedent for the identical change (the #9916, #10400 and #10459 raises) ships a changelog fragment and an agents.md compensating note for the stale \"CI job layout (#4707)\" budget bullet. CHANGELOG.md:3673, :2916 and :2963 record the earlier raises, and agents.md:7512/:7522 carry the \"time limit (#N)\" bullets. The PR description asserts \"CI only, so there is no changelog fragment\", which the precedent contradicts.\n  Expected change site: a new `changelog.d/<n>-*.md` fragment and an `agents.d/<n>-*.md` fragment (section \"CI job layout (#4707)\" area, per the #9916/#10400 pattern)\n  Evidence of absence: `pr_changed_files.txt` lists only `.github/workflows/ci.yml`, `tests/test_ci_job_split_contract.py` and `tests/test_ci_poll_test_sharding.py`. The PR diff contains no `changelog.d/` or `agents.d/` hunk. agents.md:7396 still reads \"tests-promote-stall-and-review ... 20 minutes each\", and agents.md has no compensating \"tests-promote-stall-and-review time limit\" bullet.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f8c8e902708053ac057f0cb964ad625969e5feb5ef1dc3faf08834c54142d0db",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11756,
+    "run_id": "51184798703",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51184798703",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222224948_5da7b88b0a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11756,
+    "run_id": "51184798703"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T22:49:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

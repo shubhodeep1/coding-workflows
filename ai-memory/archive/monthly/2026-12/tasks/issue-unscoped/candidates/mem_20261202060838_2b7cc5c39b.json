@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Same for the other single-file writers, if it is as simple. ... List in the PR body which commands were switched and which were left.\" (issue #10497, change item 2)\n  expected_change_site: PR description of this pull request (not a repository file; lists currently only in agents.d/10497-ai-memory-sparse-write.md)\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  EVIDENCE: PR description contains only \"Automated implementation. Closes ... #10497\", the pre-push test gate and acceptance tables, it does not list switched commands (`record-run-event`, `record-candidate`, in `scripts/ai_memory.py`) or commands left on the full checkout (`promote`, `finalize-task`, `compact`, `prune`, `*-cache-put` / `*-audit-put` / `*-append`, `processed-command-claim` / `processed-command-complete`, fingerprint quarantine writer), lists exist only in `agents.d/10497-ai-memory-sparse-write.md`, earlier autofix rounds (five per minimax, six per glm) deferred it because the worktree editor cannot edit the PR body; a manual PR-description edit is needed, no code change (reviewer severity disagreement: NIT from anthropic and glm, MAJOR from gemini and minimax)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"Same for the other single-file writers, if it is as simple. ... List in the PR body which commands were switched and which were left.\" (issue #10497, change item 2)\n  Expected change site: the description of this pull request. This is not a repository file.\n  Evidence of absence: PR description has only the \"Automated implementation. Closes ... #10497\" line, pre-push test gate and acceptance table; it does not list switched commands (`record-run-event`, `record-candidate`, in `scripts/ai_memory.py`) or those left on full checkout (`promote`, `finalize-task`, `compact`, `prune`, `*-cache-put` / `*-audit-put` / `*-append`, `processed-command-claim` / `processed-command-complete`, fingerprint quarantine writer). Lists exist only in `agents.d/10497-ai-memory-sparse-write.md`. Earlier autofix rounds deferred it because the worktree editor cannot edit the PR description; a manual edit is needed, no code change.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- Non-finding notes: no logic defect found in `_memory_sparse_write_fallback_count` / `_sparse_write_clone_attempt` vs `_clone_for_memory_branch` (`scripts/ai_memory_lib.py` lines 3456-3570) and `_run_memory_read_with_retry` (lines 3814-3872). The process-global counter concern was already rejected in an earlier round. Failed check-runs `review / codex-agent` (run 46798184684, exit 143 runner shutdown) and `copilot-pull-request-reviewer` (run 46798194272, 422 `custom_instructions_too_large`) map to no line of code in this PR. HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: \"List in the PR body which commands were switched and which were left.\" (Issue #10497, change item 2)\n  Expected change site: PR body (description of the pull request at https://github.com/shubhodeep1/coding-workflows/pull/<this PR>)\n  Evidence of absence: PR description contains only \"Automated implementation. Closes https://github.com/shubhodeep1/coding-workflows/issues/10497\", the pre-push test gate and acceptance tables; it does not enumerate switched commands (`record-run-event`, `record-candidate`) or commands kept on full checkout (`promote`, `finalize-task`, `compact`, `prune`, `*-cache-put` / `*-audit-put` / `*-append`, `processed-command-claim` / `processed-command-complete`, fingerprint quarantine writer). The list is present in `agents.d/10497-ai-memory-sparse-write.md`, but the requirement asks for it in the PR body.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: \"Same for the other single-file writers, if it is as simple. ... List in the PR body which commands were switched and which were left.\" (issue #10497, change item 2)\n  Expected change site: PR body (PR description of this pull request, AI implementation for issue #10497).\n  Evidence of absence: PR description contains only \"Automated implementation. Closes https://github.com/shubhodeep1/coding-workflows/issues/10497\" plus pre-push test gate and acceptance tables; it does not list switched commands (record-run-event, record-candidate) or those kept on full checkout (promote, finalize-task, compact, prune, *-cache-put / *-audit-put / *-append, processed-command-claim / processed-command-complete, fingerprint quarantine writer). Lists exist in agents.d/10497-ai-memory-sparse-write.md but not in the PR body. Five consecutive autofix rounds deferred it as PR-body-only and the manual edit has not happened.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: Issue #10497, change item 2: \"List in the PR body which commands were switched and which were left.\"\n  Expected change site: the PR description of this pull request (not a repository file; the canonical lists already exist in agents.d/10497-ai-memory-sparse-write.md).\n  Evidence of absence: PR description (\"Automated implementation. Closes ... #10497\" plus pre-push test gate and acceptance tables) has no switched/unswitched command list; lists exist only in agents.d/10497-ai-memory-sparse-write.md. Six consecutive autofix rounds marked it TASK_GAP_DEFERRED because the worktree editor cannot edit the PR body; never accepted as won't-fix. Switched: record-run-event, record-candidate. Left: promote, finalize-task, compact, prune, *-cache-put / *-audit-put / *-append, processed-command-claim / processed-command-complete, fingerprint quarantine writer. A manual PR-description edit closes it; no code change needed.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Non-finding notes: last-run diff (scripts/ai_memory_lib.py:3292-3304, 3911-3929 and tests/test_ai_memory_git_env_isolation.py:700-735) correctly fixes the duplicate sparse-fallback log under transient clone retry, with no new defects. Failed check-runs on head f1a95ca9 (`copilot-pull-request-reviewer` 422 custom_instructions_too_large; `review / codex-agent` exit 143 runner shutdown) map to no line in the last-run diff.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9489026cf70d7b95411f3f55585cffa096bc40c44b6d68261f54549e1c435e44",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10500,
+    "run_id": "46814118448",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46814118448",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202060838_2b7cc5c39b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10500,
+    "run_id": "46814118448"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T06:08:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

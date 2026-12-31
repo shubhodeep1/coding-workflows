@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/files_touched_scope_guard.py:230-234, 496-503, 578-584, 624-631 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: ORIGIN_PR_REFERENCE_PATTERN and origin_pr_references silently ignore the `Closes owner/repo#N` shorthand and a keyword followed by a `/pull/` URL, returning an empty list instead of None, so this form does not fail closed.\n  WHY: A pipeline-authored source PR whose only origin reference is `Closes other/repo#N` (or a same-repo `Closes o/r#N` pointing at an untrusted issue) empties the frontier, check_origin_chain returns `ok`, and a derived issue with no `files_touched` list gets an open automation-path grant (build_automation_grant, lines 624-631). Both reviewers rated it MAJOR. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 dissent: they rate it hardening only (HARDENING_RISK_SCORE 1). Their reason is that the pipeline never writes the shorthand and that a pipeline PR with no reference already returns an accepted `ok` (test case c).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a defect): scripts/files_touched_scope_guard.py, origin_pr_references, the loop at lines 496-503 (with ORIGIN_PR_REFERENCE_PATTERN at lines 230-234)\n  PROBLEM: The shorthand `Closes other/repo#N`, and a keyword followed by a `/pull/` URL, are still skipped without notice, so a pipeline PR whose only reference uses that form reads as having no reference (`ok`) instead of `origin_unverified`. This contradicts the docstring.\n  WHY: Hardening only, not a defect. The only pipeline PR body writer, .github/workflows/implement.yml lines 4627 and 4631, emits the full URL form, and no writer emits the shorthand. The case therefore falls under the accepted case (c). Suggested fix: add a second pattern for the keyword followed by `owner/repo#N`, return None when the repository differs from own_repo, and add test assertions (about 8 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (not a defect): scripts/files_touched_scope_guard.py, `origin_pr_references` (lines 481-506) and `ORIGIN_PR_REFERENCE_PATTERN` (lines 230-234)\n  PROBLEM: `Closes owner/repo#N` is silently ignored, so it is not treated as an unverifiable cross-repository reference the way the URL form is.\n  WHY: Hardening only. The PR author is still judged first, a pipeline PR with no reference already returns an accepted `ok`, and the pipeline does not write the shorthand. Suggested fix: add a second regex for `owner/repo#N` after a keyword and return `None` when the repository is not `own_repo` (6-8 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/files_touched_scope_guard.py: ORIGIN_PR_REFERENCE_PATTERN, lines 230-232; origin_pr_references, lines 496-503; check_origin_chain, lines 578-584; build_automation_grant, lines 624-631 | severity=MAJOR | confidence=4\n  PROBLEM: The PR-origin parser does not recognize the valid `owner/repo#N` reference form, and it silently ignores an unmatched reference instead of failing closed.\n  WHY: A pipeline-authored source PR whose only origin is `Closes other/repo#N` parses no references, so `check_origin_chain` returns `ok` and a derived issue without a `files_touched` list gets an open automation-path grant. `scripts/lint_pr_body_auto_close.py:79-85` recognizes this shorthand form.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/files_touched_scope_guard.py: ORIGIN_PR_REFERENCE_PATTERN (lines 230-234) and origin_pr_references (lines 496-503) | severity=MAJOR | confidence=4\n  PROBLEM: The keyword scan matches only `#N` and full `/issues/N` URLs, so `Closes owner/repo#N` and a keyword followed by a `/pull/` URL are silently ignored. `origin_pr_references` returns an empty list instead of `None`, which contradicts the docstring, the comment at lines 226-229 and the README, agents.d and changelog text.\n  WHY: check_origin_chain (lines 578-582) drains the frontier and returns \"ok\", so the issue gets the automation-path grant without the source being read or its author judged. The full-URL form of the same reference gives `origin_unverified`, so reformatting one reference removes a check instead of adding one. No test covers either form (tests/test_files_touched_scope_guard.py cases d-g).\n- Note (not a finding): Checked scripts/orchestrate_poll_process.sh:46414. The poller's footer always writes `- Replaces: #${rb_issue} ...`, so it needs no change, and the previous \"already satisfied\" disposition is correct.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a8c15371cbf58c8218ae048466649d11a7526ed9cab263358c2c0b7112fb3875",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11638,
+    "run_id": "50805871229",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50805871229",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221132709_5ef1b02158",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11638,
+    "run_id": "50805871229"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T13:27:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

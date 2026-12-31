@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:6456-6459 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The required `lint` check on head 202f7d0f failed because tests-hooks-and-orchestrator, tests-heal-plan-and-validation, orchestrate-poll and tests-system-python ended `cancelled`. The failure is not mapped to any hunk in the PR, and a newer run 50762361758 was still in progress.\n  WHY: The aggregation step exits 1 on any non-success job, so the head's CI is not verified green until the newer run completes. All four reviewers rated it NIT. Confidence ranged from 2 to 5, and the highest value is kept.\n- scripts/analyze_workflow_logs.py:317-322 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above the `implement_commit` passthrough says `exit_code` is a \"real int, not bool\". It omits the 0..IMPLEMENT_COMMIT_EXIT_CODE_MAX bound enforced at line 333.\n  WHY: Nothing fails at runtime, but the comment no longer fully describes the code under it. Both reviewers rated it NIT.\n- tests/test_analyze_workflow_logs.py:785-787 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The `bad` cases `{\"outcome\": \"maybe\", \"exit_code\": 256}` and `{\"outcome\": \"maybe\", \"exit_code\": -1}` carry an invalid outcome. They do not pair a valid outcome with an out-of-range `exit_code`.\n  WHY: This is a coverage-clarity nit. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash argued that the existing cases do exercise the bound.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:6458 | severity=NIT | confidence=2\n  PROBLEM: The required `lint` check failed on head 202f7d0f with \"CI jobs that did not succeed: tests-hooks-and-orchestrator, tests-heal-plan-and-validation, orchestrate-poll, tests-system-python\". All four jobs were `cancelled`. No PR hunk touches CI wiring, and the failure matches a run superseded by run 50762361758.\n  WHY: The PR head shows a red required check until run 50762361758 finishes. The fix is to wait for or re-run CI.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_analyze_workflow_logs.py:785-787 | severity=NIT | confidence=4\n  PROBLEM: Both `bad` cases carry an invalid outcome, so they do not exercise the 0..255 bound at `scripts/analyze_workflow_logs.py:333`.\n  WHY: This is a coverage gap, not a runtime failure. Deleting the `exit_code` bound would leave every test passing. A case such as `{\"outcome\": \"ok\", \"exit_code\": 256}` would pin the bound.\n- scripts/analyze_workflow_logs.py:317-322 | severity=NIT | confidence=5\n  PROBLEM: The comment says `exit_code` is a \"real int, not bool\". It leaves out the bound enforced at line 333.\n  WHY: Nothing fails. The comment no longer fully describes the code under it.\n- .github/workflows/ci.yml (final-status aggregation step) | severity=NIT | confidence=2\n  PROBLEM: The four jobs ended `cancelled`, not failed. The run was likely superseded by run 50762361758, and the changed files are unrelated.\n  WHY: The aggregation step exits 1 on any non-success result, so CI is not verified green until the newer run completes.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:6456-6459 | severity=NIT | confidence=5\n  PROBLEM: The completed `lint` check for head `202f7d0f` failed because `tests-hooks-and-orchestrator`, `tests-heal-plan-and-validation`, `orchestrate-poll` and `tests-system-python` were cancelled.\n  WHY: The aggregation step rejects every needed job that did not succeed and exits with status 1. A newer run was still in progress, and the failure is not mapped to a change in this PR.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/analyze_workflow_logs.py:317-322 | severity=NIT | confidence=5\n  PROBLEM: The comment describes `exit_code` only as \"real int, not bool\". It omits the 0..IMPLEMENT_COMMIT_EXIT_CODE_MAX bound enforced at line 333.\n  WHY: There is no runtime failure. The stale prose misleads the next reader about what the sanitizer rejects.\n- .github/workflows/ci.yml (final-status aggregation `lint` job; check run 50748662849) | severity=NIT | confidence=2\n  PROBLEM: The required `lint` check on head 202f7d0f failed because four needed CI jobs ended `cancelled` while `tests-main-delta` set `full_required=true`. No PR hunk touches those jobs, and the replacement run 50762361758 is queued or in progress.\n  WHY: This is not a diff-caused failure. Waiting for run 50762361758 resolves it with no code change.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "01a61a80b8131418d4727424ff50b0a68ad00741e3271c18c6cf30ce1d6a9d11",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11624,
+    "run_id": "50764790307",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50764790307",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221091612_3bc50ffcef",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11624,
+    "run_id": "50764790307"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T09:16:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

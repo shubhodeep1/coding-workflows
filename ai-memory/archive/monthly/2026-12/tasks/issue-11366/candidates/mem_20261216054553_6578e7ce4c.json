@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"[E2E Orchestrate Smoke 49726534886] Update two independent canary files\",\"issues\":[{\"id\":\"canary-a\",\"title\":\"[E2E Smoke 49726534886] Set tests/e2e_smoke_canary.txt to status ok + decompose-run marker\",\"priority\":1},{\"id\":\"canary-b\",\"title\":\"[E2E Smoke 49726534886] Set tests/e2e_smoke_canary_b.txt to status ok + decompose-run marker\",\"priority\":1}],\"dependency_edges\":[]}",
+  "fingerprint": "7c656ee7e4c5a7d9587773025340e1824bce0eb120ab4640347630f08d05ebf4",
+  "lineage": {
+    "issue_number": 11366,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49728014143",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49728014143",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261216054553_6578e7ce4c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11366,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49728014143"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project '[E2E Orchestrate Smoke 49726534886] Update two independent canary files' into 2 issues (tracking #11366)",
+  "timestamps": {
+    "created_at": "2026-12-16T05:45:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

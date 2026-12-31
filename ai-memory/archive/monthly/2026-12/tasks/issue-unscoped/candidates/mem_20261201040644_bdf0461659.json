@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- external check-run `copilot-pull-request-reviewer` (no repository file):log line \"Error creating PR review request: Prompt too big after adding system message\" | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The third-party Copilot reviewer check failed on its own prompt-size limit (`custom_instructions_too_large`, HTTP 422, run 46565437915, job 142363057904) before producing a review.\n  WHY: The limit comes from that reviewer's setup, so no changed file causes it and this PR cannot fix it. Both reviewers rated it NIT, which is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- external check-run `copilot-pull-request-reviewer` (no repository file):log line \"Error creating PR review request: Prompt too big after adding system message\" | severity=NIT | confidence=5\n  PROBLEM: The third-party reviewer failed on its own prompt-size limit.\n  WHY: The limit comes from that reviewer's setup, so nothing in this diff causes it or can fix it.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- external check `copilot-pull-request-reviewer` (no repository file):Run `46565437915`, job `142363057904` | severity=NIT | confidence=5\n  PROBLEM: The check failed before producing a review with `custom_instructions_too_large` (HTTP 422).\n  WHY: Its log reports the review request exceeded the prompt limit after adding the system message. The failure does not map to a changed repository file and cannot be fixed by this PR.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "e630d4bf4413ffb8f951251ea759ef290219faa30e2baa62fbc99584a7a09b4b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10420,
+    "run_id": "46570691026",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46570691026",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201040644_bdf0461659",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10420,
+    "run_id": "46570691026"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T04:06:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

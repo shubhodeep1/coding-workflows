@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2588-2595 | severity=high | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: After a restart the credit covers only the run's still-live droplets, because `reserve_used` is lost, so a final run near the end of its life must still fit its full 44-droplet reservation and is rerouted by `_ci_reroute(run_id, \"ci_cap\", ...)` when the CI cap is tight.\n  WHY: Every deploy that restarts the scaler under a tight cap still cancels final CI runs that have shed most of their droplets, so the changelog and agents.d claims overstate the fix. Source severity is MAJOR, mapped here to high. The PR does not make this case worse than before.\n- tools/runner_scaler/runner_scaler/reconcile.py:2589 (also 2541-2546, 1025-1029) | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: When the CI repository's runner list fails after a restart, droplets are added to `alive_names` but `online_seen` is never set, so `own_busy` is 0 and the run is credited its whole `own_live` as free room.\n  WHY: A run can be admitted without real room and later hit a `queue_timeout` reroute mid-run. The global cap is not exceeded. Source severity is NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2588-2595 | severity=high (source: MAJOR) | confidence=3\n  PROBLEM: After a restart the credit covers only the run's still-live droplets, because `reserve_used` is lost, so a final run near the end of its life must still fit its full 44-droplet reservation and is rerouted by `_ci_reroute(run_id, \"ci_cap\", ...)` when the CI cap is tight.\n  WHY: Every deploy that restarts the scaler under a tight cap still cancels final CI runs that have shed most of their droplets, so the changelog and agents.d claims overstate the fix. The PR does not make this case worse than before.\n- tools/runner_scaler/runner_scaler/reconcile.py:2589 (also 2541-2546, 1025-1029) | severity=low (source: NIT) | confidence=3\n  PROBLEM: When the CI repository's runner list fails after a restart, droplets are added to `alive_names` but `online_seen` is never set, so `own_busy` is 0 and the run is credited its whole `own_live` as free room.\n  WHY: A run can be admitted without real room and later hit a `queue_timeout` reroute mid-run. The global cap is not exceeded.\n- HARDENING_SUGGESTIONS: tools/runner_scaler/runner_scaler/reconcile.py line 2589 (`own_busy`) is summed across both droplet sizes, and slow droplets count as room. This makes admission slightly optimistic, and the cap is still never exceeded. The suggested fix is to count only supply as non-busy and to treat every droplet as busy when runner state is unknown (1-2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===",
+  "fingerprint": "03cfc086d9334e01bb687d8795da9a653f5e58e89ccd7e91e5c0ed1d7608ed32",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12305,
+    "run_id": "52178771638",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52178771638",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227222340_b228255526",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12305,
+    "run_id": "52178771638"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T22:23:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

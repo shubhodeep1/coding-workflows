@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Should `ai:acceptance-unmet` block merges again, which would reverse #11779's \"advisory, not a merge gate\" decision?\nChoices:\nA: Yes. Before merging on the deterministic skip-merge path, the approved-head path and the stall judge's `attempt_merge`, re-score acceptance on the current head of any labelled PR. Merge only when the result is `met`. If it is `unmet`, hand the PR back to review through the existing `acceptance_unmet` route. This reverses #11779 and changes the same files as open PR #12241.\nB: No, keep the label advisory as #11779 decided. Only make the daily issue/PR audit flag a PR that merged with `ai:acceptance-unmet` still set, so these cases become visible. (RECOMMENDED)\nC: Build nothing; close this issue as not planned. #11779 made the label advisory on purpose, and #12098 already re-scores unchanged heads after both cited PRs merged.\nQ2: If the audit is to flag PRs merged with the label (Q1:A or Q1:B), which signal should it report? (Ignored if Q1:C.)\nChoices:\nA: Add a new signal, `acceptance_unmet_at_merge`, so `failure_label_at_close` keeps meaning only `ai:*-failed` labels. (RECOMMENDED)\nB: Widen `FAILED_LABEL_RE` so the existing `failure_label_at_close` signal also matches `ai:acceptance-unmet`, as the audit plan proposes.",
+  "fingerprint": "8753c3010cfbead250b91c3b66878319d03ffabcb79fae1ea0ec694e1527cd4a",
+  "lineage": {
+    "issue_number": 12466,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52465233651",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52465233651",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261229063645_8810011990",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12466,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52465233651"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12466 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-29T06:36:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

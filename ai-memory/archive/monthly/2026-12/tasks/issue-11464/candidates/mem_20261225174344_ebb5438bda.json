@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11464,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11464\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12024\",\"pr_number\":12024,\"branch\":\"ai/issue-11464\",\"run_id\":\"51816678803\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51816678803\",\"changed_files\":[\"changelog.d/11464-preflight-compose-plugin-probe.md\",\"scripts/validate_process.sh\",\"tests/test_validate_process_render_recovery.py\"]}",
+  "fingerprint": "8a66cf24abe3e449436a8525d26071fda47fbceb893b5509339b3784459cbdea",
+  "lineage": {
+    "issue_number": 11464,
+    "parent_ids": [],
+    "pr_number": 12024,
+    "run_id": "51816678803",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51816678803",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12024"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261225174344_ebb5438bda",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11464,
+    "level": "run",
+    "pr_number": 12024,
+    "run_id": "51816678803"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11464: https://github.com/shubhodeep1/coding-workflows/pull/12024",
+  "timestamps": {
+    "created_at": "2026-12-25T17:43:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

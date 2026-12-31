@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: The failure is in `snapshot()` in `scripts/review_untrusted_workspace.py`: lines 538-539 raise \"snapshot size limit exceeded\" on the aggregate cap, and nothing falls back. The fix also needs `scripts/review_untrusted_sandbox.sh` line 238 and the summariser's call at `scripts/summarize_reviewer_consensus.sh` line 376, and none of these are in the heal scope. Option B can only add a test and a changelog entry, so `reviewers_failed` would keep happening. Option C would have the pipeline close an issue, which it cannot do, and #11700 might not fix the problem anyway. So the plan lists the out-of-scope `scripts/` paths, and the heal-scope gate holds it for a human `/approved`.\nQ2: PR #11700 is still open and unmerged. It only raises `MAX_TOTAL`, and the log doesn't say whether the 5000-file cap or the byte cap fired. Working independently, without touching `MAX_FILES` or `MAX_TOTAL` (lines 29-30), fixes both cases whatever #11700 does, and the only overlap is the constant line, which a later merge resolves. Waiting (B) would stall the heal for no reason, and C might leave the failure unfixed.\nQ3: `prepare-ephemeral` has many callers. Some run tests on the snapshot: the pre-push gate (`review_autofix_step_prepush_test_gate.sh:1557`), the conflict-resolver gate (`review_conflict_resolve.sh:1402`) and the behavioural smoke (`review_synthesise_smoke.sh:921`). On a truncated workspace those would give false passes or false failures, so they must stay fail-closed. Only the summariser, which mostly reads reviewer outputs, opts in. It does so through a new opt-in env flag, default `0`. Its call at `summarize_reviewer_consensus.sh:376` sets the flag, and `review_untrusted_sandbox.sh` passes it to `review_untrusted_workspace.py` only when `action=prepare-ephemeral`. Writable `prepare` and `transfer` keep raising `snapshot size limit exceeded` / `size_limit`.\n\nBinding notes for the planner (they apply to all three choices):\n- Name the new flag after checking it is unique, for example `REVIEW_SNAPSHOT_CAP_DEGRADE`. Read it like `REVIEW_SNAPSHOT_SKIP_OVERSIZED` is read at line 1159.\n- With the flag set, copy files touched by the PR diff first. Stop copying before a file would pass `MAX_FILES` or `MAX_TOTAL`, and leave the skipped files out of the baseline, the same way oversized files are left out (lines 530-535).\n- Print a count-only line, `REVIEW_ISOLATION_SNAPSHOT cap_skipped=<n> cap=<files|bytes>`.\n- When the flag is off, keep raising the exact `ValueError(\"snapshot size limit exceeded\")` and the `reason=size_limit` token. Add a count-only detail that says which limit fired, with no paths.\n- In `summarize_reviewer_consensus.sh`, stop retrying early when the stderr shows a deterministic `reason=size_limit` / `entry_limit` rejection. Keep the same refusal line, rc 77, and the hard-fail `exit 1` path.\n- Add a regression test under `tests/` with both cases: more than `MAX_FILES` files, and more than `MAX_TOTAL` bytes made of files under 8 MiB each. Add a changelog fragment.\n- Do not change the other `prepare-ephemeral` callers, the caps, the host-fallback refusal, or the isolation guard.",
+  "fingerprint": "79d77f17f9184eda4ff8a23340a94ef6f222a914c2b0be5e1963361c88131f60",
+  "lineage": {
+    "issue_number": 11718,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51037541655",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51037541655",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11718"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261222105503_c61b904e76",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11718,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51037541655"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11718",
+  "timestamps": {
+    "created_at": "2026-12-22T10:55:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

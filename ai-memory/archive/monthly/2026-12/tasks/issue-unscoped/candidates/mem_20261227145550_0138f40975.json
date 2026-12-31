@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/codex_isolated_workspace.py:1603-1621 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `lockfile_regen_baseline` docstring (lines 1603-1607) still says the helper returns only the hash-matched host file and None otherwise, but the new fallback (lines 1613-1621) returns HEAD's parsed copy from `lockfile_regen_head_baseline` when the hash-matched host file is not valid JSON.\n  WHY: All four reviewers rated this SEVERITY: NIT, shown here as low. It causes no runtime failure, because the callers at lines 1737 and 1746 only use the result for deps_unchanged. However, the docstring contradicts the inline comment at 1615-1619, and a maintainer who trusts its \"exact file\" guarantee could misjudge the fail-closed skip/fail decision for no_grant/not_in_grant in lockfile_regen_handoff (line 2010).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/codex_isolated_workspace.py:1603-1606, 1613-1621 | severity=NIT | confidence=5\n  PROBLEM: The lockfile_regen_baseline docstring (\"Only returned when its sha256 matches the MANIFEST entry, so it is the exact file the agent started from; None otherwise (callers fail closed).\") contradicts the new fallback (`parsed = lockfile_regen_parse(data)` / `if parsed is None: parsed = lockfile_regen_head_baseline(host, name)`). That fallback returns HEAD's parsed copy when the hash-matched HOST file is not valid JSON, and the inline comment at 1615-1619 describes the new behaviour.\n  WHY: Nothing fails at runtime. The callers in lockfile_regen_plan (lines 1737 and 1746) only set deps_unchanged, which feeds the failed/skipped split for no_grant/not_in_grant in lockfile_regen_handoff (line 2010). A maintainer who trusts the \"exact file\" guarantee could misjudge when a skip is granted.\n- HARDENING: scripts/codex_isolated_workspace.py lockfile_regen_head_baseline, line 1627\n  PROBLEM: `capture_output=True` reads the whole HEAD blob into memory before the MAX_DEPS_MANIFEST_BYTES check at line 1631.\n  WHY: Suggested fix: run `git cat-file -s HEAD:<name>` first and return None when the size is over MAX_DEPS_MANIFEST_BYTES (about 4 lines).\n- HARDENING: scripts/codex_isolated_workspace.py lockfile_regen_head_baseline, the `f\"HEAD:{name}\"` argument\n  PROBLEM: `HEAD:<path>` resolves relative to the repository top level, not to cwd=host. This is correct today because HOST is `${workdir}`, but a HOST that is a subdirectory of a repository would read the wrong blob.\n  WHY: Suggested fix: use `f\"HEAD:./{name}\"` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/codex_isolated_workspace.py:1603-1607, 1613-1621 | severity=NIT | confidence=5\n  PROBLEM: The `lockfile_regen_baseline` docstring still says \"Only returned when its sha256 matches the MANIFEST entry, so it is the exact file the agent started from; None otherwise (callers fail closed)\", but the new fallback returns HEAD's parsed `package.json` through `lockfile_regen_head_baseline` when the hash-matched host file is not valid JSON.\n  WHY: No runtime failure. The code checks the hash, then falls back to HEAD, and still returns None when HEAD is missing, unreadable, too large or invalid. The documented contract is wrong and could mislead a maintainer. The callers at lines 1737 and 1746 show no behavioural problem.\n- The reviewer rejected the `HEAD:./<name>` hardening suggestion as unnecessary because `host` is the repository root. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/codex_isolated_workspace.py:1603-1606, 1613-1620 | severity=NIT | confidence=5\n  PROBLEM: The `lockfile_regen_baseline` docstring says the helper returns only the parsed host file whose hash matches the manifest entry, but when that host file is invalid JSON the new fallback returns the parsed `HEAD` copy.\n  WHY: The docstring misstates the helper's comparison contract for future callers. The current callers still receive the intended fallback baseline, so there is no immediate runtime failure. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/codex_isolated_workspace.py:1603-1607, 1613-1621 | severity=NIT | confidence=5\n  PROBLEM: The lockfile_regen_baseline docstring still states \"Only returned when its sha256 matches the MANIFEST entry, so it is the exact file the agent started from; None otherwise (callers fail closed)\", but the new fallback returns HEAD's parsed copy when the hash-matched host file cannot be parsed.\n  WHY: No runtime failure, but maintainers reading the docstring will assume a security-relevant comparison function always returns the byte-verified pre-run file. The inline comment at 1615-1619 contradicts the contract text above it.\n- HARDENING: scripts/codex_isolated_workspace.py lockfile_regen_head_baseline, line 1627 (`f\"HEAD:{name}\"`)\n  PROBLEM: `HEAD:<path>` resolves relative to the repository root, not to `cwd=host`. This is correct today, but if lockfile-regen-plan were handed a HOST that is a subdirectory of a repository, the fallback would silently read a different file as the baseline.\n  WHY: Suggested fix: use `f\"HEAD:./{name}\"`, or assert that `git rev-parse --show-toplevel` equals host before the read (2-4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d86678ead4f743c5762f2616841346db1b13f4be9a99b92efa83310b951612eb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12276,
+    "run_id": "52123933464",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52123933464",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227145550_0138f40975",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12276,
+    "run_id": "52123933464"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T14:55:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which resolution do you want for this drift?\nChoices:\nA) Put the #10717 gate-entry documentation back into the current `OPERATOR_STEP_DAILY_TICK_ENABLED` README row on the branch that carries #10717's `item_resolved` code. Keep `main`'s newer wording around it, and accept that the stale whole-row fingerprint stays quarantined. (RECOMMENDED)\nB) Treat it as a detector gap. Change `scripts/verify_integration_fingerprints.py` and its tests so that a whole-row README table fingerprint whose row was later rewritten on the base branch is not reported as persistent drift. Make no README content change.\nC) A+B: restore the documentation and also close the detector gap.\nD) No code change. The fingerprint is already quarantined, so close this tracker as noise.\nQ2: If the answer to Q1 includes A, which branch should the restored README text land on?\nChoices:\nA) The orchestrator integration branch behind open PR #10511 (the daily issue/PR audit and operator-steps project whose plan includes #10717 as Phase 5c). (RECOMMENDED)\nB) `main`, but only after #10717's `item_resolved` code is on `main`. This issue would wait on that project's final PR.\nC) Another branch or PR. Name it in your answer.\n**Note:** Q2 only matters when Q1 is A or C. With Q1:B or Q1:D, answer Q2 \"n/a\".",
+  "fingerprint": "f44bdf1d494a27a274849ea34cd4b88e24309243436647802e18d38d8c8c8a38",
+  "lineage": {
+    "issue_number": 11687,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50960484995",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50960484995",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261222031753_78c96c74e6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11687,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50960484995"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11687 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-22T03:17:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

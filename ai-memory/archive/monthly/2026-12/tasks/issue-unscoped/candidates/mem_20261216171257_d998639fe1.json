@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/env_gap_check.py:88-93 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: A valid HTTP-date `Retry-After` header raises ValueError in `int()` and is replaced with a fixed 60/120/180-second wait instead of the delay the header gives.\n  WHY: If the retry time is later than the fallback, retries can run out and the scan is reported incomplete and alerts; reviewers rated it NIT, and anthropic_claude-opus-5_5 chose not to raise it because the wait is capped at 300 s, GitHub sends seconds for secondary limits, and the failure is never silent.\n- tools/runner_scaler/env_gap_check.py:93 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: A negative numeric `Retry-After` passes `int()` and `time.sleep(min(wait, 300))` raises ValueError, which `check()` does not catch, so the scan stops without writing the summary, JSON or alert body.\n  WHY: This is a hardening suggestion only (fix: `time.sleep(max(0, min(wait, 300)))`, 1 line, risk score 1); GitHub does not send negative values, so it only guards against a malformed header.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/env_gap_check.py:93 | (HARDENING_SUGGESTION, risk score 1)\n  PROBLEM: A negative `Retry-After` gets through `int()` at line 89 and `time.sleep()` raises ValueError, which `check()` does not catch around `job_log` or `get_json`.\n  WHY: The scan stops without writing the summary, JSON or alert body; GitHub does not send negative values. Suggested fix: `time.sleep(max(0, min(wait, 300)))`.\n- tools/runner_scaler/env_gap_check.py:88-93 | (noted in Pass 1, explicitly not raised)\n  PROBLEM: An HTTP-date `Retry-After` gets a fixed 60/120/180 s wait.\n  WHY: Not raised: the cap at line 93 limits the extra wait to 120-240 s, GitHub sends seconds, and a failed retry already alerts as an incomplete scan.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/env_gap_check.py:89-91 | severity=NIT | confidence=4\n  PROBLEM: When Retry-After contains a valid HTTP-date, the ValueError handler substitutes a fixed 60/120/180-second delay rather than calculating the delay until that date.\n  WHY: If the specified retry time is later than those delays, the scan retries early and can exhaust its attempts before GitHub permits another request, reporting an incomplete scan and triggering an alert.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/env_gap_check.py:88-93 | severity=NIT | confidence=4\n  PROBLEM: A valid HTTP-date `Retry-After` header value raises `ValueError` in `int(...)` and falls back to `wait = 60 * (attempt + 1)`, so the header's actual delay is ignored.\n  WHY: When the HTTP-date is more than about 3 minutes out, all four retry attempts fire before that time and are rate-limited again; the scan then raises on `attempt == 3` and the run alerts an incomplete scan.\n- tools/runner_scaler/env_gap_check.py:93 | (HARDENING_SUGGESTION, risk score 1)\n  PROBLEM: A numeric but negative `Retry-After` passes the `int()` parse and `time.sleep()` with a negative argument raises `ValueError`.\n  WHY: Neither `check()`'s handlers around `job_log` nor `_open` catch it, so the scan crashes with a traceback and writes no summary JSON or alert body. Suggested fix: `time.sleep(max(0, min(wait, 300)))`.\n- tools/runner_scaler/env_gap_check.py:88-91 | (HARDENING_SUGGESTION)\n  PROBLEM: An HTTP-date `Retry-After` is degraded to a fixed fallback instead of being parsed.\n  WHY: Suggested fix: try `email.utils.parsedate_to_datetime(value)` before the fallback and compute the wait from the difference to now (about 5 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "537b25f882b21c1bff5bcb432ac7878b5494218951c5d301876265cd22d11da3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11399,
+    "run_id": "49847740378",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49847740378",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216171257_d998639fe1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11399,
+    "run_id": "49847740378"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T17:12:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10871,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10871\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10876\",\"pr_number\":10876,\"branch\":\"ai/issue-10871\",\"run_id\":\"47910962344\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47910962344\",\"changed_files\":[\"changelog.d/10871-repo-checks-plain-default-byte-exact.md\",\"scripts/render_validation_templates.py\",\"tests/test_render_validation_templates_env_overrides.py\",\"tests/test_validation_streaming_output.py\",\"workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2\",\"workflow-templates/validation-harness/python-mongo-repo-checks/validate.env.j2\"]}",
+  "fingerprint": "74f6b1104484bf60a7b9d54b20c9560434a52b259265d6ad58c02c55d9a73740",
+  "lineage": {
+    "issue_number": 10871,
+    "parent_ids": [],
+    "pr_number": 10876,
+    "run_id": "47910962344",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47910962344",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10876"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261207204115_24560bdc06",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10871,
+    "level": "run",
+    "pr_number": 10876,
+    "run_id": "47910962344"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10871: https://github.com/shubhodeep1/coding-workflows/pull/10876",
+  "timestamps": {
+    "created_at": "2026-12-07T20:41:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

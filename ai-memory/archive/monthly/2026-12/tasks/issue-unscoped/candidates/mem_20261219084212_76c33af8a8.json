@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1): scripts/unblock_judge.sh line 742 (`wb_query=(-f branch=\"${wb_branch}\" -F per_page=30)`) and scripts/unblock_ledger.py line 472 (`BRANCH_CHECK_EVER_PAGE = 30`)\n  PROBLEM: The check 1 page size is written in two files, and only a comment links them.\n  WHY: If one changes and the other does not, the `ever_inconclusive` test (`len(ever_runs) >= BRANCH_CHECK_EVER_PAGE`) stops matching a full page. A smaller shell page size disables it, a larger one makes a full page look like proof the workflow never ran there, and no test would fail.\n  SUGGESTED FIX: Name `BRANCH_CHECK_EVER_PAGE` in the shell comment above line 742. In `test_workflow_run_hold_wrong_branch_corrected`, assert `f\"per_page={ledger.BRANCH_CHECK_EVER_PAGE}\" in reads[1]`. Build the `ever-saturated` fixture with `ledger.BRANCH_CHECK_EVER_PAGE` (estimated 3 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1): scripts/unblock_ledger.py `BRANCH_CHECK_EVER_PAGE` and scripts/unblock_judge.sh `unblock_workflow_run_branch_read` (`-F per_page=30`)\n  PROBLEM: The same page size is held in two places, and only a comment links them.\n  WHY: A change to one side would not fail any test.\n  SUGGESTED FIX: In `tests/test_unblock_judge.py`, assert `f\"per_page={ledger.BRANCH_CHECK_EVER_PAGE}\"` in the check 1 read args (about 2 lines).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1): scripts/unblock_judge.sh line 740-742, the comment above `wb_query=(-f branch=\"${wb_branch}\" -F per_page=30)` in `unblock_workflow_run_branch_read`\n  PROBLEM: The check-1 page size 30 is duplicated with `BRANCH_CHECK_EVER_PAGE = 30` (scripts/unblock_ledger.py:472, consumed at line 884 for the `ever_inconclusive` keep path). The shell comment does not name `BRANCH_CHECK_EVER_PAGE`.\n  WHY: Changing one value without the other silently misclassifies the page: a larger shell page with the Python threshold unchanged would return `needs_recent` where the design says inconclusive, and the reverse also holds. No test ties the two values together. The only link is `ledger.BRANCH_CHECK_EVER_PAGE` building the saturated fixture (tests/test_unblock_judge.py:10795), which covers only the Python side.\n  SUGGESTED FIX: Extend the shell comment to \"# Must match BRANCH_CHECK_EVER_PAGE in scripts/unblock_ledger.py (ever_inconclusive).\" (estimated 1 line).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1060c402cf074e10cb98ae0f6c10e468ad61c884a697f4f55a803c994d31b216",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11523,
+    "run_id": "50464541452",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50464541452",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219084212_76c33af8a8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11523,
+    "run_id": "50464541452"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T08:42:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

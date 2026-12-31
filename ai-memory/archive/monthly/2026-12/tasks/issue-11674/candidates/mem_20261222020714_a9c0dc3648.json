@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What should the `unit-tests` legs split, and how should each part run?\nChoices:\nA) Keep the gate's current hand-picked list. Treat each command line in the \"Unit tests\" step as one entry, split the entries with `NR % total == index` across about 6 legs, and run each entry exactly as it runs today (`python3 tests/X.py` or `python3 -m pytest -q ...`). The tests covered and how they run stay the same; only which leg runs them changes. (RECOMMENDED)\nB) Keep the same hand-picked files, but use `pytest --collect-only` on just those files, group parametrized cases under their function (CI's rule), and split by function with `NR % total == index`. Legs come out more even, but the script-style files would then run under pytest instead of their own `__main__` runner. That can change results: setup in `__main__` is skipped, and some checks may not be collected at all.\nC) Drop the hand-picked list and use `tests-system-python`'s full `tests/` collection, split by function. This adds a lot of new tests to the gate. CI needs 30+ legs of about 20 minutes each for that collection, so it cannot fit in about 6 legs of 25 minutes or under a 45-minute timeout.\n**Note:** C conflicts with the issue's plan of about 6 legs, at most 25 minutes per leg and a ~45-minute timeout. Choosing it would need a new leg count and timeout and would send the issue back for re-clarification.",
+  "fingerprint": "1048112f8399aabbe475b6b3088155d4d5c0b27131f7839cbbd67530e626f224",
+  "lineage": {
+    "issue_number": 11674,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50950271740",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50950271740",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261222020714_a9c0dc3648",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11674,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50950271740"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11674 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-22T02:07:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/10914-drift-audit-startup-failure-coverage.md:6 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog says the coverage verdict stays `full` whenever the zero-log `::notice::` fires, but the notice condition (scripts/drift_audit.sh:830-835) does not check `missing_run_ids`, so coverage can be `partial` (scripts/drift_audit.sh:144) alongside the notice; it also does not fire when all runs are missing and none is unscannable.\n  WHY: Operators could read the changelog as saying the notice and a partial-coverage WARNING cannot appear together. The code is correct and only the documentation is wrong. All three reviewers rated it NIT (mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/10914-drift-audit-startup-failure-coverage.md:6 | severity=NIT | confidence=4\n  PROBLEM: The changelog says the coverage verdict stays `full` whenever the notice fires, and that the notice fires whenever none had a log. The notice (scripts/drift_audit.sh:830-835) does not check `missing_run_ids`, so coverage can be `partial` (line 144). It is not emitted when all runs are missing and none is unscannable.\n  WHY: An operator seeing the notice plus a \"Partial log coverage\" WARNING would read the changelog as saying they cannot co-occur. The code is correct.\n- HARDENING: tests/test_drift_audit_job.py, next to test_drift_audit_keeps_full_coverage_when_startup_failure_run_has_no_log(): no test reaches the new branch at scripts/drift_audit.sh:830-835. Suggested fix: add one case with a single `startup_failure` run whose log fetch fails, assert the notice text and `missing=0`, and call it from main() (about 10 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/10914-drift-audit-startup-failure-coverage.md:6 | severity=NIT | confidence=5\n  PROBLEM: The changelog says coverage stays full whenever the zero-log notice is emitted. The notice requires zero fetched logs and at least one unscannable run, but does not require `missing_run_ids` to be empty (scripts/drift_audit.sh:830-835; coverage partial at scripts/drift_audit.sh:144).\n  WHY: The audit can emit the notice while reporting partial coverage, which contradicts the operator guidance.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/10914-drift-audit-startup-failure-coverage.md:6 | severity=NIT | confidence=4\n  PROBLEM: The claim holds only in the all-unscannable case. The notice at scripts/drift_audit.sh:830 does not check `missing_run_ids`, so coverage can be `partial` (scripts/drift_audit.sh:144) with the Telegram alert escalating to WARNING (scripts/drift_audit.sh:1063-1064). The notice does not fire when all runs are missing and none is unscannable.\n  WHY: An operator would conclude the notice guarantees `full` coverage and no WARNING, but in the mixed case a partial-coverage WARNING still fires.\n- HARDENING: tests/test_drift_audit_job.py, next to test_drift_audit_keeps_full_coverage_when_startup_failure_run_has_no_log() (around lines 944-975), plus one line in main(): the zero-logs notice branch (scripts/drift_audit.sh:830-835) has no test, neither the pure all-unscannable case (coverage `full`) nor the mixed case (coverage `partial`). Suggested fix: add one test for the all-unscannable case, optionally a second for the mixed case, and wire both into main() (about 12 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b112f730ca0ee39b66b8563349dd64e74016c06b9af7df399116bd61b99be919",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10914,
+    "run_id": "48019982805",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48019982805",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208093631_a62137620a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10914,
+    "run_id": "48019982805"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T09:36:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

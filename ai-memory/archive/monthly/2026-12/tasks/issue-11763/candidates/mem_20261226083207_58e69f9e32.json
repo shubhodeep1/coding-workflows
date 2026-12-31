@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11763,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11763\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12147\",\"pr_number\":12147,\"branch\":\"ai/issue-11763\",\"run_id\":\"51913906701\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51913906701\",\"changed_files\":[\".github/workflows/ci.yml\",\"changelog.d/11763-heal-step-three-way-split.md\",\"tests/test_ci_poll_test_sharding.py\"]}",
+  "fingerprint": "e3d2facbaf0cf5402330e3b71b2c940ac2700ce128606d83400a6376dbf309d8",
+  "lineage": {
+    "issue_number": 11763,
+    "parent_ids": [],
+    "pr_number": 12147,
+    "run_id": "51913906701",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51913906701",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12147"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226083207_58e69f9e32",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11763,
+    "level": "run",
+    "pr_number": 12147,
+    "run_id": "51913906701"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11763: https://github.com/shubhodeep1/coding-workflows/pull/12147",
+  "timestamps": {
+    "created_at": "2026-12-26T08:32:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

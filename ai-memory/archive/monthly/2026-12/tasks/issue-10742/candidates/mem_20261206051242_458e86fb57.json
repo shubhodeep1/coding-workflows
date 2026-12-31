@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Every seed PR writes the same placeholder `scripts/run_validation_repo_checks.sh`. What should count as \"the repo ships the script\" when deciding to switch from `python-mongo-flask` to `python-mongo-repo-checks`?\nChoices:\nA) Count it only if the file is on the consumer's default branch and is not byte-identical to the placeholder in `examples/validation-fixtures/run_validation_repo_checks.sh`. Real flask repos that were seeded earlier then stay flask when discovery runs again. (RECOMMENDED)\n   **Note:** if mongo-explorer's copy is still the unedited placeholder, this rule would not have changed its seed. Its config fix is already tracked separately in shubhodeep1/mongo-explorer#98.\nB) Count any file at that path, placeholder included. Every flask consumer seeded before would then get a \"discovery proposes type change\" PR the next time discovery runs.\nC) Count it only if the file is present and the discovered manifest also says the app has no GET health route (for example, a GET probe can never pass).\nQ2: binance-blessings' `.ai/validate.yml` is not in this repository. What `entry` and `custom_tests` should be seeded for `python-mongo-repo-checks`?\nChoices:\nA) Leave `entry` out, because the repo-checks templates never read it, and seed `custom_tests: [\"bash scripts/run_validation_repo_checks.sh\"]`. (RECOMMENDED)\nB) Seed the same `custom_tests` as A, and keep whatever `entry` discovery produced, once it passes the new flask-target rule.\nC) Use binance-blessings' exact values, pasted into the `/answer` reply (both the `entry` value and the full `custom_tests` list).",
+  "fingerprint": "d44bb2e280adf1674f1da58fa4663bb63c4ea747fb5e40cda65f7bbe85faa07f",
+  "lineage": {
+    "issue_number": 10742,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47611362418",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47611362418",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261206051242_458e86fb57",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10742,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47611362418"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10742 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-06T05:12:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11060,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11060\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11063\",\"pr_number\":11063,\"branch\":\"ai/issue-11060\",\"run_id\":\"48541982121\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48541982121\",\"changed_files\":[\".github/workflows/cs_investigate.yml\",\".github/workflows/issue_dedup_gate.yml\",\"changelog.d/11060-stable-tag-support-peel.md\",\"tests/test_cs_investigate.py\",\"tests/test_stable_tag_support_peel.py\"]}",
+  "fingerprint": "79b1207eee83d94d9391b1cde07c64caba405304f78df03ac213fa75a06068e4",
+  "lineage": {
+    "issue_number": 11060,
+    "parent_ids": [],
+    "pr_number": 11063,
+    "run_id": "48541982121",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48541982121",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11063"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261210122515_66588aef32",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11060,
+    "level": "run",
+    "pr_number": 11063,
+    "run_id": "48541982121"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11060: https://github.com/shubhodeep1/coding-workflows/pull/11063",
+  "timestamps": {
+    "created_at": "2026-12-10T12:25:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

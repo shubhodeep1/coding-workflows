@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:16722-16735 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: When the labels read fails, `TRACKING_LABELS` is `[]`, but a trusted `/approve-supersede` comment can still approve the verdict and the pending record is deleted. The cleanup only removes labels found in the fetched snapshot, so `ai:supersede-pending` is never removed. If removing only that label fails, the error is not reported either, because the error branch checks only `isa_label_present`.\n  WHY: The awaiting gate at line 19556 re-applies the label only while a pending record exists, and later polls return early without one, so `ai:supersede-pending` stays on the tracking issue with no retry path. Both reviewers rated this NIT (mapped to low); sonnet calls it cosmetic and notes it grants nothing.\n- scripts/orchestrate_poll_process.sh:`_integration_supersede_check_approval` dispatch block, before `return 0` (lifetime-cap check at line 19571) | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The approval handler runs before the lifetime-cap check in `heal_integration_branch_conflict`, then dispatches the resolver and adds `integration_conflict_total_dispatches + 1` without comparing against `INTEGRATION_CONFLICT_LIFETIME_MAX`.\n  WHY: If the verdict's own slot brought the total to the cap, an approval still dispatches once more, so the total can exceed the cap by one (bounded to one per approved verdict). The reviewer rated this NIT (mapped to low) and notes it was raised in earlier rounds and the last run did not make it worse.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/orchestrate_poll_process.sh:`_integration_supersede_check_approval`, approved path (about lines 16722-16735, `isa_remove_args` built from `isa_pending_label_present`) | severity=NIT | confidence=4\n  PROBLEM: When the labels read fails, `TRACKING_LABELS` is `[]` and a trusted `/approve-supersede` comment can still approve the verdict. The record is deleted, but `isa_pending_label_present` is false, so `ai:supersede-pending` is never removed.\n  WHY: The awaiting gate at line 19556 re-applies the label only while a pending record exists, so the leftover label stays as a cosmetic inconsistency. It grants nothing, and a later verdict re-applies it anyway.\n- scripts/orchestrate_poll_process.sh:`_integration_supersede_check_approval` dispatch block, before `return 0` | severity=NIT | confidence=3\n  PROBLEM: The approval handler runs before the lifetime-cap check in `heal_integration_branch_conflict` (line 19571), then dispatches and adds `integration_conflict_total_dispatches + 1` without comparing against `INTEGRATION_CONFLICT_LIFETIME_MAX`.\n  WHY: The total can exceed the cap by one per approved verdict, after which the next tick's cap check parks the project. This was raised in earlier rounds and the last run did not make it worse.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:16722-16735; label-read fallback at 7024-7026; pending-state early return at 16490-16491 | severity=NIT | confidence=5\n  PROBLEM: Approval cleanup only queues removals for labels present in the fetched TRACKING_LABELS snapshot. If the labels read fails, get_issue_labels_json returns [], a trusted approval comment is still processed, the pending state is deleted, no removal is attempted, and later polls return early. A failed removal of only ai:supersede-pending is not reported because the error branch checks only isa_label_present.\n  WHY: ai:supersede-pending can stay on the tracking issue after approval, contrary to the required cleanup, with no retry path to remove it.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "66d8c66a9795b0256859be3ceb21c7034d5abf910b65056264367fddfd537148",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12430,
+    "run_id": "52412936456",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52412936456",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229001930_e10498f371",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12430,
+    "run_id": "52412936456"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T00:19:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

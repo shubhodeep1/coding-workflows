@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should `ai:acceptance-unmet` be reconciled when a review round makes no editor changes (no commit)?\nChoices:\nA) When the editor made no changes and the PR currently carries `ai:acceptance-unmet`, run only the done-check tests on the unchanged PR head inside the existing \"Pre-push affected-test gate\" step, score them, and let \"Sync done-check label\" run on that result. The extra test cost only applies to PRs that carry the label, and no new job is added. (RECOMMENDED)\nB) Same as A, but score the done-check on every round without an edit, whether or not the label is present. This also catches a head that later falls back to unmet, but every review round of every PR pays for a test run.\nC) Do not run the tests again. Reconcile the label from existing signals instead, for example remove it once the PR's final CI passes all of the done-check's test IDs. That needs a mapping from CI results to done-check tests, which does not exist today.\nD) Only widen the `if:` as the audit proposed. Per the code above, this has no effect until scoring exists on runs without an edit, so the four example PRs would still merge with the label.\n   **Note:** D does not meet the issue's goal of correct labels on merged PRs. Choose it only if you accept a change that does nothing yet.",
+  "fingerprint": "35c51a6e3d3e36803e69fe9b0245d2d0cb5e286a1008f0f32f2cf7dd30920522",
+  "lineage": {
+    "issue_number": 12098,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51910134810",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51910134810",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226064255_d9a313d6b6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12098,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51910134810"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12098 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T06:42:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

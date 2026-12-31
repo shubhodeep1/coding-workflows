@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How did CI job `tests-system-python (22)` fail in the push CI run for `6bd0b5dbf7eb7dcb535a91d0574276a1628835f5` (`CI / lint` check-run 154397248820)? Please paste the matching log lines in your `/answer`.\nChoices:\nA) A pytest test failed (in the catch-all slice, the \"Review-blocked judge label propagation contract test\" step, or the \"Regression tests wired by the CI wiring guard (part 2)\" step). Paste the failed step's name, the `FAILED tests/...::<name>` lines and the assertion or traceback. (RECOMMENDED)\nB) Test collection failed (\"Test collection of tests/ failed / reported errors on the system Python\"). Paste the collection traceback.\nC) The job hit its 30-minute `timeout-minutes` or was cancelled. Paste the last lines of the log, including any faulthandler stack dump.\nD) A re-run of the same SHA passed, and the original log shows a transient error (network, runner or flaky test). The plan records it as transient and makes no code change. **Note:** with D, Q2 does not apply.\nQ2: If the log shows the bug is in `tools/runner_scaler/bootstrap/runner-boot.sh` and not in a stale test, may the fix edit files outside this issue's heal scope (`.github/workflows/test-and-mark-stable.yml`, `scripts/release_ci_gate.sh`, `tests/**`, `changelog.d/*.md`)?\nChoices:\nA) Yes. Widen the scope to include `tools/runner_scaler/bootstrap/runner-boot.sh` and an `agents.d/*.md` fragment if one is needed. Keep the `tool_cache_parent_unwritable` self-check. (RECOMMENDED)\nB) No. Fix only tests and changelog files. If the script itself is wrong, the implementation stops with `BLOCKED:`.",
+  "fingerprint": "738b06386da309eb8ab904afd447568ceaf926ae10cd42ad35f360ae7c605bfb",
+  "lineage": {
+    "issue_number": 11454,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50100252125",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50100252125",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261217163433_81d4940980",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11454,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50100252125"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11454 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-17T16:34:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR Acceptance table lists `tests/test_support_script_single_source.py` as a test target.\n  expected_change_site: Test verification for the updated clarify support-staging paths in `.github/workflows/clarify.yml` and `scripts/stage_support_for_phase.sh`.\n  confidence=3\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR Acceptance table records this test as `not run`; the current check-run context does not show a completed test result for it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: The PR Acceptance table lists `tests/test_support_script_single_source.py` as a test target.\n  Expected change site: Test verification for the updated clarify support-staging paths in `.github/workflows/clarify.yml` and `scripts/stage_support_for_phase.sh`.\n  Evidence of absence: The PR Acceptance table records this test as `not run`; the current check-run context does not show a completed test result for it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "14fe1c26b6fe1d6b57253ac79fa6a6a55ff363bf02aed97edfd372c3521dd845",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10999,
+    "run_id": "49017253421",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49017253421",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212195029_8b9a24c8de",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10999,
+    "run_id": "49017253421"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-12T19:50:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

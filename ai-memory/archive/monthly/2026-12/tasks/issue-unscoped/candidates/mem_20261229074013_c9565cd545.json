@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/config.py:boot_timeout_seconds comment (also changelog.d/runner-slow-boot-limit.md:2) | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The comment and changelog describe the extra wait as applying only when creates are refused, but `_ci_boot_outcome` (reconcile.py:1790-1796) also holds the first droplet's failure while its spare's boot is pending, so a replacement that is created but never boots also delays the reroute and pause by about 6 minutes.\n  WHY: Nothing breaks, but an operator could conclude jobs lose no time whenever creates succeed, which is wrong for a broken image. The reviewer rated it NIT, which maps to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/config.py:boot_timeout_seconds comment (also changelog.d/runner-slow-boot-limit.md:2) | severity=low (source: NIT) | confidence=3\n  PROBLEM: The comment and changelog describe the extra wait as applying only when creates are refused, but `_ci_boot_outcome` (reconcile.py:1790-1796) also holds the first droplet's failure while its spare's boot is pending, so a replacement that is created but never boots also delays the reroute and pause by about 6 minutes.\n  WHY: Nothing breaks, but an operator could conclude jobs lose no time whenever creates succeed, which is wrong for a broken image. The PR description's \"Limits\" section states this case correctly.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===",
+  "fingerprint": "410624814b4188c95b94fc9765fb5a54a8a823597f8b64c8c9248a0155ce6650",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12471,
+    "run_id": "52473008770",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52473008770",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229074013_c9565cd545",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12471,
+    "run_id": "52473008770"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-29T07:40:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

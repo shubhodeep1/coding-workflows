@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_judge.sh:1975-1980 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The `except Exception: fenced = [False] * len(lines)` fallback in the `edit_files_touched` heredoc silently treats every line as unfenced when the fence helper import or call fails, so the override paths can be written into a fenced example `files_touched:` block (the #10064 shape) with no log line.\n  WHY: The real grant stays unchanged while the op still exits 0, so the scope stays blocked with no diagnostic. Severity disagreement: anthropic_claude-sonnet-5_5 and google_gemini-3_1-flash-lite said MAJOR, while minimax_minimax-m3 and z-ai_glm-5_3-flash said NIT. The highest is used, and MAJOR is mapped to high.\n- tests/test_unblock_judge.py:1056-1072 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: `_run_edit_files_touched` passes only two argv entries, so `sys.argv[3]` raises IndexError and the test always exercises the silent fallback. No test covers the case where the fence helper loads and a fenced example precedes the real grant.\n  WHY: A regression in the #10689 fence handling would not be caught by CI. All three reviewers rated this NIT, which is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/unblock_judge.sh:1975-1980 | severity=MAJOR | confidence=3\n  PROBLEM: Any failure to import or run the fence helper is swallowed silently and every line is treated as unfenced. A fenced example `files_touched:` block ahead of the real grant then receives the override paths.\n  WHY: The heredoc still exits 0 and the PATCH is posted, but the real grant is unchanged and the issue stays `ai:scope-blocked`.\n- tests/test_unblock_judge.py:1056-1072 | severity=NIT | confidence=4\n  PROBLEM: `_run_edit_files_touched` passes only two argv entries, so only the silent-fallback path is tested.\n  WHY: The #10689 fix is untested, so a regression would not be caught by CI.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/unblock_judge.sh:1978 | severity=MAJOR | confidence=4\n  PROBLEM: The `except Exception` block in the `edit_files_touched` heredoc defaults the fenced mask to False for all lines on any failure.\n  WHY: Fenced code blocks such as quoted grant examples are then treated as grant definitions, which can lead to incorrect PR patches.\n- scripts/unblock_judge.sh:1978 | severity=MAJOR | confidence=4\n  PROBLEM: The try-except suppresses all exceptions and logs nothing, so there is no sign that fence masking was bypassed.\n  WHY: Debugging is very difficult when the script falls back to unsafe behavior without any diagnostic.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/unblock_judge.sh:1975-1980 | severity=NIT | confidence=3\n  PROBLEM: The bare `except Exception` around the `_files_touched_fence_mask` import and call catches every failure mode and falls back to an all-unfenced mask. The block search can then target a fenced example, and no diagnostic is emitted.\n  WHY: The fallback is unreachable in production today, because three argv entries are passed at line 1967. But the test passes two, so `sys.argv[3]` raises IndexError and the test only covers the fallback. A renamed guard module or an empty SUPPORT_DIR would silently make every patch target the wrong block.\n- scripts/unblock_judge.sh:1975-1980 | severity=NIT | confidence=3\n  PROBLEM: Viewed from the edge-case lens, the silent fallback is the only path the test exercises. A regression in `_files_touched_fence_mask` would be invisible to CI.\n  WHY: A future change to the helper can break the success path with no signal, and every op would fall back to an unmasked scan.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_judge.sh:1975-1980 | severity=NIT | confidence=3\n  PROBLEM: When the guard import fails, the fallback mask marks every line unfenced. The block search can then select a `files_touched:` key inside a fenced example (the #10064 behaviour), and the failure is swallowed with no log line.\n  WHY: The override paths are appended to the quoted example, so the scope extension silently does not take effect and the item re-blocks. Reachability is limited to a degraded checkout, and the test harness passes only two argv entries, so it always exercises the fallback.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a182c8591de7134e7911c2be811c2d9d4a0ef7a533a8c43a536bcc84b7c9fa47",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10683,
+    "run_id": "47564130027",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47564130027",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205203816_1860eba3c8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10683,
+    "run_id": "47564130027"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T20:38:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

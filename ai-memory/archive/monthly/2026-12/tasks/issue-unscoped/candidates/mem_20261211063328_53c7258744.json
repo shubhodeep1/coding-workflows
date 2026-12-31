@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cBound the runner wait separately, with the same runner-wait cap\u201d and have that cap apply before the completion watch starts.\n  expected_change_site: `scripts/dispatch_and_watch_workflow_run.sh`, runner-aware completion deadline and queued-run timeout handling.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The deadline is set to dispatch time plus the completion timeout plus the runner-wait cap (lines 1001-1011). If the child never gets a runner, it reaches the cap handling only after that combined deadline (lines 1066-1070). Thus the cap does not independently bound runner wait: for example, the standalone validate watch can wait 1800 + 3600 seconds without a runner, rather than stopping after its 3600-second runner-wait cap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cBound the runner wait separately, with the same runner-wait cap\u201d and have that cap apply before the completion watch starts.\n  Expected change site: `scripts/dispatch_and_watch_workflow_run.sh`, runner-aware completion deadline and queued-run timeout handling.\n  Evidence of absence: The deadline is set to dispatch time plus the completion timeout plus the runner-wait cap (lines 1001-1011). If the child never gets a runner, it reaches the cap handling only after that combined deadline (lines 1066-1070). Thus the cap does not independently bound runner wait: for example, the standalone validate watch can wait 1800 + 3600 seconds without a runner, rather than stopping after its 3600-second runner-wait cap.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "fa1be6297f4e142ef17310bba4751b965d37d3d998a11af6edcfb6cb6abbd693",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11105,
+    "run_id": "48723923869",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48723923869",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211063328_53c7258744",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11105,
+    "run_id": "48723923869"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T06:33:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_base_ci_gate.sh:590-606 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: `_pipeline_wip_cap_security_followup` trusts the ai:security label and a body marker but never checks who wrote the issue or its body, unlike plan_security_link in scripts/orchestrate_lib.py:6200-6224, which requires the finding issue's author to match trusted_login.\n  WHY: A user who can edit an issue body while its ai:security label stays can add the marker and an open PR number, so the issue skips the cap without being written by the trusted security-audit identity. The source severity was MAJOR. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash all said the label-only trust anchor is a documented choice and did not flag it.\n- agents.d/pipeline-wip-cap.md:25 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The new reason token `security_followup_of_in_flight_pr` (emitted at scripts/plan_base_ci_gate.sh:879-881) is missing from the contractual `PIPELINE_WIP_CAP` reason enum in the `Stable log prefixes (contractual)` registry fragment.\n  WHY: Nothing fails at runtime, but once fragments fold into agents.md the contractual registry will list fewer reason tokens than the helper emits, and log-analysis consumers key on the declared tokens. The source severity was NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A trusted `<!-- ai:security-finding:` first body line\" is required for the security-follow-up exemption.\n  expected_change_site: scripts/plan_base_ci_gate.sh::_pipeline_wip_cap_security_followup\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The helper takes only labels and body, checks the `ai:security` label and the marker prefix, and does not check the issue author or body author against a trusted identity; the PR documentation says the body author is not checked. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash all said this is not a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_base_ci_gate.sh:_pipeline_wip_cap_security_followup, lines 590-606 | severity=MAJOR | confidence=4\n  PROBLEM: The exemption trusts the ai:security label and a body marker but never checks who wrote the issue or its body. The existing plan_security_link logic in scripts/orchestrate_lib.py:6200-6224 requires the finding issue's author to match trusted_login.\n  WHY: A user who can edit an issue body while its ai:security label stays can add the marker and an open PR number. The helper then lets the issue skip the cap even though the trusted security-audit identity did not write the follow-up.\n- TASK_GAP\n  Requirement: \"A trusted `<!-- ai:security-finding:` first body line\" is required for the security-follow-up exemption.\n  Expected change site: `scripts/plan_base_ci_gate.sh::_pipeline_wip_cap_security_followup`\n  Evidence of absence: The helper takes only labels and body, checks the `ai:security` label and the marker prefix, and does not check the issue author or body author against a trusted identity. The PR documentation says the body author is not checked, so the required trusted-origin check is missing.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/pipeline-wip-cap.md:line 25, the `Stable log prefixes (contractual)` registry entry for `PIPELINE_WIP_CAP` | severity=NIT | confidence=4\n  PROBLEM: The PR adds the reason token `security_followup_of_in_flight_pr` (emitted at scripts/plan_base_ci_gate.sh:879-881 via `_pipeline_wip_cap_log pass`) and updates the script's own reasons comment (~line 395). The contractual reason enum in the registry fragment was not extended and still reads `reason=<disabled|input_invalid|priority_exempt|in_flight_lookup_failed|already_in_flight|cap_reached|slot_free|queue_waiting|release_blocker_dependency>`. In the precedent, #11006 added `release_blocker_dependency` to that same line.\n  WHY: Nothing fails at runtime; this is log-key contract drift. After fragments fold, the contractual registry will list fewer reason tokens than the helper emits.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "52824c23ff21c23212463c7011c12117cd87067140a8b86b707ffb4e1c11c5e6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11611,
+    "run_id": "50688176281",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50688176281",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220224109_1a52aa9760",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11611,
+    "run_id": "50688176281"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-20T22:41:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

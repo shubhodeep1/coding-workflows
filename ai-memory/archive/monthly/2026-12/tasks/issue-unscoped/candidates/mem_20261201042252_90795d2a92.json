@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_apply_fixes.sh:1422 | severity=medium | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The character filter regex `[^A-Za-z0-9 ._/:,()+-]` is overly restrictive and removes legitimate characters such as `&`, `=` and `?`.\n  WHY: Removing these characters can make output less readable or damage information. The previous regex `[^A-Za-z0-9 ._/&:,()+-]` was safer. Severity was not stated by the source, so medium is assumed. Other reviewers judged the same `&` removal correct and closed against URL and entity reconstruction.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Findings with no repository change site (`CHANGE_SITE: none`) must surface as author-side notes (`review_no_change_site_notes.tsv`) in the editor-summary comment and reach the editor scope exception, including on a same-head partial resume.\n  expected_change_site: scripts/review_autofix_step_partial_finalize.sh:372-389 (artifact snapshot) and scripts/review_apply_fixes.sh::_review_unreachable_rebuild_from_ledger (lines 1492-1525)\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna]\n  EVIDENCE: scripts/review_autofix_step_partial_finalize.sh:372-389 omits `review_no_change_site_notes.tsv`, scripts/review_apply_fixes.sh:1500-1522 rebuilds only rows with STATUS `unreachable` (line 1502) and not `accepted-residual` notes. agents.d/10438-review-no-change-site-notes.md documents the gap. Severity disagreement: MAJOR (gemini, luna) vs NIT (minimax).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_apply_fixes.sh:1422 | severity=medium | confidence=4\n  PROBLEM: The character filter regex is overly restrictive and removes legitimate characters.\n  WHY: The regex `[^A-Za-z0-9 ._/:,()+-]` removes `&`, `=` and `?`. The previous regex `[^A-Za-z0-9 ._/&:,()+-]` was safer.\n- TASK_GAP: Requirement: Implement persistence for the author-side notes (`review_no_change_site_notes.tsv`) during partial-resume rounds so they are not lost on same-head resumptions.\n  Expected change site: scripts/review_autofix_step_partial_finalize.sh and scripts/review_apply_fixes.sh::_review_unreachable_rebuild_from_ledger\n  Evidence of absence: The partial-finalize snapshot's artifact list at scripts/review_autofix_step_partial_finalize.sh:372-389 omits `review_no_change_site_notes.tsv`. On same-head resume, `_review_unreachable_rebuild_from_ledger` at scripts/review_apply_fixes.sh:1492-1525 rebuilds only entries with `STATUS=unreachable`. This is documented as a known gap in `agents.d/10438-review-no-change-site-notes.md`.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP: Requirement: Review findings with no repository change site (`CHANGE_SITE: none`) must surface as author-side notes in the editor-summary comment and reach the editor scope exception on every round, including a same-head partial resume.\n  Expected change site: scripts/review_autofix_step_partial_finalize.sh:372-389 and scripts/review_apply_fixes.sh:_review_unreachable_rebuild_from_ledger:1492-1525\n  Evidence of absence: scripts/review_autofix_step_partial_finalize.sh:372-389 does not list `review_no_change_site_notes.tsv`. scripts/review_apply_fixes.sh:1500-1522 emits rows only when `st == \"unreachable\"` (line 1502). The agents fragment documents the gap, but the fix files are outside the plan grant's `files_touched`. The failure mode is a UX gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING scripts/review_apply_fixes.sh (safe_summary, around line 1420) | HARDENING_RISK_SCORE=1\n  Issue: The comment documenting the \"filter first, disarm second\" ordering sits above the filter, not above the disarm regex.\n  Suggested fix: Move the two-line rationale comment above the disarm regex (about 3 lines).\n- HARDENING scripts/review_apply_fixes.sh (_review_unreachable_editor_scope_note, around lines 1455-1486) | HARDENING_RISK_SCORE=2\n  Issue: If the path file holds only invalid path rows, the scope paragraph is silently omitted. The new author-side branch has the same blind spot.\n  Suggested fix: Log a `::warning::` naming the file and the rejected count (about 6 lines).\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: Findings with no repository change site must be recorded and surfaced as author-side notes so they are not lost.\n  Expected change site: `scripts/review_autofix_step_partial_finalize.sh` artifact snapshot and `scripts/review_apply_fixes.sh::_review_unreachable_rebuild_from_ledger`.\n  Evidence of absence: `scripts/review_autofix_step_partial_finalize.sh:372-389` does not copy `review_no_change_site_notes.tsv`. `scripts/review_apply_fixes.sh:1500-1521` rebuilds only ledger entries with `STATUS: unreachable`, so the `accepted-residual` author-side notes and editor-scope exception are not restored.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "040af7bba725ab087305e75d72a994221788632e342a845ed3255beb7fe4517a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10441,
+    "run_id": "46572014048",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46572014048",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201042252_90795d2a92",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10441,
+    "run_id": "46572014048"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T04:22:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

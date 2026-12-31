@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nI picked 1A and 2A, so the code doesn't change. #10564 already made the change this audit plan asks for, and the plan phase should close this issue as already done by #10564 (not planned).\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The function the plan names already does the requested lookup, so its root cause is out of date. In `scripts/review_apply_fixes.sh`, `review_unreachable_followup_sync` (lines 1270-1294) runs one `gh issue list --state open` lookup whenever the ledger holds no number, not only when it holds the `orphan` marker. Only on the orphan path does a failed lookup skip the create (lines 1287-1290). On the plain path it logs `lookup_failed=1` and creates (lines 1291-1292), which is the design #10564 chose on purpose and documents in the contract comment at lines 1179-1187. `tests/test_review_unreachable_followup.py` already covers the plan's test (a) in `test_missing_ledger_number_comments_on_existing_followup` (line 1347) and test (b) in `test_missing_ledger_number_no_match_creates_after_lookup` (line 1365). The plan's test (c), \"lookup fails \u2192 no create\", contradicts the deliberate `test_plain_path_lookup_failure_still_creates` (line 1377). The duplicates the audit cites (#10262, #10278, #10312, #10314) were filed before #10564, which has a higher number, so they don't show the current code is wrong. Option B would hold findings back during a GitHub outage to stop a duplicate that only occurs when a lost ledger cache coincides with a failed lookup. Option C can't reliably tell a first round apart from a lost cache, because a cache miss also leaves no ledger file (see `_simulate_ledger_cache_miss`, line 1336).\nQ2: The plan itself calls `--state all` optional. The existing lookup at line 1282 deliberately matches only open issues. Commenting on a closed follow-up doesn't reopen it, so the pipeline would never act on the new findings there. Reopening (option C) would add an API call and a reopen permission, which goes against the minimal-change rule. Keeping `--state open` means a closed, resolved follow-up gets a fresh issue, which is the correct outcome.\n\nSETUP REQUIRED:\n- None.",
+  "fingerprint": "480827d3d05673803a3d16d887af4de7b94a2120195eac2a0522e12c4dfa97aa",
+  "lineage": {
+    "issue_number": 11916,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51528940554",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51528940554",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11916"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261224064917_b6bafe019f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11916,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51528940554"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11916",
+  "timestamps": {
+    "created_at": "2026-12-24T06:49:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

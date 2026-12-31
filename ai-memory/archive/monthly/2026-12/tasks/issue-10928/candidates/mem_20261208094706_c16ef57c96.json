@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10928,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10928\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10936\",\"pr_number\":10936,\"branch\":\"ai/issue-10928\",\"run_id\":\"48022482801\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48022482801\",\"changed_files\":[\"agents.d/10928-heal-dedup-run-id-search.md\",\"changelog.d/10928-heal-dedup-run-id-search.md\",\"scripts/workflow_failure_heal_intake.sh\",\"tests/test_heal_intake_dedup_gate.py\",\"tests/test_workflow_failure_heal.py\"]}",
+  "fingerprint": "646046f0c5fd2a9d5e0e2c255a5049ab07e1831e08f4a3ef4b4278707a9be04d",
+  "lineage": {
+    "issue_number": 10928,
+    "parent_ids": [],
+    "pr_number": 10936,
+    "run_id": "48022482801",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48022482801",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10936"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261208094706_c16ef57c96",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10928,
+    "level": "run",
+    "pr_number": 10936,
+    "run_id": "48022482801"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10928: https://github.com/shubhodeep1/coding-workflows/pull/10936",
+  "timestamps": {
+    "created_at": "2026-12-08T09:47:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

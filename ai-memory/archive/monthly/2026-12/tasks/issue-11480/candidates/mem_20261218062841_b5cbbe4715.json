@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11480,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11480\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11482\",\"pr_number\":11482,\"branch\":\"ai/issue-11480\",\"run_id\":\"50237571943\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/50237571943\",\"changed_files\":[\"changelog.d/11480-live-copy-sync-mtime.md\",\"scripts/sync_claude_live_copies.py\",\"tests/test_claude_template_live_parity.py\"]}",
+  "fingerprint": "78fcc133c757749c13206f4290e61214f3d88cab36fa0b0962fde3c171983b97",
+  "lineage": {
+    "issue_number": 11480,
+    "parent_ids": [],
+    "pr_number": 11482,
+    "run_id": "50237571943",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50237571943",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11482"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261218062841_b5cbbe4715",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11480,
+    "level": "run",
+    "pr_number": 11482,
+    "run_id": "50237571943"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11480: https://github.com/shubhodeep1/coding-workflows/pull/11482",
+  "timestamps": {
+    "created_at": "2026-12-18T06:28:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:338-342 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: PREPUSH_RESOLVER_UNVERIFIED_SKIP_LINE (and the matcher in _prepush_unverified_reasons_from_full_logs, about lines 3531-3537) does not match the scoped-gate recheck line `outcome=warning reason=scope_selected_none|scope_inherited fallback=unverified`. The gate prints that line in `_resolver_prepush_gate_scope_recheck` (scripts/review_conflict_resolve.sh:2066-2071), removes result.json, and no detail line follows.\n  WHY: Parks through this path get no `prepush_unverified_reasons` on the `resolver_terminal` entry, or inherit a stale reason from an earlier line, so the changelog's attribution promise fails. Reviewers rated it MAJOR; it is mapped to high here.\n- scripts/collect_workflow_logs.py:325 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: PREPUSH_RESOLVER_DETAIL_MARKER is dead code, and its comment no longer describes the active prefilter, PREPUSH_RESOLVER_GATE_LINE_MARKER.\n  WHY: It has no runtime effect, but the comment is misleading. Sonnet-5_5 rated it NIT. Opus and GLM raised it only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/collect_workflow_logs.py:338-342 (PREPUSH_RESOLVER_UNVERIFIED_SKIP_LINE; matcher about 3531-3537; shell side scripts/review_conflict_resolve.sh lines 2066-2071) | severity=MAJOR | confidence=4\n  PROBLEM: The skip regex covers only `outcome=skipped reason=step_budget|gate_dir`. It misses the scope-recheck `outcome=warning reason=scope_selected_none|scope_inherited fallback=unverified` line. That path removes result.json, so no detail line follows.\n  WHY: The run's last `resolver_terminal` entry gets no `prepush_unverified_reasons`, or inherits a stale reason from an earlier attempt.\n- scripts/collect_workflow_logs.py:325 (hardening) | PREPUSH_RESOLVER_DETAIL_MARKER is unreferenced and its comment is stale. Update the comment or drop the constant.\n- Hardening: add an `outcome=warning reason=(scope_selected_none|scope_inherited) fallback=unverified` alternative to the skip regex. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py:338-342 (PREPUSH_RESOLVER_UNVERIFIED_SKIP_LINE; _prepush_unverified_reasons_from_full_logs about 3513-3543; scripts/review_conflict_resolve.sh lines 2066-2071) | severity=MAJOR | confidence=4\n  PROBLEM: The scope-recheck budget fallback line `outcome=warning reason=<scope_selected_none|scope_inherited> fallback=unverified` is not matched. `_resolver_prepush_gate_detail_log` returns early at line 1823 because result.json is missing.\n  WHY: Parks through this path have no `prepush_unverified_reasons`, or an unrelated older reason. The path is rarer than the other two exits.\n- scripts/collect_workflow_logs.py:325 | severity=NIT | confidence=4\n  PROBLEM: PREPUSH_RESOLVER_DETAIL_MARKER is no longer referenced, and its comment is stale.\n  WHY: It has no runtime effect. HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:339-341 and 3533-3537 (emitter scripts/review_conflict_resolve.sh:2067, removal at 2069, detail logger at 1798) | severity=MAJOR | confidence=5\n  PROBLEM: The collector recognizes the `step_budget` and `gate_dir` skipped lines but not the scoped fallback line `outcome=warning reason=scope_selected_none|scope_inherited fallback=unverified`.\n  WHY: The resolver removes the scoped result file and emits no detail line, so the `resolver_terminal` entry lacks `prepush_unverified_reasons`.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:340-342 (_prepush_unverified_reasons_from_full_logs lines 3512-3545; scripts/review_conflict_resolve.sh:2066-2071 and 1797-1798) | severity=MAJOR | confidence=4\n  PROBLEM: The scope-recheck budget fallback warning line (`fallback=unverified`) is not covered. The scoped result.json is deleted at line 2069, and the final `outcome=unverified` line at 1797 matches neither collector pattern.\n  WHY: The `resolver_terminal` entry has no `prepush_unverified_reasons`, which contradicts changelog.d/wfopt-2026-12-28-collector-prepush-reasons.md and agents.d/wfopt-2026-12-28-resolver-gate-dir-log.md.\n- scripts/collect_workflow_logs.py:325 (hardening, lines ~318-324 comment) | PREPUSH_RESOLVER_DETAIL_MARKER is dead code, and its comment describes only one of the two matched line kinds. Remove the constant or extend the comment. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1cae8c028f484865500b76a4e39bbf6406e290bd990e8a7c88473ba898c7571e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12374,
+    "run_id": "52449657027",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52449657027",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229045119_f640374ffc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12374,
+    "run_id": "52449657027"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T04:51:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

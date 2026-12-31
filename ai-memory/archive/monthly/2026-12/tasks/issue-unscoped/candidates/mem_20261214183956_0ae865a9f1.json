@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_main_cycle.sh:2303-2422 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In promote_cycle_retry_check, the orchestrator-run hold only runs when `if [ \"${rc_dispatch_marker}\" = \"1\" ]` (line 2422), but a cycle-in-flight marker sets rc_dispatch_marker=0 (line 2303), so that path skips the hold entirely.\n  WHY: The poller dispatches the verifying orchestrator run and removes `ai:comprehensive-test-pending` in the same tick (scripts/orchestrate_poll_process.sh:20206), so the next tick finds no labelled issue and dispatches `cycle_retry=true reason=cycle_ended` while the cycle is still running. This uses up PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX slots and runs a smoke gate. For a pinned cycle it repeats until the cap is used up, or it replaces the frozen tag. All reviewers rated it MAJOR, mapped here to high.\n- scripts/promote_main_cycle.sh:2424-2428 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The orchestrator-runs read (`runs?per_page=100`, line 2426) counts active runs only within one page of up to 100 runs and never detects that more pages exist.\n  WHY: An active orchestrator run outside the returned page leaves rc_orch_active at 0, so the hold is bypassed and a premature second cycle can be dispatched. Both reviewers rated it MAJOR (confidence 4 and 3). anthropic_claude-opus-5_5 explicitly dropped this finding as speculative, because more than 100 runs would have to be created after the newest cycle run started.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/promote_main_cycle.sh:promote_cycle_retry_check, line 2422, `if [ \"${rc_dispatch_marker}\" = \"1\" ]; then` | severity=MAJOR | confidence=4\n  PROBLEM: The orchestrator-run hold runs only after a dispatch marker, but rc_dispatch_marker (set at line 2303) is 0 when the cycle-in-flight marker step succeeded, so the hold is skipped. That is the case where the newest cycle run carries a cycle-in-flight marker.\n  WHY: The verifying dispatch and the label removal happen in the same tick (scripts/orchestrate_poll_process.sh line 20206). The retry step (orchestrate_poll.yml line 2760) then finds no labelled issue and dispatches `cycle_retry=true reason=cycle_ended` while the cycle is still running. For an unpinned cycle that wastes a full gate run and a PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX slot before apply_analysis_on_main.sh line 628 refuses. For a pinned cycle it repeats until the cap is used up. test_retry_check_cycle_ended_after_dispatch_waits_for_the_orchestrator_run locks in this behaviour. Fix: drop the marker condition at line 2422, keep the 10-minute floor at line 2317 for the dispatch marker only, flip the test assertion, and update the wording in README 12f, agents.d and the workflow comment. (2 related items: the finding plus a matching HARDENING_SUGGESTION, HARDENING_RISK_SCORE: 3)\n- TASK COMPLETENESS: NONE. Every deliverable in issue #11282 is in the diff.\n- Cross-check: the openai_gpt-6-luna per_page=100 truncation finding was dropped as speculative.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_main_cycle.sh:2426-2427 | severity=MAJOR | confidence=4\n  PROBLEM: The orchestrator-runs check reads only one page of up to 100 runs, counts only that page, and does not detect that more pages exist.\n  WHY: An active orchestrator run outside the returned page is treated as absent, so another cycle can be dispatched while the earlier project is still being set up.\n- scripts/promote_main_cycle.sh:2303, 2422 | severity=MAJOR | confidence=4\n  PROBLEM: The active-orchestrator-run check is skipped for `cycle_in_flight` markers, because that marker sets `rc_dispatch_marker=0` while the check runs only when it equals `1`.\n  WHY: After a cycle-in-flight skip, the tracking label can be removed while a verifying orchestrator run is still active. With no open labelled issue and no active-run check, the retry can dispatch another cycle before verification finishes.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/promote_main_cycle.sh:line 2422 (`if [ \"${rc_dispatch_marker}\" = \"1\" ]`), with the marker assignment at line 2303 and the same-tick verifying-dispatch/label-removal window at scripts/orchestrate_poll_process.sh:20206 | severity=MAJOR | confidence=4\n  PROBLEM: The orchestrator-run hold is evaluated only for the dispatch marker. For the cycle-in-flight marker, line 2303 sets `rc_dispatch_marker=0`, so the hold block at 2422-2437 is skipped.\n  WHY: The next poll tick reads 0 open labelled issues and dispatches `cycle_retry=true` while the verifying run is still queued or running. This spends a PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX slot, and for a pinned cycle it can replace the live tag and abandon the promotion as `pin_released`. The rationale at lines 2414-2417 applies to this path as well. Fix: guard on `rc_reason=cycle_ended`, keep the dispatch-only floor at line 2317, add or adjust one test, and update the docs, including .github/workflows/orchestrate_poll.yml:2753-2760. (2 related items: the finding plus a matching HARDENING_SUGGESTION, HARDENING_RISK_SCORE: 3)\n- scripts/promote_main_cycle.sh:lines 2424-2428 (the `rc_created` lookup and the `runs?per_page=100` request with the count filter at 2427) | severity=MAJOR | confidence=3\n  PROBLEM: The orchestrator-runs read returns only the newest 100 `internal-orchestrate.yml` runs, and the jq filter counts active runs only among those, so with 100 or more newer runs the hold is bypassed.\n  WHY: The run volume makes this realistic (487 queued runs on 2026-11-15), and the outcome is the same premature second cycle. Fix: append `&created=>=${rc_created}` to the request at line 2426 when rc_created is set. (2 related items: the finding plus a matching HARDENING_SUGGESTION, HARDENING_RISK_SCORE: 3)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "67c37e9de710007170b65be3ef18c72584e3012385f1a8e955c23bcf798e7c7b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11284,
+    "run_id": "49342365678",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49342365678",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214183956_0ae865a9f1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11284,
+    "run_id": "49342365678"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T18:39:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: Both pieces of evidence, #10053 and #9724, are `phase_failure` reports (\"AI Implement failed 1x\"). For this kind, `phase_failure_streak` in `scripts/workflow_failure_heal.py` (lines 2298-2349) counts a real streak from the issue's comments. So limiting the gate to `phase_failure` targets the observed noise with the smallest change. Autofix reports already arrive after the stall poller's retry. The kinds whose count is always 1 or missing (`workflow_run`, `release_blocker`, `validation_failure`, `alert_triage`, the synced kinds and `pipeline_stall`) are not gated, so a single red main CI run or release blocker keeps filing exactly as it does today.\nQ2: The gate applies only when the model itself answered `inconclusive`. Every `inconclusive` that the intake produced in `scripts/workflow_failure_heal_intake.sh` is exempt: the \"codex failed / unavailable\" fallback (lines 5440-5468), the `pipeline_stall` remap (5478-5487, which #11201 says nothing may suppress), the unverified `already-fixed` remap (5493-5510), the deterministic-`transient` remap (5517-5526) and the reproduced-`transient` remap (5532-5540). That last remap is not listed in the option but belongs to the same intake-remap family. Each of these remaps exists to stop a real or deterministic failure being suppressed. An outage of the model must not quietly drop failure reports either.\nQ3: The fingerprint is built from the workflow name, the failing step and the error signature, with no issue number (`fingerprint()`, `scripts/workflow_failure_heal.py` lines 4592-4603). So a defect that hits different issues once each shares one `fp` but always has a streak of 1. Under B, the skipped first report leaves no heal issue behind, so that defect would never be filed. Under C it would also never be filed. Only A gives the \"waits for a second occurrence\" behaviour the audit accepted as its risk. The intake already has a precedent for an actions/cache marker that is restored before the step, read through an env var and saved after it, with no GitHub API call (`WORKFLOW_HEAL_UNREGISTERED_WARNED_TODAY` / `WORKFLOW_HEAL_UNREGISTERED_MARKER`, lines 880-906). The new marker follows that pattern, with these binding details:\n- The skipped report writes a per-`fp` marker.\n- The window is a new env var defaulting to 7 days (\u00a78).\n- A failed marker lookup or an unknown result means the report is filed, which is today's behaviour, so the cache can only cut noise and never hide a report (fail open, \u00a714).\n- A report at generation 2 or higher (an earlier heal of the same lineage) is never gated, because the existing lineage data already shows an earlier report.\n- The gate logs `WORKFLOW_HEAL skip reason=inconclusive_single`. It has its own switch with default `true`; `false` restores today's behaviour.\n- Tests go in `tests/test_workflow_failure_heal.py`:\n  - `phase_failure` + model `inconclusive` + count 1 + no marker: no issue.\n  - Count 2: issue.\n  - Count 1 with a marker present: issue.\n  - `workflow-defect` + count 1: issue (unchanged).\n  - Each exempt remap and the fallback + count 1: issue.",
+  "fingerprint": "b4b4f4289a9223478f88da4f53f7d90cf408011ef0e083ac8074d8872498acdf",
+  "lineage": {
+    "issue_number": 11918,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51528968070",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51528968070",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11918"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261224064952_322971e404",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11918,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51528968070"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11918",
+  "timestamps": {
+    "created_at": "2026-12-24T06:49:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

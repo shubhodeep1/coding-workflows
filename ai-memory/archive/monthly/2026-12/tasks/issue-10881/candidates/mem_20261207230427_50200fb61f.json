@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The judge prompt says \"`close` is never offered to you\" (`prompts/mode-judge-unblock.txt` line 22). Today a met `pr_on_branch` hold is handled in one place only, the open-hold branch of `scripts/unblock_judge.sh` (lines 3498-3536), which posts the `hold-followup` resume. Option A sends proposed fix 3 through the same new delivered-close path by checking a new `wait` hold with `delivers=true` on the same run. The #986 case then closes straight away, with no second close path and no change to the menu, round, cap or 24-hour rules. Option B widens the judge's authority and the menu filter in `scripts/unblock_ledger.py`. Option C leaves the item open until the next scan, which is the delay the issue reports.\nQ2: The precedent close path `UNBLOCK_FIXUP_DELIVERED_CLOSE_ENABLED` (#8530, `scripts/unblock_judge.sh` lines 1432-1448) closes only when `ITEM_KIND=issue`, there is no `tracking_issue`, and the work merged. Orchestrator sub-issues already have their own integration-branch close path (`unblock_nothing_to_implement_orchestrator_close`, lines 1232-1248). Limiting the new path to standalone issues whose PR merged into the default branch matches #8530, covers both observed cases (fun-token-multi-chain #986/#1007 and #993/#1006, all merged into `main`), and leaves every other item kind on today's resume.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/unblock_judge.sh: the open-hold branch at lines 3491-3536 (`unblock_latest_hold`, `unblock_hold_condition`, `hold-followup`), the hold description at line 486, the wait-marker regex at line 435, and the #8530 close at lines 1432-1448\n    - scripts/unblock_ledger.py: `HOLD_KINDS` (line 201) and the `pr_on_branch` validation at lines 564-569 and 599\n    - scripts/unblock_actions.py: the `pr_on_branch` handling at line 1825\n    - prompts/mode-judge-unblock.txt line 22 (the `close` rule stays as it is)\n  steps:\n    - Add an optional boolean `delivers` to the `wait_for` verdict for `pr_on_branch` only. Validate it in `unblock_ledger.py` and reject it on other hold kinds.\n    - Carry it in the wait marker as an optional ` delivers=true` token. Widen the marker regex at line 435 so that markers without the token still parse as `delivers=false`.\n    - Keep `close` off the menu. In the prompt, tell the judge: when the context lists a cross-referenced PR that already merged and delivers the whole item, pick `wait` + `pr_on_branch` + `delivers=true` on that PR and its base branch.\n    - Add the merged-PR facts to the judge context (`state`, `merged`, `merged_at`, base branch), taken from the existing timeline call with no per-PR call.\n    - In the `met` case, before `hold-followup`, call the new delivered-close function. It runs when `UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED` is not `false` (default `true`), the marker has `delivers=true`, and the Q2 scope gate passes. It comments with the merge commit, applies `ai:closed`, closes the item as completed, marks the hold `done`, logs `UNBLOCK_JUDGE item= op=hold hold=pr_on_branch ref= outcome=closed reason=delivered`, and does not resume. In every other case it falls through to today's resume.\n    - After posting a new `wait` hold with `delivers=true`, check the hold once with `unblock_hold_condition` on the same run. If it is `met`, use the same delivered-close function. Otherwise leave the hold open as today.\n    - Tests: a met hold with `delivers=true` closes; a met hold without it resumes (unchanged); `delivers=true` on a hold already met when posted closes on the same run; the switch set to `false` resumes; the judge context includes the merged PR facts.\n  replaces_acceptance_criterion: proposed fix 3, \"choose `close` directly instead of `wait`\"\n  equivalence_argument: The item closes on the same run, with the same comment, label and log that fix 2 defines. Only the route differs: the existing hold check, not a new menu entry. The judge's \"`close` is never offered\" guarantee and the round, cap and 24-hour accounting stay unchanged.\n  reversibility: Setting `UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED=false` restores today's resume. Markers without `delivers` behave as before. A human can reopen the item and reply `/reclarify`.\nQ2:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/unblock_judge.sh lines 1439-1448 (#8530 gate: `ITEM_KIND=issue`, empty `tracking_issue`, merged)\n    - the hold ref format `<pr>@<branch>` (line 486)\n  steps:\n    - Gate the delivered close on: `ITEM_KIND=issue`, an empty `block.tracking_issue`, a ref branch equal to the repository default branch, and a `merged` state for the PR.\n    - Any other item resumes through `hold-followup` exactly as today. Log the skip as `outcome=met` with no `reason=delivered`.\n    - Tests: an orchestrator sub-issue with `delivers=true` resumes; a PR item resumes; a PR merged into a non-default branch resumes.\n  replaces_acceptance_criterion: none\n  equivalence_argument: This matches the scope of the #8530 delivered-close precedent and covers both cases the watchdog found.\n  reversibility: The scope can be widened later in a follow-up issue. The switch turns the whole path off.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):",
+  "fingerprint": "d73746952577a23a26ccb6ac6113de889ee6a0c24dde7a9aca3efbcdf265eb48",
+  "lineage": {
+    "issue_number": 10881,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47939116307",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47939116307",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10881"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261207230427_50200fb61f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10881,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47939116307"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10881",
+  "timestamps": {
+    "created_at": "2026-12-07T23:04:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_merge_train.sh:2737-2741, 3059-3061 | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: `_mt_merge_lease_holder_redispatch` calls `_mt_lease_pr_runs_active \"${rd_h}\" \"${rd_listed}\"` for every kept holder that has a confirmed head-gate and no known CI activity. On a healthy-holder tick this is the first use of the runs cache, so `_mt_lease_runs_seed` (lines 1915-1933) runs the `actions/runs?status=` listing pass. Issue #10266 designed that listing out of these ticks.\n  WHY: This breaks the #10266 contract in agents.d/10266-gate-cancel-retry-final-ci-hold.md (\"The cache is never filled for the hold ... no added per-tick API call\"). The final-CI release-gate hold path then behaves differently from that contract. The test `tests/test_merge_lease_ready_grant.py::test_healthy_holder_tick_gate_hold_without_tick_listing` (assertions at tests/test_merge_lease_ready_grant.py:336-340) is reported failing on this change and was not updated. The change also contradicts the PR's own README.md/agents.d cost row (\"filled at most once\"). It adds about 10 `actions/runs?status=` REST calls per multi-holder `*/15` poll tick in every consumer repo. The reviewer said MAJOR in both the CORRECTNESS and PERFORMANCE sections and treats them as the same root cause, so they are merged here as high. Suggested fix direction: make the check cache-neutral, so an unseeded `_MT_LEASE_RUNS_STATE` counts as unknown/active (skip the dispatch, no listing), matching the #9983 rule at line 2741.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_merge_train.sh:`_mt_merge_lease_holder_redispatch`, lines 2737-2741; cache seeding at `_mt_lease_runs_seed` / `_mt_lease_pr_runs_active` (lines 1915-1933); call site in `_mt_merge_lease_tick_multi` at line 3059-3061 | severity=MAJOR | confidence=4\n  PROBLEM: On healthy-holder ticks, the runs-active check in the re-dispatch helper is the first thing to use the runs cache. It seeds the `actions/runs?status=` listing, which #10266 designed out (\"The cache is never filled for the hold ... no added per-tick API call\").\n  WHY: The final-CI release-gate hold path, which reads `_MT_LEASE_RUNS_JSON` / `_MT_LEASE_RUNS_STATE`, now departs from the documented contract. `tests/test_merge_lease_ready_grant.py::test_healthy_holder_tick_gate_hold_without_tick_listing` fails (assertions at tests/test_merge_lease_ready_grant.py:340 and lines 336-339), and the PR did not update that test. Every such tick spends listing API calls. Suggested fix direction: treat an unseeded `_MT_LEASE_RUNS_STATE` as unknown/active (skip the dispatch, no listing), matching the #9983 rule at line 2741.\n- scripts/review_merge_train.sh:lines 3059-3061 plus 2737-2741 (same root cause as the CORRECTNESS finding above) | severity=MAJOR | confidence=4\n  PROBLEM: The re-dispatch path adds an `actions/runs?status=` listing pass (up to about 10 REST calls) to any multi-holder tick with a kept holder that has a green head-gate and no recorded CI activity, which is the common case. The PR's own docs (README.md `MERGE_LEASE_HOLDER_REDISPATCH_ENABLED` row, agents.d/10571-lease-holder-redispatch.md) say \"filled at most once\", and agents.d/10266-gate-cancel-retry-final-ci-hold.md forbids filling the cache on healthy-holder ticks.\n  WHY: Every `*/15` poll tick with an active multi-holder lease, in this repo and all consumer repos, now spends listing calls on ticks that previously made none. The contract test `tests/test_merge_lease_ready_grant.py::test_healthy_holder_tick_gate_hold_without_tick_listing`, which asserts the old call budget, is reported failing.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e634644d017b677a813cb7ce93e797a93c2a49b911d1da347f9f53c5bffc8645",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10577,
+    "run_id": "47039104270",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47039104270",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203061107_93376e5be1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10577,
+    "run_id": "47039104270"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-03T06:11:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

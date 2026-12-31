@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should the fix get into `scripts/orchestrate_poll_process.sh`, given that this heal issue's scope marker doesn't list that file?\nChoices:\n- A: Fix it in this issue. Edit the `<!-- ai:workflow-heal-scope:v1 paths=... -->` marker so `paths=` also lists `scripts/orchestrate_poll_process.sh` (and `tests/test_orchestrate_poll_process.py` is already covered by `tests/**`). Then make the changes the issue suggests: the exact-shape selector behind `STANDALONE_STATE_EXACT_SHAPE_SELECTOR_ENABLED`, the PATCH-only-on-exact-shape check in `write_standalone_state_json`, the regression tests and `changelog.d/10343-standalone-state-exact-shape.md`. Close #10693 as a duplicate once this merges. This issue's plan text must not contain the literal marker opener, so stall recovery can't overwrite it. (RECOMMENDED)\n- B: Don't fix it here. Close this heal issue as a duplicate and fix it through #10693 instead: re-plan #10693 with plan text that doesn't contain the literal marker opener, then approve and implement it there under its normal scope.\n- C: Wait for open PR #10656 (issue #10647) to merge first, since it touches the same two files, then go ahead as in A.\n  **Note:** C only changes the order. It still needs A's scope edit, and the plan phase may report it as `WAITING: pr=shubhodeep1/coding-workflows#10656`.",
+  "fingerprint": "878c8b466f7a48ffb182796c13c3f5c1b048e94be55540bebed79d5415b84112",
+  "lineage": {
+    "issue_number": 10698,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47471206086",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47471206086",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261205033302_a699b17893",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10698,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47471206086"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10698 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-05T03:33:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

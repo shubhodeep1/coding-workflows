@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP (listed as checked, not a gap; SEVERITY: NIT, ISSUE_CONFIDENCE: 1)\n  Requirement: Make shard assignment weight-aware, with a deterministic per-file weight and a deterministic assignment.\n  Expected change site: `scripts/ci_main_delta.sh`\n  Evidence of absence: Present. `ci_main_delta_test_weight` and `ci_main_delta_balance_shards` implement it, and a test checks determinism.\n- TASK_GAP (listed as checked, not a gap; SEVERITY: NIT, ISSUE_CONFIDENCE: 1)\n  Requirement: In `select`, compute `shard_count` from total weight against a new weight-per-shard limit with a default. Keep the 2..8 clamp. Fall back to the full suite via `over_cap` when the count is above the clamp.\n  Expected change site: `scripts/ci_main_delta.sh`, `ci_main_delta_select`\n  Evidence of absence: Present. `shard_weight` defaults to 600, `weight_shards` is computed, and above 8 the script logs the `shard_weight_over_cap` note and then `over_cap`.\n- TASK_GAP (listed as checked, not a gap; SEVERITY: NIT, ISSUE_CONFIDENCE: 1)\n  Requirement: Add regression tests: determinism and completeness, a heavy file not sharing a shard with another heavy file, and the full suite when the weight is over the clamp.\n  Expected change site: `tests/test_ci_main_delta.py`\n  Evidence of absence: Present. `test_heavy_files_land_in_different_shards`, `test_shard_weight_raises_the_shard_count`, `test_shard_weight_above_the_shard_limit_runs_the_full_suite`, `test_invalid_shard_weight_falls_back_to_its_default` and `test_test_weight_counts_definitions_and_never_follows_a_symlink`.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "980b66641c88e44f9253ebc595971d272d97183b107f80d45f623307554e9707",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11606,
+    "run_id": "50659582894",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50659582894",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220181638_94fd11b982",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11606,
+    "run_id": "50659582894"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-20T18:16:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

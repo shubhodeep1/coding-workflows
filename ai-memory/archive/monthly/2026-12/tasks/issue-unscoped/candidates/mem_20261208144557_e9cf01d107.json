@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): file: README.md (the `FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED` row, line 257) and changelog.d/10916-delta-own-test-handback.md (first sub-bullet)\n  PROBLEM: The README row and the changelog fragment list the log failures the parser cannot name. Neither list includes pytest's `INTERNALERROR>` and `Interrupted: ` lines, which `DELTA_OWN_UNEXPLAINED` matches and the agents fragment lists. Neither says that a failed \"Select the delta tests\" step counts as a non-test failure.\n  WHY: This is a documentation gap only and does not change runtime behaviour. Suggested fix: add \", or a pytest `INTERNALERROR>` or `Interrupted: ` line\" to both lists (estimated 2 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): README.md:257; changelog.d/10916-delta-own-test-handback.md:4\n  PROBLEM: Both descriptions leave out the pytest `INTERNALERROR>` and `Interrupted: ` cases, which the classifier treats as unexplained failures.\n  WHY: Suggested fix: add those cases to the documented examples so they match `DELTA_OWN_UNEXPLAINED` (estimated 2 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; advisory, doc-only, recorded as not-blocking in an earlier round): README.md line 257 (`FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED` row)\n  PROBLEM: The row lists the failures the parser cannot name. It leaves out the pytest `INTERNALERROR>` and `Interrupted: ` lines that `DELTA_OWN_UNEXPLAINED` matches (scripts/ci_cancelled_rerun.py:1652-1656). It also leaves out the failed \"Select the delta tests\" step. The agents.d fragment includes both.\n  WHY: Suggested fix: append \", a pytest `INTERNALERROR>` or `Interrupted: ` line\" to the list in the README row and in changelog.d/10916-delta-own-test-handback.md (estimated 2 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c6053471e06de1f069f5858b1d4886d7bc78136865dcbe242beb8a309ad7bb7f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10920,
+    "run_id": "48070847181",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48070847181",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208144557_e9cf01d107",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10920,
+    "run_id": "48070847181"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T14:45:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

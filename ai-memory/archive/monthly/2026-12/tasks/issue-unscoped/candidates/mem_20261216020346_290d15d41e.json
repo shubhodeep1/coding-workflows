@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:647 (also agents.d/10912-judge-resume-integration-cap-reset.md:2 and :5) | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Docs state the #11212 helper resets the integration counters on every `--reset-recovery` / `--force` (and \"once the resume's state write succeeds\"), but the helper in scripts/orchestrate_poll_process.sh (15973-15981, 16022-16030, 16041-16045) returns without resetting on refusal outcomes (refused_ambiguous, no_counter, refused_same_round, state_write_failed).\n  WHY: A capped project stays at or above the lifetime cap after a refused resume and fails again on the next conflicted sync, so an operator reading the docs would wrongly assume the counters were cleared. All three reviewers rated it NIT (documentation-only mismatch).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/10912-judge-resume-integration-cap-reset.md:5 (also README.md:647) | severity=NIT | confidence=5\n  PROBLEM: The new text says that once the resume's state write succeeds the counters are always reset. The helper `judge_resume_reset_integration_sync_counter` still returns without touching them on refused_ambiguous (bad_state, untrusted/ambiguous round, state_write_failed), no_counter, and refused_same_round (scripts/orchestrate_poll_process.sh lines 15975-15976, 15980, 16023-16024, 16028-16029, 16044-16045).\n  WHY: The counters stay at or above INTEGRATION_CONFLICT_LIFETIME_MAX, so the next conflicted sync fails the project on the cap again. The mismatch is documentation-only in a contractual log-prefix entry. Suggested fix: add \"unless the helper refuses the round (`INTEGRATION_SYNC_COUNTER_RESET outcome=refused_*|no_counter`)\" in both files.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:647 (matching agents.d/10912-judge-resume-integration-cap-reset.md:2; helper refusal paths scripts/orchestrate_poll_process.sh:15973-15981, 16022-16030, 16041-16045) | severity=NIT | confidence=5\n  PROBLEM: The docs say the integration counters are reset on every `--reset-recovery` / `--force`, but the helper can return without resetting them, including when it refuses an ambiguous or repeated round.\n  WHY: On a capped project a refusal leaves nonzero counters intact, so the next conflicted sync can hit the lifetime cap again.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:647 (also agents.d/10912-judge-resume-integration-cap-reset.md line 2 and line 5; scripts/orchestrate_poll_process.sh:15975, 15977, 15980, 15981, 16023, 16025, 16028, 16044) | severity=NIT | confidence=5\n  PROBLEM: The helper does not reset the counters on every resume. The refused_ambiguous branches and no_counter return without writing any counter, and refused_same_round keeps the counters from a prior round only.\n  WHY: An operator reading the docs after a refused_ambiguous resume concludes the lifetime cap was cleared, but the project is still capped and the next conflicted sync fails it again within seconds. Suggested doc-only fix: qualify the claim with the refusal outcomes in README and in the agents.d fragment's line 2 and line 5.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7ff4f53256089b112e1ef475330781682fa0ab42c3ef2afd47fc72f142f51df6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11343,
+    "run_id": "49696309535",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49696309535",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216020346_290d15d41e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11343,
+    "run_id": "49696309535"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T02:03:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

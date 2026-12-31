@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"`.github/workflows/issue_pr_status.yml` and `.github/workflows/validation-improvements-intake.yml` mention the same helper name. Check whether they hold their own copy with the same defect, and say so in the PR body. Do not change them here.\"\n  expected_change_site: the PR description (body) of this PR (optionally `changelog.d/support-checkout-retry.md`)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: .github/workflows/issue_pr_status.yml lines 94-104 define `checkout_support_ref()` with one `git clone --quiet --no-tags --depth 1 --branch \"${ref}\" \"${WF_REMOTE_URL}\" \"${dest}\" 2>/dev/null`, no retry, and git's error thrown away; .github/workflows/validation-improvements-intake.yml lines 98-108 hold the same single try, also with `2>/dev/null` (sonnet confirmed only the definitions at `issue_pr_status.yml:94` and `validation-improvements-intake.yml:98` and the call sites, not the clone lines); the PR description contains only the \"Pre-push test gate\" and \"Acceptance\" sections and does not mention either workflow or the result of the check; changelog.d/support-checkout-retry.md does not mention them either; leaving both workflow files unchanged is correct, and only the required statement in the PR body is missing.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"`.github/workflows/issue_pr_status.yml` and `.github/workflows/validation-improvements-intake.yml` mention the same helper name. Check whether they hold their own copy with the same defect, and say so in the PR body. Do not change them here.\"\n  Expected change site: The body of this PR.\n  Evidence of absence: The PR description contains only the \"Pre-push test gate\" and \"Acceptance\" sections and does not mention either workflow or the check result; changelog.d/support-checkout-retry.md does not either. .github/workflows/issue_pr_status.yml lines 94-104 define `checkout_support_ref()`. It makes one `git clone --quiet --no-tags --depth 1 --branch \"${ref}\" \"${WF_REMOTE_URL}\" \"${dest}\" 2>/dev/null`, with no retry, and throws away git's error. .github/workflows/validation-improvements-intake.yml lines 98-108 hold the same single try, also with `2>/dev/null`. Leaving both files unchanged is correct. Only the PR-body statement is missing.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING (not a finding): scripts/stage_workflow_support.sh, bootstrap_support_roots, the optional main-root checkout at line 688 (`checkout_support_ref \"main\" \"${SUPPORT_STAGE_ROOT}/main\"`). This checkout now goes through the retry loop, so a failure prints up to three `::warning::Support checkout of ...` annotations and waits up to 6 s. Before, it failed silently. Nothing breaks. Suggested fix: add one sentence to changelog.d/support-checkout-retry.md; no code change needed (about 1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"`.github/workflows/issue_pr_status.yml` and `.github/workflows/validation-improvements-intake.yml` mention the same helper name. Check whether they hold their own copy with the same defect, and say so in the PR body. Do not change them here.\"\n  Expected change site: the PR body, or optionally `changelog.d/support-checkout-retry.md`.\n  Evidence of absence: Each workflow defines its own `checkout_support_ref()` (`issue_pr_status.yml:94`, `validation-improvements-intake.yml:98`). Both appear to share the defect of one try with git's error discarded; the reviewer confirmed only the definitions and call sites, not the clone lines. Neither the PR description nor the changelog fragment mentions them. Leaving both workflow files unchanged is correct.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING (not a finding): `scripts/stage_workflow_support.sh`, the optional `main` support checkout in the `checkout_support_ref` callers. It now prints up to three `::warning::` lines and adds up to 6 s on failure; before, it failed silently. No fix needed for correctness; a one-line changelog note would do (about 1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Check whether [`.github/workflows/issue_pr_status.yml` and `.github/workflows/validation-improvements-intake.yml`] hold their own copy with the same defect, and say so in the PR body.\"\n  Expected change site: PR description.\n  Evidence of absence: Both workflows contain a `checkout_support_ref()` that makes a single clone attempt and discards git's error output (`.github/workflows/issue_pr_status.yml:94-104` and `.github/workflows/validation-improvements-intake.yml:98-108`). The PR description does not report this check or its result. Leaving the workflows unchanged follows the issue's instruction.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"`.github/workflows/issue_pr_status.yml` and `.github/workflows/validation-improvements-intake.yml` mention the same helper name. Check whether they hold their own copy with the same defect, and say so in the PR body. Do not change them here.\"\n  Expected change site: the PR description (body) of this PR.\n  Evidence of absence: `.github/workflows/issue_pr_status.yml` lines 94-104 and `.github/workflows/validation-improvements-intake.yml` lines 98-108 each run one `git clone ... \"${WF_REMOTE_URL}\" \"${dest}\" 2>/dev/null` with no retry and git's error thrown away. The PR body contains only the pre-push test gate and Acceptance sections and says nothing about either copy or the check result. `changelog.d/support-checkout-retry.md` does not mention them either. Leaving both workflow files unchanged is correct per the issue.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b679d53f68e23fe6ced733767648abe35a74be8ee12d7f9a0c715f702c493496",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12054,
+    "run_id": "51878296307",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51878296307",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226015312_4f4f59e0d7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12054,
+    "run_id": "51878296307"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T01:53:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

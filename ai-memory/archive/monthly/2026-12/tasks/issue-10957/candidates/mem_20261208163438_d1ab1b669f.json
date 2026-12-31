@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The helper fix the issue recommends is outside this heal issue's frozen scope. How should this issue go ahead?\nChoices:\nA) Stay inside the heal scope. Change only `.github/workflows/clarify.yml`, its tests under `tests/**` and a `changelog.d/*.md` entry. The shared rate-limit retry in `gh_retry`, its sibling helpers and `gh_api_retry.py` goes to a separate issue outside the heal pipeline, which you file. (RECOMMENDED)\nB) Do the full helper fix (`scripts/gh_helpers.sh`, `scripts/gh_api_retry.py`, the shared fixture) through this issue. **Note:** the plan gate will hold it as `heal_scope_plan_out_of_scope` and implement will refuse it, so in practice this means closing this issue and filing a new one outside the heal pipeline.\nC) Treat the failure as environmental (a short shared-PAT rate-limit blip that stall recovery already fixed). Close this issue with no code change.\nQ2: (Only applies if Q1 = A.) What should the change inside the scope do in the `Post clear-to-proceed comment` step of `.github/workflows/clarify.yml`?\nChoices:\nA) Only swap the order: post `/answer [auto-answered-by-clarify]` before the \"The task appears clear \u2026 auto-posted /answer\" comment. If the `/answer` post fails, the issue never shows a false claim. The step still fails on a rate limit, and stall recovery picks it up as it does now. (RECOMMENDED)\nB) Swap the order as in A, and also mark only the `/answer` POST as retryable with the existing `gh_retry --idempotent` option, so a rate-limited attempt is retried after the wait. Trade-off: this also retries 5xx and timeout failures for that one call. A 5xx on a comment GitHub had already created could then produce a second `/answer` comment, and the existing `/answer` processed-command idempotency would have to absorb it.\nC) Swap the order as in A, and also post a short \"auto-answer failed; stall recovery will retry\" note when the `/answer` POST fails, then fail the step.",
+  "fingerprint": "adb991f287f276c704999dfe66465e890a9ce4a1aa2be50b54506674d760971f",
+  "lineage": {
+    "issue_number": 10957,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48101838590",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48101838590",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261208163438_d1ab1b669f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10957,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48101838590"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10957 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-08T16:34:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

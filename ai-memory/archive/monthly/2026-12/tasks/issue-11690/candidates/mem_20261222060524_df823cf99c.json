@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11690,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11690\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11701\",\"pr_number\":11701,\"branch\":\"ai/issue-11690\",\"run_id\":\"50970227673\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/50970227673\",\"changed_files\":[\"agents.d/11690-wip-cap-exempt-release.md\",\"changelog.d/11690-release-path-priority.md\",\"scripts/orchestrate_poll_process.sh\",\"scripts/plan_base_ci_gate.sh\",\"tests/test_engine_label_propagation.py\",\"tests/test_plan_base_ci_gate.py\"]}",
+  "fingerprint": "4782e6f241bddb3a4b11ef7c57c8b5ebbecea934fbe3ee65929cfbf8b2bfad02",
+  "lineage": {
+    "issue_number": 11690,
+    "parent_ids": [],
+    "pr_number": 11701,
+    "run_id": "50970227673",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50970227673",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11701"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261222060524_df823cf99c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11690,
+    "level": "run",
+    "pr_number": 11701,
+    "run_id": "50970227673"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11690: https://github.com/shubhodeep1/coding-workflows/pull/11701",
+  "timestamps": {
+    "created_at": "2026-12-22T06:05:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

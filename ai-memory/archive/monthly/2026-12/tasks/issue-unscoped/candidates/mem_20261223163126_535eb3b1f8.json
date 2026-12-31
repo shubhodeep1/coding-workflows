@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/gh_api_retry.py:12-21 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The Python twin's module docstring \"Contract\" was not updated for the new rule that a \"rate limit\" 403 with calls left is classified as secondary (see classify() 328-332 and call() 454-459), so it no longer matches the bash twin's updated comment.\n  WHY: No runtime failure, but the two documented contracts diverge and can mislead maintainers (severity reported as NIT by all reviewers).\n- agents.d/11812-rate-limit-with-calls-left.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment says an unreadable bucket is primary and \"waits for the hourly reset\", but when the probe is unreadable both twins wait a fixed 60 s while keeping kind=primary (scripts/gh_helpers.sh 3412-3413, scripts/gh_api_retry.py line 459).\n  WHY: No runtime failure, but an operator could misread a `kind=primary wait_secs=60` log line against the fragment (severity reported as NIT by all reviewers).\n- README.md:5066 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The \"Classified GitHub API retry (`gh_api_retry`)\" paragraph was not updated for the rule that a \"rate limit\" 403 with calls left is a 60 s secondary.\n  WHY: No runtime failure, but the operator-facing documentation of the helper's classification contract is now stale (NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/gh_api_retry.py:12-18 | severity=NIT | confidence=4\n  PROBLEM: The Python twin's documented failure classes were not updated; classify() (328-331) and call() (456-457) now count a \"rate limit\" 403 with calls left as secondary, while the bash twin's comment (scripts/gh_helpers.sh 2874-2878) was updated.\n  WHY: Nothing fails at runtime; a maintainer reading the Python contract would expect the opposite behavior.\n- agents.d/11812-rate-limit-with-calls-left.md:2 | severity=NIT | confidence=4\n  PROBLEM: When /rate_limit cannot be read, both twins log kind=primary but wait a fixed 60 s (scripts/gh_helpers.sh 3412-3413, scripts/gh_api_retry.py line 459), not until the hourly reset as the fragment says.\n  WHY: Nothing fails at runtime; an operator could misread the `GH_API_RETRY outcome=retry kind=primary wait_secs=60` log.\n- Hardening suggestions: scripts/gh_api_retry.py classify() line 330 and _rate_limit_reset() line 393 use str.isdigit(), which accepts non-ASCII digits that int() rejects; suggest `.isascii()` (2 lines). README.md line 5066: add one sentence that a \"rate limit\" 403 with calls left is treated as secondary (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/gh_api_retry.py:12-21 | severity=NIT | confidence=4\n  PROBLEM: The module docstring \"Contract\" (~lines 12-21) still says secondary comes only from retry-after, secondary/abuse text or a bare 429, and primary is \"403/429 with x-ratelimit-remaining: 0\"; the calls-left rule (classify() 328-332, call() 454-459) is undocumented although the bash twin's comment was updated.\n  WHY: Not a runtime failure; the documented contracts of the twins differ.\n- agents.d/11812-rate-limit-with-calls-left.md:2 | severity=NIT | confidence=4\n  PROBLEM: When the /rate_limit probe returns nothing, the code waits a fixed 60 s and keeps kind=primary (scripts/gh_helpers.sh 3412-3413, scripts/gh_api_retry.py line 459), not the hourly reset.\n  WHY: Not a runtime failure; an operator could misread a `kind=primary wait_secs=60` log line.\n- Hardening suggestions: scripts/gh_api_retry.py classify() line 330 and _rate_limit_reset() isdigit() accepts non-ASCII digits; add `.isascii()` (2 lines). The fixed 60 s wait means five attempts give up after about 4 minutes; acceptable, no fix required. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/gh_api_retry.py:13-18 | severity=NIT | confidence=4\n  PROBLEM: The module contract does not include the new case where a \"rate limit\" 403 with calls remaining is classified as secondary (compare classify() 328-332).\n  WHY: The documented classification no longer matches behavior and can mislead maintainers; the retry logic itself is unaffected.\n- agents.d/11812-rate-limit-with-calls-left.md:2 | severity=NIT | confidence=4\n  PROBLEM: The fragment says an unreadable rate-limit probe is primary and \"waits for the hourly reset\", but both helpers use a 60 s wait with kind still primary (scripts/gh_helpers.sh 3412-3413, scripts/gh_api_retry.py line 459).\n  WHY: Operators may expect a wait until the reset, but the helper retries after 60 s or gives up per its attempt and wait limits.\n- Hardening suggestions: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/gh_api_retry.py:13-21 | severity=NIT | confidence=5\n  PROBLEM: The Python twin's contract docstring was not updated for the calls-left rule (classify() 328-331, call() 454-457), while the bash twin's comment block (scripts/gh_helpers.sh:2869-2878) was.\n  WHY: No runtime failure; the twins' documented contracts diverge, which is the drift the repo's contract-test convention exists to prevent.\n- agents.d/11812-rate-limit-with-calls-left.md:2 | severity=NIT | confidence=4\n  PROBLEM: The fragment says only a bucket at zero or unreadable is primary and waits for the hourly reset, but an unreadable probe waits a fixed 60 s with kind=primary (scripts/gh_helpers.sh:3412-3413, scripts/gh_api_retry.py:459).\n  WHY: No runtime failure; an operator could misdiagnose a `kind=primary wait_secs=60` gave_up line.\n- README.md:5066 | severity=NIT | confidence=4\n  PROBLEM: The README paragraph on gh_api_retry classification was not updated for the rule that a \"rate limit\" 403 with calls left is a 60 s secondary.\n  WHY: No runtime failure; documented-contract drift for operator-visible behavior.\n- Hardening suggestions: (1) scripts/gh_helpers.sh:3404-3408 and scripts/gh_api_retry.py:456-457: fixed 60 s wait exhausts 5 attempts in about 4 minutes; suggest scaling the wait per attempt, e.g. `min(max_wait, 60 * 2 ** (attempt - 1))` (4 lines). (2) scripts/gh_api_retry.py classify() line 330 and _rate_limit_reset() line 393: isdigit() accepts non-ASCII digits; guard with `.isascii()` (2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9179c260f0cd9dc572af891b2bdb12062ce9179f5e25652d8856bed32022854b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11836,
+    "run_id": "51378777326",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51378777326",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223163126_535eb3b1f8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11836,
+    "run_id": "51378777326"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T16:31:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

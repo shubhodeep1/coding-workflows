@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\n\nRATIONALE:\nQ1: In the failing run the wrapper wrote its periodic `RUNNER_RESOURCE_SNAPSHOT:` line after the heartbeat, but no `reason=signal` line. If a nested signal snapshot had worked, the latch at `scripts/codex_stall_guard.sh:365` would have dropped that periodic line, so the handler's snapshot (lines 457-458) failed whether or not it ran inside the scan. A test-only wait (A) either changes nothing or hides a real gap in what a runner shutdown records, and the issue's fix constraints forbid that. C ignores a failure the code can reproduce, on a runner that was idle. B fixes the cause, keeps a test of the signal-during-scan path (the tight-loop test passes on either exactly one `reason=signal` line or the new `RUNNER_RESOURCE_SNAPSHOT_ERROR:` line, so CI does not stay red without a script fix), keeps every existing assertion and stays fail-open. It goes outside the heal scope, so the plan is held for human approval, which is acceptable for this lineage.\n\nEXECUTION PLAN (required for any non-letter decision):\n\nESCALATION (required for any ESCALATE decision):",
+  "fingerprint": "45b007bbdbf842476f9b774d126140f853f2dc5295cfa2b566c5a2acaae9eece",
+  "lineage": {
+    "issue_number": 11115,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48746169340",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48746169340",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11115"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261211084150_2930857e17",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11115,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48746169340"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11115",
+  "timestamps": {
+    "created_at": "2026-12-11T08:41:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

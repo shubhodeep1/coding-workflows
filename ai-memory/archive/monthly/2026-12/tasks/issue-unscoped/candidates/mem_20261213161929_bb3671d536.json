@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:1965-1969, 2688-2695, 3115-3116, 4135-4138, 4311-4312, 5854-5855, 5871, 6053-6054; tests/test_ci_poll_test_sharding.py:7331-7333, 8029; agents.d/10662-poll-group-three-steps-to-system-python.md:5 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Leg-map comments, test docstrings and agent guidance still name leg 4 as the self-test leg, say leg 4 takes no #10432 step, and place the sandbox-only step on leg 25. This is stale after the PR moved the self-test to leg 25 (ci.yml:3704) and the force-tick and sandbox-only steps to leg 4 (ci.yml:4312, 5395). The force-tick step at 4311 has no \"Since #11233\" note.\n  WHY: CI behaviour is unchanged, but the next budget-watch fix will read these maps and pick the wrong target leg. Reviewers rated it NIT. The ci.yml:4137-4138 block is now factually wrong (glm-5_3-flash).\n- .github/workflows/ci.yml:4312, 5395 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The force-tick and sandbox-only steps both move onto leg 4, the leg the issue flagged. Leg 4 is estimated at about 20m44s plus the two swapped steps, which is one to two minutes under the budget-watch warn threshold.\n  WHY: Normal shard variance could re-trigger a budget-watch flag on tests-system-python (4). The 30-minute timeout is not at risk. Rated NIT.\n- .github/workflows/ci.yml:3693-3702 | severity=low | confidence=2\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The leg-25 estimate of about 18 minutes comes from a single run. The file's history records the self-test step as high as 7m57s and leg 25 as higher than 11m36s, so the high end approaches or crosses the 22m30s warn line.\n  WHY: The worst case is another budget-watch flag on tests-system-python (25), not a timeout. Rated NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:1965-1969, 4137-4138, 5854-5855, 5871, 6053-6054; tests/test_ci_poll_test_sharding.py:7332-7333 | severity=low (NIT) | confidence=4\n  PROBLEM: Leg-map comments still name leg 4 as the self-test leg and leg 25 as a #10432 leg. The PR moved the self-test to leg 25 (line 3704) and the force-tick step to leg 4 (line 4312). \"Since #11233\" notes exist only at lines 3191-3199, 3693-3702 and 5393, and there is no note above line 4311.\n  WHY: CI behaviour is unchanged. The stale comments point the next budget-watch fix at the wrong leg map, for example line 6053.\n- Hardening suggestions: add \"Since #11233\" notes at ci.yml 1969, 4138 and 4311, and change \"leg 4\" to \"leg 25 since #11233\" at 5871 and 6053. Append a #11233 note to the docstring at tests/test_ci_poll_test_sharding.py:7332-7333. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:4130-4138, 4311-4315, 5394-5398; tests/test_ci_poll_test_sharding.py:7331-7333; agents.d/10662-poll-group-three-steps-to-system-python.md:5 | severity=low (NIT) | confidence=4\n  PROBLEM: Operational comments and agent guidance do not reflect the current leg placement. ci.yml:4130-4138 says leg 4 takes no #10432 step, but the force-tick and sandbox-only steps are now on leg 4. The tests file still says the self-test runs on leg 4, and the agents.d fragment still places the sandbox-only step on leg 25.\n  WHY: There is no immediate CI failure, but a future budget rebalance guided by these maps will use wrong leg assignments and headroom.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:1965-1968, 2688+2695, 3115-3116, 4135-4138, 5854-5855, 5871, 6053; tests/test_ci_poll_test_sharding.py:7333, 8029 | severity=low (NIT) | confidence=4\n  PROBLEM: Present-tense comments still say the self-test step runs on leg 4 and that leg 4 takes no #10432 step. After this PR the guard is `strategy.job-index == 25` (ci.yml:3704) and leg 4 takes the force-tick step (ci.yml:4312). The #10432 block at 4137-4138 is now factually wrong. The \"Since #11233\" note was added only at 3188-3202 and 3693-3702 and at the sandbox-only step (5393), not at the force-tick step (4311-4312).\n  WHY: No CI behaviour changes, but the next budget-watch fix will be pointed at the wrong leg map. The test docstrings at 7333 and 8029 contradict the class bodies, which the same PR updated to assert leg 25.\n- .github/workflows/ci.yml:4312, 5395 | severity=low (NIT) | confidence=3\n  PROBLEM: The force-tick and sandbox-only steps both move onto leg 4. Leg 4's recorded 27m27s minus the 6m43s self-test step leaves about 20m44s, plus the two swapped steps, so leg 4 lands roughly one to two minutes under the warn threshold.\n  WHY: Normal variance can re-trigger a budget-watch flag on tests-system-python (4). The 30-minute timeout is not at risk.\n- .github/workflows/ci.yml:3693-3702 (recorded history near 3151-3154) | severity=low (NIT) | confidence=2\n  PROBLEM: The leg-25 estimate of about 18 minutes comes from a single run, and the file's history records the self-test step as high as 7m57s.\n  WHY: The worst case is another budget-watch flag on tests-system-python (25), not a timeout.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b788e90dfffa137b0436e5f7a527e0cbbab7ff91a72dc2c5296337d8d23de822",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11235,
+    "run_id": "49131473687",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49131473687",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213161929_bb3671d536",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11235,
+    "run_id": "49131473687"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T16:19:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

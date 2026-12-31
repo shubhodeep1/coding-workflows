@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_poll_pat_budget.py:484-485 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: test_standalone_stall_check_reads_the_cache_before_the_direct_listing calls text.index('_std_rtr_direct_inflight_id=\"$(_direct_inflight_review_run_on_branch \"${head_ref}\" \"${pr_num}\")\"'), but merge commit 9fa8d50 changed the call at scripts/orchestrate_poll_process.sh line 33841 to _std_rtr_direct_inflight_id=\"$(_STALL_DI_RUNS_STASH_FILE=\"${_std_rtr_runs_stash_file}\" _direct_inflight_review_run_on_branch \"${head_ref}\" \"${pr_num}\")\", so the substring the test looks for no longer exists.\n  WHY: str.index raises ValueError, so the new contract test fails on the merged head and CI goes red, which makes the \"test (red-on-base) tests/test_poll_pat_budget.py: met\" acceptance row false; the mktemp line (line 33840, about 140 chars) can also push the elif outside the fixed 200-char lookback, so the reviewer says to re-anchor the test or match the optional _STALL_DI_RUNS_STASH_FILE= prefix with a regex, then check that the elif comes before the call (the reviewer stated severity MAJOR, mapped here to high).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_poll_pat_budget.py:line 484 (direct = text.index('_std_rtr_direct_inflight_id=\"$(_direct_inflight_review_run_on_branch \"${head_ref}\" \"${pr_num}\")\"')), line 485 window check 'elif [ -z \"${_std_rtr_inflight_id}\" ]; then' in text[direct - 200:direct] | severity=MAJOR | confidence=5\n  PROBLEM: Merge commit 9fa8d50 brought in the issue #10503 settling guard, which changed the standalone call site. Line 33840 of scripts/orchestrate_poll_process.sh now creates a stash file with mktemp, and line 33841 now reads _std_rtr_direct_inflight_id=\"$(_STALL_DI_RUNS_STASH_FILE=\"${_std_rtr_runs_stash_file}\" _direct_inflight_review_run_on_branch \"${head_ref}\" \"${pr_num}\")\". The exact substring the test looks for no longer exists.\n  WHY: str.index raises ValueError, so the new contract test fails on the merged head and CI goes red. That makes the acceptance row false. The roughly 140-char mktemp line can also push the elif outside the 200-char lookback. Fix: anchor on the call after the index of '_std_rtr_direct_inflight_id=\"$(' or use a regex that allows the optional prefix, then check that the elif comes before the call instead of using the fixed window.\n  NOTES: The resolved hunk at scripts/orchestrate_poll_process.sh lines 21943-21980 is correct and has no conflict markers. A memo hit only makes the guard more cautious. No review dispatch site skips _pnr_memo_invalidate. The 2-site count at tests/test_review_dispatch_default_branch.py line 1002 still holds. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n- NOTES: The merge resolution at `scripts/orchestrate_poll_process.sh:21945` correctly removed the duplicate `local _di_pr_named_json=\"\"` and kept the function-level declaration at line 21943. The reviewer says the PR covers every deliverable in issue #10567. The pre-existing checks it verified passed: step= sanitization, the summary regex, the memo glob, mandatory steps never being gated, and the fail-open optional gates. \"No changes are needed.\"\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- NOTES: The resolution at scripts/orchestrate_poll_process.sh lines 21943-21951 is correct. It keeps the outer `local _di_pr_named_json=\"\"` (line 21943) and `local _PNR_MEMO_SCOPE=\"stall_inflight\"` (line 21950), and preserves the call and rc handling (lines 21951-21957). No conflict markers remain. The invalidation calls (lines 35733, 35851) and the gates (lines 36239-36240, 36295-36298) are intact. \"No new issues introduced by this resolution.\"\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e5753a9268a9edc10b0267847c74148113ef5f00c628f522ea026d86eb4b4ed4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10572,
+    "run_id": "47210242130",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47210242130",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203220221_4b7de8c57f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10572,
+    "run_id": "47210242130"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-03T22:02:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

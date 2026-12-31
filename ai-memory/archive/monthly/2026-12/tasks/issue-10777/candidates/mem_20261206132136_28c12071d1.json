@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan for issue #10777: update the smoke canary file\n\nPlanning ref: `55e531d4f155af3b1cafe682679369aa3034f4c4` (branch `main`). The integration branch mismatch line reads `unknown`, not `true`, so there is no mismatch blocker.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: the change only replaces the text of a smoke canary file and nothing runs it after merge\n\n## Functions or modules to implement\n- No code changes.\n- Replace the whole file with exactly these three lines, each ending in a newline:\n  - `status: ok`\n  - `run_id: alt-47650746912`\n  - `updated-by: ai-pipeline`\n- The current content is `status: ok` followed by `decompose-run: 41445772297`. The `decompose-run` line will be removed.\n\n## Data structures affected\nNone.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Overwrite the whole file\n- Chosen: replace the file's full content with the three lines.\n- Alternatives considered: edit only the changed lines.\n- Why: the issue says the file must contain exactly these lines, so the old `decompose-run` line has to go.\n\n## Security considerations\n- No trust boundaries, endpoints, external input or secrets are involved.\n- The file is a fixture with fixed text.\n\n## Risks and edge cases\n- Some tests name this file by its path. A search found none that checks its content: the path appears only in path lists or as a file the smoke run reads.\n- The file must end with a newline, and there must be no blank fourth line.\n\n## Testing considerations\n- Run `tests/test_e2e_editor_smoke_canary.py`.\n- Run `git diff` to confirm that only this file changed.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies the new content and limits the change to one file. Nothing needs to be added or reused.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"the change only replaces the text of a smoke canary file and nothing runs it after merge\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "f91b7f87d0a31782b3f020ddead4eff2207fecd38a1370d296879674de922e8c",
+  "lineage": {
+    "issue_number": 10777,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47653364130",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47653364130",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10777"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261206132136_28c12071d1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10777,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47653364130"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10777",
+  "timestamps": {
+    "created_at": "2026-12-06T13:21:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

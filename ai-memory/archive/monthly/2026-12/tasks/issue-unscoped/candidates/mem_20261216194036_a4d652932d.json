@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/runner-env-gap-check.yml:81 | severity=major | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The alert condition `if: always() && (steps.scan.outputs.rc == '2' || failure())` lacks `|| cancelled()`, so no Telegram alert is sent when the job is cancelled at its 30-minute timeout.\n  WHY: On timeout the scan step never writes `rc` and `failure()` is false, so the hourly check silently sends nothing; the sibling runner-image-rebake.yml:91 already has `|| cancelled()`.\n- .github/workflows/runner-image-rebake.yml:91,101 | severity=nit | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The alert now fires on `cancelled()`, but the message still says \"Runner image rebake failed; the scaler stays on its current image.\"\n  WHY: A cancellation can land after `doctl apps update --wait` has accepted the new image, so the message can be false and misdirect the rollback decision.\n- tools/runner_scaler/env_gap_check.py:180,191-199 | severity=nit | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: Each hosted-baseline window issues its own runs-list call, and these are not cached across marker jobs; with no hosted baseline every marker job pays the full 3 + 20 calls plus log downloads.\n  WHY: The worst case is roughly 1,400 GH_PAT calls an hour against the shared 5,000-an-hour budget (CLAUDE.md \u00a714).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/runner-env-gap-check.yml:81 | severity=major | confidence=4\n  PROBLEM: The Telegram alert does not run when the job is cancelled; `|| cancelled()` is missing, although the last run added it to runner-image-rebake.yml line 91.\n  WHY: On the 30-minute timeout `rc` is never written and `failure()` is false, so no alert is sent. The older-window baseline lookups raise the call count from 1 + 10 to 3 + 20, which makes the timeout easier to hit.\n- .github/workflows/runner-image-rebake.yml:91,101 | severity=nit | confidence=3\n  PROBLEM: The alert fires on `cancelled()`, but the message still says the scaler stays on its current image.\n  WHY: A cancellation after `doctl apps update --wait` has submitted the new image makes the message wrong.\n- tools/runner_scaler/env_gap_check.py:180,191-199 | severity=nit | confidence=2\n  PROBLEM: The window loop's runs-list calls are not cached across marker jobs, and `run_jobs_cache` only dedupes jobs listings.\n  WHY: Worst case is about 1,400 GH_PAT calls an hour.\n- HARDENING: tools/runner_scaler/env_gap_check.py check() except tuples at lines 230, 241, 250\n  PROBLEM: `http.client.IncompleteRead` (an `HTTPException`) is caught by none of the tuples, and line 250 does not catch `ValueError`.\n  WHY: Either exception aborts the whole multi-repo scan instead of recording one error. Suggested fix: add `http.client.HTTPException` to all three tuples and `ValueError` to line 250 (about 4 lines).\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/runner-env-gap-check.yml:81 | severity=major | confidence=4\n  PROBLEM: The alert condition does not handle a cancelled scan.\n  WHY: At the 30-minute timeout `rc` is not written and `failure()` does not cover cancellation, so the alert step is skipped despite `always()`.\n- .github/workflows/runner-image-rebake.yml:91,101 | severity=nit | confidence=4\n  PROBLEM: The alert reports a failed rebake and says the scaler stayed on its current image for every cancellation.\n  WHY: A manual cancel triggers an ERROR alert even when nothing failed, and a cancel after `doctl apps update` accepted the new image makes the message false.\n- HARDENING: .github/workflows/runner-image-rebake.yml:101\n  PROBLEM: The cancellation alert wording is not neutral.\n  WHY: Suggested fix: say the rebake failed or was cancelled and point the operator to check whether RUNNER_SCALER_IMAGE changed (1 line).\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/runner-env-gap-check.yml:81 | severity=major | confidence=4\n  PROBLEM: The alert condition lacks `|| cancelled()`, unlike the fix applied to runner-image-rebake.yml:91.\n  WHY: `Client._open` (tools/runner_scaler/env_gap_check.py:71-86) can wait up to 300 s per retry, and the new window walk adds up to 3 + 20 calls per marker job. The 30-minute timeout is reachable, and on timeout the hourly check silently sends nothing.\n- .github/workflows/runner-image-rebake.yml:91,101 | severity=nit | confidence=3\n  PROBLEM: The alert message still asserts \"Runner image rebake failed; the scaler stays on its current image.\" after the alert was widened to `cancelled()`.\n  WHY: A cancel after `doctl apps update ... --wait` accepted the new snapshot makes both halves of the message false, which misdirects incident response.\n- HARDENING: tools/runner_scaler/env_gap_check.py check() except tuples, lines 230, 241, 250\n  PROBLEM: A truncated response raises `http.client.IncompleteRead`, and a malformed JSON body raises `json.JSONDecodeError`. The latter is caught at line 230 but not at 241 or 250.\n  WHY: Either exception crashes the whole multi-repo scan with exit 1 instead of recording a per-job error. Suggested fix: import `http.client` and extend the three tuples with `ValueError` and `http.client.HTTPException` (about 4 lines).\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8cebe3d4362cf67bb6a19fb2edbe5eaa32b2cb63844dec565a5681625f40f7ed",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11401,
+    "run_id": "49874207796",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49874207796",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216194036_a4d652932d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11401,
+    "run_id": "49874207796"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T19:40:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10515,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10515\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10518\",\"pr_number\":10518,\"branch\":\"ai/issue-10515\",\"run_id\":\"46807604153\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46807604153\",\"changed_files\":[\"README.md\",\"agents.d/10515-issue-pr-audit-actions-contract.md\",\"changelog.d/10515-issue-pr-audit-actions-contract.md\",\"prompts/_templates/mode-issue-pr-audit.txt\",\"prompts/mode-issue-pr-audit.txt\",\"scripts/check_issue_pr_audit_report.py\",\"scripts/issue_pr_audit.py\",\"scripts/issue_pr_audit_run.sh\",\"tests/test_check_issue_pr_audit_report.py\",\"tests/test_issue_pr_audit.py\"]}",
+  "fingerprint": "9d6e2e9cdd40f06c9127ae93287570f566984765354bc20eec748453962ae0c3",
+  "lineage": {
+    "issue_number": 10515,
+    "parent_ids": [],
+    "pr_number": 10518,
+    "run_id": "46807604153",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46807604153",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10518"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261202044359_e0be5e60ab",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10515,
+    "level": "run",
+    "pr_number": 10518,
+    "run_id": "46807604153"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10515: https://github.com/shubhodeep1/coding-workflows/pull/10518",
+  "timestamps": {
+    "created_at": "2026-12-02T04:43:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:4849-4865 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new `*)` branch in `_merge_lease_skip_release_token` rewrites the hard reason `released_conflict` to `unparked_green_spent` when the head is already spent, so no `released_conflict` entry is recorded.\n  WHY: `_mt_merge_lease_conflict_unlabel_due` (scripts/review_merge_train.sh:3927) looks for the exact token `released_conflict`. The losing tick therefore removes the `ai:merge-lease-conflict-released` label and allows one extra conflict release on a changed head. All three reviewers rated this NIT, which is mapped to low. The impact is bounded.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/pr_checks_lib.sh:4849-4865 | severity=NIT | confidence=4\n  PROBLEM: The `*)` branch of `_merge_lease_skip_release_token` turns every non-soft release reason, including `released_conflict`, into `unparked_green_spent` when the newest entry is the spent marker. The consumer is `_mt_merge_lease_conflict_unlabel_due` (scripts/review_merge_train.sh:3927), called at lines 2633-2636 and 3451-3454.\n  WHY: The losing tick finds no `released_conflict` entry and removes the shared one-time label (contract D6), so a holder can be conflict-released a second time. The impact is bounded because the spent head stays hard. Suggested fix: add a `released_conflict) ;;` arm before `*)`.\n- HARDENING: add a `released_conflict) ;;` arm before `*)` (about 3 lines), plus an assertion in test_a_spent_head_released_again_stays_spent. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/pr_checks_lib.sh:4857-4861 | severity=NIT | confidence=4\n  PROBLEM: The new hard-reason branch replaces `released_conflict` with `unparked_green_spent` when a spent head is released for a conflict.\n  WHY: On a lost race the tick checks for a `released_conflict` entry (scripts/review_merge_train.sh:3927). The winning record holds only `unparked_green_spent`, so the loser removes the label. After the head changes and the PR is granted again, another conflict release can occur.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pr_checks_lib.sh:4849-4864 (with scripts/review_merge_train.sh:2616-2617, 3434, 3920-3929, 2634, 3452) | severity=NIT | confidence=4\n  PROBLEM: The `*)` branch rewrites any hard release reason of a spent head to `unparked_green_spent`. `released_conflict` is hard (not in the soft set at pr_checks_lib.sh:4780-4788), so a conflict release of a spent head no longer records `released_conflict`. No test covers the spent-head conflict-release case (tests/test_merge_lease_ready_grant.py:361/450).\n  WHY: The loser's rc-3 path finds no `released_conflict` entry and removes the `ai:merge-lease-conflict-released` label. This allows one more conflict release and weakens the D6 once-per-PR contract. The impact is bounded and is a contract-precision defect, not a stall. Suggested fix: keep `released_conflict` as its own token and add a spent-head conflict-release test.\n- scripts/pr_checks_lib.sh:4857-4863 (with scripts/review_merge_train.sh:3452) | severity=NIT | confidence=4\n  PROBLEM: This is the same root cause as the finding above, in its raced form. The lost-race unlabel decision depends on the exact `released_conflict` token, which is no longer written for spent heads in either tick variant.\n  WHY: In the overlapping-tick window the loser removes the D6 marker label, so a later conflict release of the same PR is permitted again. This is bounded to at most one extra conflict release.\n- HARDENING: add `released_conflict) ;;` before the generic hard-reason rewrite in `_merge_lease_skip_release_token` (about 4 lines), plus a spent-head conflict-release test asserting `4:<sha>:released_conflict` is recorded. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d1e5ff3676b3b8b827c30c8b4396731c3a32a1277e9d32f59730f3b453ecb524",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11228,
+    "run_id": "49083788334",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49083788334",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213080256_13c9a67d36",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11228,
+    "run_id": "49083788334"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T08:02:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

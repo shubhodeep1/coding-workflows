@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/sync_consumer_wrapper_tests.sh:inner limits in `swt_run` steps 5-6 (image build up to `SYNC_WRAPPER_TESTS_IMAGE_TIMEOUT_SECS`=180 s, two `swt_pytest` runs of `SYNC_WRAPPER_TESTS_PYTEST_TIMEOUT_SECS`=150 s + 10 s kill-after each, two `swt_parse_junit` runs of 60 s each) vs. the outer `timeout --signal=TERM --kill-after=10s 500s bash \"${WRAPPER_TESTS_SCRIPT}\" run ...` in the `commit_push` step of .github/workflows/update_workflows.yml (the `WRAPPER_TESTS_SCRIPT` invocation, line ~1563 in the new file) | severity=high | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The worst-case inner limits add up to about 620 s (180 + 160 + 60 + 160 + 60), which is more than the outer 500 s budget, so the outer timeout can kill the script during the base run or base junit parse before `swt_run_finish` writes the result; SIGKILL (kill-after) skips the EXIT trap, and the workflow reads the empty result file as `skipped`.\n  WHY: The head pytest run has already found new failures, but `wrapper_tests_outcome=skipped` lets `verify_publish` and the ai-sync/stable path turn on auto-merge, so a sync that breaks a consumer wrapper test merges anyway, which is the failure issue #12089 exists to prevent. The reviewer rated this MAJOR, mapped here to high. anthropic_claude-opus-5_5 described the same budget overrun only as a hardening suggestion and said it is \"within the issue's fail-open rule, so it is not a defect\".\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/sync_consumer_wrapper_tests.sh:inner limits in `swt_run` steps 5-6 (image build up to `SYNC_WRAPPER_TESTS_IMAGE_TIMEOUT_SECS`=180 s, two `swt_pytest` runs of `SYNC_WRAPPER_TESTS_PYTEST_TIMEOUT_SECS`=150 s + 10 s kill-after each, two `swt_parse_junit` runs of 60 s each) vs. the outer `timeout --signal=TERM --kill-after=10s 500s bash \"${WRAPPER_TESTS_SCRIPT}\" run ...` in the `commit_push` step of .github/workflows/update_workflows.yml (the `WRAPPER_TESTS_SCRIPT` invocation, line ~1563 in the new file) | severity=MAJOR | confidence=3\n  PROBLEM: The worst-case inner limits add up to about 620 s, more than the outer 500 s budget. If the outer timeout fires during the base run or base junit parse, the script is killed before `swt_run_finish` writes the result, SIGKILL skips the EXIT trap, the result file stays empty, and the workflow's `case` turns that into `skipped`.\n  WHY: The head pytest run has already found new failures, but `wrapper_tests_outcome=skipped` lets `verify_publish` and the ai-sync/stable path turn on auto-merge, so a sync that breaks a consumer wrapper test merges anyway. The reviewer's suggested fix is a remaining-budget check before the base run (finish `skipped base_budget_exhausted` when 480 \u2212 elapsed < SWT_PYTEST_TIMEOUT + 70).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6a3b8e08c00e9b7d5dcf4b2ead400fd3ae783cec575765d1b0f107519c3f8836",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12185,
+    "run_id": "51961203037",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51961203037",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226144300_b4dea1889c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12185,
+    "run_id": "51961203037"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T14:43:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

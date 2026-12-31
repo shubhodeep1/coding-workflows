@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/orchestrate_clarify_respond.yml:1559-1562 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The \"Protected-scope decision guard\" exits early for the whole response (`if grep -qE '^Q[0-9]+:\\s*ESCALATE' \"${CODEX_OUTPUT_FILE}\"; then exit 0`) when any question is already ESCALATE, so a protected path chosen for another question gets no `outcome=unsatisfiable` log and no `decision-scope-<issue>` operator step.\n  WHY: The poster escalates the whole answer on any ESCALATE line, so no wrong `/answer` is posted, but the escalation comment leaves out the protected-path guidance (tests/test_clarify_respond_standalone.py:554-562 asserts this early exit); reviewers disagree on severity: openai_gpt-6-luna=MAJOR, anthropic_claude-sonnet-5_5=NIT (says round 3 recorded it as not blocking); the highest is used here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING: .github/workflows/orchestrate_clarify_respond.yml | \"Protected-scope decision guard\", the jq call that builds the operator-step `instructions` from PS_PATHS_JSON (and the same text in the \"Record standalone auto-decisions\" backstop) | HARDENING_RISK_SCORE=1\n  PROBLEM: The guidance sentence comes after the path list, and up to 20 paths of up to 512 chars each can push the text past MAX_FIELD (2000, scripts/operator_step_issue.py:345), so `_clean` truncation drops the \"add them to files_touched or post /answer\" guidance.\n  WHY: Suggested fix: put the guidance sentence first, or list only the first 10 paths and add \"and N more\" (about 2 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/orchestrate_clarify_respond.yml:\"Protected-scope decision guard\", early exit `if grep -qE '^Q[0-9]+:\\s*ESCALATE' \"${CODEX_OUTPUT_FILE}\"; then exit 0` | severity=NIT | confidence=3\n  PROBLEM: When one question is already ESCALATE, the guard skips every other question, so a protected path chosen for Q1 gets no `outcome=unsatisfiable` log and no `decision-scope-<issue>` operator step.\n  WHY: No wrong answer is posted, because `scripts/orchestrate_parse_and_post_answer.sh` lines 61-62 and 173 escalate the whole answer; the only loss is the protected-path note in the escalation guidance, and round 3 recorded this as not blocking.\n- HARDENING: .github/workflows/orchestrate_clarify_respond.yml | the jq call in \"Protected-scope decision guard\" that builds the operator-step `instructions` from `PS_PATHS_JSON` | HARDENING_RISK_SCORE=1\n  PROBLEM: With 20 long paths the text can pass the helper's field length limit, and the cut-off could drop the guidance sentence.\n  WHY: Suggested fix: put the guidance sentence before the path list, or list at most 10 paths (about 2 lines).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/orchestrate_clarify_respond.yml:1559-1562 | severity=MAJOR | confidence=5\n  PROBLEM: The guard exits for the entire response when any question is already marked ESCALATE, before it checks the other questions for protected paths.\n  WHY: When one question picks a protected path and another is ESCALATE, the poster defers the whole response, but the guard never logs the protected-path condition or creates its operator step, so the escalation comment omits the protected-path guidance; tests/test_clarify_respond_standalone.py:554-562 asserts this early exit.\n- HARDENING: .github/workflows/orchestrate_clarify_respond.yml:1642-1645 | HARDENING_RISK_SCORE=1\n  PROBLEM: The protected-path list comes before the remediation guidance, and operator_step_issue.py truncates instructions at 2,000 characters, so a long list can remove the guidance.\n  WHY: Suggested fix: put the fixed guidance sentence before the path list and cap or summarize the listed paths (about 2 lines).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING: .github/workflows/orchestrate_clarify_respond.yml:lines 1643-1648 (jq building the operator-step `instructions` from PS_PATHS_JSON; same pattern at lines 1771-1779 in the backstop) | HARDENING_RISK_SCORE=1\n  PROBLEM: PS_PATHS_JSON can carry up to 20 paths of up to 512 characters each, so `instructions` can exceed `MAX_FIELD = 2000` (scripts/operator_step_issue.py:345, truncated by `_clean` at scripts/operator_step_issue.py:385); because the guidance sentence comes after the path list, truncation can drop it entirely.\n  WHY: Suggested fix: emit the guidance sentence first, or cap the rendered list (e.g. `.[:8]`) and append \"and N more\" (2-4 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "316df9f5c52d4a532ca8a7480f2c1a49fe27338cfab5108c7d84b27a8ebee83e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12480,
+    "run_id": "52489681029",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52489681029",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229093521_f1a876ed97",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12480,
+    "run_id": "52489681029"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T09:35:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

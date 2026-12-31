@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/clarify.yml:2472-2526 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: `_clarify_post_find_existing` runs inside `$(...)`, so the login resolved by the first call is lost, and the post-wait call makes a second `GET /user` (call at line 2472, second invocation at line 2526).\n  WHY: This costs one extra GH_PAT call during the rate-limit incident this path handles, and the \u00a714 audit comment at lines 2466-2471 (\"So one GET /user\") is now wrong. The reviewer rated it NIT. Correctness is unaffected.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Otherwise make one `gh api user` call on this failure path only, with a comment explaining why no existing call covers it (\u00a714).\"\n  expected_change_site: .github/workflows/clarify.yml, `_clarify_post_find_existing` (line 2472) and its post-wait invocation (lines 2526-2528)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The login resolved by the first lookup is never reused, so `_clarify_post_find_existing` (line 2472) and its post-wait call (line 2526) each run `gh api user`. tests/test_clarify_post_questions_recovery.py:209-215 asserts `len(res[\"users\"]) == 2`, which locks in two `/user` calls. A fix would persist the login under `${RUNTIME_DIR}` and expect one call in the test. All three reviewers rated this NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/clarify.yml:2472, 2526 | severity=NIT | confidence=4\n  PROBLEM: The post-wait lookup repeats `GET /user` because the login resolved inside the `$(...)` subshell is lost. The failure path therefore makes two `GET /user` calls, and the test at tests/test_clarify_post_questions_recovery.py:214-215 expects two.\n  WHY: This costs an extra GH_PAT call during the rate-limit incident and deviates from the issue's single-call rule. The \u00a714 comment at lines 2466-2471 is stale. Correctness is fine.\n- TASK_GAP\n  Requirement: \"Otherwise make one `gh api user` call on this failure path only, with a comment explaining why no existing call covers it (\u00a714).\"\n  Expected change site: .github/workflows/clarify.yml, `_clarify_post_find_existing` (line 2472) and its call after the wait (line 2526)\n  Evidence of absence: The first lookup's login is never kept for the second. tests/test_clarify_post_questions_recovery.py:214-215 asserts two `/user` calls.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTIONS: .github/workflows/clarify.yml, `_clarify_post_find_existing`, lines 2472-2477. Save the validated login to \"${RUNTIME_DIR}/clarify_post_login\", read it first on later calls, and keep the regex check. About 6 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Otherwise make one `gh api user` call on this failure path only.\"\n  Expected change site: `.github/workflows/clarify.yml`, `_clarify_post_find_existing` and its post-wait invocation.\n  Evidence of absence: `_clarify_post_find_existing` calls `gh api user` at line 2472 and is invoked again after the wait at line 2526. tests/test_clarify_post_questions_recovery.py:209-215 confirms two `/user` calls. The resolved login is not reused.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"Otherwise make one `gh api user` call on this failure path only.\" (linked issue #11164, step 1 of the recovery lookup.)\n  Expected change site: .github/workflows/clarify.yml, `_clarify_post_find_existing` (the `gh api user` call at clarify.yml:2472) and its post-wait invocation at clarify.yml:2527-2528.\n  Evidence of absence: The helper runs in a `$(...)` subshell and resolves the login on every call, so the retry path makes two `GET /user` calls. tests/test_clarify_post_questions_recovery.py:213-215 asserts `len(res[\"lists\"]) == 2 and len(res[\"users\"]) == 2`. The reviewer calls this a spec/API-hygiene deviation, not a runtime failure. A fix is to persist the login under `${RUNTIME_DIR}`, skip the GET when it is present, and update the test to expect one call.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTIONS: .github/workflows/clarify.yml, `_clarify_post_find_existing`, around line 2472. Cache the login in `${RUNTIME_DIR}/clarify_post_login.txt` and update the test at tests/test_clarify_post_questions_recovery.py:213-215 to expect one `/user` call. About 5 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "174897d4ce9261804872064efe2cc55cfa5ce5a04cf06d3ff5c216d786c35a18",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11176,
+    "run_id": "48914391824",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48914391824",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212020223_f24eba8ccc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11176,
+    "run_id": "48914391824"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T02:02:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

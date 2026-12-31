@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:25333-25335 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment in mark_validation_complete says \"No merge happens between validation_head_binding_resolve and the dispatch, so its head read is reused\". That is stale, because the #11710 gate in dispatch_validation_if_needed (`_validation_dispatch_integration_sync`) can merge the default branch and the new clear at line 23832 then discards the hint. (The glm reviewer cites the same comment as lines 23333-23335 and the hint assignment as :23335; the other reviewers cite 25333-25335.)\n  WHY: A maintainer who trusts the comment could remove the clear or add code that relies on the hint, which would bring back the discarded-pass incident from project #7234. All three reviewers rated it NIT (mapped to low). The confidence values were 4, 3 and 4, and the highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:25333-25335 | severity=low (NIT) | confidence=4\n  PROBLEM: The comment in mark_validation_complete says no merge happens between validation_head_binding_resolve and the dispatch. That is now wrong, because the #11710 gate in dispatch_validation_if_needed (line 23804) can merge, and line 23832 then clears the hint.\n  WHY: A maintainer who trusts the comment could remove the clear or rely on `_mvc_hm_current` as the dispatched head, which would bring back the incident from project #7234.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/orchestrate_poll_process.sh:25333-25335 | severity=low (NIT) | confidence=3\n  PROBLEM: The comment above `VALIDATION_HEAD_BINDING_DISPATCH_HINT=\"${_mvc_hm_current}\"` says no merge happens before the dispatch, but the gate at line 23804 can merge. The fix at line 23832 clears the hint after such a merge.\n  WHY: The behavior is correct and the fix works. Only the comment is stale, and someone relying on it could remove the clear at 23832 and bring back the discarded passes.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:23333-23335 | severity=low (NIT) | confidence=4\n  PROBLEM: The comment above `VALIDATION_HEAD_BINDING_DISPATCH_HINT=\"${_mvc_hm_current}\"` says no merge happens between validation_head_binding_resolve and the dispatch. That is false, because the #11710 gate (`_validation_dispatch_integration_sync`, :23804) can merge, which the clear at :23832 guards against. The sibling comment at :23863-23866 was updated but this one was not.\n  WHY: A reader trusting the comment could remove the clear at :23832 and bring back the discarded-pass loop.\n- changelog.d/7234-validation-head-hint.md | severity=low (NIT) | confidence=3\n  PROBLEM: The fragment is numbered after the consumer project #7234. The repo convention ties the fragment number to the repo issue or PR, and the commit message references #11892.\n  WHY: The change is cosmetic. The path is unique, so the mechanism the convention protects is intact, though a `11892-` name or an inline \"Refs #11892\" would keep traceability.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e0191b97e985002013647cbf7aca052f40e2082b93571a79f5b779a6f45a2597",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12585,
+    "run_id": "52690694545",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52690694545",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230061447_e2cd32a61b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12585,
+    "run_id": "52690694545"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T06:14:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

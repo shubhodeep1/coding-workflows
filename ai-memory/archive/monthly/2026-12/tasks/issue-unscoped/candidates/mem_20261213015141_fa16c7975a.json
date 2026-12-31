@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_merge_train.sh:1792-1796 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The probe's API-cost comment, repeated in agents.d/ipa-2026-12-12-lease-scan-rotation.md line 2, omits the reads made by `_merge_lease_pr_eligible`. These are the live-copy hold files read (pr_checks_lib.sh:6696) and the `_pr_wait_for_required_checks` reads (pr_checks_lib.sh:6783-6784). It also wrongly limits the `pulls/<pr>/files` read to the multi-holder tick with a live holder.\n  WHY: Behaviour does not change, but anyone sizing the \u00a714 API budget from the comment or registry will undercount the probe's reads. Severity disagreement: opus-5_5 and glm-5_3-flash rated it NIT, and luna rated it NIT in its PERFORMANCE section. The highest value is used, but the sources' stated NIT maps to low, so the value is overstated. Corrected value: low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"No new per-waiter GitHub API calls (\u00a714). Reuse the rows the tick already holds (`tick_base_prs`).\"\n  expected_change_site: scripts/review_merge_train.sh, _mt_merge_lease_rotation_probe\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: scripts/review_merge_train.sh:1851-1852 calls `_merge_lease_pr_eligible`, which reads statuses and calls `_pr_wait_for_required_checks` (scripts/pr_checks_lib.sh:6709, 6783-6784). In the multi-holder path the probe can also call `_merge_lease_pr_paths` at scripts/review_merge_train.sh:1865. None of these reads reuse `tick_base_prs`. (Reviewer severity MAJOR.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_merge_train.sh:1792-1796 (also agents.d/ipa-2026-12-12-lease-scan-rotation.md line 2) | severity=NIT | confidence=3\n  PROBLEM: The probe's API-cost list is still incomplete. It omits the `_claude_live_copy_premerge_hold` files read (pr_checks_lib.sh:6696) and the `_pr_wait_for_required_checks` reads (pr_checks_lib.sh:6783-6784). It also wrongly says the `pulls/<pr>/files` read happens only in the multi-holder tick with a live holder.\n  WHY: Behaviour is unchanged, but the list understates the per-tick API reads and anyone sizing the \u00a714 budget will undercount. The fix is documentation only.\n- HARDENING: tests/test_merge_lease.py, `LeaseScanRotation.test_probe_skip_of_ineligible_waiter_is_logged_and_dispatch_only`. `_rot_probed` accepts any `reason=\\S+`. Suggested fix: add an assertIn for the `reason=no_head_gate scan=rotation` line for PR 112 (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_merge_train.sh:1792-1796, 1851-1852; scripts/pr_checks_lib.sh:6648-6650, 6783-6784 | severity=NIT | confidence=4\n  PROBLEM: The probe's API-cost comment lists statuses, pulls, runs, and conditionally PR files, but omits the reads performed by `_pr_wait_for_required_checks`.\n  WHY: The probe invokes `_merge_lease_pr_eligible`, which invokes `_pr_wait_for_required_checks`, so the documented API budget understates the work on the capped path.\n- TASK_GAP: Requirement: \"No new per-waiter GitHub API calls (\u00a714). Reuse the rows the tick already holds (`tick_base_prs`).\"\n  Expected change site: scripts/review_merge_train.sh, _mt_merge_lease_rotation_probe\n  Evidence of absence: scripts/review_merge_train.sh:1851-1852 calls `_merge_lease_pr_eligible`, which reads statuses and calls `_pr_wait_for_required_checks` (scripts/pr_checks_lib.sh:6709, 6783-6784). In the multi-holder path the probe can also call `_merge_lease_pr_paths` at scripts/review_merge_train.sh:1865. None of these reads reuse `tick_base_prs`, so the capped scan adds per-waiter API reads.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- HARDENING: tests/test_merge_lease.py, `LeaseScanRotation.test_probe_skip_of_ineligible_waiter_is_logged_and_dispatch_only`, lines 4182-4184. The test does not assert `reason=no_head_gate`. Suggested fix: assert the exact line (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_merge_train.sh:1792-1796 (same sentence in agents.d/ipa-2026-12-12-lease-scan-rotation.md line 2) | severity=NIT | confidence=4\n  PROBLEM: The enumeration is incomplete and the \"multi-holder tick with a live holder\" qualifier is wrong for one read. `_merge_lease_pr_eligible` (pr_checks_lib.sh:6661) runs on every probe in both ticks. It makes two kinds of read the list omits. The first is `_claude_live_copy_premerge_hold` (pr_checks_lib.sh:6696), which calls `_claude_live_copy_hold_pr_paths` (pr_checks_lib.sh:5791) for a `pulls/<pr>/files` read regardless of tick or holder liveness. For template-changing PRs it also reads `pulls/<pr>` and runs an eval probe. The second is `_pr_wait_for_required_checks` (pr_checks_lib.sh:6784, header at 6648).\n  WHY: No runtime failure. An API-budget count built from the fragment's list misses these reads, and the qualifier under-describes when the files read happens.\n- HARDENING: tests/test_merge_lease.py, `LeaseScanRotation.test_probe_skip_of_ineligible_waiter_is_logged_and_dispatch_only` (about line 4175). The test does not pin the skip reason. Suggested fix: add an assertIn for `MERGE_LEASE pr=112 base=main mode=tick outcome=skipped reason=no_head_gate scan=rotation` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "069f90da6f7190d8717a1831e4f78293b944c48f9c02fe54d3d94b4f2ccdd263",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11219,
+    "run_id": "49052111756",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49052111756",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213015141_fa16c7975a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11219,
+    "run_id": "49052111756"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T01:51:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

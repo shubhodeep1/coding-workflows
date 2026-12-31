@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/dispatch_and_watch_workflow_run.sh:299,317-318 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: In dispatch_workflow, the `elif \"${cmd[@]}\"; then return 0` branch, taken when the stderr mktemp fails, returns without removing the stdout temp file `dispatch_out_file`.\n  WHY: The other exit paths (lines 311, 338, 351) remove it, so one empty temp file leaks. This happens only when one mktemp fails and the other succeeds. Reviewers rated it NIT. The hardening-only reviewers (anthropic_claude-opus-5_5, openai_gpt-6-luna) reported the same issue as a hardening suggestion with no severity.\n- scripts/dispatch_and_watch_workflow_run.sh:305 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: When only the stdout mktemp fails, `>\"${dispatch_out_file:-/dev/stdout}\"` reopens /dev/stdout with `>`, which truncates a regular-file stdout.\n  WHY: No current caller is affected, because callers pipe through tee. It is reachable only when the stdout mktemp fails. Reviewers rated it NIT. Confidence differed: 1 from sonnet, 3 from glm. The hardening-only reviewer anthropic_claude-opus-5_5 also noted it as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nHardening suggestions only (no severity or confidence given):\n- scripts/dispatch_and_watch_workflow_run.sh:317-318 (dispatch_workflow, elif branch): dispatch_out_file leaks when the stderr mktemp at line 298 failed. Suggested fix: add `[ -z \"${dispatch_out_file}\" ] || rm -f \"${dispatch_out_file}\"` before `return 0`.\n- scripts/dispatch_and_watch_workflow_run.sh:305: the `>\"${dispatch_out_file:-/dev/stdout}\"` fallback truncates a regular-file stdout. Suggested fix: run the command without the stdout redirect when dispatch_out_file is empty, or use `>>`.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/dispatch_and_watch_workflow_run.sh:298-299,317-318 | severity=low (source: NIT) | confidence=2\n  PROBLEM: The `elif \"${cmd[@]}\"; then return 0` branch does not remove dispatch_out_file.\n  WHY: The other exit paths (lines 311, 338, 351) remove it. If the stderr mktemp fails and the stdout one succeeds, one empty temp file is left on the runner.\n- scripts/dispatch_and_watch_workflow_run.sh:305 | severity=low (source: NIT) | confidence=1\n  PROBLEM: The `>\"${dispatch_out_file:-/dev/stdout}\"` fallback would truncate a regular-file stdout when the stdout mktemp fails.\n  WHY: Callers pipe through tee, so nothing breaks today. The path is unreachable unless mktemp fails.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\nHardening suggestion only (no severity or confidence given):\n- scripts/dispatch_and_watch_workflow_run.sh:299,317-318: if the stderr mktemp fails and the stdout one succeeds, the direct-dispatch success branch returns without removing the stdout temp file. Suggested fix: remove dispatch_out_file before returning from that branch.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/dispatch_and_watch_workflow_run.sh:299,317-318 | severity=low (source: NIT) | confidence=4\n  PROBLEM: dispatch_out_file is created unconditionally at line 299, but the `elif` success path returns 0 without removing it.\n  WHY: The other exit paths (lines 311 and 350-351) clean it up. In an environment where the stderr mktemp fails and the stdout one succeeds, a stray temp file is left in $TMPDIR on every dispatch.\n- scripts/dispatch_and_watch_workflow_run.sh:305 | severity=low (source: NIT) | confidence=3\n  PROBLEM: When only the stdout mktemp fails, `>\"${dispatch_out_file:-/dev/stdout}\"` opens /dev/stdout with O_TRUNC. If stdout is a regular file, prior content is lost.\n  WHY: No current caller does this, because callers pipe through tee. It matters only for a future caller that redirects stdout to a regular file while the stdout mktemp fails.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "23a89ca7691af137fa0f5ee44762a2806dadaaf4f997a7bfd4d03afa1addf2cb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11766,
+    "run_id": "51233600173",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51233600173",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223033146_fa8f43177f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11766,
+    "run_id": "51233600173"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T03:31:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

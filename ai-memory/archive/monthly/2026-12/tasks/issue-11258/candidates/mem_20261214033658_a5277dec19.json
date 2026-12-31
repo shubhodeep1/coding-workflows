@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Shorten the main-to-stable promote cycle without weakening real-run proof\",\"issues\":[{\"id\":\"p1-concurrent-verifying\",\"title\":\"Promote cycle P1: dispatch the verifying run alongside the proving run in pinned cycles\",\"priority\":1},{\"id\":\"p2-event-driven-cycle-start\",\"title\":\"Promote cycle P2: event-driven cycle start and early end of a released pin\",\"priority\":2},{\"id\":\"p3-release-gate-reuse\",\"title\":\"Promote cycle P3: release gate reuses the cycle's green smoke gate on the same commit\",\"priority\":3},{\"id\":\"p4-forward-merge-fast-path\",\"title\":\"Promote cycle P4: CI-only review path for clean forward-merge PRs\",\"priority\":4}],\"dependency_edges\":[{\"from\":\"p1-concurrent-verifying\",\"to\":\"p2-event-driven-cycle-start\"},{\"from\":\"p2-event-driven-cycle-start\",\"to\":\"p3-release-gate-reuse\"},{\"from\":\"p3-release-gate-reuse\",\"to\":\"p4-forward-merge-fast-path\"}]}",
+  "fingerprint": "1d47de8afabab1f2596765cabeb2760586cf6e1cdc09067b539c650f30c77328",
+  "lineage": {
+    "issue_number": 11258,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49204805304",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49204805304",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261214033658_a5277dec19",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11258,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49204805304"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Shorten the main-to-stable promote cycle without weakening real-run proof' into 4 issues (tracking #11258)",
+  "timestamps": {
+    "created_at": "2026-12-14T03:36:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

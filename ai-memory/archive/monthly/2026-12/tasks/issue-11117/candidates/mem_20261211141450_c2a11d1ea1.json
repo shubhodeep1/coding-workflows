@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Clarification required\n\nClarification required: no plan yet. The one-time evidence lookup was answered, but it still does not show which step deep verify failed on, and the issue forbids guessing the cause.\n\n**What I checked**\n- **#11081 (the PR that adds the `DEEP_VERIFY_FAILED` line) is still not on the planning ref** (`main` at `f640b0f0eaa4d6903fea3dcc9432ca3428f5a3a9`).\n  - Neither the working tree nor `isolated-base` contains the string `DEEP_VERIFY_FAILED` in `.github/`, `scripts/`, `tests/`, `changelog.d/` or `agents.d/`.\n  - There is no `changelog.d/11078-*` fragment.\n  - According to the requested file lists, the line is in #11081 (on `stable`) and in the open forward-merge #11095 (`stable` into `main`), which has not merged yet.\n- **The only failing release-gate run we have came before #11081**, so it could not print the line. That is run 48548732123. The requested step list for that run shows only the parent jobs, and the `e2e-smoke-test` job was cut off. #11078's own diagnosis still says \"Root cause: Not determined\".\n- **The cause could be any of four places.** `scripts/stable_e2e_step_deep_verify.sh` sets `DEEP_PASS=false` at lines 67, 193, 213 and 249, for a missing run ID, an unreadable jobs listing, a run with no steps, and a failed step. Each needs a different fix: capture the run ID or fail at the phase step as #4723 did, fix a sub-workflow step, or handle a listing problem. The regression test has to fail on `isolated-base` and pass after the fix, so it needs the real cause.\n\n**Why this keeps coming back**\nThis is the third round to block on the same missing input. Stall recovery answered \"Q1: A\" twice, but nobody pasted the line. Another auto-answer that picks A without the line will block the same way. This needs a person, or the next failing `stable` release-gate run after #11081.\n\nQ1: Which `::error::DEEP_VERIFY_FAILED phase=... step=... reason=...` line did the first release-gate run on `stable` or `main` that failed after #11081 print?\nChoices:\nA) Paste the exact line or lines and the run URL in a `/answer`. Only an answer that includes the line can unblock planning. An auto-answer without it blocks again. (RECOMMENDED)\nB) No release-gate run on `stable` has failed deep verify since #11081. Park this issue until one does, then paste the line.\nC) The run printed only `reason=unclassified`, or several lines. Paste every line and the run URL in a `/answer`.\n\nQ2: Which ref should the plan target? The fix and its regression test (red on `isolated-base`, green after) need a known base, and #11081 is not on `main` yet.\nChoices:\nA) Wait until a `stable`-into-`main` forward-merge (#11095 or #11089) lands, then plan against `main`. (RECOMMENDED)\nB) Plan against `main` as it is. The fix targets the cause named in Q1 and does not depend on #11081's diagnostic line.\nC) The fix belongs on `stable`. Name the target branch in `/answer`.\n\nReply with:\n/answer\n\nPLAN_SELF_CHECK: BLOCKER: the `DEEP_VERIFY_FAILED` phase/step/reason line is still missing after the evidence round; the issue forbids guessing the cause\nPLAN_SELF_CHECK: BLOCKER: #11081 is not on the planning ref `main` (`f640b0f0eaa4d6903fea3dcc9432ca3428f5a3a9`); its forward-merge #11095 is still open\nSTATUS: NOT_CLEAR\nReply with:\n/answer",
+  "fingerprint": "f93731c486bb9bb9360664fc644987c3a4ee2663d13460d2321d650f07eb18e6",
+  "lineage": {
+    "issue_number": 11117,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48798702477",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48798702477",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11117"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261211141450_c2a11d1ea1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11117,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48798702477"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Plan requested re-clarification for issue #11117",
+  "timestamps": {
+    "created_at": "2026-12-11T14:14:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

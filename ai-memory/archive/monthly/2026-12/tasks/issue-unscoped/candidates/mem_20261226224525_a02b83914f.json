@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The agents.d fragment's \"Tests:\" list should enumerate the PR's tests covering the described behavior; the fragment already lists three of the four tests in tests/test_phase_skip_gate_telemetry_contract.py.\n  expected_change_site: agents.d/11076-implement-issue-closed-mid-run.md, line 2, the \"Tests:\" bracket list at the end of the Workflow architecture bullet.\n  confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: grep for test_implement_closed_mid_run_records_memory_event across *.md returns no match; the fragment at agents.d/11076-implement-issue-closed-mid-run.md:2 names only test_implement_push_branch_rechecks_issue_state_before_push, test_implement_closed_mid_run_gates_downstream_pr_steps and test_implement_closed_mid_run_snippet_behaviour, while the test the last run added exists at tests/test_phase_skip_gate_telemetry_contract.py:325.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (non-blocking; HARDENING_RISK_SCORE: 1) agents.d/11076-implement-issue-closed-mid-run.md | line 2, the \"Tests:\" list at the end of the \"Workflow architecture\" bullet\n  PROBLEM: The list names three tests and leaves out test_implement_closed_mid_run_records_memory_event, which the last run added in tests/test_phase_skip_gate_telemetry_contract.py at line 325.\n  WHY: This affects the docs only. An earlier round already marked it as not blocking. Suggested fix: add the test name to the list in brackets (1 line).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (non-blocking; HARDENING_RISK_SCORE: 1) agents.d/11076-implement-issue-closed-mid-run.md | the \"Tests:\" list at the end of the \"Workflow architecture\" bullet (line 2)\n  PROBLEM: The list leaves out `test_implement_closed_mid_run_records_memory_event`, which the last run added.\n  WHY: This is documentation only and earlier rounds already classified it as not blocking. Suggested fix: add the test name to the list (1 line).\n- NOTE: The reviewer treats the PR description's unmet marker for `tests/test_implement_post_codex_recovery.py::test_successful_repair_path_still_flows_into_commit_gated_push_and_pr_steps` as stale, not as a gap. An earlier autofix round ran that test and it passed, and the `if:` edits only append a suffix.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: The agents.d fragment's \"Tests:\" list should enumerate the PR's tests covering the described behavior; the fragment already lists three of the four tests in tests/test_phase_skip_gate_telemetry_contract.py.\n  Expected change site: agents.d/11076-implement-issue-closed-mid-run.md, line 2, the \"Tests:\" bracket list at the end of the Workflow architecture bullet.\n  Evidence of absence: grep for test_implement_closed_mid_run_records_memory_event across *.md returns no match; the fragment at agents.d/11076-implement-issue-closed-mid-run.md:2 names only test_implement_push_branch_rechecks_issue_state_before_push, test_implement_closed_mid_run_gates_downstream_pr_steps and test_implement_closed_mid_run_snippet_behaviour, while the test the last run added exists at tests/test_phase_skip_gate_telemetry_contract.py:325.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1) agents.d/11076-implement-issue-closed-mid-run.md | line 2, the \"Tests:\" list\n  PROBLEM: The list omits test_implement_closed_mid_run_records_memory_event, which the last run added.\n  WHY: The fragment under-reports the PR's own test coverage. Suggested fix: append the test name to the bracketed list (1 line).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "972fa98fe23c9d632678b50ea999f2a4a7ce6ba6f80807b3c779c9c453e719a9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12136,
+    "run_id": "52018554281",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52018554281",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226224525_a02b83914f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12136,
+    "run_id": "52018554281"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T22:45:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

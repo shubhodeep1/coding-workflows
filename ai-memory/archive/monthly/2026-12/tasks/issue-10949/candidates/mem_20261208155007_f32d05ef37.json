@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Plan for issue #10949: rewrite `tests/e2e_smoke_canary.txt`\n\nPlanning ref: `main` @ `f40b89e475d4f34566a383a61a760a2fdf918626`. The integration branch mismatch line reads `unknown`, not `true`, so the plan goes ahead.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_review_autofix_smoke_editor_override.py\nACCEPTANCE: post-merge none: this change only rewrites a text canary file that no post-merge workflow checks for its content\n\n## Functions or modules to implement\nNone. Replace the whole content of `tests/e2e_smoke_canary.txt` with exactly these three lines, each ending in a newline (LF). The current file also ends each line with a newline.\n```\nstatus: ok\nrun_id: alt-48065670073\nupdated-by: ai-pipeline\n```\nThe old second line, `decompose-run: 41445772297`, is removed.\n\n## Data structures affected\nNone.\n\n## API or interface changes\nNone. Several tests mention this file by path, but a search of `tests` found no test that checks for the old `decompose-run` value. The only other match was the sibling canary `tests/e2e_smoke_canary_b.txt`, which stays unchanged because the issue limits the edit to one file.\n\n## Decisions\n### D1 \u2014 Line ending at end of file\n- Chosen: end the third line with a newline (LF).\n- Alternatives considered: leave out the final newline.\n- Why: it matches how the current file is formatted, and POSIX tools expect text files to end with a newline. \"Exactly three lines\" still holds.\n\n## Security considerations\nNo trust boundary, endpoint or input handling is touched. The file holds no secrets or credentials.\n\n## Potential risks or edge cases\n- A trailing space or a CRLF line ending would break the \"exactly\" requirement, so write plain ASCII with LF line endings.\n- `tests/e2e_smoke_canary_b.txt` must not be changed.\n\n## Testing considerations\n- Check that `git diff --stat` lists only `tests/e2e_smoke_canary.txt`.\n- Check that `cat -A tests/e2e_smoke_canary.txt` shows exactly the three lines, each ending in `$`.\n- The smoke tests that use this file only need it to exist at its path.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies the change and limits it to one existing file. The complete edit is the minimal edit, so the scope is neither widened nor reduced. Under \u00a76, correctness comes first, and it is met by matching the requested content exactly.\n\nSTATUS: CLEAR\nPLAN_SELF_CHECK: PASS\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this change only rewrites a text canary file that no post-merge workflow checks for its content\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_review_autofix_smoke_editor_override.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "543cc829224787e4b3fa3ee6570579cdab8418d3f888fe3f6901b58506164280",
+  "lineage": {
+    "issue_number": 10949,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48092482220",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48092482220",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10949"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261208155007_f32d05ef37",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10949,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48092482220"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10949",
+  "timestamps": {
+    "created_at": "2026-12-08T15:50:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

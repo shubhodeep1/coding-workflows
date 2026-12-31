@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: For part (1), what should happen to a trusted pull request with a non-`ai/issue-<n>` head on the `legacy` route, which today still gets an issue on `main` that cannot be routed?\nChoices:\n- A: Use the same parking close #10383 already uses for refused heads (`close` with `terminal_reason: fixup_head_unroutable`, needs-human digest), so no fix-up is filed. Keep it behind a default-on switch. (RECOMMENDED)\n- B: Use an operator hand-off as the audit suggests. This needs a new pull-request version of `_protected_handoff_ops`, because the current one reads `protected_rejection`, which only issues have.\n- C: Leave part (1) out, since #10383 already covers open heads whenever the judge sends the head facts.\nQ2: For part (2), should the unblock verdict get an optional `target_branch: \"default\"` so a project's fix-up can go to the default branch?\nChoices:\n- A: Yes. Add the field with a fixed set of allowed values. When it is set on a project fix-up, the request carries `Integration branch: <default branch>` and the poller files it against `main`. This applies in every repo, behind a default-on switch. (RECOMMENDED)\n- B: No. #10973 (runtime-only paths in this repo go to `main`) is enough, so leave part (2) out.\nQ3: For part (3), what should `scripts/unblock_scan.py` do with an open `ai:unblock-fixup:v1` issue that has no `Integration branch:` line but whose provenance names a head that can now be routed (for example #9938, #10073, #10134)?\nChoices:\n- A: Close it as not planned (superseded), with a comment. Then end the item's fix-up wait, so the unblock judge reviews the item again under the current routing rules and files a new fix-up that can be routed. (RECOMMENDED)\n- B: Edit the issue body in place to add the `Integration branch:` line, then start planning again on that issue.\n- C: Leave part (3) out and deal with the stale fix-ups by hand.",
+  "fingerprint": "a294142d4b38451236e678df35dacbfb080ba34872481420a9cb9745af2c908e",
+  "lineage": {
+    "issue_number": 11921,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51528295059",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51528295059",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261224064204_419cafbc21",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11921,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51528295059"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11921 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-24T06:42:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

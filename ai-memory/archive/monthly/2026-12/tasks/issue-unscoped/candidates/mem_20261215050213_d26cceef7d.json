@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/alert_inbox_capture.sh:107-113 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The `(.relay_capture != true)` check in alert_inbox_mode forces \"off\" without looking at ALERT_RELAY_URL, so with ALERT_RELAY_URL=off (direct-to-Telegram rollback) no capture happens anywhere.\n  WHY: Reviewer rated it MAJOR. An operator using the documented relay rollback silently loses all captured alerts until relay_capture is reverted in a committed config, which needs a new @stable release.\n- tests/test_tg_helpers_alert_inbox.py:558-565, 631-641, 650-661 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: test_shipped_config_resolves_off, test_symlinked_config_is_ignored and test_callers_checkout_config_is_never_read now assert \"off\", which is also the result when no trusted config is found, so they no longer prove the scripts-parent root resolves the shipped config.\n  WHY: A regression in the scripts-parent lookup or the relay_capture jq clause would leave CI green and silently break the relay_capture rollback. Severity disagreement: MAJOR (opus, glm) vs NIT (luna); highest used.\n- README.md:3285-3286, 3674 (also agents.md:3147, tests/test_tg_helpers_alert_inbox.py:4-6) | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The config now ships relay_capture true, but the README (two places), agents.md and the test module docstring still say it ships false or is capture-only.\n  WHY: Operators reading the docs would conclude the opposite of the shipped mode. Severity disagreement: NIT (opus, luna) vs MAJOR (glm); highest used. No runtime failure.\n- changelog.d/10895-alert-relay-capture-on.md:4 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The changelog names only the relay-unreachable case as uncaptured. Alerts Telegram rejects, alerts from unregistered sources, and alerts dropped for per-bot quota or buffer limits are also no longer captured.\n  WHY: The operator-facing notes understate which alerts are lost now that dispatch capture is off. Rated NIT by both reviewers. luna also cited tools/alert-relay/src/index.ts:516-518, 627-634, 691-701 and tools/alert-relay/src/buffer.ts:240-244, 331-399.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/alert_inbox_capture.sh:107-113 (live via .github/ai/alert_inbox.json line 4) | severity=MAJOR | confidence=4\n  PROBLEM: alert_inbox_mode forces \"off\" when relay_capture is true without checking ALERT_RELAY_URL, so with ALERT_RELAY_URL=off, which sends directly to Telegram, nothing is captured.\n  WHY: The documented relay rollback silently loses every captured alert. The changelog does not mention this interaction.\n- README.md:3285-3286, 3674; agents.md:3147; tests/test_tg_helpers_alert_inbox.py:5-6 | severity=NIT | confidence=5\n  PROBLEM: The docs and docstring still say relay_capture ships false or is capture-only.\n  WHY: Operators would read the opposite of the shipped mode. No runtime failure.\n- changelog.d/10895-alert-relay-capture-on.md:4 | severity=NIT | confidence=4\n  PROBLEM: The changelog names only the relay-unreachable case. Alerts Telegram rejects and alerts from sources not on ALERT_CAPTURE_ALLOWLIST are also not captured.\n  WHY: The operator notes understate which alerts are no longer captured.\n- tests/test_tg_helpers_alert_inbox.py (test_shipped_config_resolves_off, test_symlinked_config_is_ignored, test_callers_checkout_config_is_never_read) | severity=MAJOR | confidence=4\n  PROBLEM: All three tests now expect \"off\", which is also the no-config result, so they no longer exercise the scripts-parent root (alert_inbox_capture.sh lines 63-65).\n  WHY: A regression there would leave CI green while the relay_capture rollback silently leaves capture off.\n- TASK COMPLETENESS: none; the three deliverables are present.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/ai/alert_inbox.json:4; README.md:3285-3286, 3674; agents.md:3147; tests/test_tg_helpers_alert_inbox.py:4-6 | severity=NIT | confidence=5\n  PROBLEM: The config ships relay_capture true, but the README, agents file and test docstring say it ships false or is capture-only.\n  WHY: The documented shipped mode contradicts the actual mode, which is off.\n- changelog.d/10895-alert-relay-capture-on.md:4; tools/alert-relay/src/index.ts:516-518, 627-634, 691-701; tools/alert-relay/src/buffer.ts:240-244, 331-399 | severity=NIT | confidence=5\n  PROBLEM: The changelog says every alert from a registered source is written to the private inbox, but the relay skips captures when Telegram does not return ok:true or the per-bot limit is reached, and it drops buffered records at quota limits.\n  WHY: With dispatch capture off, alerts the relay skips or drops have no inbox record.\n- tests/test_tg_helpers_alert_inbox.py:560-565, 632-640, 651-661 | severity=NIT | confidence=4\n  PROBLEM: The tests assert \"off\", which is also the no-config result, so they no longer prove the scripts-parent fallback reads the shipped config.\n  WHY: If the fallback breaks, the tests still pass and relay_capture=false would not restore capture mode without detection.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_tg_helpers_alert_inbox.py:558-565, 631-641, 650-661 | severity=MAJOR | confidence=4\n  PROBLEM: The three tests now expect \"off\", which alert_inbox_mode also returns when no config is found (scripts/alert_inbox_capture.sh lines 103-105), so they can't tell shipped-config resolution from a silent resolution failure.\n  WHY: If the scripts-parent root branch (lines 63-65) or the jq relay_capture clause (line 108) regressed, CI would stay green. The shipped-config resolution path loses coverage.\n- README.md:3285-3286, 3674 | severity=MAJOR | confidence=5\n  PROBLEM: The README still says relay_capture ships false in two places, although .github/ai/alert_inbox.json now sets it true.\n  WHY: This is documentation drift, and the README table is supposed to track shipped values in the same PR. No runtime failure.\n- TASK COMPLETENESS: none; the three deliverables are present.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f212480600115feaa6b440f2f2ea2baeb4e316a8fdc9d718082c546040fd0558",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11318,
+    "run_id": "49459097024",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49459097024",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215050213_d26cceef7d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11318,
+    "run_id": "49459097024"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T05:02:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

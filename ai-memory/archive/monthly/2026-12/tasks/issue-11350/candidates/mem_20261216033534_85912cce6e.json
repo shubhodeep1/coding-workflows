@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The scope this heal issue allows does not cover the root-cause fix. Which fix should this issue deliver?\nChoices:\nA) Fix only what the heal scope allows (RECOMMENDED). In `.github/workflows/implement.yml`, add a step before `Install dependencies` (line 450). The step checks whether npm's global prefix is writable. If it is not, it points `NPM_CONFIG_PREFIX` at a directory the runner user owns and adds that directory's `bin` to `GITHUB_PATH`. Add a contract test under `tests/` and a `changelog.d/` fragment. This unblocks implement on `do-runner` now. The boot-script fix (`tools/runner_scaler/bootstrap/runner-boot.sh`) and the guards in the three `install-*` actions go to a separate follow-up issue, because the other 10 workflows that pin these actions are still broken.\nB) Plan the full fix the diagnosis suggests: a writable npm prefix plus a self-check in `runner-boot.sh`, guards in all three `install-*` actions, and moving the action SHA pins. Note that this plan will be held at the approval gate as `heal_scope_plan_out_of_scope`, and the issue will need a human to approve it or to file it again with a wider scope. Open PR #11346 also edits `runner-boot.sh`, so the two may conflict.\nC) Treat this as a runner-image problem, not a workflow defect: change no code here, and fix the droplet image or boot setup outside the pipeline.",
+  "fingerprint": "79af9e26c8a98451f5034a47acd99fa427dafdfb547bab40a865a3a072f2a72f",
+  "lineage": {
+    "issue_number": 11350,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49710506194",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49710506194",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261216033534_85912cce6e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11350,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49710506194"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11350 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-16T03:35:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

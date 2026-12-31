@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10527,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10527\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10639\",\"pr_number\":10639,\"branch\":\"ai/issue-10527\",\"run_id\":\"47267256179\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47267256179\",\"changed_files\":[\"changelog.d/10527-claude-pool-broker-retry.md\",\"scripts/claude_pool_token.sh\",\"tests/test_claude_pool_token.py\"]}",
+  "fingerprint": "efff1b03262c88ed5174267c705fb8e4b370aa82743b594cd599f35496eb93e4",
+  "lineage": {
+    "issue_number": 10527,
+    "parent_ids": [],
+    "pr_number": 10639,
+    "run_id": "47267256179",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47267256179",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10639"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261204044526_8e179acdaa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10527,
+    "level": "run",
+    "pr_number": 10639,
+    "run_id": "47267256179"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10527: https://github.com/shubhodeep1/coding-workflows/pull/10639",
+  "timestamps": {
+    "created_at": "2026-12-04T04:45:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

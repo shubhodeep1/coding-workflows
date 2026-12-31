@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): scripts/review_final_ci_sweep.sh | header comment around line 109, \"(a verified linked-issue priority label, written by scripts/review_sweep_head_gate.sh)\"\n  PROBLEM: The comment no longer describes the snapshot's priority_lane flag fully. Since #11108, the flag is also true for a same-repository head that matches MERGE_LEASE_PRIORITY_HEAD_PREFIXES.\n  WHY: Only the documentation is out of date and behaviour is correct. The suggested fix adds \"or, issue #11108, a same-repository head matching MERGE_LEASE_PRIORITY_HEAD_PREFIXES\" to the parenthetical (1-2 lines). The file is outside the PR's changed files and the plan grant. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): scripts/review_final_ci_sweep.sh | line 110, header comment \"(a verified linked-issue priority label, written by scripts/review_sweep_head_gate.sh)\"\n  PROBLEM: The description of the `priority_lane` snapshot flag is now incomplete. Since this PR, the flag is also true for same-repository heads that match MERGE_LEASE_PRIORITY_HEAD_PREFIXES.\n  WHY: This is advisory doc drift only, outside the PR's changed files, already recorded as not blocking in a prior round, with no behaviour impact. The suggested fix extends the parenthetical with \"or, issue #11108, a same-repository head matching MERGE_LEASE_PRIORITY_HEAD_PREFIXES\" (1-2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a41698fa5d567a6a7e3d7b6bd78a7aab476a4a975f74c17e4248749027a6f642",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11109,
+    "run_id": "48736257822",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48736257822",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211074727_6df7b6acad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11109,
+    "run_id": "48736257822"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T07:47:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

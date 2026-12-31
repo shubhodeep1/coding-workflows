@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the repository should this issue improve?\nChoices:\n- A: The issue-to-PR pipeline phases (clarify, plan, implement, review/autofix workflows and their prompts). Please name the phase(s) in your answer. (RECOMMENDED)\n- B: The orchestrator (orchestrate_poll, stall recovery, integration-sync, merge controller).\n- C: Docs only (README.md, agents.md fragments, docs/how-it-works.md).\n- D: Consumer onboarding and wrapper sync (update_workflows, workflow-templates, activation gates).\n- E: Build nothing; close this issue as not planned. The request was too vague to act on and will be re-filed with specifics.\nQ2: What kind of improvement do you want? (Skip if you chose Q1:E.)\nChoices:\n- A: Fix a specific bug or failure. Please paste the run URL, log line or issue number in your answer. (RECOMMENDED)\n- B: Reduce cost or runtime (fewer API calls, runner jobs or model tokens).\n- C: Improve reliability (fewer stalls, retries or false failures).\n- D: Improve clarity (docs, log messages, prompt wording) with no change in behaviour.\nQ3: How will we know the improvement is done? (Skip if you chose Q1:E.)\nChoices:\n- A: A named failure no longer happens, and a contract test covers it. (RECOMMENDED)\n- B: A metric you name in your answer (for example API calls per run, or runtime) drops below a target you set.\n- C: You review and approve the plan's proposed acceptance criteria in the plan phase.",
+  "fingerprint": "ad9fdc583a6799d70e72f5af2f77dd6fc771555f657c381a6c9e7ccb6d9328c3",
+  "lineage": {
+    "issue_number": 12641,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52890348575",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52890348575",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261231030437_c24198d102",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12641,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52890348575"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #12641 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-31T03:04:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

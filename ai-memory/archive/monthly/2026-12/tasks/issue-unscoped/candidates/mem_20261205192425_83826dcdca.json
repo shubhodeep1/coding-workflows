@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_promote_cycle_infra_crash_escape.py:462-466 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: test_echoed_result_lines_are_not_parsed passes whether or not INFRA_CRASH_ATTEMPT_RESULT_PATTERN and INFRA_CRASH_PANEL_FAILED_PATTERN are anchored by INFRA_CRASH_LOG_LINE_PREFIX (scripts/ci_cancelled_rerun.py:2099), so it does not test the anchoring.\n  WHY: The fixture's real `failure_class=timeout` line makes the job genuine even if the echoed lines were parsed, so removing the `\\A` prefix would bring back the echoed-output memory_limit false positive and no test would fail; the source severity was NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Reuse the run listing the poller already reads for the cycle, without a new per-PR call (\u00a715).\"\n  expected_change_site: scripts/orchestrate_poll_process.sh promote_cycle_infra_crash_escape; scripts/ci_cancelled_rerun.py infra_crash_scan\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna]\n  EVIDENCE: The scan gets its own workflow listings with list_review_runs for each review wrapper and ci.yml (scripts/ci_cancelled_rerun.py:2373-2385) instead of receiving and reusing the poller's listing, it separately calls fetch_pr for dispatched review runs to map PRs to issues (scripts/ci_cancelled_rerun.py:2440-2449), which adds a per-PR read, the run_review_runner_lost / rerun pass does another listing later, and the poller's cached _load_actions_runs_cached is not reused (the editor's report cites the 20-completed-run cache size); note that anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash deliberately did not re-flag this, citing earlier editor overrides and the documented \u00a714 audit comment\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_promote_cycle_infra_crash_escape.py:462-466 | severity=NIT | confidence=5\n  PROBLEM: test_echoed_result_lines_are_not_parsed (`result = _panel_scan(_attempt(\"opencode\", 1, \"timeout\") + echoed + \"  | All reviewers failed.\\n\")`, `assert result[\"crashes\"] == [] and result[\"checked\"] == [\"1:1\"]`) cannot tell anchored patterns from unanchored ones. First, the real opencode timeout line makes final_class mixed, so `all(value == \"memory_limit\" ...)` fails either way. Second, the only \"All reviewers failed.\" line is the echoed one.\n  WHY: Removing the `\\A` prefix would bring back the echoed-output false positive and no test would fail. Fix: make the real lines all memory_limit with no real panel line, or use a real panel line plus a real memory_limit slot plus an echoed timeout line for a second slot, and assert memory_limit.\n- HARDENING: scripts/ci_cancelled_rerun.py infra_crash_job_log_memory_limit, `require_panel_failure` return expression\n  PROBLEM: An OpenCode slot that hits its run budget before its first attempt writes `skipped_budget` (scripts/review_run_reviewers.sh lines 5446 and 5463) and logs no REVIEWER_ATTEMPT_RESULT line. The panel's final check (line 6761) counts it as a hard failure, but the classifier never sees it, so the panel exit 1 can still be classified memory_limit. This is a known gap that the editor accepted.\n  WHY: Suggested fix: set a `budget_skip` flag when an anchored line matches the budget-skip message, and return False under `require_panel_failure` when it is set. Estimated 4-6 lines. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: Reuse the run listing the poller already reads for the cycle, without a new per-PR call (\u00a715).\n  Expected change site: scripts/orchestrate_poll_process.sh (promote_cycle_infra_crash_escape) and scripts/ci_cancelled_rerun.py (infra_crash_scan).\n  Evidence of absence: The scan gets its own workflow listings with list_review_runs and separately calls fetch_pr for dispatched review runs to map PRs to issues. The poller's existing run_review_runner_lost pass also makes its own listing later. The scan neither reuses nor receives that listing.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP | severity=MAJOR | confidence=3\n  Requirement: \"Reuse the run listing the poller already reads for the cycle, without a new per-PR call (\u00a715).\"\n  Expected change site: scripts/orchestrate_poll_process.sh promote_cycle_infra_crash_escape and scripts/ci_cancelled_rerun.py infra_crash_scan.\n  Evidence of absence: The scan still does its own list_review_runs listings for each review wrapper and ci.yml, plus a fetch_pr for dispatched review runs. The rerun pass later does another listing. The poller's cached _load_actions_runs_cached is not reused (the editor's report cites the 20-completed-run cache size as the reason).\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \"Reuse the run listing the poller already reads for the cycle, without a new per-PR call (\u00a715).\"\n  Expected change site: scripts/orchestrate_poll_process.sh, promote_cycle_infra_crash_escape; scripts/ci_cancelled_rerun.py, infra_crash_scan.\n  Evidence of absence: The scan performs separate workflow-run listings at scripts/ci_cancelled_rerun.py:2373-2385 instead of receiving and reusing the poller's listing. It also calls fetch_pr for dispatched review runs at scripts/ci_cancelled_rerun.py:2440-2449, adding a per-PR read.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- HARDENING: scripts/ci_cancelled_rerun.py infra_crash_job_log_memory_limit, the `require_panel_failure` return expression (approx. line 2236-2238)\n  PROBLEM: A reviewer slot skipped for its run budget before its first attempt writes neither a `REVIEWER_ATTEMPT_RESULT` nor a `REVIEWER_POOL` line. The deciding-pass check never sees it, so the job can still classify as `memory_limit` even though the panel counts a budget skip as a hard failure (scripts/review_run_reviewers.sh:6756-6763). This is a documented known gap from the previous editor report.\n  WHY: Suggested fix: also detect the budget-skip message with line-start anchoring (the same `INFRA_CRASH_LOG_LINE_PREFIX` device) and return False under `require_panel_failure` when it is present. Estimated 4-6 lines. HARDENING_RISK_SCORE: 2.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "125ca69df3fc0842557fe658f01cff5c64bdba3aa42b02e06606c446f9f050cc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10713,
+    "run_id": "47557827543",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47557827543",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205192425_83826dcdca",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10713,
+    "run_id": "47557827543"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T19:24:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

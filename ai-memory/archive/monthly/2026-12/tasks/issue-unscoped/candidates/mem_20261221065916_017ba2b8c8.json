@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/ai/web_egress_probation.json:27-48 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new probation entry for registry.npmjs.org admits a host serving publisher-controlled package metadata, READMEs and tarballs to the web-broker tier. The automatic gates (denylist, PSL, Tranco, RDAP) cannot catch this.\n  WHY: Agents can ingest attacker-written content, the same trust class denied for GitHub in #11268, while the curated tier already lists docs.npmjs.com and www.npmjs.com. Reviewers rated it MAJOR, which is recorded here as high. Confidence ranged 3-4, and the highest is used.\n- .github/ai/web_egress_probation.json:27-48 | severity=high | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The entry widens container-wide proxy egress, because scripts/web_egress_launch.sh:129-136 injects HTTPS_PROXY and HTTP_PROXY for every subprocess. The broker sees only the CONNECT host. Any proxy-aware tool can therefore reach registry.npmjs.org, including with PUT or `npm publish` using an attacker-supplied token, which makes it a write-and-read-back exfiltration channel.\n  WHY: The plan's \"container has no credentials\" and denylist-of-file-drops assumptions do not hold for a registry where the attacker supplies the credential. Reviewers rated it MAJOR, recorded here as high. Opus stresses exfiltration, up to about 160 KiB per run under the probation caps. GLM stresses download and ingestion of publisher content.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/ai/web_egress_probation.json:27-48 | severity=MAJOR | confidence=3\n  PROBLEM: The probation entry for registry.npmjs.org adds a public package registry that accepts writes. The broker exposes it container-wide through the proxy variables set in scripts/web_egress_launch.sh:129-136 and scripts/codex_isolated_exec.sh:1175. Any proxy-aware tool can PUT to it, for example `npm publish` with an attacker's token, and then read the upload back.\n  WHY: This defeats the plan's \"container has no credentials\" and denylist-of-file-drops assumptions. None of the automatic gates in scripts/web_egress_allowlist_review.py (lines 527-542) can catch it. Probation caps limit the leak to about 160 KiB per run. The separate dependency proxy (scripts/dependency_registry_proxy.py:34) is unaffected by a denylist entry.\n- Hardening: add exact hosts registry.npmjs.org and registry.yarnpkg.com to .github/ai/web_egress_denylist.json, and remove the probation entry in the same change. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/ai/web_egress_probation.json:27-48 | severity=MAJOR | confidence=3\n  PROBLEM: The auto-add gates admit registry.npmjs.org even though its package readmes and metadata are publisher-controlled text. None of the gates checks whether a host is multi-tenant.\n  WHY: An agent that fetches a registry URL can ingest prompt-injection payloads. The plan curates only docs.npmjs.com and www.npmjs.com. The existing dependency-proxy allowance at scripts/dependency_registry_proxy.py:34 limits the severity but does not remove the new fetch exposure.\n- Hardening: add registry.npmjs.org and registry.yarnpkg.com as exact denylist hosts, and drop the probation entry. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/ai/web_egress_probation.json:28 | severity=MAJOR | confidence=4\n  PROBLEM: The entry makes registry.npmjs.org, which serves publisher-controlled metadata, READMEs and package contents, eligible for agent egress with no content-trust restriction. It is admitted through scripts/web_egress_config.py:315-321 and exposed to container processes by scripts/web_egress_launch.sh:129-135.\n  WHY: Untrusted content can enter an agent run, including a write-capable run. This repeats the user-controlled-content risk addressed for GitHub hosts in changelog.d/11268-web-egress-deny-github-com.md.\n- HARDENING_RISK_SCORE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/ai/web_egress_probation.json:27-48 (host at line 28) | severity=MAJOR | confidence=4\n  PROBLEM: registry.npmjs.org serves publisher-written readme and description fields and tarballs, so agent context becomes reachable by unvetted third-party text. This is the same trust class denied for GitHub in #11268. gate_host (scripts/web_egress_allowlist_review.py:524-542) passes it on all four checks, and the curated tier already lists docs.npmjs.com and www.npmjs.com (.github/ai/web_egress_allowlist.json lines 11 and 23).\n  WHY: After the next @stable sync, agent web fetches can pull attacker-authored package text into model context. The daily review keeps refreshing last_seen_at, so the exposure is permanent.\n- .github/ai/web_egress_probation.json:27-48 (interacts with scripts/web_egress_launch.sh:129-136) | severity=MAJOR | confidence=3\n  PROBLEM: Probation admission is not scoped to the agent web-fetch tool. HTTPS_PROXY and HTTP_PROXY are exported for the whole run container, and the broker (scripts/dependency_registry_proxy.py) vets only the CONNECT host. Any proxy-aware subprocess can therefore reach registry.npmjs.org and download publisher-controlled metadata and tarballs.\n  WHY: The change declares agent web-fetch access, but the effective grant is container-wide, with no URL-level or tool-level restriction for the lifetime of the entry.\n- Hardening: add exact hosts registry.npmjs.org and registry.yarnpkg.com to the denylist \"hosts\" array (lines 68-74). Remove the probation object in the same change, because scripts/web_egress_config.py:336-339 fails validate with denylisted_host otherwise. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ddc549f27ada150a5c7a42760a668caac070c6e7266938c82efff2973a7e35e2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11626,
+    "run_id": "50744698251",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50744698251",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221065916_017ba2b8c8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11626,
+    "run_id": "50744698251"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T06:59:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

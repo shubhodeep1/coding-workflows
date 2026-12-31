@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:354-355 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment in configure_git_transport says watch_git_stalls ends a \"silent or sub-limit fetch\" after 8 idle passes (about 8 min). That overstates the detector. The idle test at line 469 and the fixed baseline at line 472 only count a fetch that moves under 100 kB (about 208 B/s or less). A fetch at about 210-999 B/s is below http.lowSpeedLimit but is not ended by the watch. The real timing is 8 to 9 minutes.\n  WHY: A maintainer would expect every sub-limit trickle to be retried at 8 minutes. Only the 900 s http.lowSpeedTime ends such a fetch, and the code itself is correct. All four reviewers rated it NIT. The ledger maps NIT to low.\n- agents.d/droplet-git-stall-watchdog.md:2 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The clause \"the watch never ends a fetch the low-speed limit lets run\" reads as if no fetch allowed by the 900 s limit is ended. A silent packing gap longer than 8 to 9 minutes is allowed by http.lowSpeedTime, but the watch now ends it.\n  WHY: This is documentation drift only. A reader may think packing gaps of up to 15 minutes are safe, and the fragment does not say the trade-off moved. Rated NIT by the reporting reviewer. Note that z-ai_glm-5_3-flash judged the same fragment claim accurate for fetches at or above 1000 B/s.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:354-355 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The comment claims watch_git_stalls ends a \"silent or sub-limit fetch\" after 8 idle passes (about 8 min). In stalled_git_fetches (line 469), idle only rises while rchar+wchar grows by under 100000 bytes, with the baseline fixed at line 472. With the 8-pass limit at line 509, only fetches at about 208 B/s or less are listed. Fetches at about 210-999 B/s are below http.lowSpeedLimit but never counted idle. The timing is 8 to 9 minutes, not \"about 8 min\".\n  WHY: The script runs the same either way, but a maintainer would believe every sub-limit trickle gets the earlier retry. The PR description itself admits a trickle would not be ended. Suggested fix: reword the comment to say it ends a fetch that passed under 100 kB to git over 8 idle passes (8 to 9 min; under about 200 B/s).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:354-355 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The comment overstates what the watch ends. The idle test at line 469 with the fixed baseline at line 472 needs under 100000 bytes in total, about 208 B/s or less. A fetch at 210-1000 B/s is below http.lowSpeedLimit but is not ended by the watch. The timing is 8 to 9 minutes, not \"about 8 min\".\n  WHY: A maintainer reading \"sub-limit\" will expect all fetches under 1000 B/s to be ended after 8 minutes. Fetches at 300-900 B/s run until the 900 s limit. The code is correct and the comment is misleading.\n- agents.d/droplet-git-stall-watchdog.md:2 | severity=low (source: NIT) | confidence=3\n  PROBLEM: The clause \"the watch never ends a fetch the low-speed limit lets run\" reads as if the watch never ends a fetch the 900 s limit would allow. A silent packing gap longer than 8 to 9 minutes is allowed by http.lowSpeedTime, but its keepalive bytes (about 300 in 8 minutes) are far below 100 kB, so the watch now ends it. The configure_git_transport comment still says 900 s is kept above the longest packing gap.\n  WHY: This is documentation drift only. A normal whole-history fetch (about 10 minutes in all) can now be ended during a long packing pause and retried. Suggested fix: narrow the clause to \"never ends a fetch that keeps up `http.lowSpeedLimit`\", and note that a silent packing gap over 8 minutes is now ended.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:355 (idle threshold at lines 469-473) | severity=low (source: NIT) | confidence=4\n  PROBLEM: The comment says the watch ends a \"sub-limit fetch\" after 8 idle passes. The detector requires under 100,000 bytes of helper I/O across the idle samples, so a fetch at 300-900 B/s is below `http.lowSpeedLimit` but does not meet the idle condition.\n  WHY: Those fetches continue until another timeout or Git's 900-second low-speed limit. The comment can lead maintainers to expect an earlier retry the code does not give.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:354-355 (idle logic at 469-473, 8-pass invocation at 509) | severity=low (source: NIT) | confidence=4\n  PROBLEM: The comment says the watch ends a \"silent or sub-limit fetch\" after 8 idle passes (about 8 min). With the baseline pinned at the first idle pass (line 472), reaching 8 passes needs the helper to pass under 100 kB across the window (about 208 B/s or less). A fetch at 300-900 B/s moves about 150-430 kB in 8 minutes, so its idle counter resets. Only the 900 s low-speed limit ends it.\n  WHY: There is no runtime failure. The comment misleads a maintainer into believing every sub-limit trickle is ended at 8 minutes. The PR description concedes the trickle case. This reviewer judged the fragment claim \"never ends a fetch the low-speed limit lets run\" accurate and did not re-raise the earlier fragment finding.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ba18717fb135b01f7e1deebc96294c08ff4efad867cd7bcc9e6b3605333f9ce3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12512,
+    "run_id": "52540548939",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52540548939",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229144755_1701f9c056",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12512,
+    "run_id": "52540548939"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T14:47:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

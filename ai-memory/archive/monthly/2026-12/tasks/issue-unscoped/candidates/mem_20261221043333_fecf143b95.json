@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_stable_tag_support_peel.py:308-309 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `test_every_stable_resolve_step_peels_the_tag`, the assertion `match and \"git/tags/\" in run[match.end():]` only checks that the substring `git/tags/` appears somewhere after the stable-ref read, so it does not require a real tag-object API call (`gh api` / `gh_api_retry` to `repos/.../git/tags/`).\n  WHY: A future resolve step could drop the tag-object request and keep `git/tags/` only in a comment or message, and the guard would still pass; for an annotated `stable` tag, `support_sha` would then stay the tag-object SHA and the checkout verification would reject it. No current workflow has this shape. All three reviewers rated it NIT (mapped to low here), and confidence ranged from 3 to 4. anthropic_claude-opus-5_5 raised the same point only as an advisory hardening suggestion, not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_stable_tag_support_peel.py \u2014 `test_every_stable_resolve_step_peels_the_tag`, line 309, `assert match and \"git/tags/\" in run[match.end():]`\n  PROBLEM: The peel-shape check is a bare substring test, so a later `git/tags/` in a shell comment or echo string would satisfy it without any tag-object read.\n  WHY: The reviewer calls this advisory, not a runtime defect: no current step relies on it, and every `WORKFLOWS` step is also covered by behaviour tests (`test_annotated_stable_tag_is_peeled_to_its_commit`). Suggested fix: use a `_TAG_OBJECT_READ` regex. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_stable_tag_support_peel.py:`test_every_stable_resolve_step_peels_the_tag`, the assertion `match and \"git/tags/\" in run[match.end():]` | severity=NIT | confidence=3\n  PROBLEM: The guard checks only that the substring `git/tags/` appears somewhere after the stable-ref read, not that a real tag-object API call is made, so a copied step that keeps `git/tags/` only in a comment or message would pass.\n  WHY: Such a step would never peel the tag, so `support_sha` would stay the tag-object SHA and checkout verification would reject every `@stable` call. No existing workflow has this shape; it would show up only after a bad copy of the step.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_stable_tag_support_peel.py:308-309 | severity=NIT | confidence=4\n  PROBLEM: The discovery guard accepts any later occurrence of the text `git/tags/`; it does not require a tag-object API read.\n  WHY: A future resolve step can remove the `git/tags/` API call but leave that text in a comment or message. The test then passes, and an annotated `stable` tag can again leave `support_sha` at the tag-object SHA, causing checkout verification to fail.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_stable_tag_support_peel.py:308-309 (`test_every_stable_resolve_step_peels_the_tag`, the assertion `match and \"git/tags/\" in run[match.end():]`) | severity=NIT | confidence=4\n  PROBLEM: The peel-shape check only requires the substring `git/tags/` after the `git/ref/tags/stable` API read, not an actual tag-object API call, so a copied step that keeps `git/tags/` only in a comment, echo message, or unused string would pass.\n  WHY: For an annotated `stable` tag, `support_sha` would stay the tag-object SHA and the \"Verify trusted ...\" step would reject the checkout, so the hourly failure this PR fixes would come back while CI stays green.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "124def652d0e65f8cfe4908aed103c4527a7d9a7acafeed248ce19350df764f4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11622,
+    "run_id": "50725752084",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50725752084",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221043333_fecf143b95",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11622,
+    "run_id": "50725752084"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T04:33:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

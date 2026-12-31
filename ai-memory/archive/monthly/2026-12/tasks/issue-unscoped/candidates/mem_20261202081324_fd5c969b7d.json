@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Add exactly one fragment when the PR changes observable behaviour. (CLAUDE.md \u00a720)\n  expected_change_site: changelog.d/\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The PR deletes changelog.d/8969-chatgpt-reviewer-go-live.md without providing a new changelog fragment to document the revert of the feature, which constitutes a change to observable behavior. (Severity MAJOR per source. Other reviewers anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash found this is not a gap: the deleted fragment described an unreleased go-live, v1.47.7 does not carry it, and the PR description documents this.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: Add exactly one fragment when the PR changes observable behaviour. (CLAUDE.md \u00a720)\n  Expected change site: changelog.d/\n  Evidence of absence: The PR deletes changelog.d/8969-chatgpt-reviewer-go-live.md without providing a new changelog fragment to document the revert of the feature, which constitutes a change to observable behavior.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a7637f910a20288c57a9a747c8494f07dfc1977cd9d060dd221ed838b5c417c1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10526,
+    "run_id": "46830056891",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46830056891",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202081324_fd5c969b7d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10526,
+    "run_id": "46830056891"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T08:13:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

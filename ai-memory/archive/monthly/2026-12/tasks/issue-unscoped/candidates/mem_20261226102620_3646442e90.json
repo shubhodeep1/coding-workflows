@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- workflow-templates/.claude/hooks/pr_merge_status_guard.py:2311-2313 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: The `unverified_merged_pull_request` docstring still names only two UNVERIFIED causes (head could not be fetched, `origin/<base>` unreadable), but the function now also returns a PR when a git history check fails or the fetch budget is spent.\n  WHY: Documentation-only drift that misstates the failure causes of the fail-closed contract; no runtime failure. Severity NIT in both sources, and the confidence of 5 comes from z-ai_glm-5_3-flash. Opus 5.5 listed it only as a hardening suggestion, with a risk score of 1.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Both hook copies and both copies of `s21-merged-pr-commit-guard.md` stay byte-identical (`test_template_copies_are_identical`, `tests/test_claude_template_live_parity.py`)\"\n  expected_change_site: `.claude/hooks/pr_merge_status_guard.py` and `.claude/docs/s21-merged-pr-commit-guard.md` (live copies mirroring the workflow-templates hunks)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: pr_changed_files.txt lists only the template hook, template doc, test file and changelog fragment, so neither live copy has a diff hunk; the live hook still uses the old merge_base() call (`.claude/hooks/pr_merge_status_guard.py:2000`) and old reason text (line 2281); the live doc (`.claude/docs/s21-merged-pr-commit-guard.md:78`) still has the old text; the PR acceptance table marks test_template_copies_are_identical and tests/test_claude_template_live_parity.py \"unmet\"; the pre-push gate reports test_live_copies_match_their_templates, test_template_copies_are_identical and test_claude_md_documents_the_guard failing; tests/test_pr_merge_status_guard.py:2498-2503 tolerates drift. Pipeline editors cannot write `.claude/**`, so a post-merge live-copy sync must land. Severity disagreement: NIT (opus-5_5, sonnet-5_5) vs MAJOR (gpt-6-luna, glm-5_3-flash); the highest is MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- workflow-templates/.claude/hooks/pr_merge_status_guard.py:~2311 (hardening suggestion) | HARDENING_RISK_SCORE=1\n  PROBLEM: The `unverified_merged_pull_request` docstring names only two UNVERIFIED causes, but a failed git history check and a spent fetch budget also return a PR.\n  WHY: Suggested fix: add \"a git history check failed (#12027), or the per-run fetch budget was spent\" (about 2 lines).\n- TASK_GAP: Requirement: \"Both hook copies and both copies of `s21-merged-pr-commit-guard.md` stay byte-identical (`test_template_copies_are_identical`, `tests/test_claude_template_live_parity.py`)\"\n  Expected change site: `.claude/hooks/pr_merge_status_guard.py` and `.claude/docs/s21-merged-pr-commit-guard.md`\n  Evidence of absence: Neither live copy has a diff hunk; the PR acceptance table marks the parity tests \"unmet\"; the pre-push gate reports 3 failures; the drift is tolerated on PR CI only (tests/claude_template_drift.py), and the editor cannot write `.claude/**`. SEVERITY: NIT. ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP: Requirement: \"Both hook copies and both copies of `s21-merged-pr-commit-guard.md` stay byte-identical (`test_template_copies_are_identical`, `tests/test_claude_template_live_parity.py`).\"\n  Expected change site: `.claude/hooks/pr_merge_status_guard.py` and `.claude/docs/s21-merged-pr-commit-guard.md`\n  Evidence of absence: Neither live copy is in the PR; the live hook keeps the old `merge_base()` call and old reason text; the acceptance table marks the parity tests unmet. The editor cannot write `.claude/**`, so no editor action. SEVERITY: NIT. ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: \"Both hook copies and both copies of `s21-merged-pr-commit-guard.md` stay byte-identical.\"\n  Expected change site: `.claude/hooks/pr_merge_status_guard.py` and `.claude/docs/s21-merged-pr-commit-guard.md`\n  Evidence of absence: The PR changes only the `workflow-templates/.claude/` hook and docs; the live hook and docs keep the old behavior; the test change at `tests/test_pr_merge_status_guard.py:2498-2503` permits drift instead of requiring parity. SEVERITY: MAJOR. ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- workflow-templates/.claude/hooks/pr_merge_status_guard.py:2311-2313 | severity=low | confidence=5\n  PROBLEM: The `unverified_merged_pull_request` docstring says the check goes unverified only when \"its head could not be fetched, or `origin/<base>` is unreadable\", but `merged_history_verdict` now also returns UNVERIFIED when the git history check fails (`_merged_head_merge_base` at lines 1990-2005). `_unverified_merged_reason` (lines 2332-2336) was updated but the docstring was not.\n  WHY: No runtime failure; documentation-only drift that misleads readers of the fail-closed contract. Source severity NIT.\n- TASK_GAP: Requirement: \"Both hook copies and both copies of `s21-merged-pr-commit-guard.md` stay byte-identical (`test_template_copies_are_identical`, `tests/test_claude_template_live_parity.py`)\", and, per gap 1 of the issue, the live hook that sessions execute must stop letting a failed merge-base through.\n  Expected change site: `.claude/hooks/pr_merge_status_guard.py` and `.claude/docs/s21-merged-pr-commit-guard.md` (live copies), mirroring the template hunks.\n  Evidence of absence: pr_changed_files.txt lists only four template/test/changelog paths; the live hook at `.claude/hooks/pr_merge_status_guard.py:2000` still runs the old `shared = merge_base(tip, sha, cwd)`, line 2281 has the old reason text, and the live doc at `.claude/docs/s21-merged-pr-commit-guard.md:78` still reads \"- no common ancestor: the branch is unrelated, allow;\". The acceptance table marks the parity tests \"unmet\" and the pre-push gate reports 3 failures. The gap cannot be fixed inside this PR because `scripts/review_untrusted_workspace.py` `allowed()` denies `.claude/**` writes. The post-merge live-copy sync must land promptly. SEVERITY: MAJOR. ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTION (workflow-templates/.claude/hooks/pr_merge_status_guard.py:2311-2313): extend the docstring parenthetical to \"(its head could not be fetched, `origin/<base>` is unreadable, or a git history check failed)\"; about 2 lines; HARDENING_RISK_SCORE=1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8c1939cb6230f76d9030e57b959d96ce86e3477e218e39f493d5499b7ce801ba",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12177,
+    "run_id": "51927847520",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51927847520",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226102620_3646442e90",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12177,
+    "run_id": "51927847520"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T10:26:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The new tests pass. The existing tests/test_unblock_judge.py and workflow integrity and untrusted-input contract tests still pass.\"\n  expected_change_site: tests/test_unblock_judge.py and the PR's pre-push test gate results (test_resolve_support_fail_exits_print_a_fixed_reason, test_resolve_support_prints_ok_before_writing_the_output, test_dispatch_wrappers_and_reusable_workflow)\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR test-gate reports tests/test_unblock_judge.py as timed out and unverified, the acceptance table marks the new tests and test_dispatch_wrappers_and_reusable_workflow \"not run\", so the required passing status is not established. The glm reviewer notes the head-SHA check-run context shows failed_count: 0 and the diff shows no defect, so this is an unverified gate result and not a demonstrated test failure. Severity MAJOR from both reviewers. Anthropic reviewers rejected this gap as a CI-reporting matter and not missing code.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP\nRequirement: \"The new tests pass. The existing tests/test_unblock_judge.py and workflow integrity and untrusted-input contract tests still pass.\"\nExpected change site: PR test-gate results for tests/test_unblock_judge.py, including the two new support-resolve tests and test_dispatch_wrappers_and_reusable_workflow.\nEvidence of absence: The PR test-gate reports tests/test_unblock_judge.py timed out and unverified. The acceptance table marks both new tests and test_dispatch_wrappers_and_reusable_workflow \"not run,\" so the required passing status is not established.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP\nRequirement: \"The new tests pass. The existing tests/test_unblock_judge.py and workflow integrity and untrusted-input contract tests still pass.\" (linked issue #11908, Acceptance)\nExpected change site: tests/test_unblock_judge.py and the PR's pre-push test gate results for the two new tests (test_resolve_support_fail_exits_print_a_fixed_reason, test_resolve_support_prints_ok_before_writing_the_output) and test_dispatch_wrappers_and_reusable_workflow.\nEvidence of absence: The PR description's pre-push gate reports status \"unverified\" with tests/test_unblock_judge.py: timeout as the sole unverified entry, and the acceptance table rows for all three tests are \"not run\". The PR diff itself shows no defect that would cause the timeout, and the head-SHA check-run context shows failed_count: 0 with only the codex-agent check still in progress, so the gap is an unverified gate result rather than a demonstrated test failure, but the acceptance criterion's passing status is not established by the gate.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "451af3214b5ca5dfb0889f52d24422d084e370f9fa861d5242f2bbf579df859c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11968,
+    "run_id": "51680660568",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51680660568",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224230059_0e6efdcb6b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11968,
+    "run_id": "51680660568"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T23:00:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

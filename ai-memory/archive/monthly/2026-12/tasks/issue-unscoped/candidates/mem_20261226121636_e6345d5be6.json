@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_judge.sh:2435-2437 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In unblock_followup_existing(), the truncation cap `head -n 2001` counts jq output lines, not issue records, because the `gh api --jq '.[] | {number, state, ...}'` projection does not end in `| @json` and is said to emit each object pretty-printed across several lines.\n  WHY: For a large open-issue listing, `head` would cut an object part-way, `jq -s '.'` would fail, the lookup would return 1 before the `length > 2000` check at line 2438, and the caller would log `op=followup_lookup outcome=failed` and create a duplicate follow-up, so the return-2 / `outcome=truncated` path could not be reached; the fake gh in the test emits compact `json.dumps`, so the test does not cover this. Both reporters rated it MAJOR (mapped to high). anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 checked it and do not confirm it: they say `gh api --jq` pretty-prints only to a TTY, so piped output is one compact record per line.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Disputes the pass-1 finding at scripts/unblock_judge.sh:2435-2443 (`head -n 2001` counts pretty-printed lines). Its reasons: `gh api --jq` indents only when stdout is a TTY, so piped output is one compact record per line; the same pattern runs in production at scripts/workflow_failure_heal_intake.sh:1320 and scripts/unblock_judge.sh:2105; the comment at scripts/review_autofix_step_evaluate_gate.sh:1496 is about an array-valued projection.\n- Under pipefail (scripts/unblock_judge.sh:320), the `length > 2000` check at line 2438 runs before the `list_rc` check at line 2441, so a listing over the cap still returns 2. The dedupe `continue` at line 2601 inside the loop at line 2497 is correct.\n- Task completeness: all four deliverables are present (marker, lookup and comment, the `UNBLOCK_FOLLOWUP_DEDUPE_ENABLED` switch with fail-open, and the four tests).\n- HARDENING: scripts/unblock_judge.sh, unblock_followup_existing, line 2436 (the `--jq` projection). The one-record-per-line guarantee depends on gh's non-TTY output format and is not written down in the code. Suggested fix: append `| @json`, as scripts/review_merge_train.sh:366 does with `tojson`. Estimated 1 line. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- Disputes the pass-1 `head -n 2001` finding: gh pretty-prints only to a terminal. It cites the same un-`@json` pattern piped into `jq -s` at `scripts/workflow_failure_heal_intake.sh`, lines 1320, 1077, 1947 and 3452, and at `scripts/workflow_failure_heal_recovery_scan.sh`, line 281. It drops the finding, and says the `| @json` hardening adds nothing here.\n- The marker match, the PR/author/closed filtering, the login regex validation, `ops_failed` on a failed comment and the fail-open fallbacks were all checked and hold. The first line of the follow-up body is unchanged, so `files_touched_scope_guard.py` and `orphan_fixup_close.py` still match it.\n- Task completeness: NONE. It notes that `UNBLOCK_FOLLOWUP_DEDUPE_ENABLED` is not wired from a repository variable in `.github/workflows/unblock_judge.yml`, but says this is not required and the file is outside `files_touched`.\n- HARDENING: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_judge.sh:2435-2437 | severity=MAJOR | confidence=4\n  PROBLEM: The record cap counts output lines, but the `gh api --jq` projection piped through `head -n 2001` into `jq -s` emits JSON objects in jq's default pretty-printed, multi-line format.\n  WHY: For a large listing, `head` cuts an object mid-output, `jq -s` fails, the lookup returns failure and a new follow-up is created even when a matching open one exists, and the 2000-record truncation outcome is never reached; the compact one-record-per-line test fixture does not cover this format.\n- HARDENING: scripts/unblock_judge.sh, line 2436. The listing cap depends on each projected issue occupying exactly one output line. Suggested fix: append `| @json` to the jq expression. Estimated 1 line. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_judge.sh:2435-2437 | severity=MAJOR | confidence=4\n  PROBLEM: In unblock_followup_existing(), `head -n 2001` counts jq output lines, not issue records. The `--jq '.[] | {number, state, ...}'` projection lacks `| @json`, so each object is pretty-printed across about 7 lines. It cites as precedent scripts/validate_process.sh:5089, scripts/orchestrate_poll_process.sh:55979 and scripts/review_autofix_step_evaluate_gate.sh:1496.\n  WHY: Above about 285 open issues, `head` cuts mid-object, `jq -s '.'` fails, `list_rc=1`, and the function returns 1 before the `length > 2000` check at line 2438. The `outcome=truncated` path is then unreachable, and the caller logs `op=followup_lookup outcome=failed` and creates a duplicate follow-up, the bug issue #11990 set out to stop. If the cut lands on a record boundary, fewer records are scanned. `test_accept_with_followup_truncated_listing_creates` (tests/test_unblock_judge.py:3465) uses compact fake-gh output, so it does not catch this. Suggested fix: append `| @json` at line 2436.\n- HARDENING: scripts/unblock_judge.sh, line 2436, the `--jq` projection in unblock_followup_existing(). Suggested fix: end it with `... | (.pull_request != null)} | @json'`, per scripts/validate_process.sh:5089. Estimated 1 line. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "63fba467cd8e5a9fddf205b86fa07edccb6a662e424079376e5b701e9a8b62f9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12181,
+    "run_id": "51936710864",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51936710864",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226121636_e6345d5be6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12181,
+    "run_id": "51936710864"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T12:16:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

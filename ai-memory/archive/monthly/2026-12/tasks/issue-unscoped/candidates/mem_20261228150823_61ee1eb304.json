@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_base_ci_gate.sh:498, 771-781, 804-805 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The stale plan only gets its FIFO queue place back if its re-plan marker is still among the last 40 comments read by `_PIPELINE_WIP_QUEUE_QUERY` at line 498 (see `kept_held_at` / queue fallback at lines 771-781 and 804-805).\n  WHY: If 40 or more comments arrive after the re-plan marker and before a later WIP hold, the query misses the marker, so `kept_held_at` returns null and the queue falls back to the newer hold marker's timestamp. The issue then moves behind plans that were queued after it. The README and agents fragment document this limit. The reviewer rated it SEVERITY: NIT, which is mapped to low here because NIT is not an allowed value.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_base_ci_gate.sh:`_PIPELINE_WIP_QUEUE_QUERY` at line 498 and `kept_held_at` / queue fallback at lines 771-781 and 804-805 | severity=NIT | confidence=5\n  PROBLEM: Restoring the stale plan's FIFO position depends on its re-plan marker still being in the last 40 comments.\n  WHY: If 40 or more comments arrive after the re-plan marker and before a later WIP hold, the query omits that marker. `kept_held_at` then returns null, and the queue uses the newer hold marker's timestamp, moving the issue behind plans that were previously queued after it. The README and agents fragment document this limit, but the queue does not preserve the original position after the marker ages out.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "28caebbd7f7726b0cbdcf7629e04bd515d46d647c61bdbfb06e9e6cf647256e6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12403,
+    "run_id": "52318286542",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52318286542",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228150823_61ee1eb304",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12403,
+    "run_id": "52318286542"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T15:08:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

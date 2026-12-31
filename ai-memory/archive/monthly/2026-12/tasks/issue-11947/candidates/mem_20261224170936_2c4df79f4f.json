@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11947,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11947\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11953\",\"pr_number\":11953,\"branch\":\"ai/issue-11947\",\"run_id\":\"51618618961\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51618618961\",\"changed_files\":[\"agents.d/poller-active-run-list-empty.md\",\"changelog.d/poller-active-run-list-empty.md\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_actions_runs_fetch_unconfirmed_warning.py\",\"tests/test_orchestrate_stall_active_runs_cache.py\",\"tests/test_poll_issue_run_linkage.py\",\"tests/test_zombie_queued_guard_contract.py\"]}",
+  "fingerprint": "a6e3001c1c1333f9a066bb7679162859984f6977436ed717d1cc4f4a2105c26c",
+  "lineage": {
+    "issue_number": 11947,
+    "parent_ids": [],
+    "pr_number": 11953,
+    "run_id": "51618618961",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51618618961",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11953"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261224170936_2c4df79f4f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11947,
+    "level": "run",
+    "pr_number": 11953,
+    "run_id": "51618618961"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11947: https://github.com/shubhodeep1/coding-workflows/pull/11953",
+  "timestamps": {
+    "created_at": "2026-12-24T17:09:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

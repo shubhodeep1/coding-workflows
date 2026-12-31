@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10628,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10628\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10636\",\"pr_number\":10636,\"branch\":\"ai/issue-10628\",\"run_id\":\"47256952254\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47256952254\",\"changed_files\":[\".github/workflows/ci.yml\",\"changelog.d/10628-heal-job-budget-move.md\",\"tests/test_ci_poll_test_sharding.py\"]}",
+  "fingerprint": "5da3a01f3924457008af241ff6f2958c83c647601635677bea6dc83c03df5ea6",
+  "lineage": {
+    "issue_number": 10628,
+    "parent_ids": [],
+    "pr_number": 10636,
+    "run_id": "47256952254",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47256952254",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10636"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261204040849_9504520537",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10628,
+    "level": "run",
+    "pr_number": 10636,
+    "run_id": "47256952254"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10628: https://github.com/shubhodeep1/coding-workflows/pull/10636",
+  "timestamps": {
+    "created_at": "2026-12-04T04:08:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:2863-2876 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash, anthropic_claude-sonnet-5_5]\n  PROBLEM: `_last_anchored_match_group` keeps the last line that fullmatches the regex, not the last line containing the marker. A malformed marker line after a valid one therefore leaves the earlier value in place instead of yielding None.\n  WHY: The report can carry a stale root_failure_class. Severity disagreement: luna and glm-5_3-flash rated MAJOR, and sonnet-5_5 rated NIT at confidence 2. Opus-5_5 examined the same behaviour and did not raise it as a defect, because the existing parsers do the same and the real emitters never print a malformed trailing line. The highest severity is used here.\n- scripts/collect_workflow_logs.py:181 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above `ENV_GAP_ROOT_FAILURE_OUTCOMES` says these outcomes \"explain a failed env-gap run\", but `outcome=partial` exits 0, and `outcome=gaps` fails the scan step only when `repos_failed > 0`.\n  WHY: The comment overstates the link to the failure. Labelling behaviour is correct, so a one-line rewording is enough. All four reviewers rated it a NIT or hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/collect_workflow_logs.py:181 | severity=NIT\n  PROBLEM: The comment above `ENV_GAP_ROOT_FAILURE_OUTCOMES` says these outcomes \"explain a failed env-gap run\". `outcome=partial` exits 0 (env_gap_check.py lines 440-450). `outcome=gaps` fails the scan step only when `repos_failed > 0` (.github/workflows/runner-env-gap-check.yml lines 133-147).\n  WHY: The comment overstates the link to the failure, but behaviour is correct. The suggested fix is to reword the comment (1 line).\n- Note: the pass-1 finding on `_last_anchored_match_group` (scripts/collect_workflow_logs.py:2873-2875) was checked and not raised. The existing parsers behave the same way (lines 2812-2815 and 2844-2847), and the real emitters never print a malformed trailing line.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py:2863-2876 | severity=NIT | confidence=2\n  PROBLEM: `_last_anchored_match_group` keeps the last line that fullmatches, not the last line containing the marker. A malformed marker line after a valid one leaves the earlier value in place.\n  WHY: This is a minor deviation from the issue wording. The neighbouring parsers behave the same way, and the real emitters cannot produce a malformed trailing line. The reviewer disagrees with the earlier ledger's high severity.\n- scripts/collect_workflow_logs.py:181 | severity=NIT\n  PROBLEM: The comment says these outcomes \"explain a failed env-gap run\", but `partial` can exit 0 (not re-read by this reviewer).\n  WHY: The comment overstates the link to the failure. The suggested fix is to reword it (1 line).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:2873-2875 | severity=MAJOR | confidence=5\n  PROBLEM: `_last_anchored_match_group` retains the last line that matches the regex, not the last line containing the marker. A malformed marker line after a valid one leaves the earlier value in place.\n  WHY: A valid `PROMOTE_CYCLE_FAILED reason=smoke_gate_failed` followed by `PROMOTE_CYCLE_FAILED reason=` returns `smoke_gate_failed` instead of None. The same stale result occurs for `ENV_GAP_CHECK outcome=`.\n- scripts/collect_workflow_logs.py:181 | severity=NIT\n  PROBLEM: The comment says the listed outcomes explain a failed env-gap run, but `partial` can exit successfully.\n  WHY: The suggested fix is to clarify that `partial` records an incomplete scan when the overall run is failed or cancelled (1 line).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:2863-2876 | severity=MAJOR | confidence=4\n  PROBLEM: `_last_anchored_match_group` returns the last line that fullmatches the pattern, not the last line containing the marker. The callers are `_root_failure_class_from_promote_cycle_failed` (line 2890) and `_root_failure_class_from_env_gap_check` (line 2910). A malformed marker line after a valid one is skipped (`fullmatch` fails at line 2873), so the earlier value wins.\n  WHY: This contradicts the issue spec and the functions' docstrings (\"Fails open: any missing, malformed or invalid line yields None\"). The report gets a stale root_failure_class. The existing tests only cover a malformed line that is alone or comes before the valid one.\n- scripts/collect_workflow_logs.py:181 and 2901-2905 | severity=NIT\n  PROBLEM: The comment above ENV_GAP_ROOT_FAILURE_OUTCOMES and the `_root_failure_class_from_env_gap_check` docstring overstate that gaps/error/partial explain a failed env-gap run, because `outcome=partial` exits 0.\n  WHY: The suggested fix is to reword the comment or docstring (2 lines). There is no behaviour change.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4dc7c6588f33558ff792cbea0872b731adb11adf53dc49c3b82f8d773a6fe148",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12381,
+    "run_id": "52248253261",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52248253261",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228075228_04cba67871",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12381,
+    "run_id": "52248253261"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T07:52:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

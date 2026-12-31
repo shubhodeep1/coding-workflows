@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_merge_train.sh:2440-2441 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `_mt_lease_idle_probe` header API-budget comment still says \"in place of the tick's 1 + 2 per lease ref REST reads on an idle pass\", which is stale now that a seeded tick read costs 1 commit read per lease ref.\n  WHY: It is documentation drift that overstates the probe's \u00a714 saving and contradicts the tick and `_merge_lease_read` headers this PR updated. Severity is NIT in every source report. The reviewers differ only on confidence (4 vs 5).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_merge_train.sh:2440-2441 | severity=NIT | confidence=5\n  PROBLEM: The `_mt_lease_idle_probe` header API-budget comment is stale. It still says \"1 + 2 per lease ref REST reads\". A seeded tick costs 0 listings plus 1 commit read per lease ref, and an unseeded tick costs 1 + 1 per ref.\n  WHY: It does not fail at runtime. It overstates the probe's \u00a714 saving and contradicts the headers at lines 2549-2553 and 5709-5715. Suggested text: \"in place of the tick's 1 + 1 per lease ref REST reads (seeded commit reads) on an idle pass\".\n- HARDENING_SUGGESTION: scripts/pr_checks_lib.sh (library top level, near the merge-lease defaults; read at `_merge_lease_read` line 5720). `_MERGE_LEASE_READ_SEED_SHA` is a plain global. If it were in the process environment at source time, the first non-tick caller would skip its fresh listing once. Suggested fix: add `_MERGE_LEASE_READ_SEED_SHA=\"\"` at source time (about 2 lines). HARDENING_RISK_SCORE: 1.\n- Verification note: `tests/test_merge_lease.py` timed out in the pre-push gate, so the new `LeaseTickSeededRead` tests have not been run. This is a verification gap, not a code defect.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_merge_train.sh:2441 | severity=NIT | confidence=4\n  PROBLEM: The `_mt_lease_idle_probe` header comment is stale. It still says \"1 + 2 per lease ref REST reads on an idle pass\", although this PR updated the other three budget comment sites.\n  WHY: It does not fail at runtime. It is documentation drift that misstates the \u00a714 API budget.\n- HARDENING_SUGGESTION: scripts/pr_checks_lib.sh (top level, before `_merge_lease_read`). `_MERGE_LEASE_READ_SEED_SHA` is an ordinary global, so an exported value would be consumed by the first unseeded read. Suggested fix: initialize it to `\"\"` at source time (optional, about 1 line). HARDENING_RISK_SCORE: 1.\n- Verification note: `tests/test_merge_lease.py` and `tests/test_review_merge_train.py` timed out in the pre-push gate. The new tests are unconfirmed, which is a verification gap, not a defect.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_merge_train.sh:2440-2441 | severity=NIT | confidence=4\n  PROBLEM: The `_mt_lease_idle_probe` API-calls comment says the probe avoids the tick's \"1 + 2 per lease ref\" REST reads. The tick now reuses the matching-refs listing and makes one commit read per lease ref.\n  WHY: There is no immediate execution failure. The documented API budget overstates the calls saved and no longer matches the tick's behavior.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_merge_train.sh:2440-2441 | severity=NIT | confidence=4\n  PROBLEM: The `_mt_lease_idle_probe` header still says \"in place of the tick's 1 + 2 per lease ref REST reads on an idle pass\". With the seeded read, the tick costs 1 listing (or 0 after the probe) plus 1 commit read per lease ref. The other three comment sites the issue named were updated, and this fourth one was missed.\n  WHY: There is no runtime failure. It is documentation-only drift that contradicts the two headers this PR updated and misstates the \u00a714 saving.\n- HARDENING_SUGGESTION: scripts/pr_checks_lib.sh (near the top of the library, source-time initialization). `_merge_lease_read` reads `_MERGE_LEASE_READ_SEED_SHA` straight from the environment (line ~5720). An exported value would make a non-tick caller skip its fresh listing. Suggested fix: initialize `_MERGE_LEASE_READ_SEED_SHA=''` once at source time (about 1-2 lines). HARDENING_RISK_SCORE: 1.\n- Verification note: `tests/test_merge_lease.py` is \"Unverified: timeout\", so the six new `LeaseTickSeededRead` tests have not been executed by any gate. Static review found no mismatch.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9defbe45bce21e1cfe45e080f2a5b2c0b0ad1ea2356bb905fe71cd15844373e0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11913,
+    "run_id": "51514071567",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51514071567",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224052014_510da11d22",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11913,
+    "run_id": "51514071567"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T05:20:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

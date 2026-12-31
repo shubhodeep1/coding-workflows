@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1279-1291 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The new inode check in _load_stamp (lstat at 1279, open at 1285, comparison at 1290-1291) rejects a valid stamp if write_stamp's os.replace(tmp, path) at line 1359 lands between the lstat and the open.\n  WHY: The window is narrow and the failure is fail-safe (a false \"missing stamp\" prompt, never an allow). All three reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Linked issue #10543: \"Keep the live hook and its template copy identical.\" The PR description's acceptance table marks tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates as unmet.\n  expected_change_site: .claude/hooks/prepush_affected_tests.py (_load_stamp, to carry the same change as the template)\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: pr_changed_files.txt lists only the template hook, the two agents.d and changelog.d fragments, and tests/test_prepush_affected_tests.py, so no hunk touches .claude/hooks/prepush_affected_tests.py. The autofix comment defers this to follow-up #10578 because of the live_safety_hook. Reviewer severity was MAJOR. minimax_minimax-m3 and z-ai_glm-5_3-flash saw the same facts but treated them as an intentional deferral, not a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1279-1291 (also write_stamp line 1359) | severity=low (source: NIT) | confidence=2\n  PROBLEM: If a stamp write replaces the candidate file between the lstat at 1279 and the open at 1285, the (st_dev, st_ino) comparison at 1290-1291 rejects a valid stamp for this HEAD.\n  WHY: It needs a stamp run to finish inside the window between two syscalls. The result is a false \"missing stamp\" prompt, never an allow, and the old read_text path would have read the new file.\n- TASK_GAP:\n  Requirement: The linked issue #10543 says \"Keep the live hook and its template copy identical.\" The acceptance table in the PR description marks tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates as unmet.\n  Expected change site: .claude/hooks/prepush_affected_tests.py, which is the live copy of workflow-templates/.claude/hooks/prepush_affected_tests.py. Its _load_stamp should carry the same change as the template.\n  Evidence of absence: The PR changed-file list (pr_changed_files.txt) contains only workflow-templates/.claude/hooks/prepush_affected_tests.py, the two agents.d and changelog.d fragments, and tests/test_prepush_affected_tests.py. No hunk touches .claude/hooks/prepush_affected_tests.py. The autofix comment says this file is blocked by the live_safety_hook and defers the gap to follow-up #10578. The issue does not defer it, and agents.md (section \"Pre-push affected-test gate\") says the live copy is synced from the template by sync-claude-live-copies.yml. Until that sync runs, the two copies differ.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTIONS: NONE. The unbounded handle.read() at line 1295 is not recommended for a cap, because valid stamps can be large. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1279-1304 (write_stamp os.replace at line 1359) | severity=low (source: NIT) | confidence=2\n  PROBLEM: The new inode-match check makes _load_stamp skip a freshly written stamp when write_stamp's os.replace(tmp, path) lands between the lstat and the open. Before this change, path.read_text read the new valid stamp regardless of inode.\n  WHY: The window needs concurrent stamp and hook runs for the same toplevel and HEAD. The failure mode is fail-safe (prompt, never allow), so it is a UX regression, not a security one.\n- TASK COMPLETENESS / INTENT GAPS: NONE. The live copy is intentionally not modified in this PR (tracked in follow-up #10578 and synced by sync-claude-live-copies.yml after merge). The issue summary constrained the change to the template copy.\n- HARDENING_SUGGESTIONS: In workflow-templates/.claude/hooks/prepush_affected_tests.py, _load_stamp, the handle.read() call on line 1295 has no size cap. Suggested fix: skip the candidate when opened.st_size > STAMP_MAX_BYTES (or 1 << 20), with the constant next to TAIL_BYTES. About 2 lines changed. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1279-1291 (write_stamp line 1359) | severity=low (source: NIT) | confidence=2\n  PROBLEM: The new inode check (lines 1290-1291) skips a candidate whenever the file at the path is replaced between the lstat (line 1279) and the os.open (line 1285). write_stamp replaces the stamp via os.replace(tmp, path) (line 1359), so a stamp written concurrently for the same toplevel/HEAD is skipped, where the previous path.read_text read it.\n  WHY: It only happens when a stamp run for the same HEAD overlaps the hook run inside the window between two adjacent syscalls. The failure is fail-safe (prompt or older stamp, never an unintended allow), and the reviewer calls it a deliberate trade of the TOCTOU fix, not a blocker.\n- TASK COMPLETENESS / INTENT GAPS: NONE. The live-copy gap is treated as deferred: the plan grant (files_touched) excludes the live file, follow-up #10578 tracks it, and sync-claude-live-copies.yml copies the template after merge. test_live_copies_match_their_templates is inherited as failing on the merge-base.\n- HARDENING_SUGGESTIONS: In _load_stamp (skip condition lines 1290-1292), handle.read() at line 1295 is unbounded. Suggested fix: append `or opened.st_size > <threshold>`, with a threshold above the largest legitimate stamp. The suggestion stays rejected as previously adjudicated if no such threshold fits. About 1 line changed. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "08dcba2a8fb83d0cdb0b61210067c87bdc6a8112527ba8e89c2121992bffbab9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10574,
+    "run_id": "47029530464",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47029530464",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203044208_aeae1bff26",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10574,
+    "run_id": "47029530464"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T04:42:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

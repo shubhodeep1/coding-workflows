@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12407,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12407\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12426\",\"pr_number\":12426,\"branch\":\"ai/issue-12407\",\"run_id\":\"52342058745\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52342058745\",\"changed_files\":[\".github/ai/consumer_activation_gates.json\",\"agents.d/github-app-read-retry-routing.md\",\"changelog.d/github-app-read-retry-routing.md\",\"scripts/gh_helpers.sh\",\"tests/test_gh_retry_read_routing.py\"]}",
+  "fingerprint": "aed68d6547e3774094389e1963b830d9a915e971deaf435358715486d243dbdb",
+  "lineage": {
+    "issue_number": 12407,
+    "parent_ids": [],
+    "pr_number": 12426,
+    "run_id": "52342058745",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52342058745",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12426"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261228180407_34f71f2fdb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12407,
+    "level": "run",
+    "pr_number": 12426,
+    "run_id": "52342058745"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12407: https://github.com/shubhodeep1/coding-workflows/pull/12426",
+  "timestamps": {
+    "created_at": "2026-12-28T18:04:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

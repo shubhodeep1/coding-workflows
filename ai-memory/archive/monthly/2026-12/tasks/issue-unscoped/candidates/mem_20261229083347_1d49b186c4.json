@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/rebake.sh:306-310, 325-337 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The fallback region is read from the initial app spec and used for the image transfer, but the script then re-reads the spec and deploys the snapshot with the latest settings.\n  WHY: If the fallback region changes during the transfer, the snapshot lands in the old region while the deployed scaler config points to the new one, so the scaler cannot use it. Source severity was MAJOR, mapped here to high. The other three reviewers found no issue with this code.\n- tools/runner_scaler/bootstrap/rebake.sh:308 | severity=low | confidence=1\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The copy gate only checks that fallback_vpc is non-empty. The scaler also validates RUNNER_SCALER_FALLBACK_VPC_UUID against UUID_RE and turns the fallback off when it does not match.\n  WHY: With a malformed VPC value, the rebake spends up to 900 s copying an image the scaler will never use. This was a hardening suggestion with a risk score of 1, and no severity or confidence was stated. The low severity and confidence=1 here are placeholders.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/rebake.sh:308 (hardening suggestion)\n  PROBLEM: The copy gate only checks that fallback_vpc is non-empty. The scaler also checks the value against UUID_RE.\n  WHY: With a malformed VPC value, the rebake spends up to 900 s copying an image the scaler will never use. The suggested fix is a UUID regex test, with a matching update to the string check in test_rebake_copies_the_verified_image_to_the_fallback_region_before_deploying. HARDENING_RISK_SCORE: 1.\n- All other checklist sections: NONE. Verification notes found the ordering, exit-code capture, spec_field defaults and the fallback_region=off log line correct.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/rebake.sh:306-310, 325-337 | severity=MAJOR | confidence=4\n  PROBLEM: The fallback region is read from the initial app spec and used for the image transfer, but after the transfer the script re-reads the spec and deploys the snapshot using its latest settings.\n  WHY: If the fallback region changes during the transfer, the snapshot is copied to the old region while the deployed scaler config points to the new one. The scaler then cannot use the snapshot for fallback-region droplets.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "180f1325deb8e7343e0e3cd79fd9e2c988c9021e0669481e502aedf86d76c67b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12475,
+    "run_id": "52478153906",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52478153906",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229083347_1d49b186c4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12475,
+    "run_id": "52478153906"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-29T08:33:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

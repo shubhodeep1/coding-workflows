@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11231,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11231\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11232\",\"pr_number\":11232,\"branch\":\"ai/issue-11231\",\"run_id\":\"49107114268\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/49107114268\",\"changed_files\":[\"agents.d/ipa-2026-12-12-unblock-workflow-run-wait.md\",\"changelog.d/ipa-2026-12-12-unblock-workflow-run-wait.md\",\"prompts/_templates/mode-judge-unblock.txt\",\"prompts/mode-judge-unblock.txt\",\"scripts/unblock_actions.py\",\"scripts/unblock_judge.sh\",\"scripts/unblock_ledger.py\",\"tests/test_assemble_prompt.py\",\"tests/test_unblock_actions.py\",\"tests/test_unblock_judge.py\"]}",
+  "fingerprint": "57ad675270c04ae56c2601cdcefdac3da4ba5d6ddc9a9478246af367088e0817",
+  "lineage": {
+    "issue_number": 11231,
+    "parent_ids": [],
+    "pr_number": 11232,
+    "run_id": "49107114268",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49107114268",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11232"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261213124903_1bf80ced41",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11231,
+    "level": "run",
+    "pr_number": 11232,
+    "run_id": "49107114268"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11231: https://github.com/shubhodeep1/coding-workflows/pull/11232",
+  "timestamps": {
+    "created_at": "2026-12-13T12:49:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

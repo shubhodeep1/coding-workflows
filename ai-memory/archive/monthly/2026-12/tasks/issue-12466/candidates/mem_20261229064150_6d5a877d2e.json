@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\nQ2: A\n\nRATIONALE:\nQ1: The repository keeps `ai:acceptance-unmet` advisory on purpose, so making it block merges would reverse that choice. `.github/workflows/implement.yml:4868` says \"an unmet done-check labels the PR (advisory, not a merge gate)\" (#8427). `scripts/pr_checks_lib.sh:8899` repeats it for issue #11779: \"ai:acceptance-unmet is advisory, not a merge gate\". Since then, #12098 (`agents.d/12098-acceptance-label-no-commit.md`) re-scores the label on review rounds with no commit, which fixes the stale-label cause behind the two cited PRs; both merged on 2026-12-23, before that change. Option A would also overlap the merge paths that open PR #12241 is rewriting. Option C would leave the gap the audit found, merged PRs with the label still set, invisible. Option B is the smallest change that keeps the contract and makes these cases visible.\nQ2: In `scripts/issue_pr_audit.py`, `FAILED_LABEL_RE = re.compile(r\"^ai:.+-failed$\")` (line 146) drives `failure_label_at_close` (lines 1310-1311), which means a pipeline stage failed. Widening the regex would mix an advisory done-check label into that failure signal and blur its counts in past and future reports. A separate signal keeps the existing meaning and shows the new case on its own line.\n\nEXECUTION PLAN (required for any non-letter decision):\n(Both decisions are letters. Steps for the planner follow.)\nQ1/Q2 (combined, option B + A):\n  strategy: letter choice (B for Q1, A for Q2)\n  inputs:\n    - scripts/issue_pr_audit.py: the signal function around lines 1285-1314 (`labels_at_close`, `close_labels`, `FAILED_LABEL_RE`)\n    - tests/test_issue_pr_audit.py: existing `failure_label_at_close` tests, used as the pattern\n    - README.md, \"#### Issue/PR audit\", the Tier 1 waste-signal list\n  steps:\n    - Leave every merge path alone: `review_autofix.yml`, `deterministic-skip-merge`, the approved-head path, the stall judge's `attempt_merge`, `scripts/pr_checks_lib.sh` and `scripts/review_merge_train.sh`. The label stays advisory.\n    - In `scripts/issue_pr_audit.py`, add a module constant for the label, `ACCEPTANCE_UNMET_LABEL = \"ai:acceptance-unmet\"`. Check first that the name is not already used.\n    - Inside the existing `if closed:` block, after the `FAILED_LABEL_RE` check, append a new signal `acceptance_unmet_at_merge`. It fires only when the item is a pull request, the PR merged, and `close_labels` (labels at close from `labels_at_close`) contains `ai:acceptance-unmet`. Do not change `FAILED_LABEL_RE` or `failure_label_at_close`.\n    - Add tests to `tests/test_issue_pr_audit.py`:\n      - A merged PR whose labels at close include `ai:acceptance-unmet` gets `acceptance_unmet_at_merge` and no `failure_label_at_close`.\n      - A merged PR whose label was removed before the merge (an `UnlabeledEvent` earlier than `closed_at`) gets neither signal.\n      - A PR closed without merging, still carrying the label, does not get the new signal.\n      - An existing `ai:*-failed` case still yields `failure_label_at_close`.\n    - Add `acceptance_unmet_at_merge` to the README Tier 1 waste-signal list, described as \"PR merged while `ai:acceptance-unmet` was set (advisory label; visibility only)\".\n    - Add a `changelog.d/` fragment for this change, following `changelog.d/12106-sink-close-failure-label.md`. If agents documentation is needed, write an `agents.d/<issue>-<slug>.md` fragment and do not edit `agents.md` directly.\n  replaces_acceptance_criterion: The audit plan's \"re-score before merge; merge only when met; unmet hands back\" and \"add the label to the failure-at-close check\". Replaced by: \"the audit flags a PR merged with `ai:acceptance-unmet` set, under a separate signal `acceptance_unmet_at_merge`; merge behaviour is unchanged.\"\n  equivalence_argument: The plan exists so that PRs merging with an unproven done-check do not go unseen. The new signal reports every such merge in the daily report, and #12098 already re-scores the label on heads with no commit, which removes the stale-label cause seen in #11240 and #11797. No merge gate is added, so the advisory decision of #8427 and #11779 stays intact and nothing collides with open PR #12241.\n  reversibility: Fully reversible. Removing the signal means deleting one branch and its tests. If a person later wants the label to block merges, that can be planned as separate work after #12241 lands; nothing in this change makes that harder.",
+  "fingerprint": "32acddc62792291fd32008dd8802c4129f35b2f03f0987fcddfb88f0248a2695",
+  "lineage": {
+    "issue_number": 12466,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52465765480",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52465765480",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12466"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261229064150_6d5a877d2e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12466,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52465765480"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12466",
+  "timestamps": {
+    "created_at": "2026-12-29T06:41:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

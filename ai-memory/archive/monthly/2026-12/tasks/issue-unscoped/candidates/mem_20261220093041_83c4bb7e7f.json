@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1213-1216,1487,1527-1573 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The inherited-droplet parity reroute in `_ci_reroute_on_parity_reports` requires the run to be already admitted. The sweep at line 1487 runs before the admission block at line 1548. After a restart, a `ci_parity_*` report that arrives before the first admitting pass is skipped, and the same pass admits the run and creates replacement CI droplets. The reroute happens one pass later.\n  WHY: This breaks the documented guarantee of \"no replacement droplet for the run's other jobs\". Severity disagreement: the reviewers rated it MAJOR, and anthropic_claude-sonnet-5_5 rated it NIT (confidence 3) because the damage is bounded by inherited droplets counted in `ci_booting`. The highest severity is used. The report-before-admission order has no test.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1213-1216,1487,1548,1550,1555-1573 | severity=MAJOR | confidence=4\n  PROBLEM: After a restart, the inherited-droplet reroute only works if the report arrives after the new process has admitted the run. The check at line 1487 runs before admission, so the report is skipped. The same pass admits the run and creates replacement droplets on the failing image. The report-before-admission order is not tested.\n  WHY: This breaks the documented guarantee that a `ci_parity_*` report reroutes the run \"as soon as it arrives, with no replacement droplet for the run's other jobs\". The extra droplets also feed `ci_boot_failures`. Suggested fix: call `_ci_reroute_on_parity_reports` again after `state[\"admitted\"] = True`, then `continue` if `rerouted`, and add a test asserting `created == 0`.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1213-1216,1487,1527-1549 | severity=NIT | confidence=3\n  PROBLEM: A parity report from an inherited droplet that is stored before admission is skipped by the single reroute call at line 1487. The run is then admitted in the same pass and may create droplets, and it is rerouted only on the next pass.\n  WHY: This narrows the restart guarantee, but the damage is bounded because inherited droplets in `ci_booting` usually make `want` 0. Behaviour was the same before this PR. The report-before-admission order has no test.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1213-1216,1487,1527-1548,1555-1558 | severity=MAJOR | confidence=5\n  PROBLEM: An inherited `ci_parity_*` report is ignored unless its run is already marked admitted, but the report check runs before queued runs are admitted.\n  WHY: After a restart, the report is skipped, the same pass admits the run and creates replacement droplets, and the reroute happens only on a later pass.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1198-1221,1487,1515-1573 | severity=MAJOR | confidence=4\n  PROBLEM: The inherited-droplet parity reroute only fires for a run this process has already admitted, but the report sweep at line 1487 runs before any queued run is admitted. A report posted before the first post-restart admission pass is skipped. That same pass admits the run and creates a full wave of replacement CI droplets on the failing image. The reroute lands one pass later, after the replacements exist.\n  WHY: This violates the documented \"no replacement droplet\" guarantee (README.md:6062-6064; changelog.d/11568-ci-boot-failure-isolation.md bullet 1). The tests at tests/test_runner_scaler_reconcile.py:1165 and :1188 cover only the report-after-admission order. Suggested fix: sweep again after admission, or relax the inherited branch. Add a test asserting `summary[\"created\"] == 0`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b1accd26c62d8e9cfd3c69b4c2efc0b6e8c7779a246c8a96908a770c193c28e6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11577,
+    "run_id": "50604039020",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50604039020",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220093041_83c4bb7e7f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11577,
+    "run_id": "50604039020"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T09:30:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

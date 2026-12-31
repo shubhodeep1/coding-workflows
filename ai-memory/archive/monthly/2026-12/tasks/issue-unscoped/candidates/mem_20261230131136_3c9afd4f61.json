@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/github-app-read-fetch-helper.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: Line 2 still says \"no workflow calls the helper yet (Phase 3 adds the fetch and cleanup steps, Phase 1 step 5 adds the `refresh` caller in `gh_read`)\", and opus adds that it says \"Keeping `GH_APP_READ_TOKEN_DIR` out of isolated agent, reviewer and test containers is Phase 3 work.\" This PR already adds the fetch and cleanup steps to ten workflows and the `gh_read` refresh caller, and Phase 1 step 7 delivered the container isolation.\n  WHY: Nothing breaks at runtime, but the agents.md assembled from this fragment would give false guidance on whether jobs fetch the token and whether isolation is still pending. All three reviewers rated it SEVERITY: NIT, shown here as low because the format has no NIT level.\n- changelog.d/github-app-read-fetch-helper.md:8-10 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The table row \"Workflows that call it today | none (Phase 3 adds the steps)\" and the closing line \"No workflow runs the helper, and the switch is off.\" are false, because this PR wires the helper into ten workflows.\n  WHY: The CHANGELOG.md assembled from this fragment would contradict the code shipped in the same release. Only openai_gpt-6-luna gave line numbers (lines 8 and 10). All three reviewers rated it SEVERITY: NIT, shown here as low.\n- agents.d/github-app-read-gh-read.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: Line 2 still says \"App calls carry `GH_CALL_COUNTER_TOKEN_KIND=other` until the counter learns `app` (Phase 1 step 6)\", but scripts/gh_helpers.sh `_gh_read_app_call` now passes `GH_CALL_COUNTER_TOKEN_KIND=app`.\n  WHY: Operators and agents read agents.md as the contract, and it would say App calls count as `other`, which contradicts the code that ships. The source rated it SEVERITY: NIT, shown here as low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/github-app-read-fetch-helper.md:Line 2 (also changelog.d/github-app-read-fetch-helper.md; agents.d/github-app-read-gh-read.md, line 2) | severity=NIT | confidence=4\n  PROBLEM: These fragments contain stale statements:\n  - The fetch-helper agents fragment says \"no workflow calls the helper yet (Phase 3 adds the fetch and cleanup steps, Phase 1 step 5 adds the `refresh` caller in `gh_read`)\" and \"Keeping `GH_APP_READ_TOKEN_DIR` out of isolated agent, reviewer and test containers is Phase 3 work.\"\n  - The changelog fragment says \"Workflows that call it today | none (Phase 3 adds the steps)\" and \"No workflow runs the helper, and the switch is off.\"\n  - The gh-read fragment says \"App calls carry `GH_CALL_COUNTER_TOKEN_KIND=other` until the counter learns `app` (Phase 1 step 6)\".\n  The PR already adds the fetch and cleanup steps to ten workflows and the `gh_read` refresh caller with its `helper_path` fallback, isolation shipped in Phase 1 step 7 (agents.d/github-app-read-isolation.md), and `_gh_read_app_call` passes `GH_CALL_COUNTER_TOKEN_KIND=app`.\n  WHY: Nothing breaks at runtime, but the assembled agents.md and CHANGELOG.md would contradict the code shipped in the same release. The fix is a wording change in three fragment files.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/github-app-read-fetch-helper.md:line 2 (also changelog.d/github-app-read-fetch-helper.md) | severity=NIT | confidence=4\n  PROBLEM: The agents fragment says \"no workflow calls the helper yet (Phase 3 adds the fetch and cleanup steps, Phase 1 step 5 adds the `refresh` caller in `gh_read`)\". The changelog fragment has the row \"Workflows that call it today | none (Phase 3 adds the steps)\" and the closing line \"No workflow runs the helper, and the switch is off.\" Both are false, because this PR wires the fetch and cleanup steps into ten workflows and adds the `refresh` caller in `gh_read` and its twin.\n  WHY: This is not a code failure, but the assembled agents.md and CHANGELOG.md would say no job fetches the App token while ten workflows do. The last run edited this exact line and left the stale clause in place.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/github-app-read-fetch-helper.md:line 2; the same stale claim appears in changelog.d/github-app-read-fetch-helper.md, lines 8 and 10 | severity=NIT | confidence=5\n  PROBLEM: The fragments say no workflow calls the helper yet and that Phase 3 will add the fetch and cleanup steps, but this PR adds those steps to multiple workflows.\n  WHY: Execution does not break, but the assembled agents.md and CHANGELOG.md would ship false operational guidance about whether workflows fetch the token.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "4150dd930f939dd661739a40380acaef5d59762c196e79ce86516d2e4c0b0db7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12423,
+    "run_id": "52754413698",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52754413698",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230131136_3c9afd4f61",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12423,
+    "run_id": "52754413698"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T13:11:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

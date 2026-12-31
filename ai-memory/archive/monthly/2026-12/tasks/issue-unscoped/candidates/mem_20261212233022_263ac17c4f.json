@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/ipa-2026-12-12-judge-resume-sync-counter.md:10 (also scripts/orchestrate_poll_process.sh:15840-15844; changelog.d/ipa-2026-12-12-judge-resume-sync-counter.md:2) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The Trust bullet, helper header and changelog say a missing or forged marker always fails closed (refused_ambiguous) and leaves counters unchanged, but the new c<id> fallback resets the counters for a non-Bot OWNER/MEMBER/COLLABORATOR pipeline-login resume.\n  WHY: Documented contract contradicts the shipped behavior and can mislead operators; wording-only fix. Severity is NIT for all reviewers; confidence ranges 3-4.\n- scripts/orchestrate_poll_process.sh:15889 (vs 15893) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: A pipeline-login resume from a non-Bot OWNER/MEMBER/COLLABORATOR with a missing or non-integer comment id is logged as reason=no_round_marker, whereas the human branch logs reason=bad_comment_id.\n  WHY: The log misdirects diagnosis toward the marker when the comment id is the real problem. This was raised as a hardening suggestion, and the fail-closed outcome is correct.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/ipa-2026-12-12-judge-resume-sync-counter.md:10 | severity=NIT | confidence=3\n  PROBLEM: The Trust bullet and the helper header in scripts/orchestrate_poll_process.sh claim an unconditional refusal for a missing or forged marker, but the c<id> fallback for a non-Bot OWNER/MEMBER/COLLABORATOR pipeline-login resume resets the counters.\n  WHY: The Round guard bullet describes the exception but the Trust bullet and header contradict it, which misleads operators debugging a counter drop. Code behaviour is correct.\n- scripts/orchestrate_poll_process.sh (`judge_resume_reset_integration_sync_counter`, pipeline-login branch final `else \"|no_round_marker\" end`) | HARDENING\n  PROBLEM: A pipeline-login resume from a non-Bot OWNER/MEMBER/COLLABORATOR with a missing or non-integer comment id is reported as reason=no_round_marker, while the human branch reports bad_comment_id.\n  WHY: The log points the operator at the marker when the comment id is the real problem. Suggested fix: emit \"|bad_comment_id\" when the association and non-Bot checks pass but the $pcid integer check fails (about 4 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:15842-15844; agents.d/ipa-2026-12-12-judge-resume-sync-counter.md:10; changelog.d/ipa-2026-12-12-judge-resume-sync-counter.md:2 | severity=NIT | confidence=4\n  PROBLEM: The trust documentation says a missing or forged marker fails closed, but the new fallback at scripts/orchestrate_poll_process.sh:15884-15889 accepts a pipeline-login resume from a non-Bot OWNER/MEMBER/COLLABORATOR with a valid comment ID when no matching marker is found. Line 7 of the agents fragment documents this exception and line 10 contradicts it.\n  WHY: The documented behavior does not match the reset outcome, which can mislead operators diagnosing whether the counter was reset.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:15840-15844 (also agents.d/ipa-2026-12-12-judge-resume-sync-counter.md Trust bullet; changelog.d/ipa-2026-12-12-judge-resume-sync-counter.md line 2) | severity=NIT | confidence=4\n  PROBLEM: All three say a missing or forged marker fails closed and leaves the counters unchanged, but the c<id> fallback added at 15884-15889 resets the counters for a pipeline-login resume from a non-Bot OWNER/MEMBER/COLLABORATOR. The header comment also contradicts itself (15836-15839 vs 15840-15844).\n  WHY: Contract-vs-behavior drift only, so the fix is wording only.\n- scripts/orchestrate_poll_process.sh:15889 vs 15893 | severity=NIT | confidence=4\n  PROBLEM: A pipeline-login resume from a non-Bot OWNER/MEMBER/COLLABORATOR whose comment id is missing or non-integer is reported as reason=no_round_marker, while the identical failure on a direct human resume is reported as reason=bad_comment_id.\n  WHY: The INTEGRATION_SYNC_COUNTER_RESET log line sends diagnosis in the wrong direction. This is log-accuracy hardening only, and the fail-closed outcome is correct. Suggested fix: split the final else to emit \"|bad_comment_id\" (about 2 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "18a2e14233a41d93f878ea8f4eb22a55c116cc0241e9b82a58e607920d8bb474",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11217,
+    "run_id": "49037806191",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49037806191",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212233022_263ac17c4f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11217,
+    "run_id": "49037806191"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T23:30:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

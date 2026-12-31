@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The guard test must scan scripts and workflows for racy printf-to-quiet-grep pipelines and fail when a new one is added.\n  expected_change_site: tests/test_no_multiline_pipe_into_grep_q.py::_racy_lines\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The continuation check at line 74 joins only the current line and one following line, so a pipeline continued across three lines (`printf '%s\\n' \"$x\" \\` / `| grep -F \\` / `-q -- \"$y\"`) is not detected, and the continuation tests at lines 120-121 cover only two-line forms; the reviewer rated it SEVERITY: MAJOR\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: The guard test must scan scripts and workflows for racy printf-to-quiet-grep pipelines and fail when a new one is added.\n  Expected change site: tests/test_no_multiline_pipe_into_grep_q.py::_racy_lines\n  Evidence of absence: The continuation check at line 74 joins only the current line and one following line. A valid pipeline continued across three lines, such as `printf '%s\\n' \"$x\" \\` followed by `| grep -F \\` and then `-q -- \"$y\"`, is not detected. The continuation tests at lines 120-121 cover only two-line forms, so this racy pipeline can be added without increasing the recorded count.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4a44de9d5a245943545080310286615e29058b5409fc8e0a499ca986db0d78ed",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11867,
+    "run_id": "51489201212",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51489201212",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224023129_f82a268c19",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11867,
+    "run_id": "51489201212"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-24T02:31:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

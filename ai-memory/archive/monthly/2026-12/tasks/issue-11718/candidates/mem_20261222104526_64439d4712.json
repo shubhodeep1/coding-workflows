@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The fix has to change `scripts/review_untrusted_workspace.py`, `scripts/review_untrusted_sandbox.sh` and `scripts/summarize_reviewer_consensus.sh`. None of these is in this issue's heal scope, so the heal plan gate will hold the plan for a human. How should we go ahead?\nChoices:\n- A: Plan the script changes anyway. The plan will list the out-of-scope `scripts/` paths, and a human approves it with `/approved` (the automatic heal-scope approval will hold it). (RECOMMENDED)\n- B: Stay strictly inside the heal scope (`tests/**`, `changelog.d/*.md`, the two workflow files). Only a regression test and a changelog entry can land, so the `reviewers_failed` failure stays unfixed.\n- C: Close this heal issue as superseded by PR #11700 and file a separate, non-heal issue for the bounded-degradation work.\n  **Note:** if you pick C, Q2 and Q3 do not apply.\nQ2: Open PR #11700 raises `MAX_TOTAL` to 256 MiB in the same file. The failure log does not say whether the file-count cap (5000) or the byte cap fired, so #11700 alone may not fix it. How should this issue relate to #11700?\nChoices:\n- A: Work independently. Add the bounded ephemeral degradation and the limit-specific `size_limit` detail against whatever `MAX_FILES` / `MAX_TOTAL` values are current, without touching the constants. A later merge resolves any overlap. (RECOMMENDED)\n- B: Wait until #11700 merges, then rebase this fix on it.\n- C: Treat #11700 as the cap fix. Limit this issue to step 2 (log which limit fired) and step 3 (stop deterministic retries early) from the issue's suggested fix.\n  **Note:** C is incompatible with Q3:A and Q3:B, because those assume the bounded-degradation step is in scope.\nQ3: Bounded snapshot degradation (leaving out files past `MAX_FILES` / `MAX_TOTAL`, PR-diff files first) would apply to `prepare-ephemeral`. The pre-push test gate also uses `prepare-ephemeral` (`scripts/review_autofix_step_prepush_test_gate.sh:1557`). Running tests on a truncated workspace can fail tests that would otherwise pass, or skip tests that should run. Which `prepare-ephemeral` callers may use the truncated snapshot?\nChoices:\n- A: Only the read-only consensus summariser (`scripts/summarize_reviewer_consensus.sh`) opts in. The pre-push gate keeps its current fail-closed `snapshot_failed` behaviour. (RECOMMENDED)\n- B: Every `prepare-ephemeral` caller, including the pre-push test gate, as the issue's step 1 suggests.\n- C: Every `prepare-ephemeral` caller, but when the pre-push gate gets a truncated snapshot it reports a distinct non-pass result (for example `snapshot_truncated`) instead of running tests.",
+  "fingerprint": "ad66c983d80c1c55e0c332b3dbff79690a66b5e2294c844dbbc3321f2385eca8",
+  "lineage": {
+    "issue_number": 11718,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51036293268",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51036293268",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261222104526_64439d4712",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11718,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51036293268"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11718 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-22T10:45:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

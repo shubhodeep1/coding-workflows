@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_dedup_gate.py:1010-1016 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: In `apply_enrichment`, a candidate with `enrich: false` or an invalid `enrich` flag gets a `new` verdict and a null `enrichment`. It falls through the `elif not flag:` branch to `elif value is None:` and logs `ISSUE_DEDUP_GATE op=enrichment key=<k> outcome=dropped reason=absent`, but the caller opted out and no enrichment was expected.\n  WHY: The documented meaning of `reason=absent` is \"the model failed to supply an enrichment on an enriched candidate\" (agents.d/11532-dedup-gate-enrich-mode.md; module docstring lines 42-49), so log-analysis tooling would count opted-out candidates as model omissions. Output values are still correct. The source rated it NIT, mapped here to low, and no other reviewer flagged it; the other three reported NONE for correctness.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"After merge and the next stable release, this session posts on TFMS #6726 the stable SHA of `issue_dedup_gate.yml` and the file name to call.\"\n  expected_change_site: A comment on `shubhodeep1/tele-funtoken-msg-scoring#6726` after the next stable release.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR diff has no such comment and nothing showing the post-release handoff happened, and the PR description says no post-merge action has happened yet. The source rated it SEVERITY: MAJOR. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each said explicitly that issue item 6 is post-merge or post-release and is not a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cAfter merge and the next stable release, this session posts on TFMS #6726 the stable SHA of `issue_dedup_gate.yml` and the file name to call.\u201d\n  Expected change site: A comment on `shubhodeep1/tele-funtoken-msg-scoring#6726` after the next stable release.\n  Evidence of absence: The PR diff contains no such comment or other evidence that the post-release handoff occurred. The PR description also says no post-merge action has occurred yet.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/issue_dedup_gate.py:lines 1010-1016 (`apply_enrichment`, `elif not flag:` branch falling through to `elif value is None: log_line(..., reason=\"absent\")`) | severity=NIT | confidence=4\n  PROBLEM: A candidate with `enrich: false`, or with an invalid non-boolean flag, gets a `new` verdict and a null `enrichment`. It skips the inner `if value is not None` guards and the `verdict != \"new\"` continue, and lands on `elif value is None:` at 1015, which logs `reason=absent`. That misattributes the drop cause for opted-out candidates, and the agents.d log registry entry and the docstring at lines 42-49 under-specify when `absent` can appear. The last run's suppression fix introduced this fall-through.\n  WHY: Running `dedup_and_enrich` with `{\"key\": \"k\", \"enrich\": false}` and the reply verdict `new` with `enrichment: null` puts `ISSUE_DEDUP_GATE op=enrichment key=k outcome=dropped reason=absent` on stdout. Tooling keyed on `reason=absent` then counts an opted-out candidate as a model omission. Output values are correct; only the log semantics are wrong.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6d5d31bfaff5c8b253e04c78d9c61fa893a7379dd09d86d53e4651bb83129325",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11747,
+    "run_id": "51159279948",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51159279948",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222203505_bba3a00dc0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11747,
+    "run_id": "51159279948"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-22T20:35:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

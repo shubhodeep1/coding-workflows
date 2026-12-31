@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/memory_helpers.sh:641-655 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: _memory_claim_failure_is_push_contention treats every \"Memory branch fetch failed while retrying push\" error as push contention unless stderr contains error_class=auth, GH013 or pre-receive hook declined, so a credential failure on the retry fetch (scripts/ai_memory_lib.py:4109-4115, raw stderr without the error_class=auth marker) is retried.\n  WHY: The wrapper re-runs the whole CLI and sleeps for up to AI_MEMORY_CLAIM_ATTEMPTS attempts before failing. Severity disagreement: opus-5_5 rated it NIT (confidence 3) and luna rated it MAJOR (confidence 4). The highest is used. The claim still fails closed with the CLI's non-zero exit code, so the cost is wasted wall-clock time.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/memory_helpers.sh:641-655 | severity=NIT | confidence=3\n  PROBLEM: The CLI adds error_class=auth only for push stderr (ai_memory_lib.py:4082-4087). The retry fetch at ai_memory_lib.py:4109-4115 wraps raw stderr without that marker. A credential failure there (for example \"could not read Username\" or an HTTP 403) is classified as push contention and retried up to AI_MEMORY_CLAIM_ATTEMPTS times.\n  WHY: The push on the same clone had already authenticated, so a credential failure on the next fetch is improbable. The wrapper stays fail-closed, and the only cost is extra wall-clock time. This is a hardening gap, not a fail-open defect.\n- HARDENING_SUGGESTIONS: in _memory_claim_failure_is_push_contention, add the credential markers 'could not read Username', 'Authentication failed', 'Permission to ' and 'The requested URL returned error: 403' to the exclusion grep, and return 1 when any appears. Add one test message case. Estimated change is 2-4 lines plus 1 test line.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- Task completeness: NONE. The PR delivers the bounded, jittered retry on push contention only, and it still fails closed.\n- It noted the same fetch-wrapping gap as a hardening nit only.\n- HARDENING_SUGGESTIONS: in _memory_claim_failure_is_push_contention, add `grep -qiF -e 'could not read Username' -e 'Authentication failed'` returning 1. Estimated change is 3 lines.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/memory_helpers.sh:641-655 (fetch-error match at line 653) | severity=MAJOR | confidence=4\n  PROBLEM: The classifier treats every \"Memory branch fetch failed while retrying push\" error as push contention unless stderr contains error_class=auth, GH013 or pre-receive hook declined. scripts/ai_memory_lib.py:4115 wraps fetch stderr directly, so `fatal: could not read Username` matches the retry condition.\n  WHY: On an authentication failure during the fetch, the wrapper retries the whole CLI operation and sleeps through multiple attempts instead of returning the failure immediately. This contradicts the stated behavior that credential failures are not retried.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Error paths: none at reportable confidence. The pass-1 finding was downgraded because the fetch runs only after a push that was not classified as permanent, so the credential had just worked. A retry re-clones first, and a broken credential would fail the clone with a message that matches no contention pattern. The result is at most one extra bounded retry before it fails closed.\n- HARDENING_SUGGESTIONS: scripts/memory_helpers.sh, `_memory_claim_failure_is_push_contention`, lines 648-656. Add the credential markers `could not read Username`, `Authentication failed` and `HTTP 403` to the existing `grep -qF -e ...` exclusion alongside GH013 and pre-receive hook declined. Estimated change is 3-5 lines.\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9b75a383d23e195a96c3d06d7f85d1e189bb6e41c713510ed9ffea73da9be16f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12197,
+    "run_id": "51939084244",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51939084244",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226122749_ebe4a02bcb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12197,
+    "run_id": "51939084244"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T12:27:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

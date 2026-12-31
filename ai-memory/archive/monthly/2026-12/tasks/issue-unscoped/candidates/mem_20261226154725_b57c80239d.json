@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_yml_step_scripts.py:250-252 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The return-code assertion in test_shard_judge_accepts_counts_the_callers_accept is skipped whenever `/tmp/poll_shard_0.txt` exists (`.exists()`), but the judge only reads a shard whose file is non-empty (`[ -s ... ]`, scripts/ci_poll_shard_judge.sh:40), so an empty leftover file skips the assertion needlessly. A non-empty file with no matching log makes the judge exit nonzero, and the test still passes.\n  WHY: The guard is broader than the judge's own gate, so a post-validation judge failure can go undetected. Severity is NIT (low) in the reviewers that stated one. Opus and Sonnet listed it as a hardening suggestion only, with a risk score of 1.\n- changelog.d/11952-ci-yml-step-scripts-3.md:2 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The figure \"`ci.yml` drops from 399,714 to 375,565 bytes\" predates the autofix comment rewording. The earlier editor summary reports 375,740 bytes.\n  WHY: It is a changelog number slightly off, with no runtime effect (NIT). Opus noted it but declined to raise it, and glm noted it as already deferred.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_ci_yml_step_scripts.py:251 | hardening suggestion | risk score 1\n  PROBLEM: The guard uses `Path(\"/tmp/poll_shard_0.txt\").exists()`, but the judge only reads a non-empty shard file (`[ -s ... ]`). An empty leftover file skips the assertion even though the judge would still exit 0.\n  WHY: The suggested fix is to check `is_file()` and `st_size > 0`, about 2 lines.\n- changelog.d/11952-ci-yml-step-scripts-3.md:2 | noted but not raised\n  PROBLEM: The \"399,714 to 375,565 bytes\" figure was flagged as stale by a pass-1 reviewer. The reviewer could not measure it, and the previous round recorded it as \"not blocking\".\n  WHY: It has no runtime effect.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/11952-ci-yml-step-scripts-3.md:2 | severity=NIT | confidence=3\n  PROBLEM: The byte figure predates the autofix comment rewording in `.github/workflows/ci.yml`. The earlier editor summary reports 375,740 bytes.\n  WHY: It has no effect on any test or workflow.\n- tests/test_ci_yml_step_scripts.py:250-252 | hardening suggestion | risk score 1\n  PROBLEM: The `.exists()` guard skips the assertion for an empty leftover file, which the judge skips anyway (`[ -s ... ]`).\n  WHY: The suggested fix is `not (p.exists() and p.stat().st_size > 0)`, about 2 lines.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_ci_yml_step_scripts.py:250-252 | severity=NIT | confidence=5\n  PROBLEM: The test skips its return-code assertion whenever `/tmp/poll_shard_0.txt` exists, without checking whether it is a usable shard fixture.\n  WHY: If the file exists but the corresponding log is missing, the judge exits nonzero, yet the test passes as long as the shard-count error is absent.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_yml_step_scripts.py:250-252 | severity=NIT | confidence=5\n  PROBLEM: The `.exists()` skip guard is broader than the judge's `[ -s ]` gate (scripts/ci_poll_shard_judge.sh:40). A non-empty `/tmp/poll_shard_0.txt` without a matching `.log` makes the judge exit 1 (scripts/ci_poll_shard_judge.sh:43-49), and the test still passes because the assertion is skipped.\n  WHY: On a host with that stale file, all four parametrized cases pass even though the judge failed, so a regression in the judge's post-validation exit path would go undetected.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f6b27717e1d53d2c04f44913ef918b063f3c2dccf11a9023a71abd3b2b5ee634",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12167,
+    "run_id": "51968343570",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51968343570",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226154725_b57c80239d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12167,
+    "run_id": "51968343570"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T15:47:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:3789-3796 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The \"reaches about 17.5 minutes\" estimate treats leg 14's shard workload as unchanged, but the six new test functions in tests/test_ci_poll_test_sharding.py shift every later collected test under the positional `NR % total == n` assignment (ci.yml:3637-3646), so leg 14 runs a different slice.\n  WHY: The worst documented shard-only duration of 17.0 minutes (changelog.d/10459-system-python-timeout-30.md) could put leg 14 near 24.7 minutes, a possible spurious budget-watch warning, though under the 30-minute timeout. Source severity was NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The moved steps must fit inside the target job's headroom with a margin.\n  expected_change_site: .github/workflows/ci.yml:3788-3797 (timing justification for moving the validation self-test to leg 14)\n  confidence=5\n  flagged_by: [openai_gpt-6_2-sol]\n  EVIDENCE: The 17.5-minute estimate adds the 7m42s self-test to leg 14's old 9m50s total, ignoring that the six new test methods at tests/test_ci_poll_test_sharding.py:7839-7879 shift shard assignment under ci.yml:3625-3646. The PR gives no timing or conservative estimate for the updated leg. The other two reviewers (anthropic_claude-opus-5_5, z-ai_glm-5_3-flash) examined this gap and rejected or downgraded it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- TASK_GAP\n  Requirement: The moved steps must fit inside the target job's headroom with a margin.\n  Expected change site: .github/workflows/ci.yml:3788-3797, the timing justification for moving the validation self-test to leg 14.\n  Evidence of absence: The 17.5-minute estimate adds the 7m42s self-test to leg 14's old 9m50s total. The six new test methods in tests/test_ci_poll_test_sharding.py:7839-7879 shift every later collected test group by six positions under the modulo assignment in .github/workflows/ci.yml:3625-3646. Leg 14 therefore runs a different shard workload, and its old total does not bound the new one. The PR supplies neither a timing for the updated leg nor a conservative estimate based on its new workload, so the margin remains unverified.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:3789-3796 | severity=low | confidence=4\n  PROBLEM: The \"reaches about 17.5 minutes\" estimate treats leg 14's shard workload as unchanged, but the PR adds six test functions (tests/test_ci_poll_test_sharding.py:7826-7885) and shard assignment is positional (`NR % total == n`, ci.yml:3637-3646), so every leg runs a different slice than in run 47921070076.\n  WHY: The documented worst-case shard-only duration of 17.0 minutes (changelog.d/10459-system-python-timeout-30.md) puts leg 14 near 24.7 minutes, past budget-watch's 22m30s warn line though under the 30-minute timeout. The result is a possible spurious budget-watch WARNING and an estimate in a permanent comment that will not reproduce. Source severity was NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6963132f6f10a0c5256713a0b30541bf320525a40ba9f0c4c12de96d28a3be52",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10887,
+    "run_id": "47956927484",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47956927484",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208014734_318cbd93c3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10887,
+    "run_id": "47956927484"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T01:47:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

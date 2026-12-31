@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cAn `ai:security` linked issue: close only when its finding marker was carried to the replacement; otherwise leave it open.\u201d\n  expected_change_site: `scripts/review_conflict_resolve.sh::_resolver_reissue_for_host_only_scope()`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The host-only resolver appends a close for every linked issue except `ai:orchestrator-managed` issues (`scripts/review_conflict_resolve.sh`, lines 1296\u20131305). It does not check whether an `ai:security` finding marker was carried. The replacement gets that marker only when `pr_source_finding_id` is present (`scripts/unblock_actions.py`, lines 3346\u20133348). So the host-only path closes a security-labeled source issue that has no marker, even though the replacement does not carry the marker. (Source severity: MAJOR.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cAn `ai:security` linked issue: close only when its finding marker was carried to the replacement; otherwise leave it open.\u201d\n  Expected change site: `scripts/review_conflict_resolve.sh::_resolver_reissue_for_host_only_scope()`\n  Evidence of absence: The host-only resolver appends a close for every linked issue except `ai:orchestrator-managed` issues (`scripts/review_conflict_resolve.sh`, lines 1296\u20131305). It does not check whether an `ai:security` finding marker was carried. The replacement gets that marker only when `pr_source_finding_id` is present (`scripts/unblock_actions.py`, lines 3346\u20133348). Therefore, a security-labeled source issue without a marker is closed by the host-only path even though the replacement does not carry the marker.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d5d191fbcdb1f8591172823b870357c2a9cbffd619cfd8aa85458796ebb0c0ec",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12184,
+    "run_id": "52088084944",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52088084944",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227094514_f29edc61ce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12184,
+    "run_id": "52088084944"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T09:45:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

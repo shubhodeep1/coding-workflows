@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Acceptance criteria 1-2 of #11144: read the `tests-system-python (28)` and `tests-system-python (5)` job durations, and the \"Promote cycle unit tests (moved part 1)\" and \"(moved part 3)\" step durations, from at least 3 main CI runs completed after PR #11127 merged; cite the run ids and durations in the `tests-system-python` header comment and the comments above parts 1 and 3. Criterion 3: rebalance if a leg is over 22m30s.\n  expected_change_site: `.github/workflows/ci.yml` (`tests-system-python` header comment ~3196-3218, comment above part 1 ~5563-5571, comment above part 3 ~5730-5736); `tests/test_ci_poll_test_sharding.py` `MOVED_PROMOTE_10894_STEPS` if a rebalance is needed\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: No hunk cites a run id or duration for leg 28 or leg 5 from a main run after #11127, the header comment at `.github/workflows/ci.yml:3199-3201` says legs 28 and 5 \"have not yet been measured with their part\", the part 1 comment (5566-5571) says projections are \"not yet measured on main\", and the part 3 comment (5733-5736) describes only future monitoring. Only the \"replace the 'not read' wording\" half of criterion 2 is done, criterion 3 cannot be evaluated, and the PR body \"Closes ... issues/11144\" would close the only tracker for the measurement.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP: Requirement: #11144 acceptance criteria 1-2 (measure legs 28 and 5 and parts 1 and 3 from at least 3 main runs after #11127, cite run ids and durations in ci.yml comments; criterion 3 rebalance if a leg is over 22m30s).\n  Expected change site: `.github/workflows/ci.yml` header comment (~3196-3218), comment above part 1 (~5563-5571), comment above part 3 (~5730-5736); `tests/test_ci_poll_test_sharding.py` `MOVED_PROMOTE_10894_STEPS` if a rebalance is needed.\n  Evidence of absence: No hunk cites a run id or duration for leg 28 or leg 5. The new comments say the legs \"have not yet been measured with their part\" and the projections \"are not yet measured on main\". The last run diff touches only `scripts/ci_budget_watch.py` and the changelog fragment. The PR description still says \"Closes ... issues/11144\". The issue does not defer this work.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTION: scripts/ci_budget_watch.py main(), the `::warning::ci_budget_watch:` lines at 1038, 1049, 1066, 1078 and 1093 still put the raw `{exc}` in the annotation, so CR, LF or `%` can split or corrupt it. Suggested fix: use `{_escape_command_data(str(exc))}` on each of the five lines (about 5 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: Acceptance criteria 1-2 require measured durations for legs 28 and 5 and parts 1 and 3 from at least 3 main CI runs after PR #11127 merged, with run IDs and durations cited in the `tests-system-python` header and the part 1 and part 3 comments. Criterion 3 requires rebalancing if a leg exceeds 22m30s.\n  Expected change site: `.github/workflows/ci.yml` header comment and the comments above parts 1 and 3; `tests/test_ci_poll_test_sharding.py` `MOVED_PROMOTE_10894_STEPS` if rebalancing is required.\n  Evidence of absence: The header comment at `.github/workflows/ci.yml:3199-3201` says legs 28 and 5 have not yet been measured with their parts. The part 1 comment at lines 5566-5571 and the part 3 comment at lines 5733-5736 describe future monitoring and cite no qualifying post-merge run IDs or durations.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP: Requirement: Acceptance criteria 1-2 of #11144: read the `tests-system-python (28)` and `tests-system-python (5)` job durations and the part 1 and part 3 step durations from at least 3 main CI runs after PR #11127 merged. Cite the run ids and durations in the `tests-system-python` header comment and the comments above the part 1 and part 3 steps. Replace the \"leg 5's main-branch time was not read\" wording.\n  Expected change site: `.github/workflows/ci.yml` header comment (lines 3196-3218), the comments above part 1 (5563-5574) and part 3 (5730-5739); `tests/test_ci_poll_test_sharding.py` `MOVED_PROMOTE_10894_STEPS` if a rebalance were needed.\n  Evidence of absence: No hunk in the PR diff or last-run diff cites a run id or duration for leg 28 or leg 5. The header comment says \"No main run after #11127 had finished when #11144 was planned, so legs 28 and 5 have not yet been measured with their part\", and the part 1 comment says \"these projections are not yet measured on main\". Only the removal of the \"not read\" wording is done. Criterion 3 cannot be judged. The PR body \"Closes ... issues/11144\" would close the only tracker.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTION: scripts/ci_budget_watch.py main(), lines 1038, 1049, 1066, 1078, 1093: five `::warning::ci_budget_watch:` lines still interpolate the raw exception, so multi-line `_gh` RuntimeError text can split the annotation. Suggested fix: wrap each `{exc}` in `{_escape_command_data(str(exc))}`, matching line 1120 (about 5 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e0b0fc5be9c43673d46d98fc2bc7eb263d044b17332219e81f4c98b0d282baf9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11145,
+    "run_id": "48884911072",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48884911072",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211221220_2f23166aeb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11145,
+    "run_id": "48884911072"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T22:12:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

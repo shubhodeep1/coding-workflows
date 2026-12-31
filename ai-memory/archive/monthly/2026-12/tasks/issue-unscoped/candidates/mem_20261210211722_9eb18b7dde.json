@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:gate step, protected-main fallback `gh_api_retry repos/shubhodeep1/coding-workflows/branches/main` | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The only failed check on head fecf78b5, \"review / gate\", failed because of infrastructure, not the PR diff. The log shows `SUPPORT_REF source=promote_candidate_unprotected`, then `GH_API_RETRY outcome=gave_up kind=primary bucket=core status=403 ... endpoint=repos/shubhodeep1/coding-workflows/branches/main`, and the step exits with code 75.\n  WHY: The shared GH_PAT core rate limit ran out, so the gate could not confirm main is protected and failed closed as designed. The PR does not touch this path, and the fix is to re-run the check after the rate limit resets. Both reviewers rated this NIT, mapped here to low; they agree on severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/review_autofix.yml:the gate step's protected-main fallback. It runs `support_main_json=\"$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)\"`, then the protected check that prints \"Review support main branch is not confirmed protected.\" | severity=NIT | confidence=5\n  PROBLEM: The one failed check on head fecf78b5 is \"review / gate\". It failed for infrastructure reasons, not because of this PR. The log first shows `SUPPORT_REF source=promote_candidate_unprotected`, then `GH_API_RETRY outcome=gave_up kind=primary bucket=core status=403 ... endpoint=repos/shubhodeep1/coding-workflows/branches/main`, and the step exits with code 75.\n  WHY: The shared GH_PAT core rate limit ran out, so the branches/main lookup returned 403 and the step stopped, as designed. The PR touches only command docs, a changelog fragment and a test. The fix is to re-run the gate after the rate limit resets; no code change is needed.\n- Other categories: NONE. Correctness notes that the last-run addition of \"Independently-mergeable\" to PER_PHASE_PRODUCTION_SAFE_PHRASES in tests/test_plan_commands_integration_branch_model.py (line 34) is correct. The \"Phases & Merge Strategy\" heading is kept, and line 70 of the new test asserts it.\n- TASK COMPLETENESS / INTENT GAPS: NONE. All deliverables from #10988 are present. tests/test_ci_wires_every_test_file.py (lines 41-47 and 116) confirms the new test is collected by the catch-all job in ci.yml. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/review_autofix.yml:gate step, protected-main fallback `gh_api_retry repos/shubhodeep1/coding-workflows/branches/main` (exhibited in failed check-run `review / gate` on head fecf78b5, run 48624403348, job 149431069714) | severity=NIT | confidence=5\n  PROBLEM: The only failed check on the PR head is not caused by the PR diff. The log shows `SUPPORT_REF source=promote_candidate_unprotected`, then `GH_API_RETRY outcome=gave_up kind=primary bucket=core status=403 attempt=1/5 wait_secs=949 endpoint=repos/shubhodeep1/coding-workflows/branches/main`, then `##[error]Process completed with exit code 75`. The gate failed closed.\n  WHY: This is a rate-limit infrastructure failure, not a code defect in the changed files. The editor cannot fix it in the PR, and the check needs a re-run once the rate limit resets.\n- Other categories: NONE. The reviewer verified the drift helper (`tests/claude_template_drift.py:63`, `pending_template_paths`), found no banned phrases, and confirmed that the byte-identical template twins share blob hashes `cfbf12e5bae3`, `357703270908` and `e47c2b14370c`. CI wiring is via the `tests-system-python` catch-all per `tests/test_ci_wires_every_test_file.py:40-50`.\n- TASK COMPLETENESS / INTENT GAPS: NONE. Every deliverable in #10988 is present and the non-goals are respected. HARDENING_SUGGESTIONS: none warranted. A false positive on a future sentence such as \"phases need not be independently-mergeable\" is noted as an accepted wording tradeoff. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c45ea41b7773b813ba60d19262a7c8463504ace278ffb948845d717f6e1dedc8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10994,
+    "run_id": "48646410760",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48646410760",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210211722_9eb18b7dde",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10994,
+    "run_id": "48646410760"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T21:17:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

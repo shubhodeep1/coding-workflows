@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:3096-3100 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The Phase 1 \"Alert inbox capture\" paragraph says WARNING, ERROR and CRITICAL alerts are copied to the inbox, but the shipped config now has `relay_capture: true`, which makes `alert_inbox_mode` return `off`.\n  WHY: Operators may mistake the expected absence of inbox records for an intake outage. Reviewers rated it NIT. glm-5_3-flash dropped the same point as pre-existing text outside the PR hunks, so reviewers disagree on whether it is in scope.\n- README.md:3286-3288 and changelog.d/10895-alert-relay-capture-on.md:11 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The text says `ALERT_RELAY_URL=off` means \"no capture anywhere\" or \"nothing is captured\" while `relay_capture` is true. The variable reaches only six workflows, so other senders and the runner scaler still relay and are still captured.\n  WHY: An operator following the rollback advice will expect all capture to stop, but unmapped callers keep capturing. Reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:3096-3099 | severity=low | confidence=4\n  PROBLEM: The Phase 1 paragraph says WARNING, ERROR and CRITICAL alerts are copied to the inbox, but `relay_capture: true` makes `alert_inbox_mode` return \"off\". The same stale claim appears in the agents.md Phase 1 bullet and in the header comment at scripts/alert_inbox_capture.sh:18.\n  WHY: Operators may diagnose an intake outage that does not exist.\n- README.md:3286-3288 and changelog.d/10895-alert-relay-capture-on.md (changelog table row 11) | severity=low | confidence=3\n  PROBLEM: The wording \"no capture anywhere\" and \"nothing is captured\" is unscoped. `ALERT_RELAY_URL=off` reaches only six workflows, and other senders still go through the relay and are captured.\n  WHY: The documentation misleads operators. Suggested fix: scope the phrase to \"for senders that receive it\".\n- HARDENING (risk score 1): tests/test_tg_helpers_alert_inbox.py:551-557 (`_resolved_config_path`, used at lines 579 and 655) | issue: Exact string comparison against `SHIPPED_CONFIG_PATH`, which is built from the physical path. scripts/alert_inbox_capture.sh:34 builds its path with the logical `pwd`, so a symlinked checkout fails the assertion even though the right file was read. | fix: compare with `os.path.realpath` (about 2 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:3096-3100 | severity=low | confidence=5\n  PROBLEM: The section says `tg_send_msg` reads two switches and that WARNING, ERROR and CRITICAL alerts are copied to the inbox, but `relay_capture: true` makes `alert_inbox_mode` return `off`.\n  WHY: New alerts are not copied to the public `ai/alert-inbox` branch, and operators may mistake that for an intake outage.\n- README.md:3287-3288; changelog.d/10895-alert-relay-capture-on.md:11 | severity=low | confidence=5\n  PROBLEM: Both say `ALERT_RELAY_URL=off` means \"no capture anywhere\" while `relay_capture` is true. The setting reaches only six listed workflows, and other callers and the runner scaler keep their relay URL (agents.md:3145).\n  WHY: Those callers keep sending through the relay and can still capture alerts.\n- HARDENING_SUGGESTIONS: NONE (HARDENING_RISK_SCORE: 0)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:3287-3288 and changelog.d/10895-alert-relay-capture-on.md:11 | severity=low | confidence=5\n  PROBLEM: Both sentences overstate the effect of `ALERT_RELAY_URL=off`. Per agents.md:3148 the variable reaches only six workflows, and callers without the mapping keep the default relay URL and are still captured.\n  WHY: An operator following the documented rollback gets mixed capture state. The text was newly added in this PR.\n- HARDENING (risk score 1): tests/test_tg_helpers_alert_inbox.py: `SHIPPED_CONFIG_PATH` (line 548) and `_resolved_config_path` (lines 551-557), used at lines 579, 655 and 677 | issue: The path is built from the physical `REPO_ROOT`, but the shell prints bash's logical `pwd` (scripts/alert_inbox_capture.sh:34). A symlinked checkout therefore fails the strict equality and the `CFG=[...]` substring check at line 677, even though the correct file was read. GitHub-hosted CI is unaffected. | fix: compare canonical paths with `.resolve()` or `os.path.realpath` (about 3 lines).\n- Noted but dropped by this reviewer: the README.md:3092-3130 Phase 1 paragraph nit, as pre-existing text outside the PR hunks.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a4a80b609d0f8ee60946d0fce3e9bc82e2ad073b9bd28398543f5028a84f584a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11318,
+    "run_id": "49470420666",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49470420666",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215060005_25cc216b72",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11318,
+    "run_id": "49470420666"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T06:00:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

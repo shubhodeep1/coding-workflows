@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py and .claude/hooks/prepush_affected_tests.py:1743-1752 (also _hook_findings 1808-1810) | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra]\n  PROBLEM: detect_pushes' fallback now runs on text where heredoc bodies are stripped unless the reader is on the guard's fixed list, so executable bodies behind readers such as `$SHELL`, `\"$BASH\"` or `python3 -` that contain `git push` are dropped, detect_pushes returns [], and _hook_findings returns before checking the stamp.\n  WHY: The pre-push test gate is skipped silently, so a case that failed closed before this PR now fails open. Severity disagreement: opus-5_5 said MAJOR, gpt-6_2-astra said BLOCKER, and the highest is used. glm-5_3-flash noted the issue but did not flag it, because it is documented in the changelog and tracked in #10832.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py (same code in .claude/hooks/prepush_affected_tests.py):1743-1751 | severity=MAJOR | confidence=4\n  PROBLEM: The fallback runs on text with every heredoc body removed unless its reader is on the guard's fixed list (`_SHELL_HEREDOC_READER_RE`). Bodies run by `$SHELL <<'EOF'`, `\"$BASH\" <<'EOF'` or `python3 -` are dropped, so detect_pushes returns [] and _hook_findings (1808-1810) returns before the stamp check.\n  WHY: The pre-push test gate is skipped silently, a fail-open regression from this PR. The changelog's Known limits paragraph documents it and #10832 tracks it. Suggested fix: keep the raw command text when the stripped text no longer matches but the raw text does and a `$` variable reader is present, about 4-6 lines per copy.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py:1743-1752 (detect_pushes; _hook_findings 1808-1810) | severity=BLOCKER | confidence=5\n  PROBLEM: The fallback discards a heredoc body when the parser does not recognize its reader, but an unrecognized reader such as a `$SHELL` shell executes its input.\n  WHY: detect_pushes returns an empty list and _hook_findings returns before the stamp check. The previous fallback saw the push in the raw text. The fix is to preserve the raw fallback for unknown readers and strip only bodies known to be data.\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2b375bf48b84cdd36eeab90890c312d55771eb4022c4346bbac81980b83224c6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10814,
+    "run_id": "47836703231",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47836703231",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207144757_f7d757c408",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10814,
+    "run_id": "47836703231"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T14:47:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

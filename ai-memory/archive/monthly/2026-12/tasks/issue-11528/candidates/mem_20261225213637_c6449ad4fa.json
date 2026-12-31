@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11528,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11528\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12037\",\"pr_number\":12037,\"branch\":\"ai/issue-11528\",\"run_id\":\"51842310091\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51842310091\",\"changed_files\":[\".github/workflows/review_autofix.yml\",\"agents.d/11528-noop-infra-rereview.md\",\"changelog.d/11528-noop-infra-rereview.md\",\"scripts/orchestrate_poll_process.sh\",\"scripts/review_autofix_step_editor_noop_suspicious_warning.sh\",\"scripts/workflow_failure_heal.py\",\"tests/test_orchestrate_poll_noop_suspicious_recovery.py\",\"tests/test_review_autofix_editor_noop_cascade_contract.py\",\"tests/test_review_autofix_review_pipeline_contract.py\",\"tests/test_review_ledger_cache_path_stability.py\",\"tests/test_workflow_failure_heal.py\"]}",
+  "fingerprint": "37a6970de05f8b1c8418f24044169cd12a2c52d815c8cea4ebe5e024bb2b9c9c",
+  "lineage": {
+    "issue_number": 11528,
+    "parent_ids": [],
+    "pr_number": 12037,
+    "run_id": "51842310091",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51842310091",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12037"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261225213637_c6449ad4fa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11528,
+    "level": "run",
+    "pr_number": 12037,
+    "run_id": "51842310091"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11528: https://github.com/shubhodeep1/coding-workflows/pull/12037",
+  "timestamps": {
+    "created_at": "2026-12-25T21:36:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cNo triage, heal or failure issue is opened for the cancelled superseded run\u201d; specifically, \u201ccheck-failure triage must not open an issue for a cancelled superseded run on a project branch.\u201d\n  expected_change_site: `.github/workflows/internal-check-failure-triage.yml` (`triage-workflow-run`) and `scripts/check_failure_triage.sh` (stale-head gate).\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR adds no cancellation-specific guard at either site. The `ci.yml` `lint` job runs with `always()` and fails when a needed job is cancelled (lines 6862-6883). The triage workflow accepts failed project-branch push runs when `run_attempt > 1` (internal workflow lines 49-59). In the triage script, a failed PR metadata read leaves the current head empty (lines 2157-2176), while the stale-head skip requires a nonempty current head (lines 2236-2242). On that error path, triage continues without suppressing the superseded run, so the stated no-issue guarantee is not met. Reviewer severity: MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cNo triage, heal or failure issue is opened for the cancelled superseded run\u201d; specifically, \u201ccheck-failure triage must not open an issue for a cancelled superseded run on a project branch.\u201d\n  Expected change site: `.github/workflows/internal-check-failure-triage.yml` (`triage-workflow-run`) and `scripts/check_failure_triage.sh` (stale-head gate).\n  Evidence of absence: The PR adds no cancellation-specific guard at either site. The `ci.yml` `lint` job runs with `always()` and fails when a needed job is cancelled (lines 6862-6883); the triage workflow accepts failed project-branch push runs when `run_attempt > 1` (internal workflow lines 49-59). In the triage script, a failed PR metadata read leaves the current head empty (lines 2157-2176), while the stale-head skip requires a nonempty current head (lines 2236-2242). On that error path, triage continues without suppressing the superseded run, so the stated no-issue guarantee is not met.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a9ed947df98c9c458ec0347aeee07c65c18161c65f4c8abc1107b771f8c8f275",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11240,
+    "run_id": "49172882321",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49172882321",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213224858_d38096edda",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11240,
+    "run_id": "49172882321"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-13T22:48:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

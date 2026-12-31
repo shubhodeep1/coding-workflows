@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/implement.yml:2702-2709 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `hold_exact_filter` only drops `.github/workflows/` paths, and only when workflow edits are off; it keeps other consumer-repo paths that the commit path never stages: `prompts/`, `.github/prompts/`, `.github/scripts/`, `ai-memory/` and the `scripts/` entries listed in `scripts/.gitignore`.\n  WHY: In a consumer repo, the preflight sends a held, ungranted path such as `prompts/mode-x.txt` to `--check-automation-paths`, gets `path_not_granted`, and stops the run. The commit guard would never see that path (scripts/implement_commit_changes.sh:361-402 / 379-401), so the run costs an extra approval round and breaks the issue #10930 contract that the preflight \"only moves the same decision earlier\". All three reviewers rated it NIT, mapped here to low; their confidence ratings were 3, 4 and 3.\n- .github/workflows/implement.yml:2744-2750 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The fail-open case arm `grant_unavailable|grant_error)` can never match `grant_error`. A malformed grant fallback record (`\"reason\": \"grant_error\"`, `\"issue_number\": None`) is reported as `reason=grant_issue_mismatch`, because the `issue_number` type check at scripts/files_touched_scope_guard.py lines 552-554 runs before the `grant_error` branch. A failed `gh api user` read (implement.yml line 2270) yields `reason=identity_unavailable`, which the arm also misses.\n  WHY: Both are error states, yet they lead to a refusal comment, SKIP_IMPLEMENT=true, RESTORE_AWAITING_APPROVAL_ON_SKIP=true and `outcome=refused`. That contradicts the README row, agents.d/10930-approval-hold-preflight.md and changelog.d/10930-approval-hold-preflight.md, which say every grant error fails open. The reviewer rated it NIT, mapped here to low. z-ai_glm-5_3-flash separately stated that `grant_unavailable` handling is reachable and correct; it did not address `grant_error`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/implement.yml:lines 2744-2750 | severity=NIT | confidence=4\n  PROBLEM: The fail-open case arm `grant_unavailable|grant_error)` cannot match `grant_error`. The fallback grant record (`reason: grant_error`, `issue_number: None`, scripts/files_touched_scope_guard.py lines 2739-2741) is reported as `grant_issue_mismatch`, because the check at lines 552-554 runs before lines 555-557. `build_automation_grant` (lines 490-529) always overwrites `grant_error`. `identity_unavailable`, which comes from `gh api user` at implement.yml line 2270, is also treated as a refusal.\n  WHY: A malformed metadata file or a brief `gh api user` failure ends in a refusal comment, SKIP_IMPLEMENT=true, RESTORE_AWAITING_APPROVAL_ON_SKIP=true and `outcome=refused`, which contradicts the README, agents.d and changelog.d docs. Suggested fix: add `grant_issue_mismatch|identity_unavailable` to the arm (1 line) plus a test (about 7 lines), or narrow the docs.\n- .github/workflows/implement.yml:lines 2702-2709 | severity=NIT | confidence=3\n  PROBLEM: `hold_exact_filter` drops only `.github/workflows/` paths. In consumer repos, scripts/implement_commit_changes.sh lines 379-402 never stage `prompts/`, `.github/prompts/`, `.github/scripts/` or the `scripts/.gitignore` entries, which are automation paths per `AUTOMATION_PATH_PREFIXES` (files_touched_scope_guard.py line 169). The commit guard at implement_commit_changes.sh line 710 reads only staged paths.\n  WHY: An ungranted exact `prompts/<file>` or `.github/scripts/<file>` in a consumer repo is refused with `path_not_granted` even though the commit guard would let it through, which breaks the #10930 contract. Suggested fix: add `select(test(\"^(prompts|\\\\.github/prompts|\\\\.github/scripts)/\") | not)` for non-coding-workflows repos (about 3 lines).\n- Hardening suggestions: the same two fixes, described above. HARDENING_RISK_SCORE: 1 (2 related items).\n- Note: the copilot-pull-request-reviewer check failure (`custom_instructions_too_large`, HTTP 422) is a check-side configuration error and maps to no file in this PR.\n- TASK COMPLETENESS / INTENT GAPS: NONE.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/implement.yml:2702-2709 | severity=NIT | confidence=4\n  PROBLEM: `hold_exact_filter` drops `.github/workflows/` paths when workflow edits are off, but not the other runtime template paths that consumer repos cannot commit.\n  WHY: In a consumer repo, an ungranted `prompts/mode-x.txt` is refused by the automation-path guard, although `scripts/implement_commit_changes.sh:361-402` excludes `prompts/`, `.github/prompts/`, `.github/scripts/` and the runtime helper paths from commits. This adds an unnecessary approval round.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n- TASK COMPLETENESS / INTENT GAPS: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/implement.yml:2703-2709 | severity=NIT | confidence=3\n  PROBLEM: `hold_exact_filter` drops only `.github/workflows/`. In consumer repos the commit path never stages `prompts/`, `.github/prompts/`, `.github/scripts/`, `ai-memory/` or the `scripts/.gitignore` entries (scripts/implement_commit_changes.sh:379-401), yet the preflight refuses them with `path_not_granted`, which contradicts the #10930 contract \"this only moves the same decision earlier\".\n  WHY: A consumer hold that lists `prompts/mode-x.txt` is refused, and the issue goes back to `ai:awaiting-approval`. Even after a person adds a grant, the edit is discarded by the commit path (implement_commit_changes.sh:400), so the approval round is wasted. Suggested fix: extend the filter with `| select(test(\"^(prompts/|\\\\.github/prompts/|\\\\.github/scripts/|ai-memory/)\") | not)` for non-coding-workflows repos (about 4 lines). HARDENING_RISK_SCORE: 1.\n- Verification note: the reviewer states that the fail-open path for `grant_unavailable`/`grant_error` is reachable and correct, because a missing grant file makes `_read_text_file` (scripts/files_touched_scope_guard.py:2623-2628) return \"\", which gives `grant_unavailable` and exit 30. It also states that `ALLOW_WORKFLOW_EDITS` matches the job-level env (implement.yml:92).\n- Note: the copilot-pull-request-reviewer failure (run 48040898436, custom_instructions_too_large) is a failure of the Copilot tool's own infrastructure, not a defect in the PR diff.\n- TASK COMPLETENESS / INTENT GAPS: NONE.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "72aa9d40d72b92bc9a15ab98cf0372025da42d3f05f1c2d5562458e8128a43c9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10934,
+    "run_id": "48040873425",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48040873425",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208111824_1751484f0a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10934,
+    "run_id": "48040873425"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T11:18:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

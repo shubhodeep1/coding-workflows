@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests-main-delta-shards (CI check runs, shards 1-5 of 6, run 50486123764, head 1a5410434826):n/a | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Five of six delta-test shards on this PR head failed with `CI_MAIN_DELTA mode=run_tests outcome=fail reason=shard_timed_out` at the 600-second window, and the pre-push gate lists `tests/test_unblock_judge.py` as timeout-unverified, so the changed escalation branch has no completed green CI run.\n  WHY: Every test that finished passed, the last-run diff only adds about 9 test lines plus a jq reordering, and the timeouts also hit unrelated files, so all three reviewers treat it as runner congestion rather than a code defect that needs a re-run or re-shard; all three gave severity NIT, mapped here to low.\n- tests/test_unblock_judge.py:5659, 5715-5758 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The changed escalation tests (`test_merged_operator_step_fixup_closes_item_as_delivered`, `test_operator_step_escalation_rerun_does_not_duplicate_entry`) have no completed green verification on this PR head, because the pre-push gate lists the file as timed out and five `tests-main-delta-shards` check runs failed with `shard_timed_out`.\n  WHY: The shards exceeded their 600-second window and the checks are still failed, but the logs do not tie the timeouts to a specific test or show that the code caused them; the source severity was NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests-main-delta-shards CI check runs, shards 1-5 of 6, run 50486123764, head 1a5410434826 | severity=NIT | confidence=2\n  PROBLEM: `CI_MAIN_DELTA mode=run_tests outcome=fail reason=shard_timed_out` and `##[error]Delta test shard N/6 ran out of time.` Five shards ran out of time with no assertion failures (216/216, 14/14, 26/26, 167/167, 91/91 passed), and the pre-push gate reports `tests/test_unblock_judge.py` as unverified (timeout), so the changed escalation branch has no completed green CI run.\n  WHY: This is not a runtime defect in the diff (one jq expression and about 9 test lines). The timeouts point to the shard time window or runner congestion, but the required checks stay red until the shards are re-run.\n- HARDENING (no severity stated): scripts/unblock_judge.sh `unblock_operator_step_entry_exists`, jq filter `((.id | type) == \"number\")`\n  PROBLEM: The jq filter accepts any numeric id, while `upsert` requires `isinstance(id, int)`.\n  WHY: GitHub comment ids are always integers, so the fix only keeps the two filters identical. Suggested fix: `((.id | type) == \"number\" and (.id | floor) == .id)`, 1 line, HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests-main-delta-shards (CI / test-timeout signals) | severity=NIT | confidence=2\n  PROBLEM: Five `tests-main-delta-shards` failures are `shard_timed_out` at the 600-second window, and the pre-push gate reports `tests/test_unblock_judge.py` as a timeout, not a failure.\n  WHY: Every test that finished passed, and the last-run diff adds no material runtime. The reviewer treats the timeouts as environmental with no code defect, so the follow-up is a CI re-run or re-shard.\n- HARDENING (no severity stated): `scripts/unblock_judge.sh` `unblock_operator_step_entry_exists`, jq clause `((.id | type) == \"number\")`\n  PROBLEM: The clause accepts a non-integer number, while `upsert` requires an integer id.\n  WHY: GitHub ids are always integers, so this cannot happen in practice. Suggested fix: `((.id | type) == \"number\" and (.id | floor) == .id)`, 1 line, HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_unblock_judge.py:5659 (`test_merged_operator_step_fixup_closes_item_as_delivered`) and 5715-5758 (`test_operator_step_escalation_rerun_does_not_duplicate_entry`) | severity=NIT | confidence=5\n  PROBLEM: The changed escalation tests have no completed green verification on this PR head. The pre-push gate lists `tests/test_unblock_judge.py` as timed out, and five `tests-main-delta-shards` check runs failed with `shard_timed_out`.\n  WHY: The shards exceeded their 600-second window and the checks remain failed, but the logs do not tie the timeouts to a specific test or show that the code caused them.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests-main-delta-shards (CI check-runs on head 1a5410434826aadcd2d1a4151a879147339a64d0), shards 1-5 of 6 | severity=NIT | confidence=2\n  PROBLEM: CI_MAIN_DELTA mode=run_tests outcome=fail reason=shard_timed_out base=none head=1a54104 changed=0 (run 50486123764); pre-push gate lists tests/test_unblock_judge.py plus ~65 unrelated files as timeout-unverified. The PR head has no completed green delta-shard run, because five of six shards exceeded the 600s window.\n  WHY: Every finished test passed (shard 2: 14/14, 26/26, 18/18, 86, 29 passed; shard 4: 216/216), and no failure can be tied to the diff, which adds ~9 test lines and a jq reordering. The same timeouts hit unrelated files with `base=none`, which points to shared-runner congestion; the item is reported so the editor can re-run or re-shard.\n- HARDENING (no severity stated): scripts/unblock_judge.sh `unblock_operator_step_entry_exists` jq filter, line 1136, `((.id | type) == \"number\")`\n  PROBLEM: jq accepts a non-integer numeric id here, while upsert requires `isinstance(id, int)` (scripts/operator_step_issue.py:717).\n  WHY: The fix keeps the two filters identical in semantics. Suggested fix: `((.id | type) == \"number\" and (.id | floor) == .id)`, 1 line, HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a63b8c9b7155b93c68e309311c5fcd03a025738cefbdc891f362b9b474f1f1a5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11527,
+    "run_id": "50502778047",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50502778047",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219161608_2b91bb24c0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11527,
+    "run_id": "50502778047"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T16:16:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

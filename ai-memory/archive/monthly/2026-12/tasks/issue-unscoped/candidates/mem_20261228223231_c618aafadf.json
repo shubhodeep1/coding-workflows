@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_gh_job_log_escape_flag_contract.py:`_violations`, Python branch (`context_lines = WINDOW_LINES`) | HARDENING_SUGGESTION (no severity/confidence stated; HARDENING_RISK_SCORE: 1)\n  PROBLEM: for `.py` files the \u00b12-line window means an unrelated nearby line that names the flag could hide a Python read that lacks it.\n  WHY: This is a known residual from an earlier round, and every current Python read has the flag on the call line; suggested minimal fix: none required; estimated lines changed: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d0cf48258e36c0247019a93cb5529d62231dc916cb138292d72569947f0d6cab",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12437,
+    "run_id": "52396694038",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52396694038",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228223231_c618aafadf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12437,
+    "run_id": "52396694038"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T22:32:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

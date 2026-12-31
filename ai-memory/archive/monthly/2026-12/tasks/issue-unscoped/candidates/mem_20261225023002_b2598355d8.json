@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_final_merge_ref_fresh.sh:151-157,366-373 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The header Security paragraph says \"the only file it writes outside .git is the checkout of the merged tree\". The new `tr_list=\"$(mktemp ...)\"` in `ci_final_merge_ref_is_tooling_refresh` now also writes a short-lived temp file under $TMPDIR.\n  WHY: Nothing fails at runtime, because the file holds only path names and is removed on every return path. Only the documented file-write contract is out of date. All three reviewers rated it NIT, which is mapped to low here. anthropic_claude-opus-5_5 raised the same point as a hardening suggestion, not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/ci_final_merge_ref_fresh.sh | the Security paragraph in the header, lines 151-157 (\"the only file it writes outside .git is the checkout of the merged tree\")\n  PROBLEM: The sentence is no longer accurate. ci_final_merge_ref_is_tooling_refresh now writes a short-lived mktemp file (line 366). The sync-only check's existing `mktemp -d` work directory (line 569, so_work_dir) already made it out of date before this PR.\n  WHY: Nothing fails at runtime, because both temp paths are removed and hold no secrets. Only the documented contract is wrong. Suggested fix: add a clause covering short-lived mktemp files under TMPDIR. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/ci_final_merge_ref_fresh.sh:header Security paragraph, line 156 (\"the only file it writes outside .git is the checkout of the merged tree\") | severity=NIT | confidence=4\n  PROBLEM: The last autofix run added a short-lived temp file under `$TMPDIR` (`tr_list=\"$(mktemp ...)\"` in `ci_final_merge_ref_is_tooling_refresh`). The documented security contract still says the checkout is the only file written outside `.git`.\n  WHY: Nothing fails, because the file holds only path names and is deleted on every return path. Only the documentation is out of date. Hardening suggestion: append a clause about the short-lived mktemp file. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_final_merge_ref_fresh.sh:Lines 151-157 and 366-373 | severity=NIT | confidence=4\n  PROBLEM: The security comment says the only file written outside `.git` is the merged-tree checkout. The new path-list handling creates a temporary file with `mktemp` under `TMPDIR`.\n  WHY: The job does not fail, but the documented filesystem write boundary no longer matches runtime behavior. The temporary file is removed after the diff operation.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_final_merge_ref_fresh.sh:line 156 (\"the only file it writes outside .git is the checkout of the merged tree\") vs. lines 366-373 (`tr_list=\"$(mktemp ...)\"` + `git diff-tree ... > \"${tr_list}\"` in `ci_final_merge_ref_is_tooling_refresh`) | severity=NIT | confidence=4\n  PROBLEM: The last autofix run added a short-lived temp file under $TMPDIR that holds the refresh commit's changed-path list. The header Security paragraph still says the only write outside .git is the merged-tree checkout.\n  WHY: Nothing fails at runtime: the file holds only path names and is removed on the failure path (line 368) and the success path (line 373). But the step's security self-description, which reviewers and audits rely on, is now inaccurate. Hardening suggestion: amend the line 156 sentence. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "62fa6a8d82942e38874e36869b08536c45ef5b98676b5edb9b2c935839f59350",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11972,
+    "run_id": "51707434676",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51707434676",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225023002_b2598355d8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11972,
+    "run_id": "51707434676"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T02:30:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

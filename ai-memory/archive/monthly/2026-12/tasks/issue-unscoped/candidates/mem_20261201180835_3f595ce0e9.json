@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/10459-system-python-timeout-30.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog says \"Every other job keeps its current limit: 20 minutes, apart from the 30-minute exceptions already pinned for `orchestrate-poll`, `tests-sync-quick` and `tests-heal-plan-and-validation`\", but `.github/workflows/ci.yml` gives some jobs lower limits: `static-checks` 15 (line 159), `budget-watch` 5 (line 5616), `lint` 5 (line 5664) and `final-ci-failed` 5 (line 5855). `MAX_JOB_TIMEOUT_MINUTES = 20` in tests/test_ci_job_split_contract.py is an upper bound, not the value every job has.\n  WHY: CI runs the same either way, but the published changelog gives the wrong limit for these jobs and misleads maintainers who check timeouts or budget-watch warnings. All four reviewers rated it NIT, mapped here to low. Suggested fix: \"Every other job keeps its current limit (at most 20 minutes), apart from ...\". openai_gpt-6-luna cited only lines 159, 5616 and 5664.\n- changelog.d/10459-system-python-timeout-30.md:2 | severity=low | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The changelog entry is one very long line.\n  WHY: Long lines are harder to review and work badly with diff tools and editors. Standard Markdown practice is to wrap lines and keep the list indentation. Rated NIT, mapped to low. anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash note that an earlier editor run already declined this Copilot nit as won't-fix, so they did not raise it again.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/10459-system-python-timeout-30.md:line 2, \"Every other job keeps its current limit: 20 minutes, apart from the 30-minute exceptions already pinned for `orchestrate-poll`, `tests-sync-quick` and `tests-heal-plan-and-validation`\" | severity=NIT | confidence=5\n  PROBLEM: The last autofix run rewrote this sentence and it is still wrong. `static-checks` (line 113) has `timeout-minutes: 15` at line 159; `budget-watch` (line 5595) has `timeout-minutes: 5` at line 5616; `lint` (line 5641) has `timeout-minutes: 5` at line 5664; `final-ci-failed` (line 5844) has `timeout-minutes: 5` at line 5855. `MAX_JOB_TIMEOUT_MINUTES = 20` is an upper bound, not every job's value.\n  WHY: Nothing breaks at runtime, but the changelog gives the wrong limit for four jobs, including `lint`. Fix: \"Every other job keeps its current limit (at most 20 minutes), apart from ...\".\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- changelog.d/10459-system-python-timeout-30.md:2 | severity=NIT | confidence=5\n  PROBLEM: The changelog wrongly states \"Every other job keeps its current limit: 20 minutes\" for all other CI jobs.\n  WHY: Other jobs in `.github/workflows/ci.yml` have 15-minute and 5-minute limits (lines 159, 5616, 5664, 5855). The wording suggests a 20-minute default for every job and can confuse maintainers.\n- changelog.d/10459-system-python-timeout-30.md:2 | severity=NIT | confidence=4\n  PROBLEM: The changelog entry is a single, very long line.\n  WHY: Long lines are harder to review and work badly with diff tools and editors. Standard Markdown practice is to wrap lines.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/10459-system-python-timeout-30.md:Line 2; compared with .github/workflows/ci.yml lines 159, 5616, and 5664. | severity=NIT | confidence=5\n  PROBLEM: The changelog says every other job keeps a 20-minute limit apart from the listed 30-minute exceptions, but the workflow sets static-checks to 15 minutes and budget-watch and lint to 5 minutes.\n  WHY: CI behavior is unaffected, but the published changelog gives maintainers wrong timeout information.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/10459-system-python-timeout-30.md:line 2, sentence \"Every other job keeps its current limit: 20 minutes, apart from the 30-minute exceptions already pinned for `orchestrate-poll`, `tests-sync-quick` and `tests-heal-plan-and-validation`\" | severity=NIT | confidence=5\n  PROBLEM: The claim is wrong. Static-checks is 15 (ci.yml:159); `budget-watch` 5 (ci.yml:5616), `lint` 5 (ci.yml:5664) and `final-ci-failed` 5 (ci.yml:5855). `MAX_JOB_TIMEOUT_MINUTES = 20` in tests/test_ci_job_split_contract.py:43 is a ceiling, not every job's value. This sentence was the target of the last autofix edit and is still inaccurate.\n  WHY: No runtime failure, but the merged changelog publishes wrong limits for four jobs. Fix: \"(at most 20 minutes)\" or cite `JOB_TIMEOUT_EXCEPTIONS_MINUTES`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7184fc33cac8cfda2b80b1cb1bbdd6e5b4d431a0b518bdc96ab947f0ecd40b25",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10462,
+    "run_id": "46692262005",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46692262005",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201180835_3f595ce0e9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10462,
+    "run_id": "46692262005"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T18:08:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

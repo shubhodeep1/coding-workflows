@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The in-scope part of this heal has already landed on main. The `RESOLVER_PROVENANCE_COMBINED_PRIOR` line is in `scripts/review_conflict_resolve.sh`, covered by `tests/test_review_conflict_resolve_provenance_park.py`, with `changelog.d/11632-resolver-combined-prior-log.md` and `agents.d/11632-resolver-combined-prior-log.md`. The fix that removes the cause has not landed: `scripts/review_sandbox/Dockerfile` line 8 still installs only `python3-yaml python3-jsonschema`, and `scripts/codex_isolated_exec.sh` has no `jinja2`. Both files are outside this issue's fixed `ai:workflow-heal-scope` (only `tests/**`, `scripts/review_conflict_resolve.sh`, `scripts/label_helpers.sh`, two workflow YAMLs and `changelog.d`). No in-scope change can fix it without weakening the gate, which the fix constraints forbid. So the right path is to close this heal and send the image fix through a regular issue whose scope covers the Dockerfile, the isolated-exec gate image and `tests/test_prepush_affected_tests.py`. B leaves the fix to a manual PR, against the automation-bias rule. C needs an existing issue or PR number, and none exists in the checkout or the GitHub facts, so the data-provision guard rules it out.",
+  "fingerprint": "42507689cfe551a8dfc744c9546d9e3ae0106ecf52c8547900a2e3f29fde1cdc",
+  "lineage": {
+    "issue_number": 11632,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50850901696",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50850901696",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11632"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261221170400_a7a4de58c7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11632,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50850901696"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11632",
+  "timestamps": {
+    "created_at": "2026-12-21T17:04:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

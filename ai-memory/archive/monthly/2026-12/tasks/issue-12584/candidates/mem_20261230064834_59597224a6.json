@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12584,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12584\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12605\",\"pr_number\":12605,\"branch\":\"ai/issue-12584\",\"run_id\":\"52691693940\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52691693940\",\"changed_files\":[\"changelog.d/wfopt-2026-12-23-unblock-invalid-verdict-name.md\",\"scripts/unblock_judge.sh\",\"tests/test_unblock_judge.py\"]}",
+  "fingerprint": "01d120ce98b8c33caf1acd252077f1ad3cee56cd025577fb6300443ce9a34366",
+  "lineage": {
+    "issue_number": 12584,
+    "parent_ids": [],
+    "pr_number": 12605,
+    "run_id": "52691693940",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52691693940",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12605"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261230064834_59597224a6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12584,
+    "level": "run",
+    "pr_number": 12605,
+    "run_id": "52691693940"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12584: https://github.com/shubhodeep1/coding-workflows/pull/12605",
+  "timestamps": {
+    "created_at": "2026-12-30T06:48:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

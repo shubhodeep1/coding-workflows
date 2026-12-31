@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which root cause do the report run 48195265290 and the `Test & Mark Stable Release [cycle:\u2026]` runs since 2026-12-05 confirm? (The `PROMOTE_CYCLE_SKIPPED reason=runner_wait_long ... last_run=<id>` line in run 48195265290 names the gate run to check.)\nChoices:\n- A: Candidate 2, cancelled. The newest gate(s) cancelled themselves for a runner wait (`RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested`, then `smoke_gate_cancelled cause=runner_wait`). Fix the runner-wait bound in `promote_main_cycle.sh` and add a regression test to `tests/test_promote_main_cycle.py`. (RECOMMENDED)\n- B: Candidate 2, failed. The gates ended `smoke_gate_failed`. Please paste the failing job and step (or the `failed_job=`/`failed_step=` line) so the gate failure itself is fixed.\n- C: Candidate 1. The Dec 5 proving run never promoted (held or failed in the poller's comprehensive-promotion path). This needs the heal scope widened to `scripts/orchestrate_poll_process.sh`. Please paste the relevant `COMPREHENSIVE_PROMOTION_*` lines and labels.\n- D: Candidate 3 only. The account runner queue is jammed and the skips are the designed behaviour. No code change; close this issue as environmental.\n- E: The logs can't be checked. Apply the candidate 2 cancelled-gate fix anyway, because it is the only in-scope cause the code on `main` can produce.\nQ2: Assuming Q1 is A or E: when several of the newest cycle gate runs in a row cancelled themselves for a runner wait, which run should set the age for the 24 h bound at `:2253-2257`?\nChoices:\n- A: Skip every consecutive runner-wait self-cancelled gate and use the newest gate run that did not cancel itself for a runner wait (or \"none\", so the bound is reached). Cancels with cause `other` or `unknown` still count as real gates. (RECOMMENDED)\n- B: Skip only the single newest run if it cancelled itself for a runner wait, and use the age of the run just before it, whatever that run's outcome. This is the literal wording of the issue's suggested fix.\nQ3: Open PR #10897 (issue #10886) changes the same files: `promote-main-to-stable.yml`, `promote_main_cycle.sh` and `tests/test_promote_main_cycle.py`. Does it already fix this runner-wait bound or cycle-stale condition?\nChoices:\n- A: No, it is unrelated. Go ahead independently and resolve any merge conflict later. (RECOMMENDED)\n- B: Yes, or it overlaps enough. Hold this issue until PR #10897 merges, then re-check the blocker.",
+  "fingerprint": "3440e1a07d24ae46b27dc2dd7e53f22327219c6cca75941356d771a52116c68e",
+  "lineage": {
+    "issue_number": 10987,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48208644849",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48208644849",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261209022545_a572543b9e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10987,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48208644849"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10987 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-09T02:25:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

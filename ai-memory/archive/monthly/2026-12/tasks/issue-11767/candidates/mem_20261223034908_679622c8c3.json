@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: C\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: Use both kinds of backup. Before any trim, the job pushes a backup ref (`refs/ai-memory-backup/<YYYY-MM>`) in the same repository. It also uploads a `git bundle` of the old branch as an artifact of the maintenance run (`retention-days: 90`; the repository's own artifact-retention cap can shorten this). A later monthly run deletes a backup ref that is older than one month, which gives one month of fast restore without letting the repository stay its old size forever. The backup is fail-closed: if either the ref push or the bundle upload fails, the trim is skipped and the structured line logs `reason=backup_failed`. This matters because a bundle near 470 MB may not fit the account's artifact storage quota. The plan must state this trade-off: size is reclaimed only after the backup ref is deleted. The owner can still pick A, B or D when approving the plan, which the issue requires anyway.\nQ2: One new root commit whose tree is exactly the current tip tree (A) is the simplest. It saves the most space, and it makes the \"compare the tree hash before and after\" check direct. The commit message records the old tip SHA, the commit count and the backup ref name. Keeping the last N commits (B) adds replay complexity for little gain. The plan must still confirm that no reader needs old commits (the issue's requirement 1).\nQ3: A default of 10,000 commits is far below the known problem sizes (about 510,000 commits in this repository) and leaves quiet repositories alone. A repository variable overrides it per repository, the trim stays off by default, and a dry run reports the commit count before any trim runs, so this default is easy to change later.",
+  "fingerprint": "57fbf17566c3380d0fd47d8d62d353275920c91540e0938cf4eadf4961123fdd",
+  "lineage": {
+    "issue_number": 11767,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51240210805",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51240210805",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11767"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261223034908_679622c8c3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11767,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51240210805"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11767",
+  "timestamps": {
+    "created_at": "2026-12-23T03:49:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

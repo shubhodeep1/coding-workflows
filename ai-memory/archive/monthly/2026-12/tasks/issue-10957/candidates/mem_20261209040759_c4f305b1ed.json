@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The rest of this issue (one extra attempt, after `_gh_rate_limit_wait_for`, for a create rejected by a rate limit, in `gh_retry`, `gh_retry_to_file`, `gh_api_json_to_file`, `curl_gh_api`, `gh_api_retry` and `scripts/gh_api_retry.py`, with the shared fixture updated) touches files outside this issue's frozen scope. How should this issue end?\nChoices:\n- A: Close this issue as delivered within its scope. The re-plan lists \"Files likely to change: None\", so it is approved as `heal_scope_plan_no_changes` and implement closes the issue through its no-op path. The helper retry goes to a separate issue outside the heal pipeline, with full scope over `scripts/gh_helpers.sh`, `scripts/gh_api_retry.py`, the fixture and tests. Someone has to file that issue, because this pipeline cannot. (RECOMMENDED)\n- B: Plan the helper fix here anyway. The scope guard will hold the plan as `heal_scope_plan_out_of_scope` and implement will refuse it. In practice the issue sits parked until a person steps in.\n- C: Wait for PR #10974 (issue #10945), which also edits `scripts/gh_helpers.sh`, and close this issue only if that PR turns out to deliver the same rate-limit retry for creates. If it does not, this falls back to A.\n  **Note:** if the answer to C is wrong because #10974 is unrelated, the issue will need `/reclarify` again.",
+  "fingerprint": "eaa5035610944255747c933ed2b4871f9103ea3194cfd732e5785047ecdce6c0",
+  "lineage": {
+    "issue_number": 10957,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48224193305",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48224193305",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261209040759_c4f305b1ed",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10957,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48224193305"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10957 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-09T04:07:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

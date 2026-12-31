@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11296, Scope: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" (Done condition: \"with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" Rollback: \"revert.\")\n  expected_change_site: the PR #11297 description; no repository file can close this gap\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: the PR #11297 description has only the \"Pre-push test gate\" section and the \"Acceptance\" table and quotes neither the Phase 7 done condition nor \"Rollback: revert.\", the code and tests meet every clause (`load_act_results` returns None with no act files, `telegram_decision` takes `section_entries`, `already_sent_today` is checked first) so only the PR-body quote is missing, earlier rounds recorded this as an accepted residual that does not block (one reviewer, convergence round 3, CHANGE_SITE: none), editor runs cannot edit the PR body; all reviewers rated it SEVERITY: NIT\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Issue #11296, Scope: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" Done condition: \"with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" Rollback: \"revert.\"\n  Expected change site: the description of PR #11297. No file in the repository can close this gap.\n  Evidence of absence: the PR description has only the \"Pre-push test gate\" section and the \"Acceptance\" table and quotes neither text; the code and tests meet every clause (`load_act_results` returns None with no act files, `telegram_decision` takes `section_entries`, `already_sent_today` is checked first). Earlier rounds recorded this as an accepted residual that does not block.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" Done condition: \"with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" Rollback: \"revert.\"\n  Expected change site: the PR #11297 description. No repository file can close this.\n  Evidence of absence: the PR description has only the \"Pre-push test gate\" and \"Acceptance\" sections and quotes neither text; the code and tests implement every clause (`load_act_results` returns None without act files, `telegram_decision` takes `section_entries`, `already_sent_today` is checked first). Earlier autofix rounds recorded this as not blocking (one reviewer, convergence round 3), and editor runs cannot edit the PR body.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1)\n  file: tests/test_support_script_single_source.py\n  location: `_helper_phase_list`, the `+=` `finditer` loop\n  issue: the regex `^\\s*<variable>\\+=\\(...\\)` would also match a commented-out `# stage_support_optional_scripts+=(...)` line, so a comment would count as a real append; `stage_support_for_phase.sh` has no such comment today.\n  suggested minimal fix: skip a match when the matched line's `lstrip()` starts with `#` (estimated 2 lines changed).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" Done condition: section present when act result files are present, byte-identical output when absent, send when there are no blocked items but the section is non-empty, no second send on the same UTC day. Rollback: \"revert.\"\n  Expected change site: PR #11297 description.\n  Evidence of absence: the provided PR description has \"Pre-push test gate\" and \"Acceptance\" sections but does not quote the Phase 7 done condition or \"Rollback: revert.\"\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: Issue #11296, Scope: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" (Done condition: \"with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" Rollback: \"revert.\")\n  Expected change site: the PR #11297 description; no repository file can close this gap.\n  Evidence of absence: the PR description carries only the \"Pre-push test gate\" section and the \"Acceptance\" table and quotes neither text; the code implements every clause (load_act_results returns None with no act files, telegram_decision takes section_entries, already_sent_today checked first), so only the PR-body quote is missing. Recorded in earlier rounds as accepted residual / not blocking (one reviewer, convergence round 3, CHANGE_SITE: none); evidence has not changed since.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "726a2e0f2badab153bd218d11f4dfbe4f07126e965b26b798006aae3df4705ad",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11297,
+    "run_id": "51248029060",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51248029060",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223044626_377f17d404",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11297,
+    "run_id": "51248029060"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T04:46:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/review_run_reviewers.sh | location: run_pool_reviewer, `pool_prepare_log_offset=\"$(wc -c < \"${log_file}\" 2>/dev/null | tr -d '[:space:]' || true)\"`\n  PROBLEM: bash applies redirections left to right, so if the side log does not exist yet, the failing `<` writes \"No such file or directory\" to the job's stderr before `2>/dev/null` takes effect.\n  WHY: This is log noise only. The offset still falls back to 0, so behaviour is correct. Suggested fix: guard with `[ -f \"${log_file}\" ] &&` or move `2>/dev/null` before `<`. The same pattern in summarize_reviewer_consensus.sh is harmless because attempt_err is always created by mktemp. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): `scripts/review_run_reviewers.sh` | location: `run_pool_reviewer`, the `wc -c < \"${log_file}\" 2>/dev/null` line\n  PROBLEM: bash applies a failing `< file` redirection before the later `2>/dev/null`, so a missing log file prints a stray error.\n  WHY: The result is still handled correctly because the offset falls back to 0. Suggested fix: `{ wc -c < \"${log_file}\"; } 2>/dev/null`. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "53f8a72b09aae331379543166467532d265c94e10e3a06de705d255457cacf51",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12144,
+    "run_id": "51921553873",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51921553873",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226094101_b03feae19f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12144,
+    "run_id": "51921553873"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T09:41:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

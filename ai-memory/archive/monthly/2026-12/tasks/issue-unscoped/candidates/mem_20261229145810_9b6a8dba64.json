@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/orchestrate_poll.yml:838-840 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: `case \"${rc}\" in 124|137) outcome=timeout ;;` labels exit 137 as a timeout, but GNU `timeout` returns 124 for both the TERM case and the KILL after `--kill-after`, so 137 in practice means an external SIGKILL, such as the runner OOM killer.\n  WHY: The issue requires `outcome=failed` for \"another non-zero exit\", so an OOM-killed fetch is logged as `outcome=timeout exit=137` and the newly contractual `POLL_HISTORY_FETCH` prefix gives log-analysis consumers the wrong failure reason. The source severity was NIT, mapped here to the lowest allowed level. anthropic_claude-sonnet-5_5 noted the same mislabeling as cosmetic and chose not to report it. anthropic_claude-opus-5_5 said the case maps both 124 and 137 correctly.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/orchestrate_poll.yml:lines 838-840 (`case \"${rc}\" in 124|137) outcome=timeout ;;`) | severity=NIT | confidence=3\n  PROBLEM: exit 137 is treated as a timeout, but GNU `timeout` itself returns 124 for both the TERM and the post-`--kill-after` KILL cases; 137 (128+9) in practice means the fetch process was killed by an external SIGKILL (e.g. the runner OOM killer), not by this step's timeout.\n  WHY: the issue requires `outcome=failed` for \"another non-zero exit\"; an OOM-killed fetch is logged as `outcome=timeout exit=137`, so the log prefix \u2014 newly registered as contractual in agents.d/12514-poll-history-fetch-timeout.md \u2014 mislabels the failure reason for log-analysis consumers.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e9648cf316f0019cb90f79cad928d0669ff2958e06b56cee80d9969621ad16ab",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12521,
+    "run_id": "52542724736",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52542724736",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229145810_9b6a8dba64",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12521,
+    "run_id": "52542724736"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-29T14:58:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

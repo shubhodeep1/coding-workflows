@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:1629-1633 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The job-header comments of tests-heal-plan-and-validation (\"Since #10443 ... wiring guard part 1\" and \"Since #10523, this job also runs the check-failure triage step\") are in the present tense. Both steps were moved to tests-system-python legs by #10628, so the comments are stale.\n  WHY: The change has no runtime impact, but it misleads maintainers about which job owns these steps until they reach the #10628 note a few lines below. All five reviewers rated it NIT; it is mapped to low here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:1632-1633 | severity=NIT | confidence=4\n  PROBLEM: The header comment \"Since #10523, this job also runs the check-failure triage step (moved from orchestrate-poll group 1).\" is in the present tense. #10628 moved that step to tests-system-python leg 27, and the new #10628 block below corrects this.\n  WHY: It has no runtime effect, because it is a comment only. It can mislead maintainers about which job owns the step.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/ci.yml:1632 | severity=NIT | confidence=4\n  PROBLEM: The job-header comment \"Since #10523, this job also runs the check-failure triage step (moved from orchestrate-poll group 1).\" is outdated.\n  WHY: It implies the step is still wired in tests-heal-plan-and-validation, but this PR moved it to tests-system-python leg 27. It misleads maintainers about the job's current responsibilities.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- .github/workflows/ci.yml:1632-1633 | severity=NIT | confidence=4\n  PROBLEM: The comment \"Since #10523, this job also runs the check-failure triage step (moved from orchestrate-poll group 1).\" stays in the present tense after #10628 moved the step to tests-system-python leg 27. The new #10628 block describes the move but does not correct the older statement.\n  WHY: It is a comment-only defect with no CI runtime impact, but the header alone misleads readers. The diff updated the other analogous stale comments and skipped this one.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:1629-1633 | severity=NIT | confidence=4\n  PROBLEM: The job header says this job runs the wiring-guard and check-failure triage steps. The new lines 1634-1639 say both steps moved to tests-system-python, so the header contradicts the current layout.\n  WHY: CI execution is unaffected, but the contradictory ownership notes mislead maintainers diagnosing job timing or locating these tests.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:1629-1633 | severity=NIT | confidence=4\n  PROBLEM: Two retained job-header history comments (\"Since #10443, this job runs the CI wiring guard part 1 step again\" and \"Since #10523, this job also runs the check-failure triage step\") state the opposite of the delivered wiring. Both steps left this job in #10628, to tests-system-python legs 26 and 27 (ci.yml:5195-5197 and 5393-5395).\n  WHY: It is a documentation-only inaccuracy with no runtime impact. A maintainer gets a wrong current-state signal before reaching the correction in lines 1634-1639.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "aec95533018ac4a87daf23bb2ec60291515a8353f5ae550beb267a7f04ae6658",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10636,
+    "run_id": "47264374698",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47264374698",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204042801_562111c9c8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10636,
+    "run_id": "47264374698"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T04:28:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"An empty variable keeps today's routing.\"\n  expected_change_site: `.github/workflows/workflow-failure-heal-intake.yml`, where `WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS` is passed to the intake script.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Both workflow jobs use `${{ vars.WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS || 'stable_release_stale' }}`. An empty repository variable therefore selects `stable_release_stale`, not the previous routing. The tests pass an empty value directly to the script, but no test sends an empty repository variable through the workflow. Severity given by the reviewer: NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"An empty variable keeps today's routing.\"\n  Expected change site: `.github/workflows/workflow-failure-heal-intake.yml`, where `WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS` is passed to the intake script.\n  Evidence of absence: Both workflow jobs use `${{ vars.WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS || 'stable_release_stale' }}`. An empty repository variable therefore selects `stable_release_stale`, not the previous routing. The tests cover an empty value passed directly to the script, but not an empty repository variable through the workflow.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "237cedefc468607ac833911a6fc01fd5f53ff3dd4d9d45d332164eb70ab61d0b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12195,
+    "run_id": "51951530043",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51951530043",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226134545_0991fb55ef",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12195,
+    "run_id": "51951530043"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T13:45:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

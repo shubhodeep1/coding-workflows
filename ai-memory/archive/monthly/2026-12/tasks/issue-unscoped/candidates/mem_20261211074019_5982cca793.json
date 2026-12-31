@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cLog one line per run: FORWARD_MERGE_LEASE_CHECK outcome=push_direct|deferred_to_pr|read_failed|disabled holders=<n> overlap=<n> stable=<tip12>.\u201d\n  expected_change_site: `.github/workflows/forward-merge-stable-to-main.yml`, the \u201cCheck merge lease before direct push\u201d step.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The step runs only when `steps.check.outputs.ahead != '0'` (line 141), so runs with no commits to forward emit no `FORWARD_MERGE_LEASE_CHECK` line; PR documentation narrows the logging scope to runs with commits, but the linked issue does not defer or exclude no-op runs (severity NIT; anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash note this as a previously accepted residual (iss_c01e8ec788b8ebad) and do not re-flag it).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Note: The reviewer traced test_lease_switch_off_without_the_library_logs_disabled and found it correct. It exercises the elif branch at scripts/forward_merge_lease_check.sh lines 105-108, which matches _merge_lease_enabled in scripts/pr_checks_lib.sh lines 4427-4433.\n- Note: The reviewer found every deliverable of issue #11027 in the PR diff. The missing log line when ahead=0 is an accepted residual in the ledger (iss_c01e8ec788b8ebad).\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cLog one line per run: FORWARD_MERGE_LEASE_CHECK outcome=push_direct|deferred_to_pr|read_failed|disabled holders=<n> overlap=<n> stable=<tip12>.\u201d\n  Expected change site: `.github/workflows/forward-merge-stable-to-main.yml`, the \u201cCheck merge lease before direct push\u201d step.\n  Evidence of absence: The step runs only when `steps.check.outputs.ahead != '0'` (line 141), so runs with no commits to forward emit no `FORWARD_MERGE_LEASE_CHECK` line. The PR documentation narrows the logging scope to runs with commits, but the linked issue does not defer or exclude no-op runs.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Note: The reviewer verified `test_lease_switch_off_without_the_library_logs_disabled` (tests/test_forward_merge_lease_check.py:331-341) against scripts/forward_merge_lease_check.sh:105-108 and found no defect.\n- Note: The reviewer found all deliverables of issue #11027 present. The ahead=0 log-line gap was previously recorded as an accepted residual and is not re-flagged.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "aca652fe9faa974078786415dc337594303d98626ef76697b55b1764f6f1829a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11029,
+    "run_id": "48734452103",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48734452103",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211074019_5982cca793",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11029,
+    "run_id": "48734452103"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T07:40:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

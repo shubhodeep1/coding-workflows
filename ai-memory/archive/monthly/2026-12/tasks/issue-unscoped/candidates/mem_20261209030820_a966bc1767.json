@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: gate steps 1a-1e (bad_token, allowlist_missing/bot_not_allowed, chat_not_allowed via result.from.id/result.chat.id, source_not_allowed + registry check with SELF_REPO no longer bypassing, rate_limited), per-bot rate limit in the Durable Object, per-bot buffer quota with oldest-first drops, wrangler.toml vars `CAPTURE_PER_BOT_PER_MIN`/`BOT_QUOTA_BYTES` with the `ALERT_CAPTURE_ALLOWLIST` secret documented, vitest cases a-e plus rate/quota/privacy, README \"Alert relay\" update, `agents.d/` and `changelog.d/` (security) fragments.\n  expected_change_site: tools/alert-relay/src/index.ts, tools/alert-relay/src/buffer.ts, tools/alert-relay/wrangler.toml, tools/alert-relay/test/relay.test.ts, tools/alert-relay/test/buffer.test.ts, README.md, agents.d/alert-relay-capture-gate.md, changelog.d/alert-relay-capture-gate.md\n  confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: none \u2014 all of these are present in the PR diff (README.md:3056-3149, buffer.ts:53-378, index.ts:91-637, wrangler.toml:2-36, both test files, both fragments). The last-run diff (safe-integer chat-id guard + test case) does not remove any of them. CI check runs on the head SHA report 0 failures. (Reviewer marked SEVERITY: NIT; this entry confirms the work is complete and reports no missing deliverable.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: gate steps 1a-1e (bad_token, allowlist_missing/bot_not_allowed, chat_not_allowed via result.from.id/result.chat.id, source_not_allowed + registry check with SELF_REPO no longer bypassing, rate_limited), per-bot rate limit in the Durable Object, per-bot buffer quota with oldest-first drops, wrangler.toml vars `CAPTURE_PER_BOT_PER_MIN`/`BOT_QUOTA_BYTES` with the `ALERT_CAPTURE_ALLOWLIST` secret documented, vitest cases a-e plus rate/quota/privacy, README \"Alert relay\" update, `agents.d/` and `changelog.d/` (security) fragments.\n  Expected change site: tools/alert-relay/src/index.ts, tools/alert-relay/src/buffer.ts, tools/alert-relay/wrangler.toml, tools/alert-relay/test/relay.test.ts, tools/alert-relay/test/buffer.test.ts, README.md, agents.d/alert-relay-capture-gate.md, changelog.d/alert-relay-capture-gate.md\n  Evidence of absence: none \u2014 all of these are present in the PR diff (README.md:3056-3149, buffer.ts:53-378, index.ts:91-637, wrangler.toml:2-36, both test files, both fragments). The last-run diff (safe-integer chat-id guard + test case) does not remove any of them. CI check runs on the head SHA report 0 failures.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1a701f0a493645908685e806de0cd9dc3f6c82e4aa6eacc52278721f17a939d2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10953,
+    "run_id": "48205813880",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48205813880",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209030820_a966bc1767",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10953,
+    "run_id": "48205813880"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T03:08:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

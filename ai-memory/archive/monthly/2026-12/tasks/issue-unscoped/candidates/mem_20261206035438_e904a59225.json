@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"a fixture open or closed after 72 hours still gets `long_cycle`.\"\n  expected_change_site: `scripts/issue_pr_audit.py` in `waste_signals`, with coverage in `tests/test_issue_pr_audit.py`\n  confidence=[5]\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: The `long_cycle` condition at `scripts/issue_pr_audit.py:846-847` requires `closed`, the PR only tests a fixture closed after more than 72 hours, the diff adds no open-fixture behavior or test coverage (severity stated as MAJOR by both reviewers; anthropic_claude-sonnet-5_5 and minimax_minimax-m3 rejected this gap as out of scope)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP: Requirement: \"a fixture open or closed after 72 hours still gets `long_cycle`.\"\n  Expected change site: `scripts/issue_pr_audit.py` in `waste_signals`, with coverage in `tests/test_issue_pr_audit.py`\n  Evidence of absence: The PR only tests a fixture closed after more than 72 hours. The `long_cycle` condition still requires `closed` (`scripts/issue_pr_audit.py`, lines 846-847), and the diff adds no open-fixture coverage or behavior.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: \"a fixture open or closed after 72 hours still gets `long_cycle`.\"\n  Expected change site: `scripts/issue_pr_audit.py` in `waste_signals`, with coverage in `tests/test_issue_pr_audit.py`.\n  Evidence of absence: The `long_cycle` condition at `scripts/issue_pr_audit.py:846-847` requires `closed`. The PR only tests a fixture that is closed after more than 72 hours; it adds no behavior or test for an open fixture.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "22ad4371caac75c528553a38e2b98729c6c374ebb28735cdc7ab8895bd7bba8f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10731,
+    "run_id": "47604364966",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47604364966",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206035438_e904a59225",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10731,
+    "run_id": "47604364966"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-06T03:54:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

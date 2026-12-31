@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What should the prompt's \"last round\" rule say, given that the code allows three query rounds (0, 1, 2) and makes round 3 the verdict-only reply?\nChoices:\nA) Keep the current round behaviour and fix only the wording to match it. The prompt says there are at most 3 query rounds (5 requests each). When the run context says requests are no longer accepted (round 3), the reply must be the verdict object, not `bridge_requests` and not prose. It also says that every reply in every round must be exactly one bare JSON object. No change to `cs_investigate.sh` or `compose_prompt`. (RECOMMENDED)\nB) Change the behaviour so the third model reply (round 2) is the last one and must be the verdict. That means 2 query rounds and at most 10 requests, so `CS_MAX_ROUNDS` and/or `compose_prompt` in `scripts/cs_investigate.sh` / `scripts/cs_verdict.py` must change as well. This goes beyond the issue's \"prompt and `cs_verdict.py` only\" scope.\nC) Keep 3 query rounds, but write \"the third round is the last one\" into the prompt anyway, while the workflow's run context still says round 2 accepts requests.\n**Note:** C leaves the prompt and the run context contradicting each other; it is listed only for completeness.\nQ2: The issue asks for \"`op` (per engine)\" but gives field details only for mongo. Which engines should the request-format section cover?\nChoices:\nA) Mongo only: `target`, `op` (`find`, `count`, `aggregate`, `distinct`), `database`, `collection`, `filter`, `projection`, `sort` as `[[field, 1|-1]]`, `limit`, `skip`, `pipeline`, `field`, plus the one `find` and one `aggregate` example. No other engine is described. (RECOMMENDED)\nB) Mongo plus the bridge's other engine(s). Please paste each engine's `target` values, `op` list and request fields from `shubhodeep1/mongo-explorer` `README.md` in your `/answer`, because that README is not in this repository and this run cannot fetch it.",
+  "fingerprint": "feb7b7697328b11be145fd63a8ef63d3e68d9d23e7302ab971387931e7a70443",
+  "lineage": {
+    "issue_number": 11691,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50967340875",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50967340875",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261222040354_fe38b618bc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11691,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50967340875"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11691 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-22T04:03:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/codex_heartbeat.sh / scripts/codex_stall_guard.sh, _forward_signal (around lines 313-317 and 417-421 after the change) | severity=low | confidence=2\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: `_forward_signal` sets `_resource_snapshot_signal_emitted = True` before it calls `_emit_runner_resource_snapshot`. If /proc is unreadable, that call fails open and writes nothing, but the flag stays set, so every later periodic snapshot is suppressed even after /proc becomes readable again.\n  WHY: The source rated this SEVERITY: NIT, which is mapped here to low. The reviewer says this is a rare edge case with small user-visible impact. Their point is that \"flag set <=> signal line emitted\" would be a cleaner guarantee, and they would not block on it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/codex_heartbeat.sh / scripts/codex_stall_guard.sh, _forward_signal (around lines 313-317 and 417-421 after the change) | severity=NIT | confidence=2\n  PROBLEM: The flag is set unconditionally before the emit call. If `_emit_runner_resource_snapshot` fails open (`_runner_resource_snapshot_line` returns \"\" because /proc is unreadable), the flag is still True, so every later periodic snapshot is suppressed, even if /proc becomes readable again.\n  WHY: This is an edge case: a signal has to arrive while /proc is unreadable, and periodic snapshots would likely fail then too. The user-visible impact is small, but keeping \"flag set <=> signal line emitted\" would be cleaner.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fdecf2b32a8fa58ff21e20f029391c916c73ad332c37474d0263a4d486722269",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10498,
+    "run_id": "46775420584",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46775420584",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202003606_e20635dd6f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10498,
+    "run_id": "46775420584"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T00:36:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

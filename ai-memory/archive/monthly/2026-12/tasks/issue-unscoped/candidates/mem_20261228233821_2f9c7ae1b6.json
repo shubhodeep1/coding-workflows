@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A guard test counts every such line that is left\" for the `printf \u2026 \"$x\" | head \u2026` and quiet-`grep` forms.\n  expected_change_site: `tests/test_no_multiline_pipe_into_grep_q.py`, `EARLY_EXIT_PIPE` and `test_early_exit_pattern_matches_both_forms_only` (lines 142-143, 259-276).\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `EARLY_EXIT_PIPE` only accepts `%s` with an optional newline, so it does not count `printf '%b' \"$x\" | head -n 1`; its `--` option alternative consumes only the bare token, so it also does not count `printf '%s' \"$x\" | grep --regexp=needle -q`; both are valid forms where an early-closing reader can trigger SIGPIPE under `pipefail`, and the guard would not reject newly added instances (reviewer severity: MAJOR).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): file: tests/test_no_multiline_pipe_into_grep_q.py; location: `EARLY_EXIT_PIPE`, lines 142-144, the grep option alternation\n  PROBLEM: The `\\s+--` alternative matches only a bare `--`, so a long option before the quiet flag (`grep --fixed-strings -q`, `grep --max-count=1 -q`) is not counted, e.g. `printf '%s' \"$x\" | grep --fixed-strings -q foo`.\n  WHY: No such line exists in the repo today, so this only limits what the guard would catch later; suggested fix: change `\\s+--` to `\\s+--(?:[A-Za-z][A-Za-z-]*(?:=[^\\s|;&)]*)?)?` and add the counted case `printf '%s' \"${e}\" | grep --fixed-strings -q 'x'` (est. 2 lines; HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"A guard test counts every such line that is left\" for the `printf \u2026 \"$x\" | head \u2026` and quiet-`grep` forms.\n  Expected change site: `tests/test_no_multiline_pipe_into_grep_q.py`, `EARLY_EXIT_PIPE` and `test_early_exit_pattern_matches_both_forms_only` (lines 142-143, 259-276).\n  Evidence of absence: `EARLY_EXIT_PIPE` only accepts `%s` with an optional newline, so it does not count `printf '%b' \"$x\" | head -n 1`. Its `--` option alternative consumes only the bare token, so it also does not count `printf '%s' \"$x\" | grep --regexp=needle -q`. Both are valid forms where an early-closing reader can trigger SIGPIPE under `pipefail`; the guard would not reject newly added instances.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7d198cd2a8e22064d4d2e5bb67ae5d6168d675724283b1ec42080247b6b0148b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12439,
+    "run_id": "52406275627",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52406275627",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228233821_2f9c7ae1b6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12439,
+    "run_id": "52406275627"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T23:38:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ai_engine.sh:766 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The cleanup `find ... -name '.claude-skill-staging.????????' -delete` deletes every regular file with a matching name in a granted skill's directory, not just the temporary files this run created.\n  WHY: The granted-path validator accepts filenames that match this pattern, so a granted skill file with such a name is deleted before line 769 stages it, and an unrelated sibling file can be deleted too, which loses the original from the worktree. The source labelled this MAJOR. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash looked at it and chose not to raise it, and only listed it as hardening or verification notes.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ai_engine.sh:Line 766, `find ... -name '.claude-skill-staging.????????' -delete` | severity=MAJOR | confidence=5\n  PROBLEM: The cleanup deletes every regular file matching that name pattern in a granted skill's directory, not just temporary files created by this run.\n  WHY: The granted-path validator allows filenames matching this pattern. If a granted skill file has such a name, this command deletes it before line 769 stages it; it can also delete an unrelated sibling file. The original file is then lost from the worktree.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "02fbf256dd2dd263d2a756f053820ffe81a3db2f3342a0eba25a4f517455efb0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11015,
+    "run_id": "48340186805",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48340186805",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209163636_5854de6f29",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11015,
+    "run_id": "48340186805"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T16:36:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

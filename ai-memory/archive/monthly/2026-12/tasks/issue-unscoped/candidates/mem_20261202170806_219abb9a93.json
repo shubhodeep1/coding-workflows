@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Record in the PR body that the live copy was synced to the template (not dropped), linking Refs #10249, Refs #10312 and Refs #10374 with no auto-close keywords (the PR body still says \"Closes\" for #10374).\n  expected_change_site: PR description (metadata, not a repository file)\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3]\n  EVIDENCE: No repository file can carry this and the editor cannot edit the PR description, the last run diff only modifies tests/test_prepush_affected_tests.py, the PR description still contains the original Closes wording pointing to #10374 (severity NIT per all reviewers)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\n- Requirement: Record in the PR body that the live copy was synced to the template (not dropped), linking Refs #10249, Refs #10312 and Refs #10374 with no auto-close keywords. The PR body still says \"Closes\" for #10374.\n  Expected change site: PR description. It is metadata, not a repository file.\n  Evidence of absence: No repository file can carry this, so the diff cannot contain it. The editor cannot edit the PR description.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\n- Requirement: Record in the PR body that the live copy was synced to the template (rather than dropped, as previously planned), link Refs #10249, Refs #10312, and Refs #10374, and remove auto-close keywords.\n  Expected change site: PR description (metadata).\n  Evidence of absence: The PR description has not been updated with the required note and correct issue linkage (it currently contains auto-close keywords pointing to #10374).\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\nTASK_GAP:\n- Requirement: \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312)\" and use Refs #10374 instead of Closes, with no auto-close keywords, as refined by the round-2 unblock judge (note describes that the live hook was synced to the template, Refs links only, linted via scripts/lint_pr_body_auto_close.py).\n  Expected change site: PR description (metadata, not a repository file)\n  Evidence of absence: LAST RUN DIFF modifies tests/test_prepush_affected_tests.py only; no repository path can carry a PR-description note, and the autofix editor has consistently deferred this across rounds. The PR description still carries the original Closes wording.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===",
+  "fingerprint": "0a051bf1eba5f361396c949b6544258df564b07fd589486007462f16a48fc473",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10376,
+    "run_id": "46926727668",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46926727668",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202170806_219abb9a93",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10376,
+    "run_id": "46926727668"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T17:08:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

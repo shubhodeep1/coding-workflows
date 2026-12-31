@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_merge_lease.py:4133-4135 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The new probe skip paths (source_issue_not_planned, gate_unconfirmed, holder_shares_paths, the check-mode eligibility override and the D4 starved-log exclusion) have no tests. The `_rot_probed` regex `reason=\\S+ scan=rotation$` also cannot match the `reason=holder_shares_paths blocker=<n> scan=rotation` line.\n  WHY: A regression in these guards would leave the suite green. For example, the probe could dispatch final CI to a path-sharing waiter, or post a live-copy hold in apply mode. Both reviewers rated it NIT. The full test_merge_lease.py run timed out in the pre-push gate at head 9cb875e0.\n- scripts/review_merge_train.sh:1792-1795 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The documented probe API cost (statuses, pulls/<pr>, runs listing) omits the paginated pulls/<pr>/files read that `_merge_lease_pr_paths` makes at line 1864 on the multi-holder path. The same omission is in agents.d/ipa-2026-12-12-lease-scan-rotation.md line 2.\n  WHY: An API budget audit based on the docs would undercount reads (pr_checks_lib.sh:5387). The bound itself is still correct, so only the documentation is wrong.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_merge_lease.py:_rot_probed | severity=low | confidence=4\n  PROBLEM: None of the four guarded paths added in the last run is tested. These are the probe skip lines for source_issue_not_planned and gate_unconfirmed, the multi-holder holder_shares_paths skip, the check-mode eligibility override, and the D4 starved-log exclusion. The `_rot_probed` regex cannot match the holder-path line.\n  WHY: The paths behave correctly today, but a regression would not fail any test. The pre-push gate also timed out on the full test_merge_lease.py at head 9cb875e0.\n- scripts/review_merge_train.sh:1792-1795 | severity=low | confidence=4\n  PROBLEM: The probe API cost comment, and line 2 of agents.d/ipa-2026-12-12-lease-scan-rotation.md, omit the paginated pulls/<pr>/files read added at line 1864 by `_merge_lease_pr_paths`.\n  WHY: The probe's reads on the multi-holder path would be undercounted by one paginated files listing per base per tick.\n- HARDENING_SUGGESTIONS (3 related items): change the `_rot_probed` regex to `reason=\\S+(?: blocker=\\d+)? scan=rotation$`. Add \"and, in the multi-holder tick with a live holder, pulls/<pr>/files\" to the comment and the agents fragment. Add `MERGE_LEASE_SOFT_SHARED=\"\"` as the first statement of the holder-row loop at lines 1866-1874.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_merge_train.sh:1863-1865, 1792-1795 | severity=low | confidence=4\n  PROBLEM: The multi-holder probe calls `_merge_lease_pr_paths`, but the documented API budget lists only statuses, `pulls/<pr>` and runs. On a cache miss it makes a paginated GET /pulls/{pr}/files request (scripts/pr_checks_lib.sh:5387).\n  WHY: The documented per-tick API cost undercounts requests on the multi-holder rotation path.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_merge_lease.py:4133-4135 | severity=low | confidence=4\n  PROBLEM: The probe skip paths `holder_shares_paths blocker=<n>` (line 1871), `source_issue_not_planned` (1843), `gate_unconfirmed` (1859), the check-mode eligibility call (1850) and the D4 starved-log exclusion (`tick_starve_d4` ~2803-2811, `tm_starve_d4` ~3637-3645) have no tests in `LeaseScanRotation`. The `_rot_probed` regex cannot match the `holder_shares_paths blocker=<n> scan=rotation` line. The multi-holder test runs with an empty holder list, so the holder-path guard is never exercised.\n  WHY: A regression in the dispatch-only guards would leave the suite green. The pre-push gate on head 9cb875e0 also timed out on the full test_merge_lease.py, so the last-run changes are only partly verified.\n- scripts/review_merge_train.sh:1792-1800 | severity=low | confidence=4\n  PROBLEM: The documented probe API cost and agents.d/ipa-2026-12-12-lease-scan-rotation.md line 2 omit the `pulls/<pr>/files` read at line 1864 (pr_checks_lib.sh:5387). The probed waiter is past the scan cap, so no cache exists for it.\n  WHY: No runtime failure. The cost is one extra files read, at most once per base per tick. An API budget audit against the docs would undercount reads.\n- HARDENING_SUGGESTIONS (2 related items): add `MERGE_LEASE_SOFT_SHARED=\"\"` as the first statement of the holder-row loop at lines 1866-1875. Change the `_rot_probed` regex to `reason=\\S+(?: blocker=\\d+)? scan=rotation$`.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "55a2f812ba0c2a9b569796a2c21cc41236affe57b2d12f275366af5b363f27fe",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11219,
+    "run_id": "49048187150",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49048187150",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213011636_d806deb470",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11219,
+    "run_id": "49048187150"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T01:16:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

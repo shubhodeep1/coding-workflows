@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/11415-stable-push-deploy-key.md:5 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The \"Judge route.\" bullet in the agents fragment still says an open fix PR is updated \"by pushing HEAD to its head branch\", but rb_judge_stable_fix_pr (scripts/review_rb_judge.sh lines 4313-4342) now does something different: it fetches the fix branch tip, cherry-picks this round's commit in a temporary detached worktree and pushes that; an empty pick pushes nothing and counts as outcome=existing with rc 0; and a failed fetch or a conflicting pick counts as push_failed.\n  WHY: Operators reading STABLE_JUDGE_FIX_PR outcome=existing in round 2 and later will think a commit was pushed when none was; all four reviewers rated this NIT, mapped here to low, and it is documentation drift only, with no failure at runtime.\n- changelog.d/11415-stable-push-deploy-key.md:6 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog fragment says an open fix PR \"is updated with the new fix commit, never force-pushed\", which leaves out both the fetch/cherry-pick rebuild and the empty-pick no-op that outcome=existing now also covers (scripts/review_rb_judge.sh:4322-4335).\n  WHY: This gives operators an inaccurate account of what outcome=existing means and how the existing PR was updated; both reviewers rated it NIT, mapped here to low, and it is documentation drift only.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/11415-stable-push-deploy-key.md:line 5, the \"Judge route.\" bullet: \"updates an open same-repository (`isCrossRepository == false`) `ai/judge-fix-stable-pr<N>-*` PR into `stable` (one `gh pr list`) by pushing HEAD to its head branch, never forced (a refused push is `push_failed`)\" | severity=NIT | confidence=4\n  PROBLEM: The fragment describes how rb_judge_stable_fix_pr used to work. scripts/review_rb_judge.sh (lines 4313-4342) now fetches refs/heads/<fix branch>, adds a detached worktree at FETCH_HEAD, cherry-picks the [judge-fix] commit there and pushes that worktree's HEAD. An empty cherry-pick (lines 4323-4334) pushes nothing, sets _rsf_outcome=\"existing\" and returns 0. A failed fetch or a conflicting pick is also push_failed. Only the function header was updated.\n  WHY: The code itself is correct. Operators will expect outcome=existing to mean a commit was pushed, which is wrong in the usual round-2+ empty-pick case, and they will not expect push_failed on a fetch failure or conflict. Suggested one-line fix to the fragment: describe the cherry-pick onto the fetched tip in a temporary worktree, say an empty pick counts as `existing`, and say a failed fetch, a conflict or a refused push is `push_failed`.\n- HARDENING: scripts/review_rb_judge.sh rb_judge_stable_fix_pr(), worktree cleanup at lines 4340-4343. If `git worktree remove --force` fails, the `rm -rf` leaves a stale admin entry under .git/worktrees. Fix: add `git worktree prune >/dev/null 2>&1 || true` after `rm -rf -- \"${_rsf_wt}\"` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/11415-stable-push-deploy-key.md:line 5, the \"Judge route.\" bullet (\"... by pushing HEAD to its head branch, never forced (a refused push is `push_failed`) ...\") | severity=NIT | confidence=4\n  PROBLEM: The fragment describes the old behaviour. `rb_judge_stable_fix_pr` (`scripts/review_rb_judge.sh` lines 4313-4341) now fetches the fix branch tip and cherry-picks in a temporary detached worktree before pushing. An empty pick gives `outcome=existing` with rc 0 and no push. A failed fetch or a conflicting pick gives `push_failed`. Only the header comment was updated.\n  WHY: Nothing fails at runtime, but an operator could read `STABLE_JUDGE_FIX_PR outcome=existing` as meaning a commit was pushed. This was raised in earlier rounds, and the empty-pick addition widened the gap.\n- HARDENING: `scripts/review_rb_judge.sh` `rb_judge_stable_fix_pr`, worktree cleanup (lines 4339-4342). A failed `git worktree remove --force` followed by `rm -rf` leaves a stale `.git/worktrees` entry. Fix: add `git worktree prune >/dev/null 2>&1 || true` after the `rm -rf` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/11415-stable-push-deploy-key.md:5; changelog.d/11415-stable-push-deploy-key.md:6; scripts/review_rb_judge.sh:4322-4335 | severity=NIT | confidence=4\n  PROBLEM: The docs say an existing fix PR is updated by pushing HEAD and is \"updated with the new fix commit\". The code actually cherry-picks into a temporary worktree, and an empty cherry-pick counts as existing without a push.\n  WHY: When a later judge round finds the fix already present, it reports outcome=existing without pushing, so the docs give operators an inaccurate account of what that outcome means.\n- HARDENING: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/11415-stable-push-deploy-key.md:line 5 (\"Judge route.\" bullet); same drift in changelog.d/11415-stable-push-deploy-key.md line 6 (\"an open one from this repository is updated with the new fix commit, never force-pushed\") | severity=NIT | confidence=4\n  PROBLEM: rb_judge_stable_fix_pr (scripts/review_rb_judge.sh:4259-4272 header, 4310-4343 body) now fetches the head branch tip, cherry-picks in a temporary detached worktree and pushes the result. An empty pick pushes nothing and gives outcome=existing with rc 0. A failed fetch or conflicting pick is push_failed. The fragment still says \"by pushing HEAD to its head branch\", and the changelog says \"is updated with the new fix commit\".\n  WHY: There is no code failure, but both files are the operators' contract for the STABLE_JUDGE_FIX_PR log line, so an outcome=existing with no push in round 2+ cannot be reconciled with them. The drift was flagged in round 3 and widened in the last run. Only the function header was updated.\n- HARDENING: scripts/review_rb_judge.sh rb_judge_stable_fix_pr(), worktree cleanup, lines 4340-4343. A failed `git worktree remove --force` followed by `rm -rf` leaves a stale `.git/worktrees` entry, and later git commands list a phantom worktree. Fix: add `git worktree prune >/dev/null 2>&1 || true` after `rm -rf -- \"${_rsf_wt}\"` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a5270879987d8fdfffd7b64dd75d31201c9e9454623492cd19e9956f194435c4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11477,
+    "run_id": "50243898045",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50243898045",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218074357_10a4f73636",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11477,
+    "run_id": "50243898045"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T07:43:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

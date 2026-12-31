@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/review_autofix_step_scripts.py:148-155 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  PROBLEM: The comments above the three new and moved TEST_AND_MARK_STABLE_STEP_SCRIPTS entries use different prefixes (\"# #10410: ...\" versus \"# Issue #10344: ...\"). The attribution is correct in all three.\n  WHY: The difference is cosmetic and does not fail at runtime. Sonnet rated it NIT, which is mapped to low. Minimax cited lines 147-156 for the same observation.\n- tests/test_test_and_mark_stable_step_scripts_contract.py:303 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  PROBLEM: The comment in test_capacity_edited_step_bodies_parse_as_bash names only the Phase 3b body. The switch to expanded_test_and_mark_stable_text() applies to every step the test iterates.\n  WHY: The difference is cosmetic, and bash -n still runs on every step. Sonnet rated it NIT, which is mapped to low. Minimax cited line 307 for the same observation.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/review_autofix_step_scripts.py:148-155 | severity=NIT | confidence=3\n  PROBLEM: The comment prefixes differ (\"# #10410: ...\" versus \"# Issue #10344: ...\"). The attribution is correct in all three.\n  WHY: It does not fail at runtime. The difference is cosmetic.\n- tests/test_test_and_mark_stable_step_scripts_contract.py:303 | severity=NIT | confidence=3\n  PROBLEM: The comment names only the Phase 3b body. The switch to the expanded text applies to every step the test iterates, and only Phase 3b is a registry key among them.\n  WHY: It does not fail at runtime. bash -n still runs on every step.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/review_autofix_step_scripts.py:147-156\n  PROBLEM: The comment-style prefixes are inconsistent (\"# #10410:\" versus \"Issue #10344:\"). This is a pre-existing NIT-level observation.\n  WHY: It is cosmetic and does not fail at runtime.\n- tests/test_test_and_mark_stable_step_scripts_contract.py:307\n  PROBLEM: The comment names only Phase 3b, while the expanded_text switch also affects ALT_MODEL_STEP. This is a pre-existing NIT-level observation.\n  WHY: It is cosmetic and does not fail at runtime.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f3ad8c2dc535431129abe44eb1ddcfc7595551e40290370658698d24b5c420cb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10414,
+    "run_id": "46802560088",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46802560088",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202043929_0a68f2e0cb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10414,
+    "run_id": "46802560088"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T04:39:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

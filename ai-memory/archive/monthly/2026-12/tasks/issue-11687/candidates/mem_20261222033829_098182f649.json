@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: On this `main` ref, the `OPERATOR_STEP_DAILY_TICK_ENABLED` row (README.md line 3830) already has newer wording: the release-step `human_steps` clause (Refs #9725), auto-merge steps that stay open, and how file paths are told apart from repository names. It does not have the #10717 gate-entry sentence (\"Gate entries (`approve-<n>`, `merge-<n>`, #10717) are judged only by rule `item_resolved` \u2026 at most 10 item reads per run \u2026\"). No file under `scripts/` contains `item_resolved`, so that code is not on `main` yet. The drift fired in the internal review of PR #10511 (run 50893144641). The most likely cause is that the integration branch merged in `main`'s rewritten row and lost the #10717 sentence, so its documentation no longer matches its own code. That is a real loss of documentation, not a detector gap (B). Closing the tracker as noise (D) would leave the shipped `item_resolved` behaviour undocumented. The whole-row fingerprint was recorded against the old row text, so it cannot match again once the row is reworded. Accepting that it stays quarantined is the honest result.\nQ2: #10717 is closed as completed, and its code exists only on `orchestrator/project-10453`, the head of open PR #10511 (base `main`). The documentation has to land where the code is, so `main` and its users never get docs for behaviour they don't have. Option B would leave this issue waiting on #10511's final merge, and that merge would bring in the same drifted row. The fix belongs on the integration branch before #10511 merges.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - README.md line 3830 (`main`'s current `OPERATOR_STEP_DAILY_TICK_ENABLED` row; this is the wording to keep)\n    - The fingerprint pattern in this issue body (this is the source text of the #10717 gate-entry sentence to restore)\n    - `scripts/operator_step_issue.py` on `orchestrator/project-10453` (the `item_resolved` rule, the list of gate labels and the 10-item read cap, to check the restored text against the code)\n  steps:\n    - On branch `orchestrator/project-10453`, open README.md and find the `OPERATOR_STEP_DAILY_TICK_ENABLED` row in the variables table.\n    - Keep every clause of `main`'s current row as it is.\n    - Put this sentence back right before the row's closing ` |`, after \"`false` restores today's behaviour (no daily tick, no API call).\" : \"Gate entries (`approve-<n>`, `merge-<n>`, #10717) are judged only by rule `item_resolved`: ticked when the issue or PR is closed or no longer carries a gate label (`ai:scope-blocked`, `ai:destructive-blocked`, `ai:awaiting-approval`, `ai:review-blocked`, `ai:blocked`, `ai:needs-human`), at most 10 item reads per run (the window rotates by UTC day when more gate items wait).\"\n    - Check the gate-label list and the read cap against the constants in `scripts/operator_step_issue.py` on that branch. If they differ, follow the code and note the difference in the PR body.\n    - Make no change to `scripts/verify_integration_fingerprints.py` or its tests, and do not edit the quarantined fingerprint record.\n    - If the integration branch already has this sentence in the current row by the time this runs, make no change and say so in the PR body.\n  replaces_acceptance_criterion: \"The fingerprint pattern matches README.md again.\" This is replaced by: \"The current `OPERATOR_STEP_DAILY_TICK_ENABLED` row on the integration branch contains `main`'s newer wording and the #10717 gate-entry sentence.\"\n  equivalence_argument: The fingerprint was there to make sure the #10717 gate-entry documentation reaches the README. The restored sentence, sitting inside the row as it now reads, does that. The old whole-row pattern can never match again without throwing away `main`'s newer documentation.\n  reversibility: The change only adds one sentence to one README row. Reverting it is a single-line change and touches no code or detector.\nQ2:\n  strategy: derive_from_repo\n  inputs:\n    - GITHUB FACTS: PR #10511 is open and unmerged, with head `orchestrator/project-10453` and base `main`; #10717 is closed as completed\n  steps:\n    - Use `orchestrator/project-10453` as the base branch for this issue's change, so the restored row merges into `main` together with the `item_resolved` code when #10511 merges.\n  replaces_acceptance_criterion: n/a\n  equivalence_argument: n/a\n  reversibility: If a human prefers `main`, the same sentence can be added to `main` after #10511 merges. The text does not change.\n\n## Summary of decisions\n\n- **Q1 (A):** put the #10717 gate-entry sentence back into the current `OPERATOR_STEP_DAILY_TICK_ENABLED` row in README.md, keeping `main`'s newer wording. Make no change to the drift detector. The old whole-row fingerprint stays quarantined because it can't match the reworded row.\n- **Q2 (A):** the change goes on `orchestrator/project-10453`, the branch behind open PR #10511. That is the only branch with the `item_resolved` code, so the docs merge to `main` together with the code.\n\n**Assumptions:**\n- I assumed the sentence was lost when the integration branch merged in `main`'s rewritten row. I couldn't check this because only the `main` ref was available to me. If the integration branch already has the sentence, the plan says to make no change.\n- I assumed the gate labels and the 10-item read cap in the fingerprint text still match the code. The plan has the implementer check them against `scripts/operator_step_issue.py` on that branch and follow the code if they differ.\n\n**Missing context:**\n- I could not read the integration branch's copy of README.md or `scripts/operator_step_issue.py`.\n- `agents.md` was left out of the snapshot because it is too large, so I did not read it.",
+  "fingerprint": "81f25d347819e5cab8795c717c3fd351e4e479014feaa84d8482c6213075d083",
+  "lineage": {
+    "issue_number": 11687,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50961789811",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50961789811",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11687"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261222033829_098182f649",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11687,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50961789811"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11687",
+  "timestamps": {
+    "created_at": "2026-12-22T03:38:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

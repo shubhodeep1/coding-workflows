@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11212,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11212\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11217\",\"pr_number\":11217,\"branch\":\"ai/issue-11212\",\"run_id\":\"49028031438\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/49028031438\",\"changed_files\":[\"agents.d/ipa-2026-12-12-judge-resume-sync-counter.md\",\"changelog.d/ipa-2026-12-12-judge-resume-sync-counter.md\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_orchestrate_poll_process.py\"]}",
+  "fingerprint": "014c30507a16faea5ef908c01f2f9d754ad5061300f3541ec789bfe6960745bc",
+  "lineage": {
+    "issue_number": 11212,
+    "parent_ids": [],
+    "pr_number": 11217,
+    "run_id": "49028031438",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49028031438",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11217"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261212220708_5664c65ff6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11212,
+    "level": "run",
+    "pr_number": 11217,
+    "run_id": "49028031438"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11212: https://github.com/shubhodeep1/coding-workflows/pull/11217",
+  "timestamps": {
+    "created_at": "2026-12-12T22:07:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

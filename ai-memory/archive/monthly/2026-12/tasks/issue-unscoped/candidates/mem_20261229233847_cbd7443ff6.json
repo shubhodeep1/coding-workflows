@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/wfopt-2026-12-29-review-checkout-pr-closed.md:2 (also agents.d/wfopt-2026-12-29-review-checkout-pr-closed.md:2; scripts/review_autofix_step_checkout_pr_head_branch.sh:196-197, 293-299; .github/workflows/review_autofix.yml:2011) | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The docs claim git commands in the step never see the PAT, but only the GH_TOKEN env var is unset; an earlier step already wrote the same PAT into origin's remote URL, so the git fetch calls still authenticate with it.\n  WHY: Nothing new is exposed and runtime is unaffected, but the documented credential boundary does not exist and a later change could rely on it wrongly. All reviewers rated it NIT.\n- changelog.d/wfopt-2026-12-29-memory-read-clone-timeout.md:2 (also agents.d/wfopt-2026-12-29-memory-read-clone-timeout.md:2; scripts/ai_memory_lib.py:3660-3678) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The documented rollback, setting AI_MEMORY_READ_CLONE_TIMEOUT_SECS very high, has no effect as a repository variable, because _read_clone_timeout_secs reads only os.environ and no workflow maps the variable into env.\n  WHY: The 120 s bound stays in force unless a workflow edit adds an env entry. All reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/wfopt-2026-12-29-review-checkout-pr-closed.md:2 | severity=low (NIT) | confidence=3\n  PROBLEM: The docs claim git never sees the token, but origin's URL already carries the PAT from the earlier step (review_autofix.yml line 2011), so git fetch at lines 293 and 299 still uses it.\n  WHY: Wording overstates the credential boundary; it should say \"the GH_TOKEN environment variable\".\n- changelog.d/wfopt-2026-12-29-memory-read-clone-timeout.md:2 | severity=low (NIT) | confidence=3\n  PROBLEM: The rollback via AI_MEMORY_READ_CLONE_TIMEOUT_SECS has no effect as a repository variable, since no workflow maps it into env and the README has no row for it.\n  WHY: Following the documented rollback leaves the 120 s bound in force.\n- HARDENING: scripts/review_autofix_step_checkout_pr_head_branch.sh:308-319 \u2014 the PR state is checked only after the first not_found attempt, so a close that lands later still ends in exit 1. Suggested fix: a second bounded check on the final not_found attempt (~4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/wfopt-2026-12-29-memory-read-clone-timeout.md:2 (and agents.d/wfopt-2026-12-29-memory-read-clone-timeout.md:2) | severity=low (NIT) | confidence=4\n  PROBLEM: The rollback statement is unreachable via a repository variable, because _read_clone_timeout_secs reads only os.environ and no workflow env maps it.\n  WHY: Documentation drift; the 120 s bound stays in force.\n- .github/workflows/review_autofix.yml:2718-2720; changelog.d/wfopt-2026-12-29-review-checkout-pr-closed.md:2 | severity=low (NIT) | confidence=3\n  PROBLEM: GH_TOKEN is hidden only from the step's environment variables, so the claimed credential boundary does not exist if origin's URL already carries the PAT.\n  WHY: Nothing new is exposed, but the wording overstates the isolation.\n- HARDENING: scripts/review_autofix_step_checkout_pr_head_branch.sh:308-319 \u2014 the PR state is read only on the first not_found attempt; this is a deliberate trade-off, so no fix is suggested (0 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/wfopt-2026-12-29-review-checkout-pr-closed.md:2; changelog.d/wfopt-2026-12-29-review-checkout-pr-closed.md:2 | severity=low (NIT) | confidence=5\n  PROBLEM: The docs say git never sees the PAT, but an earlier step writes the PAT into the origin URL (scripts/review_autofix_step_checkout_pr_head_branch.sh:194-197, 293-299; .github/workflows/review_autofix.yml:2000-2011).\n  WHY: git fetch origin authenticates with the PAT, contradicting the documented boundary.\n- changelog.d/wfopt-2026-12-29-memory-read-clone-timeout.md:2; agents.d/wfopt-2026-12-29-memory-read-clone-timeout.md:2 | severity=low (NIT) | confidence=4\n  PROBLEM: The rollback via a repository variable has no effect (scripts/ai_memory_lib.py:3669-3678 reads only os.environ).\n  WHY: Workflow memory reads keep the 120 s default.\n- HARDENING: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/wfopt-2026-12-29-review-checkout-pr-closed.md:2 and agents.d/wfopt-2026-12-29-review-checkout-pr-closed.md:2 | severity=low (NIT) | confidence=4\n  PROBLEM: The fragments claim git never sees the token, but only the GH_TOKEN env var is unset (scripts/review_autofix_step_checkout_pr_head_branch.sh:196-197), while origin's URL already carries the PAT (review_autofix.yml:2011), so git fetch at :293 and :299 authenticates with it.\n  WHY: Nothing new is exposed, but the documented isolation boundary does not exist and a future editor could rely on it.\n- changelog.d/wfopt-2026-12-29-memory-read-clone-timeout.md:2 and agents.d/wfopt-2026-12-29-memory-read-clone-timeout.md:2 | severity=low (NIT) | confidence=4\n  PROBLEM: The rollback is reachable only by editing step-level env in the calling workflows (scripts/ai_memory_lib.py:3660-3678 reads os.environ only), and a repository variable silently does nothing.\n  WHY: The fragments do not say where the variable must be set.\n- HARDENING: scripts/collect_workflow_logs.py `_apply_root_failure_class_from_full_logs` (lines 3227-3254; callers at 4317-4319 and 4974-4976) \u2014 the runner_setup_failed fallback only runs when `full_logs` is non-empty, so it may never fire for a runner \"Set up job\" failure with no extractable logs. Suggested fix: call a failure_point-based helper unconditionally (~6 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "61f5caa2e288e9a6d730b8605cd36cf048f9a74e2c75d8ab60ec5706ce1d3dcd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12528,
+    "run_id": "52632861414",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52632861414",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229233847_cbd7443ff6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12528,
+    "run_id": "52632861414"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T23:38:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

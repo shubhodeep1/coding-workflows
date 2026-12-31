@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312), and use Refs #10374 instead of Closes.\n  expected_change_site: PR Description (Body)\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The PR description provided in the context lacks this specific note and uses \"Closes #10374\" to link the fix-up issue.\n- requirement: Refresh the acceptance table rows for lint and tests-hooks-and-orchestrator.\n  expected_change_site: PR Description (Body)\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The acceptance table in the PR description has stale \"unmet\" and \"not run\" statuses despite CI check-runs passing.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312), and use Refs #10374 instead of Closes.\n  Expected change site: PR Description (Body)\n  Evidence of absence: The PR description provided in the context lacks this specific note and uses \"Closes #10374\" to link the fix-up issue.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: Refresh the acceptance table rows for lint and tests-hooks-and-orchestrator.\n  Expected change site: PR Description (Body)\n  Evidence of absence: The acceptance table in the PR description has stale \"unmet\" and \"not run\" statuses despite CI check-runs passing.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===",
+  "fingerprint": "f1a5b009b348d849c9a21e2f59864a3d9b22bcded036b0f58693b5e3e1c7209e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10376,
+    "run_id": "47062844350",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47062844350",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203083616_0a30d2d10b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10376,
+    "run_id": "47062844350"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-03T08:36:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

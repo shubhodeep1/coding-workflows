@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:11693-11727 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: python_header_at_or_above (`limit = depth` / `if limit == 0: return None`) and the new `if outer is None:` guard in python_symbol treat any non-blank, non-comment, non-decorator column-0 line as a top-level boundary, so a flush-left line inside a multi-line string makes a method keep its bare name (`run` instead of `A.run` or the line-bucket fallback \"\").\n  WHY: The bare `symbol:run` anchor gives the same sha256([file, defect_class, anchor]) key as an unrelated same-named symbol in the same file with the same defect class, so security_pass_file_shared_fix (the lookup that openai_gpt-6-luna cites at lines 12063-12085) matches the other issue, takes the outcome=commented/exists path, and files no fix issue; this contradicts the agents.d/security-pass-shared-fix.md guarantee \"never a bare name\". Severity disagreement: anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 rated it NIT because both preconditions must hold, and openai_gpt-6-luna and z-ai_glm-5_3-flash rated it MAJOR. The highest rating is used here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:python_header_at_or_above, lines 11693-11695 (`limit = depth` / `if limit == 0: return None`), and python_symbol, lines 11716-11727 | severity=NIT | confidence=3\n  PROBLEM: The header search and the new guard both treat any column-0 line that is not blank, a comment or a decorator as a top-level boundary, including a column-0 line inside a multi-line string in a class body. In that case the header search returns None, the guard does not return \"\", and `break` keeps the bare `run` instead of `A.run`. This happens whether the class header is inside or outside the 400-line window.\n  WHY: `A.run` gets the key sha256([file, class, \"symbol:run\"]), the same key as a top-level `run` or another class's `run`. security_pass_file_shared_fix then takes the `commented`/`exists` path, files no shared issue, and settles the waiver row against the unrelated issue. This contradicts the comment at 11605-11609 and agents.d/security-pass-shared-fix.md. The bug predates the last run, which did not make it worse. Rated NIT because both preconditions must hold. The reviewer disagrees with pass-1's high rating.\n- HARDENING (python_symbol `if outer is None:` branch, lines 11716-11727): before `break`, if the combined `\"\"\"`/`'''` count from `floor` up to the nearest column-0 non-comment line is odd (the string is still open), return \"\". About 6-8 lines. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/orchestrate_poll_process.sh:python_symbol and python_header_at_or_above inside security_pass_shared_fix_py (lines ~11693-11727) | severity=NIT | confidence=3\n  PROBLEM: A flush-left line inside a multi-line string counts as the end of the enclosing scope. The upward walk sets `limit = 0` and returns None before it reaches the `class` header, and the new guard does not return \"\", so the method keeps its bare name (`run`).\n  WHY: `Big.run` can share the key sha256([file, class, \"symbol:run\"]) with an unrelated top-level `run`. security_pass_file_shared_fix then logs outcome=commented and files no fix issue for the second defect. This is uncommon, and the fixes from the last two runs work for ordinary layouts.\n- HARDENING (python_symbol `if outer is None:` branch): if the column-0 line falls inside an open triple-quoted string (an odd count of `\"\"\"` or `'''`), return \"\". About 6-8 lines. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:`python_symbol`, lines 11715-11727; shared-fix key lookup, lines 12063-12085 | severity=MAJOR | confidence=4\n  PROBLEM: Flush-left text inside a multiline string in the 400-line window is taken as a top-level boundary, even when the enclosing class is outside the window, so the method keeps its bare symbol name instead of falling back to a line-bucket key.\n  WHY: `A.run` gets the same key as an unrelated top-level `run` with the same defect class. The shared-fix lookup matches that issue, and when the issue belongs to another project the poller comments on it instead of filing a fix issue.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:python_symbol guard, lines 11716-11727 (with python_header_at_or_above lines 11693-11695) | severity=MAJOR | confidence=4\n  PROBLEM: The guard accepts any column-0 line in `lines[floor:position]` that is not blank, a comment or a decorator as a top-level boundary. That includes flush-left content of a multi-line string, such as a docstring continuation or SQL inside `return \"\"\"...\"\"\"`, and the same line also makes python_header_at_or_above return None. Example layout: `class Big:` more than 400 lines above, then a method with flush-left string lines, then `def run(self, x):`. `python_symbol` returns the bare `run`.\n  WHY: `identity()` builds `anchor = \"symbol:run\"`, the same anchor as a top-level `def run(x)`, so both get one key. security_pass_file_shared_fix (`_SECURITY_PASS_SHARED_FIX_LISTING_JSON`) takes the outcome=commented path, files no fix issue, and settles the waiver row against the unrelated issue. This contradicts agents.d/security-pass-shared-fix.md. test_shared_fix_key_never_bare_when_class_header_is_beyond_scan_window covers only an all-indented window, so this case is untested.\n- HARDENING (python_symbol `if outer is None:` branch, lines 11716-11727, before `break`): if the `\"\"\"`/`'''` count in `\"\".join(lines[floor:that_line + 1])` is odd, return \"\". Estimated 8 lines changed. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "72f15e9e88ee0ac0e51554ab32754a343e843ec513ec6504b1f00d6b4f553654",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11876,
+    "run_id": "52636387705",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52636387705",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229235509_909a66d55e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11876,
+    "run_id": "52636387705"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T23:55:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

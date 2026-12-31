@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/codex_isolated_exec.sh:583-588 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: In build_image_once, an installer solc_install outcome line within the last 30 lines of build stderr is logged twice per failed attempt: once raw by `tail -n 30` and once as the normalized grep/awk copy. The stub test (tests/test_codex_isolated_exec.py:1063-1067, 1122-1126) adds 40 filler lines after the outcome, so it never covers this case.\n  WHY: The fallback still works, but anyone counting solc_install lines gets double the real number. All three reviewers rated it NIT (mapped to low), and confidence ranged 4-5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/codex_isolated_exec.sh:583-588 | severity=low (source: NIT) | confidence=4\n  PROBLEM: `tail -n 30 \"${context}.err\"` runs first, then grep/awk prints the cleaned solc_install outcome line from the same file. A short failure therefore logs the outcome twice. The once-per-attempt test (`lines.count(SOLC_OUTCOME_LINE) == 3`) misses this because its stub prints 40 filler lines after the outcome line.\n  WHY: Nothing breaks, but each failed opted-in attempt can log two outcome records. A suggested fix is to filter `CODEX_ISOLATION solc_install` lines out of the tail output and add a stub case with no filler that asserts a count of exactly 1 per attempt.\n- HARDENING_SUGGESTION: scripts/codex_isolated_exec.sh build_image_once line 583. Filter solc_install lines out of the tail (about 4 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- scripts/codex_isolated_exec.sh:583-588 (also tests/test_codex_isolated_exec.py:1063-1067, 1122-1126) | severity=low (source: NIT) | confidence=5\n  PROBLEM: An installer outcome in the final 30 lines of build stderr is logged twice for one failed attempt.\n  WHY: The tail prints the original line, then the extractor prints its normalized copy. The stub's 40 filler lines mean the test only covers outcomes outside the tail. The fix is to exclude installer records from the displayed tail and test both positions. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/codex_isolated_exec.sh:583-588 | severity=low (source: NIT) | confidence=5\n  PROBLEM: An installer outcome line inside the last 30 lines of build stderr is printed twice. `tail -n 30` prints it raw, with its BuildKit `#8 ...` prefix, and the grep/awk extraction prints a normalized copy. The test asserts `lines.count(SOLC_OUTCOME_LINE) == 3`, but its stub prints 40 filler lines after the outcome (tests/test_codex_isolated_exec.py:1066-1067), so the duplicate case is untested.\n  WHY: The fallback build proceeds either way. The `awk '!seen[$0]++'` dedup only applies within the normalized stream, so one failed attempt yields two diagnostic records. The reviewer says the issue dates to the original PR hunk, and the last run only widened the regex. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b8f76c5461b8df88d7b57c4d0fcd488fab8a85a37e2732830a96535159b842c4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10804,
+    "run_id": "47721737712",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47721737712",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207004532_8c14e3c6e2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10804,
+    "run_id": "47721737712"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T00:45:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

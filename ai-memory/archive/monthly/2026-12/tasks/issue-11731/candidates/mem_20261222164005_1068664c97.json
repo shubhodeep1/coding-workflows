@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n# Implementation plan for issue #11731: rewrite the smoke canary file\n\nThis plan sets `tests/e2e_smoke_canary.txt` to exactly three lines. It is a single-file content replacement.\n\nPlanning ref: `main` @ `1be614761d04a3d7942a32e62f605944e0ac75ac`. The \"Integration branch mismatch\" line reads `unknown`, not `true`, so it does not block this plan.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: data-only canary file change; no workflow behaviour changes\n\n## Functions or modules to implement\n- None. The file currently holds two lines: `status: ok` and `decompose-run: 41445772297`. Replace the whole file with exactly:\n  ```\n  status: ok\n  run_id: alt-51100997092\n  updated-by: ai-pipeline\n  ```\n- Line endings are LF, with one trailing newline after the last line. This matches the file's current LF-terminated style.\n\n## Data structures affected\n- Only the plain-text content of the canary file.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Line endings and trailing newline\n- Chosen: LF line endings, with one final newline.\n- Alternatives considered: leaving out the final newline.\n- Why: the existing file ends every line with an LF, and POSIX text files are conventionally newline-terminated.\n\n## Security considerations\n- No trust boundary, endpoint or secret is touched. The content is fixed text taken from the issue.\n\n## Potential risks or edge cases\n- `tests/test_e2e_editor_smoke_canary.py` compares the canary byte-for-byte against `tests/e2e_smoke_canary_spec.txt`. When no Phase 4b run has set the canary environment variables, the test skips. Changing the canary does not affect the spec file, and the constraint forbids editing the spec.\n- Extra trailing blank lines or CRLF line endings would break an exact match.\n\n## Testing considerations\n- Check the file with `cat -A tests/e2e_smoke_canary.txt`. Expect exactly three lines, each ending in `$`.\n- Run `pytest tests/test_e2e_editor_smoke_canary.py`. Outside Phase 4b it should pass or skip.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies one file's content and forbids touching any other file. The plan rewrites that file in place and nothing else, so no reuse or expansion applies.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-22T16:34:16Z newest=2026-12-22T16:32:58Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"data-only canary file change; no workflow behaviour changes\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "1bb9a884cd6f6748cdc58a9195c3d8933c3b4dcc128154de1aa5aa2411f3206e",
+  "lineage": {
+    "issue_number": 11731,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51110788055",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51110788055",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11731"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261222164005_1068664c97",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11731,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51110788055"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11731",
+  "timestamps": {
+    "created_at": "2026-12-22T16:40:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

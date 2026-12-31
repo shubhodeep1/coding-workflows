@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:1232-1244 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: On head 1dc66b8 the `tests-hooks-and-orchestrator` job fails two release CI gate cases (`cancelled`, `newest_cancelled`). The gate script that ran printed `reason=ci_cancelled ... superseded=false`, but the inline cases expect `reason=conclusion_cancelled`. The branch's own `scripts/release_ci_gate.sh:245` emits `conclusion_<value>`, which matches those cases. The failing output therefore came from a newer gate script on main, pulled in by the local merge ref (CI_FINAL_MERGE_REF_LOCAL_MERGE 836cd2d6).\n  WHY: The lint/final CI aggregator stays red and blocks the merge. The PR changes neither `ci.yml` nor `release_ci_gate.sh`, so no edit to the PR's files can fix it; the fix is a rerun or a branch update from main. Severity differs between reviewers: anthropic_claude-opus-5_5 said NIT and z-ai_glm-5_3-flash said MAJOR, so the higher one is used.\n- scripts/apply_analysis_on_main.sh:962-992 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The project-cap check only runs when the in-flight list is still nonempty after APPLY_ANALYSIS_IN_FLIGHT_EXCLUDE_ISSUE is removed. If the excluded issue is the only open tracking issue, the count is zero and the cap is skipped.\n  WHY: With APPLY_ANALYSIS_MAX_PROJECTS=1 and the poller's excluded issue as the only open project, the dispatcher can start another project while one is already open, going over the configured limit. The source severity is MAJOR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:line 1232 `run_case cancelled 1 'outcome=fail reason=conclusion_cancelled'` and line 1244 `run_case newest_cancelled 1 'outcome=fail reason=conclusion_cancelled check_run_id=11 '`, together with scripts/release_ci_gate.sh:245 `emit(\"fail\", \"conclusion_\" + clean(conclusion), ...)` | severity=NIT | confidence=4\n  PROBLEM: On head 1dc66b8 the tests-hooks-and-orchestrator job fails 2 release CI gate cases, and the lint aggregator fails because of it. The job printed `reason=ci_cancelled ... superseded=false`, but this branch's gate script only emits `conclusion_<value>` (lines 24, 245, 405). The job ran on the local merge ref (CI_FINAL_MERGE_REF_LOCAL_MERGE 836cd2d6), so a newer gate script from main ran against these older inline expectations.\n  WHY: The final CI aggregator stays red and blocks the merge. The PR changes neither file and neither is in the plan grant's files_touched. The fix is to update the branch from main or rerun the job; the editor should not edit PR files for this. Reported under CI CHECK-RUN FAILURES (cannot be mapped to the PR diff).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/apply_analysis_on_main.sh:Lines 962\u2013968 and 989\u2013992 | severity=MAJOR | confidence=5\n  PROBLEM: The project-cap check is only reached when the in-flight list remains nonempty after excluding APPLY_ANALYSIS_IN_FLIGHT_EXCLUDE_ISSUE. If the excluded issue is the only open tracking issue, the filtered count is zero and the dispatcher bypasses the cap.\n  WHY: With APPLY_ANALYSIS_MAX_PROJECTS=1 and the poller's excluded issue as the sole open project, the dispatcher can launch another project while one is already open, exceeding the configured bound.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:lines 1232 and 1244 (`run_case cancelled 1 'outcome=fail reason=conclusion_cancelled'`, `run_case newest_cancelled 1 'outcome=fail reason=conclusion_cancelled check_run_id=11 '`) | severity=MAJOR | confidence=4\n  PROBLEM: On head 1dc66b847e19 the `tests-hooks-and-orchestrator` job (run 50507508522, job 155844244915) fails two release CI gate cases. The gate script that ran printed `outcome=fail reason=ci_cancelled ... superseded=false`, but the cases expect `reason=conclusion_cancelled`. The checkout's `scripts/release_ci_gate.sh` (line 245) has no `ci_cancelled` or `superseded=` and matches the cases, so the failing output came from a newer gate script on main, pulled in by the merge ref (CI_FINAL_MERGE_REF_LOCAL_MERGE 836cd2d6). Neither file is in the PR's changed files, so the editor should pursue a rerun or a fix on main, not a PR edit.\n  WHY: The `lint` aggregator fails along with `tests-hooks-and-orchestrator`, blocking the PR on a failure that starts outside the PR's diff.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "40fe604c4909cabc43555a1619b63e18fe8810c2fd34b5b0489f865df7a8c383",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11475,
+    "run_id": "50535729670",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "50535729670",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219211253_ccf137a3ff",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11475,
+    "run_id": "50535729670"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T21:12:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

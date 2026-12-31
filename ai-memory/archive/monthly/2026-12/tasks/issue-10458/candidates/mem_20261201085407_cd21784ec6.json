@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10458,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10458\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10460\",\"pr_number\":10460,\"branch\":\"ai/issue-10458\",\"run_id\":\"46603634151\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46603634151\",\"changed_files\":[\".github/workflows/orchestrate_poll.yml\",\"README.md\",\"agents.d/10458-review-runner-lost-rerun.md\",\"changelog.d/10458-review-runner-lost-rerun.md\",\"scripts/ci_cancelled_rerun.py\",\"scripts/orchestrate_poll_process.sh\",\"scripts/workflow_failure_heal.py\",\"tests/test_ci_cancelled_rerun.py\",\"tests/test_orchestrate_poll_process.py\",\"tests/test_review_runner_lost_rerun.py\",\"tests/test_workflow_failure_heal.py\"]}",
+  "fingerprint": "1a234da97954aedfee0d036b87869120d38c13ef8bb38ddbeb60941ca144cd90",
+  "lineage": {
+    "issue_number": 10458,
+    "parent_ids": [],
+    "pr_number": 10460,
+    "run_id": "46603634151",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46603634151",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10460"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261201085407_cd21784ec6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10458,
+    "level": "run",
+    "pr_number": 10460,
+    "run_id": "46603634151"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10458: https://github.com/shubhodeep1/coding-workflows/pull/10460",
+  "timestamps": {
+    "created_at": "2026-12-01T08:54:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

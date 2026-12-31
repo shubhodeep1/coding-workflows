@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_runner_scaler_bootstrap.py:106-109 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `TEXT.index(\"\\tself_check\\n\")` now matches the `self_check` call in `bake()` (runner-boot.sh line 219), not main()'s call at line 265. The assertion `self_check < run` therefore always passes.\n  WHY: Moving main()'s `self_check` after `./run.sh --jitconfig` would leave every test green, so a broken droplet could register a runner (plan goal G4). The reviewers rated this MAJOR, which is recorded here as high. The suggested fix is to slice main and compare the indexes inside it.\n- tools/runner_scaler/runner_scaler/do_client.py:33 and tools/runner_scaler/bootstrap/runner-boot.sh:250-263 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: `RUNNER_SCALER_IMAGE` can now be a numeric private snapshot id, sent to DigitalOcean as an int. Boots skip package, gh and runner installs when the baked marker matches. The PR description does not mention either change, and baking is a manual operator procedure.\n  WHY: Every droplet's toolchain comes from a hand-baked image, and the only runtime trace is the droplet console line `outcome=baked_image`. \u00a720.A requires the PR description to state a manual procedure. The reviewers rated this NIT, which is recorded here as low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_runner_scaler_bootstrap.py:106-109 | severity=MAJOR | confidence=5\n  PROBLEM: `TEXT.index(\"\\tself_check\\n\")` finds the `self_check` call in `bake()` (line 219) instead of main()'s call (line 265). `assert self_check < run` therefore always passes. No other test checks that main's `self_check` runs before `./run.sh`.\n  WHY: Moving `self_check` below the `./run.sh --jitconfig` line in main() would keep all tests green. Droplets with a missing tool, unreachable Docker or a non-writable npm prefix would then register and take jobs.\n- tools/runner_scaler/runner_scaler/do_client.py (create_droplet) and tools/runner_scaler/bootstrap/runner-boot.sh:250-263 | severity=NIT | confidence=3\n  PROBLEM: `RUNNER_SCALER_IMAGE` can be a numeric snapshot id, boots skip installs when the baked marker matches, and the bake is a manual operator procedure. The PR description mentions none of these, and \u00a720.A requires it to.\n  WHY: Nothing changes while the image is a slug. Once it is a snapshot id, the toolchain is whatever was baked by hand, and the scaler logs nothing about it.\n- HARDENING_SUGGESTIONS (3 related items):\n  - README.md \"Prebuilt runner image\" paragraph: the bake droplet's size is not stated. A snapshot's minimum disk is the source droplet's disk, so a larger bake disk makes scaler creates fail. Fix: add \"of size `RUNNER_SCALER_DROPLET_SIZE` (or any size with a disk no larger)\".\n  - docs/scripts-pending-removal.md `tools/runner_scaler/` entry (around line 456): the removal preflight checks do not cover the billed snapshot named by RUNNER_SCALER_IMAGE (\u00a720.F). Fix: add a preflight bullet that the snapshot is deleted and `GET /v2/snapshots?resource_type=droplet` lists no runner bake snapshot.\n  - tools/runner_scaler/bootstrap/runner-boot.sh bake_fingerprint() line 197 and the `outcome=baked_image` console line at line 253: the fingerprint covers neither the gh build nor the age of the apt lists. Fix: write `date -u +%F` as a second line of BAKE_MARKER, compare only the first line in `is_baked`, and add `baked_on=` to the console line.\n  - HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_runner_scaler_bootstrap.py:106-109 | severity=MAJOR | confidence=5\n  PROBLEM: The test searches the whole script with `TEXT.index(\"\\tself_check\\n\")`. It therefore compares the bake-mode check (line 219) against the runner launch instead of checking main()'s ordering (self_check at line 265, runner at line 269).\n  WHY: Moving main()'s self-check after the runner launch would still pass, so CI could not catch a regression that lets an unchecked droplet register a runner.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_runner_scaler_bootstrap.py:107 (also tools/runner_scaler/bootstrap/runner-boot.sh lines 219 and 265-269) | severity=MAJOR | confidence=5\n  PROBLEM: `TEXT.index(\"\\tself_check\\n\")` now resolves to bake()'s call at line 219, not main()'s call at line 265. `assert self_check < run` (219 < 269) passes unconditionally. The new bake test only pins main's `self_check` relative to `create_runner_user`, never relative to `./run.sh`.\n  WHY: This is not a runtime failure today, because main() currently calls `self_check` before `./run.sh`. The guard test is vacuous, though. A later edit moving `self_check` below `./run.sh` would let broken droplets take jobs (plan goal G4, script header step 2) with every test green.\n- tools/runner_scaler/runner_scaler/do_client.py:33 and tools/runner_scaler/bootstrap/runner-boot.sh:200-203, 251-254 | severity=NIT | confidence=3\n  PROBLEM: `RUNNER_SCALER_IMAGE` now accepts a numeric private snapshot id (sent as an int). The boot script skips package and runner installs when `/etc/runner-boot-baked` matches `bake_fingerprint`. The PR description does not declare this, and only README.md and the changelog fragment do.\n  WHY: Nothing fails while the image is a slug, and the fingerprint fallback keeps boots correct. The gap is operational traceability: the capability change is undeclared in the review-facing artifact, and the only runtime trace is the console line `outcome=baked_image`.\n- HARDENING_SUGGESTIONS (2 related items):\n  - README.md \"Prebuilt runner image\" paragraph (lines ~5945-5962): the bake droplet's size is not named. A snapshot's minimum disk equals the source droplet's disk, so a bake droplet with a smaller disk than `RUNNER_SCALER_DROPLET_SIZE` (default `s-4vcpu-8gb`, 80 GB) makes later creates fail. Fix: add \"of size `RUNNER_SCALER_DROPLET_SIZE` (or any size with at least that disk)\".\n  - tools/runner_scaler/bootstrap/runner-boot.sh `bake()` (line 218): `retry prewarm` runs `docker pull` before waiting for the daemon. If dockerd is still starting, the bake droplet powers off with `prewarm_failed`. Fix: call `wait_for_docker || fail_boot docker_unreachable` first in `bake()`.\n  - HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3c1e6fe6e52d32db8910affc296e970f0825c8a3900336abb0e5e1cfc620c1c5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11346,
+    "run_id": "49733944230",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49733944230",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216065125_370020dffe",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11346,
+    "run_id": "49733944230"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T06:51:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

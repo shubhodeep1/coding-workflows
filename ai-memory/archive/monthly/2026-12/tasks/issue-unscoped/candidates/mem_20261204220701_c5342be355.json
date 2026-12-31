@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Values false / 0 / no / off restore today's behaviour exactly.\"\n  expected_change_site: scripts/review_issue_ledger.sh lines 2211-2213 and 2260 (persisted-status transition for entries previously marked `accepted-residual`)\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: the prior-status branch at lines 2211-2213 preserves `accepted-residual` regardless of the switch, the switch gates only the new classification path at lines 2246-2258, the unreachable transition at line 2260 excludes `accepted-residual`, and the switch-off test covers fresh findings only. Severity disagreement: NIT (anthropic_claude-sonnet-5_5) vs MAJOR (openai_gpt-6-luna). Fixing it would need a new ledger field recording why an entry became `accepted-residual`.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\nTASK_GAP:\n- Requirement: \"Values false / 0 / no / off restore today's behaviour exactly.\"\n  Expected change site: `scripts/review_issue_ledger.sh` lines 2211-2213 and 2260\n  Evidence of absence: the state recorded by an earlier run is not re-evaluated when the switch is off. Fixing this would need a new ledger field recording why an entry became `accepted-residual`, which goes beyond the minimal change the issue asked for. The \"exactly\" wording is met for fresh findings only.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\nHardening suggestion (not a finding):\n- scripts/review_apply_fixes.sh:1525-1529 (`_review_unreachable_editor_scope_note`)\n  PROBLEM: the marker detection (`NF >= 7 && $7 == \"nonactionable\"`) does not apply the path filter or the `head -n 50` cap used for the listed paths, so the sentence \"\u2026on these files are listed the same way\" can be emitted for a note row whose file is not among the listed paths.\n  Suggested fix: derive the path list and the marker flag from one filtered awk pass, about 4 lines.\n  HARDENING_RISK_SCORE: 1\nVerification notes: the sticky `accepted-residual` gap was verified but not re-raised, since it was deferred twice and is disclosed in the changelog and agents fragments. The related variant, a later must-fix re-rating being lost, was also not re-raised.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\nTASK_GAP:\n- Requirement: \"Values false / 0 / no / off restore today's behaviour exactly.\"\n  Expected change site: `scripts/review_issue_ledger.sh`, the persisted-status transition for entries previously marked `accepted-residual`.\n  Evidence of absence: the prior-status branch at lines 2211-2213 preserves `accepted-residual` regardless of the switch. The switch gates only the new classification path at lines 2246-2258, and the unreachable transition at line 2260 excludes `accepted-residual`. The switch-off test covers only a fresh ledger.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\nVerification notes: the sticky `accepted-residual` gap was not re-flagged. It is disclosed in `changelog.d/ipa-2026-12-04-review-nonactionable-followup.md:2` and `agents.d/ipa-2026-12-04-review-nonactionable-followup.md:2`, and an earlier editor round rejected it as won't-fix.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ac0ddaa84ab3ccfd6c1c01a7344cff638e2c26944ff39d84f0c351c463d871ad",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10686,
+    "run_id": "47430102086",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47430102086",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204220701_c5342be355",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10686,
+    "run_id": "47430102086"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T22:07:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

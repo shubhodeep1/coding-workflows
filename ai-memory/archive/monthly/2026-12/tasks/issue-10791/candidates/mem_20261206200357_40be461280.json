@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Where should the stale-branch recovery (fix 2) and the stuck-auto-merge alert (fix 3) run, so they cover consumer repos such as fun-token-multi-chain?\nChoices:\nA) Extend the existing reusable `.github/workflows/orchestrate_poll.yml`. Consumers run it through the `workflow-templates/ai-orchestrate-poll.yml` wrapper every 15 minutes, and this repo runs it through `internal-orchestrate-poll.yml`. Each tick scans open PRs that have auto-merge armed, inside a step that already exists. No wrapper template changes. (RECOMMENDED)\nB) Add a new scheduled job to the consumer `workflow-templates/ai-review.yml` wrapper, which already has an hourly `17 * * * *` cron. This changes the wrapper template, so the change only reaches consumers after the next wrapper sync. That conflicts with the issue's \"no new wiring\".\nC) Extend only `.github/workflows/review_autofix_sweep.yml`, as the issue's wording says. This covers PRs in coding-workflows only; consumer PRs like #909 would stay uncovered.\nD) Run it from coding-workflows against every repo in `.github/ai/consumer_repos.json`, inside an existing scheduled job. This covers every consumer whatever its install profile, but coding-workflows' `GH_PAT` would need cross-repo write access to call update-branch.\n**Note:** A relies on `ai-orchestrate-poll.yml` being installed in all seven consumer repos. If some consumers' profiles leave it out, answer D or A+D.",
+  "fingerprint": "7826776cdce53e811ec0871ac2d307c1d6f70051a4d89b887dc6d892ca93eed1",
+  "lineage": {
+    "issue_number": 10791,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47694809381",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47694809381",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261206200357_40be461280",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10791,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47694809381"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10791 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-06T20:03:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-28-2.md\",\"issues\":[{\"id\":\"r1-push-not-attempted\",\"title\":\"review/autofix: report push_not_attempted when the push step never ran, and log why Detect merge conflicts exits non-zero\",\"priority\":1},{\"id\":\"r2-heal-report-rl-wait\",\"title\":\"Heal phase reporter: cap the rate-limit wait on its GitHub reads so the 10-minute heal-report job cannot time out\",\"priority\":2},{\"id\":\"r3-collector-promote-envgap-class\",\"title\":\"Workflow log collector: fallback root_failure_class from PROMOTE_CYCLE_FAILED and ENV_GAP_CHECK lines\",\"priority\":2},{\"id\":\"s1-memory-retrieve-select-duration\",\"title\":\"Workflow log collector: add retrieve_select_duration_ms_max to the AI memory summary\",\"priority\":3},{\"id\":\"final-processing-report\",\"title\":\"Record verdicts for workflow-optimization-2026-12-28-2.md and delete the source doc\",\"priority\":5}],\"dependency_edges\":[{\"from\":\"r3-collector-promote-envgap-class\",\"to\":\"s1-memory-retrieve-select-duration\"},{\"from\":\"r1-push-not-attempted\",\"to\":\"final-processing-report\"},{\"from\":\"r2-heal-report-rl-wait\",\"to\":\"final-processing-report\"},{\"from\":\"r3-collector-promote-envgap-class\",\"to\":\"final-processing-report\"},{\"from\":\"s1-memory-retrieve-select-duration\",\"to\":\"final-processing-report\"},{\"from\":\"r1-push-not-attempted\",\"to\":\"r2-heal-report-rl-wait\"}]}",
+  "fingerprint": "80962dbe83191fff0be2fd4769b66d805bbfa1d49cc23b0d76618818dee19a83",
+  "lineage": {
+    "issue_number": 12377,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52243652588",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52243652588",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261228070653_4e33587db3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12377,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52243652588"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-28-2.md' into 5 issues (tracking #12377)",
+  "timestamps": {
+    "created_at": "2026-12-28T07:06:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

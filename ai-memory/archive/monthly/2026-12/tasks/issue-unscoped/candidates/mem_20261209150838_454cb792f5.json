@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Switch RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED, default true (\u00a74).\" (issue #11003 Goals); sibling resolver switches each have a README \"#### Variables\" row\n  expected_change_site: README.md, the \"#### Variables\" table, next to the RESOLVER_PROVENANCE_CHECK_ENABLED row (around line 585)\n  confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR does not change README.md, and grep finds no RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED row anywhere in it; the switch is wired in `.github/workflows/review_autofix.yml:4312`, read in `scripts/review_conflict_resolve.sh:751`, and documented only in the `agents.d/11003-resolver-blocked-short-circuit.md` and `changelog.d/11003-resolver-blocked-short-circuit.md` fragments; sibling rows (RESOLVER_PROVENANCE_CHECK_ENABLED at README.md line 585, RESOLVER_NON_RETRYABLE_ESCALATE_ENABLED, RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED, lines 583-588) exist; the changelog tells consumers to \"set the repository variable RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED=false\", but operators cannot find the switch's default and description in the README; README.md is not on the plan's files_touched list; tests/test_stage_switch_registry.py does not fail; all reviewers rated severity NIT\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"Switch RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED, default true (\u00a74).\" The other resolver switches next to it on the same workflow step each have a row in the README \"#### Variables\" table. For example, RESOLVER_PROVENANCE_CHECK_ENABLED is at README.md line 585, and RESOLVER_NON_RETRYABLE_ESCALATE_ENABLED and RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED sit in the same block (lines 583-588).\n  Expected change site: README.md, the \"#### Variables\" table, next to the RESOLVER_PROVENANCE_CHECK_ENABLED row (around line 585).\n  Evidence of absence: The PR does not change README.md. The switch exists only in the review_autofix.yml step env (line 4312), the script default in scripts/review_conflict_resolve.sh, and the agents.d/ and changelog.d/ fragments. No test fails (tests/test_stage_switch_registry.py finds the switch from the workflow expression), but operators reading the README variable reference will not find this opt-out, although the changelog sends consumers to \"set the repository variable RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED=false\". README.md is not on the plan's files_touched list, so the editor may treat this as outside the grant and leave it for a follow-up.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- Verification notes (no findings): the fence tracking in scripts/review_conflict_resolve.sh, _resolver_summary_blocked (lines 2972-2987), is correct, with one edge case that fails safe: a backtick fence whose info string contains a backtick opens a fence here and hides a later BLOCKED: line, so the run falls back to the retry path. The excerpt cap in scripts/review_autofix_step_failure_comment.sh (line 76) holds at 4,000 bytes after the @ expansion. The comment ordering (lines 100-123) keeps the framed excerpt and the ai:resolver-blocked:v1 marker. The summary file is written on the host (scripts/review_conflict_resolve.sh line 5901; path from scripts/review_autofix_step_init_runtime_workspace.sh line 75). The retry-base snapshot (lines 2262-2273) is taken once, before the loop. The GITHUB_ENV writes come from the host step (review_autofix.yml line 4272 onward). (4 related items)\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Switch `RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED`, default `true` (\u00a74).\"\n  Expected change site: `README.md`, under `#### Variables`.\n  Evidence of absence: The switch is wired into `.github/workflows/review_autofix.yml` and documented in the changelog and agents fragments, but the PR diff does not add it to the README Variables table. The table is the repository's user-facing variable reference, so consumers cannot find the switch's default and description there.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"Switch `RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED`, default `true`\" (issue #11003 Goals). Repo convention is that every stage switch reachable via `vars.<NAME>_ENABLED || 'true'` is documented in the README `#### Variables` table; the stage-switch-watch registry reads that table, and the sibling resolver switches each have a row.\n  Expected change site: README.md, `#### Variables` table (next to the `RESOLVER_PROVENANCE_CHECK_ENABLED` row at README.md:585).\n  Evidence of absence: `.github/workflows/review_autofix.yml:4312` wires the switch and `scripts/review_conflict_resolve.sh:751` reads it, and it is documented in the new `agents.d/11003-resolver-blocked-short-circuit.md` and `changelog.d/11003-resolver-blocked-short-circuit.md` fragments, but no PR hunk touches README.md and grep finds no `RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED` row anywhere in README.md.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Verification notes (no findings): the fence-parser change matches CommonMark. The posted-excerpt cap is applied in the right order: the excerpt is sanitised before `head -c 4000` in both the helper and the comment step. `ai:review-autofix-failed` is in `BLOCK_LABELS` (scripts/unblock_ledger.py:171). `scripts/stage_switches.json` needs no edit. (3 related items)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "28e21121c3aa1788238030630a404d9c3c7f7ec4947d5b87e83a73a7a838a5ee",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11008,
+    "run_id": "48318561161",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48318561161",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209150838_454cb792f5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11008,
+    "run_id": "48318561161"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T15:08:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

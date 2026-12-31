@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5733-5734 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above \"Promote cycle unit tests (moved part 3)\" still says leg 14 is the validation self-test leg, but that step now runs on leg 4 (guard at line 3701).\n  WHY: The comment is stale and could mislead the next budget-watch rebalance. Leg 14 is already at the 3-guarded-step cap. Reviewers rated this NIT, which is mapped to low.\n- .github/workflows/ci.yml:5554 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The comment above \"Promote cycle unit tests (moved part 1)\" says \"Leg 14 is still the validation self-test leg\", which is stale.\n  WHY: It has the same stale-ownership problem as the comment at line 5733, and it misleads leg-capacity decisions. Reviewers rated this NIT, which is mapped to low.\n- .github/workflows/ci.yml:5822-5826 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Lines 5822-5824 say the harness step keeps the guard `strategy.job-index == 4`, but lines 5825-5826 and the actual guard at line 5999 say leg 14 (`strategy.job-index == 14`). The older sentence is not marked as historical.\n  WHY: The comment block contradicts itself, so a maintainer could audit the wrong leg. Reviewers rated this NIT, which is mapped to low.\n- .github/workflows/ci.yml:1964-1965 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment says leg 14 runs leg 4's \"two moved steps\", but leg 14 now has three guarded steps (guards at lines 3910, 4117 and 5999). Reviewer anthropic_claude-opus-5_5 checked this site and rejected it as correct, because the comment only counts that job's #10432 steps.\n  WHY: The comment undercounts leg 14's workload and conflicts with lines 3163-3168, so it could mislead timing triage and step placement. Reviewers rated this NIT, which is mapped to low. Confidence is 5 from openai_gpt-6-luna and 4 from z-ai_glm-5_3-flash.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:5733 (and 5554) | severity=NIT | confidence=5\n  PROBLEM: The comments above \"Promote cycle unit tests (moved part 3)\" at line 5733 and \"(moved part 1)\" at line 5554 say leg 14 is the validation self-test leg. That step is now guarded by `strategy.job-index == 4` (line 3701), and leg 14 carries three guarded steps (lines 3910, 4117, 5999). The PR updated the sentences at lines 5536-5539 and 3166-3168 but missed these two.\n  WHY: Nothing fails at runtime. The comments mislead the next budget-watch rebalance, and leg 14 is already at the 3-guarded-step cap. The suggested fix is \"leg 4 is the validation self-test leg (leg 14 until #11156)\" at line 5733 and \"(leg 4 since #11156)\" at line 5554.\n- Rejected after checking: ci.yml:1964-1965 (\"two moved steps\") is correct for that job's #10432 steps. ci.yml:5822-5826 is not a contradiction, because the new lines override the dated history.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:1964-1965 | severity=NIT | confidence=5\n  PROBLEM: The comment says leg 14 runs leg 4's two moved steps, but the workflow assigns three steps to leg 14: the two #10432 steps and the #10956 harness step (guards at 3910, 4117, 5999).\n  WHY: The workflow still runs correctly, but the note understates leg 14's workload and can mislead CI timing triage or step placement.\n- .github/workflows/ci.yml:5733-5734 | severity=NIT | confidence=5\n  PROBLEM: The comment identifies leg 14 as the validation self-test leg, but the self-test now runs on leg 4 at line 3701.\n  WHY: There is no execution failure, but the stale description can misdirect maintainers reviewing leg capacity.\n- .github/workflows/ci.yml:5822-5826 | severity=NIT | confidence=5\n  PROBLEM: The comment says the harness step's guard is `strategy.job-index == 4`, then says the step runs on leg 14. The actual guard at line 5999 is `strategy.job-index == 14`.\n  WHY: The workflow still runs correctly, but the conflicting placement notes can cause maintainers to audit or rebalance the wrong leg.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:5733 | severity=NIT | confidence=5\n  PROBLEM: The PR moved \"Validation self-test unit tests\" to leg 4 (guard at ci.yml:3701) and put three moved steps on leg 14 (guards at ci.yml:3910, 4117, 5999). This comment still says leg 14 is the self-test leg. The sibling comments at ci.yml:3163-3168 and 5537-5540 were updated but this one was missed.\n  WHY: There is no runtime effect. A future rebalance trusting the comment could audit the wrong leg and exceed the #10662 3-guarded-step cap on leg 14.\n- .github/workflows/ci.yml:5822-5824 | severity=NIT | confidence=5\n  PROBLEM: The comment asserts the harness step's guard is still 4, while the newly added lines 5825-5826 say it runs on leg 14 and the actual guard at ci.yml:5999 is `strategy.job-index == 14`. The older sentence is not marked as historical.\n  WHY: There is no runtime effect, but a reader scanning lines 5822-5824 alone would audit leg 4 instead of leg 14.\n- .github/workflows/ci.yml:1964-1965 | severity=NIT | confidence=4\n  PROBLEM: The sentence \"leg 14 runs leg 4's two moved steps\" undercounts. Leg 14 runs three moved steps: the two #10432 steps (ci.yml:3910, 4117) and the #10956 harness step (ci.yml:5999). Lines 3163-3168 state three correctly.\n  WHY: There is no runtime effect, but the undercount could make a future rebalance miscompute leg 14's load against the 3-step cap.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7b9899f809f9b8c6aead1eeba33f62951f8bf7c72df4b3697fd615a05a4421e3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11158,
+    "run_id": "48887490165",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48887490165",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211223054_b4c7073792",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11158,
+    "run_id": "48887490165"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T22:30:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

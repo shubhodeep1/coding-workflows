@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The heal scope marker (`ai:workflow-heal-scope:v1 paths=.github/workflows/implement.yml,tests/**,changelog.d/*.md`) covers only `implement.yml`, tests and changelog fragments. Option A is the only choice that fixes the failing step (`implement.yml:450-454`, which calls `install-codex@cbe65b01...`, whose `npm install -g` at `.github/actions/install-codex/action.yml:33-36` has no prefix check) without being held as `heal_scope_plan_out_of_scope`. It also avoids conflicting with open, unmerged PR #11346, which edits `runner-boot.sh`. Option B would stall at the approval gate, and Option C is wrong because the diagnosis shows the defect is in the shared install action and boot script, not a transient image problem.\n\nBinding notes for the planner:\n- **Persist the setting to later steps.** The new guard step runs before `Install dependencies` and must write `NPM_CONFIG_PREFIX=<dir>` to `$GITHUB_ENV` and `<dir>/bin` to `$GITHUB_PATH`. A plain `export` would not reach the next step or the composite action.\n- **Only fall back when needed.** Fall back only when `$(npm prefix -g)/lib` or `$(npm prefix -g)/bin` is not writable. Use a runner-owned directory such as `${RUNNER_TEMP}/npm-global`, create its `bin` and `lib`, and log a `::notice::`.\n- **Keep the existing behaviour and checks.** On GitHub-hosted runners the step changes nothing. Keep the install action's `codex --version` fail-fast check. Do not change ownership of `/usr/local`.\n- **Leave the pin alone.** Do not change the `install-codex` SHA pin.\n- **Tests and changelog.** Add a contract test under `tests/` asserting that the guard step comes before `Install dependencies` and writes to both `GITHUB_ENV` and `GITHUB_PATH`. Add a `changelog.d/` fragment.\n- **File size.** Check `wc -c .github/workflows/implement.yml` against the 480,000-byte guard (\u00a724).\n- **PR body follow-up.** The PR body must say that the boot-script fix (`tools/runner_scaler/bootstrap/runner-boot.sh`) and the guards in `install-codex`, `install-claude` and `install-opencode` are follow-up work. The other workflows that pin these actions are still affected on `do-runner`. The pipeline files no issue itself; the PR body only records this.\n\nEXECUTION PLAN (required for any non-letter decision):\n\nESCALATION (required for any ESCALATE decision):",
+  "fingerprint": "243e945e01d016fce239ed702a6d5516a1a25a698e4bf64878cb5327ad350185",
+  "lineage": {
+    "issue_number": 11350,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49711288048",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49711288048",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11350"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261216034259_88483f561b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11350,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49711288048"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11350",
+  "timestamps": {
+    "created_at": "2026-12-16T03:42:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

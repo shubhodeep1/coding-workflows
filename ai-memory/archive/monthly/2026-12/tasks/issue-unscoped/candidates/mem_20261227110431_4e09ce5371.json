@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_post_editor_summary.sh:504-538 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: A carried-over `unreachable` ledger ID is treated as open whenever any security-hold block exists, without checking that the block belongs to that ledger ID.\n  WHY: If the summary has a sandbox-excluded bullet for a stale carried-over ID and `review_issues.txt` contains an unrelated security-hold block, `counts()` counts the stale bullet and writes the failure marker. That can park a clean head with `ai:needs-human`, despite the bullet\u2019s ID not identifying a finding in this run. Severity is the source's MAJOR, mapped to high. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash checked this finding and did not adopt it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_post_editor_summary.sh:`counts()` at line 504; `hold_blocks` is incremented for any open security-hold block at lines 537-538. | severity=MAJOR | confidence=4\n  PROBLEM: A carried-over `unreachable` ledger ID is treated as open whenever any security-hold block exists, without checking that the block belongs to that ledger ID.\n  WHY: If the summary has a sandbox-excluded bullet for a stale carried-over ID and `review_issues.txt` contains an unrelated security-hold block, `counts()` counts the stale bullet and writes the failure marker. That can park a clean head with `ai:needs-human`, despite the bullet\u2019s ID not identifying a finding in this run.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "92eba83a634de40e9924597460d1822a243636def260a3a2b1322b3cfb0495b4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12244,
+    "run_id": "52097221836",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52097221836",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227110431_4e09ce5371",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12244,
+    "run_id": "52097221836"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T11:04:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

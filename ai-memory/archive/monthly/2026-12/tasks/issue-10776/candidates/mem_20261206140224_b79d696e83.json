@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10776,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10776\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10788\",\"pr_number\":10788,\"branch\":\"ai/issue-10776\",\"run_id\":\"47653757468\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47653757468\",\"changed_files\":[\".github/workflows/ci.yml\",\"changelog.d/10776-hooks-job-budget-move.md\",\"tests/test_ci_poll_test_sharding.py\"]}",
+  "fingerprint": "822383e9ef344d99eced93123e461dd75b7f0506a61cb891817bce3dcbbbc927",
+  "lineage": {
+    "issue_number": 10776,
+    "parent_ids": [],
+    "pr_number": 10788,
+    "run_id": "47653757468",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47653757468",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10788"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261206140224_b79d696e83",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10776,
+    "level": "run",
+    "pr_number": 10788,
+    "run_id": "47653757468"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10776: https://github.com/shubhodeep1/coding-workflows/pull/10788",
+  "timestamps": {
+    "created_at": "2026-12-06T14:02:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

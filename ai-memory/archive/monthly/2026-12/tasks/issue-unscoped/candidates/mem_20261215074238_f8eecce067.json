@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11296, Scope: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" The Phase 7 text is \"Done when: with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" and \"Rollback: revert.\"\n  expected_change_site: the PR description (body) of PR #11297. No repository file can satisfy this requirement.\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description contains only the \"Closes\"/\"Refs #10453\" lines, the \"Pre-push test gate\" section, the \"Acceptance\" table and \"Post-merge: none\", and quotes neither the Phase 7 done condition nor the rollback, the rollback text exists only in `agents.d/11296-issue-pr-audit-needs-your-action.md` line 2 and the plan file, earlier editor runs recorded it as TASK_GAP_DEFERRED (`CHANGE_SITE: none`) because only a GitHub-side PR-body edit can close it, the gap is still unmet on head 934310cdb36e; severity disagreement: NIT (anthropic_claude-opus-5_5, openai_gpt-6-luna) vs MAJOR (z-ai_glm-5_3-flash), so the highest is MAJOR\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Issue #11296, Scope: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" The Phase 7 text in docs/plans/issue-pr-audit-act-and-operator-steps-plan.md is: \"Done when: with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" and \"Rollback: revert.\"\n  Expected change site: the PR description (body) of PR #11297. No repository file can satisfy this.\n  Evidence of absence: The PR description contains the \"Closes\" line and \"Refs #10453\", the \"Pre-push test gate\" section, the \"Acceptance\" table and \"Post-merge: none\". It quotes neither the done condition nor the rollback. The rollback wording appears only in agents.d/11296-issue-pr-audit-needs-your-action.md. Earlier editor runs recorded it as TASK_GAP_DEFERRED. It has no runtime effect but is still unmet on head 934310cdb36e.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- Note (not a finding): reviewer checked the last-run change to tests/test_web_egress_allowlist_review.py line 594 (`job[\"timeout-minutes\"] == 130`) against .github/workflows/workflow-log-analysis.yml line 109 and tests/test_workflow_issue_pr_audit_wiring.py line 103 and found it correct. Hardening suggestions: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" The done condition requires the section when act result files are present, byte-identical output when they are absent, sending on an empty-blocked day when the section is non-empty, and no second send on the same UTC day. The rollback is \"revert.\"\n  Expected change site: PR description/body.\n  Evidence of absence: The provided PR description contains the pre-push test gate, acceptance table, and \"Post-merge: none,\" but does not quote the Phase 7 done condition or rollback.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: Issue #11296, Scope: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" The plan's Phase 7 text is \"Done when: with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" and \"Rollback: revert.\"\n  Expected change site: the PR description (body) of PR #11297. No repository file can satisfy this requirement.\n  Evidence of absence: the PR description on the current head contains only the \"Closes\"/\"Refs #10453\" lines, the \"Pre-push test gate\" section, the \"Acceptance\" table and \"Post-merge: none\"; it quotes neither the Phase 7 done condition nor the rollback. The rollback text exists only in `agents.d/11296-issue-pr-audit-needs-your-action.md` line 2 and the plan file. Three editor runs recorded it as TASK_GAP_DEFERRED with `CHANGE_SITE: none`. The deferral comes from the editor tooling, not the issue, so the gap stays open.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- Note (not a finding): reviewer checked `.github/workflows/workflow-log-analysis.yml:109` and `tests/test_workflow_issue_pr_audit_wiring.py:103`. It found that the last-run change (105\u2192130 in `tests/test_web_egress_allowlist_review.py:594`) brings the stale assertion in line with the workflow, matching the passing CI on head `934310c` (failed_count: 0).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "30166ee24d0a396da5f5e06f534cd8a3bad0b88d095c7cfdc331c2bab5d04054",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11297,
+    "run_id": "49487232024",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49487232024",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215074238_f8eecce067",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11297,
+    "run_id": "49487232024"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T07:42:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

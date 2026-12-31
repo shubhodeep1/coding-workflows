@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_workflow_checkout_integration_ref_audit.py:74-78 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The ALLOWLIST_EXCEPTIONS dict literal repeats the keys \"runner-env-gap-check.yml\" and \"runner-image-rebake.yml\" (lines 74-75 and 77-78) after the merge resolution.\n  WHY: Python keeps the last value for a repeated key, so the first copies do nothing and a later edit to only one copy would be silently overridden. All reviewers rated this NIT, which is mapped to low.\n- tools/runner_scaler/bootstrap/rebake.sh:185-193 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The fail-closed guard checks only that `created` is non-empty, while the `name` lookup suppresses errors and can be empty.\n  WHY: With an empty `name` the freshness match fails, so the script takes the stale path and proceeds to bake and deploy instead of failing closed. Both reviewers rated this NIT, mapped to low. anthropic_claude-opus-5_5 chose not to report it, because the hunk is base-branch content and the rollback hold at lines 203-212 still applies.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_workflow_checkout_integration_ref_audit.py:74-75 and 77-78 | severity=NIT | confidence=5\n  PROBLEM: The ALLOWLIST_EXCEPTIONS dict literal has the keys \"runner-env-gap-check.yml\" and \"runner-image-rebake.yml\" twice. The first pair (74-75) was added by this PR, and the second pair (77-78) was already on main.\n  WHY: Python keeps the last value for a repeated key (ruff F601), so lines 74-75 do nothing. Nothing fails today, but a later edit to lines 74-75 would be silently overridden. The suggested fix is to delete lines 74-75 so the file matches main.\n- Verification notes: no other findings. The reviewer examined tools/runner_scaler/bootstrap/rebake.sh:185-190 and chose not to report it, because the hunk is base-branch content outside the PR's net diff and the rollback hold at lines 203-212 still applies. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_workflow_checkout_integration_ref_audit.py:74-78 | severity=NIT | confidence=5\n  PROBLEM: The ALLOWLIST_EXCEPTIONS dictionary repeats the `runner-env-gap-check.yml` and `runner-image-rebake.yml` keys, so the first entries are discarded.\n  WHY: A future correction made to only one copy would be silently ignored. The values are identical today, so current behavior is unchanged.\n- tools/runner_scaler/bootstrap/rebake.sh:185-190 | severity=NIT | confidence=4\n  PROBLEM: The fail-closed guard checks only `created`, while the separate `name` lookup suppresses errors and can leave `name` empty.\n  WHY: If the name lookup fails and the creation-time lookup succeeds, the empty name cannot match the freshness check. With no newer snapshot, the script proceeds to bake and deploy instead of failing closed.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_workflow_checkout_integration_ref_audit.py:74-75 and 77-78 | severity=NIT | confidence=5\n  PROBLEM: The ALLOWLIST_EXCEPTIONS dict literal has duplicate keys \"runner-env-gap-check.yml\" (lines 74 and 77) and \"runner-image-rebake.yml\" (lines 75 and 78), each pair with identical values. Merge commit cb8061d kept both copies.\n  WHY: Nothing fails today, since Python keeps the last value and the test builds a set from the keys. The defect is latent: a later edit to only the first copy is silently overridden, and duplicate-key linting or drift checks misreport. One pair should be deleted.\n- tools/runner_scaler/bootstrap/rebake.sh:185-193 | severity=NIT | confidence=4\n  PROBLEM: The guard added on the base tip checks only that `created` is non-empty (line 190), while the `name` lookup at line 185 suppresses failure with `|| true`, so `name` can be empty.\n  WHY: With an empty `name`, the freshness condition at line 193 cannot match, so a fresh image is misclassified as `outcome=stale` and the run proceeds toward bake and deploy. The guard's stated fail-closed contract is not enforced for `name`. The suggested fix is to require `[ -n \"${name}\" ]` alongside the `created` check at line 190.\n- TASK COMPLETENESS / INTENT GAPS: none reported. The reviewer found the three conflicted files resolved, with the duplicate pair as the only residue, and no conflict markers remain.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f7df65b123aee7bd1e47493457cbaa28357a23d91c53efe6ccb72bca0ed7bd66",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11414,
+    "run_id": "49949920147",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49949920147",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217013820_a75a9a3237",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11414,
+    "run_id": "49949920147"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-17T01:38:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

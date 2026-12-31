@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11225,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11225\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11229\",\"pr_number\":11229,\"branch\":\"ai/issue-11225\",\"run_id\":\"49073799618\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/49073799618\",\"changed_files\":[\".github/workflows/workflow-failure-heal-intake.yml\",\"agents.d/ipa-2026-12-12-heal-step-scripts.md\",\"changelog.d/ipa-2026-12-12-heal-step-scripts.md\",\"scripts/workflow_failure_heal.py\",\"scripts/workflow_failure_heal_intake.sh\",\"tests/test_workflow_failure_heal.py\"]}",
+  "fingerprint": "f6c4895643a16e679f4c59a26ce2254966f351c372003ecfbe8fd23ca4bc570c",
+  "lineage": {
+    "issue_number": 11225,
+    "parent_ids": [],
+    "pr_number": 11229,
+    "run_id": "49073799618",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49073799618",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11229"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261213070317_a861ad76a0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11225,
+    "level": "run",
+    "pr_number": 11229,
+    "run_id": "49073799618"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11225: https://github.com/shubhodeep1/coding-workflows/pull/11229",
+  "timestamps": {
+    "created_at": "2026-12-13T07:03:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_poll_test_subsets.py:44-45 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: A delta run that selects only tests/test_orchestrate_poll_process.py sets delta_owner_jobs to \",orchestrate-poll,\", so tests-system-python (ci.yml line 2823) is skipped. The offloaded half of the poll tests (OFFLOAD_MODULUS=2, OFFLOAD_RESIDUE=1) and the fast-fail tests then run nowhere. Related locations: scripts/ci_main_delta.sh lines 315-328 and 773-785, ci.yml lines 2327, 3406-3412 and 3615.\n  WHY: A regression in the unrun half can merge with green CI. The gap predates this PR, but the PR widens the unrun share from about 1/3 to about 1/2. Reviewers rated it MAJOR. This ledger maps MAJOR to high; no reviewer used a different severity.\n- tests/test_ci_poll_test_sharding.py:10795-10807 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The docstring of PollSliceOffload11291ContractTest and the name test_offload_is_one_third still say 1/3 on eight legs, but the assertions now accept 1/2 on twelve legs.\n  WHY: Nothing breaks at runtime, but failure messages describe the old contract. The reviewer rated it NIT, which this ledger maps to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ci_poll_test_subsets.py:44-45 (with .github/workflows/ci.yml line 2823, and scripts/ci_main_delta.sh lines 315-328 and 773-785) | severity=MAJOR | confidence=4\n  PROBLEM: A delta run that selects the poll module sets delta_owner_jobs to \",orchestrate-poll,\", so tests-system-python is skipped. That job is the only home of the offloaded unit tests (lines 3406-3412) and of the implementation-failed fast-fail (line 3615). About half of the module's tests run nowhere.\n  WHY: The lint final gate only requires the owner jobs to succeed, so a regression can still give a green ci/final. The PR moves the unrun share from about 1/3 to about 1/2. The suggested fix is to also accept ',orchestrate-poll,' in the tests-system-python `if:` at line 2823.\n- tests/test_ci_poll_test_sharding.py:10795, 10807 | severity=NIT | confidence=3\n  PROBLEM: The docstring of PollSliceOffload11291ContractTest and the name test_offload_is_one_third still say 1/3 on eight legs, but the assertions now accept 1/2 on twelve legs.\n  WHY: This is a readability issue only. The suggested fix is a one-line docstring note.\n- HARDENING_SUGGESTIONS: (1) .github/workflows/ci.yml lines 3432-3443, the offload step: check that CI_POLL_OFFLOAD_LEGS has no duplicates (about 4 lines). (2) tests/test_ci_poll_test_sharding.py line 10795: append \"(widened to 1/2 on twelve legs by #11659)\" (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/ci_poll_test_subsets.py:44-45 (with .github/workflows/ci.yml line 2823 and scripts/ci_main_delta.sh lines 315-328) | severity=MAJOR | confidence=3\n  PROBLEM: On a push-to-main delta run that selects only the poll module, delta_owner_jobs is \",orchestrate-poll,\", so tests-system-python is skipped. The offload step therefore does not run, and about 1/2 of the module goes unrun, up from about 1/3.\n  WHY: A regression in the unrun half can merge to main. PR and non-delta runs are not affected. The gap predates this PR and the change enlarges it.\n- HARDENING_SUGGESTIONS: ci.yml offload step: validate that each CI_POLL_OFFLOAD_LEGS entry is a non-negative integer below strategy.job-total (about 6 lines, optional). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml (orchestrate-poll delta gate at line 2327; tests-system-python delta gate at line 2823; remaining-only execution at lines 2442-2455; fast-fail execution at lines 3615-3636; split at scripts/ci_poll_test_subsets.py:44-45) | severity=MAJOR | confidence=5\n  PROBLEM: Delta routing selects orchestrate-poll as the sole owner of tests/test_orchestrate_poll_process.py, but that job runs only the remaining subset. The fast-fail subset and the widened offload subset run on tests-system-python, which is skipped.\n  WHY: tests/test_ci_main_delta.py:1584-1592 shows delta_owner_jobs contains only orchestrate-poll, so the fast-fail tests and half of the post-fast-fail tests go unrun. The change widens the omitted share from about 1/3 to about 1/2.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_poll_test_subsets.py:44-45 (with ci.yml line 2823, scripts/ci_main_delta.sh lines 315-328 and line 776) | severity=MAJOR | confidence=4\n  PROBLEM: On a delta run that selects only tests/test_orchestrate_poll_process.py, delta_owner_jobs is \",orchestrate-poll,\", so tests-system-python is skipped. Neither the offload subset (now about half the module, ci.yml lines 3406-3412) nor the fast-fail subset runs.\n  WHY: A regression in the odd-index half or in the fast-fail tests can merge to main with green CI. The gap existed since #11155/#11291 and this PR widens the unrun share from about 1/3 to about 1/2.\n- TASK COMPLETENESS / INTENT GAPS: none unmet. The AD-1 approach (offload widened to 1/2 on twelve legs) was delivered with timeout-minutes and job/step names untouched.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0ae2facc473837fa56932cc172d76e523f5d4df0476dc5e28188030cf3e4ddb0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12128,
+    "run_id": "51918020341",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51918020341",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226085641_fb0526be48",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12128,
+    "run_id": "51918020341"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T08:56:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

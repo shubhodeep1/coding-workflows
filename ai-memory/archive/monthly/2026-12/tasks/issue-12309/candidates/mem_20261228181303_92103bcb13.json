@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The forms `printf '%s' \"$x\" | grep -q` and `printf \u2026 \"$x\" | head` also appear about 43 times in 24 files outside `files_touched`. These include `scripts/review_apply_fixes.sh`, `scripts/review_commit_changes.sh`, `scripts/review_autofix_step_evaluate_gate.sh`, `scripts/unblock_judge.sh`, `scripts/workflow_failure_heal_*_report.sh` and `.github/workflows/forward-merge-stable-to-main.yml`. How should this issue handle them?\nChoices:\n- A: Keep `files_touched` as it is. Leave those 43 lines unchanged and count them by file in the new `EARLY_EXIT_BASELINE`, so only the test file mentions those paths. Because the baseline has to name the 24 paths, the plan will name them again and automatic approval will be withheld again. A maintainer then has to reply `/approved`.\n- B: Widen the scope to the whole goal. A trusted maintainer adds the 24 flagged paths to `files_touched` in the issue body. The implementer then converts every line whose text can span several lines in those files too, using the same here-string rules and empty-text check. The new baseline then holds only the one-line lines kept on purpose (titles, label names, logins, `head -n 1` results). This matches how #12291 brought `BASELINE` to zero. (RECOMMENDED)\n- C: Keep `files_touched` as it is. Have the new guard scan only the files in `files_touched` instead of every file under `scripts/*.sh` and `.github/workflows/*.yml`. New lines of either form in other files would then go undetected. This drops the issue's request that the guard count every line left, and its goal.",
+  "fingerprint": "f36a9be3b141aee10952d92fa5a5e9a8299958892bb52f9d6c11abcf588f85dd",
+  "lineage": {
+    "issue_number": 12309,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52354830483",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52354830483",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261228181303_92103bcb13",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12309,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52354830483"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12309 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-28T18:13:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

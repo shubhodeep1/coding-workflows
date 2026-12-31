@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/apply_analysis_on_main.sh:1045-1084 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The stall-dispatch marker-cap warning at lines 1045-1047 says \"dispatching the newest other doc instead\" before the branch-tip existence loop (lines 1060-1084) runs, so when every remaining doc in `docs_output` is gone from the dispatch branch tip, the run ends via `skip_dispatch source_doc_removed` (line 1083) with nothing dispatched.\n  WHY: The pinned checkout and the dispatch branch tip can differ (the #7021/#7022 scenario documented at lines 1052-1058), so this case is reachable and the stderr warning claims a dispatch that never happens; only stderr is affected, and stdout parsing and the dispatch decision do not change. All three reviewers rated it SEVERITY: NIT, which is mapped to low here; anthropic_claude-opus-5_5 confirmed the ordering but treated it as a hardening suggestion, not a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/apply_analysis_on_main.sh:lines 1045-1047 (marker-cap warning, \"dispatching the newest other doc instead\"). The branch-tip existence loop runs later, at lines 1060-1083, and ends in `skip_dispatch source_doc_removed`. | severity=NIT | confidence=4\n  PROBLEM: The warning is written before the branch-tip check runs; if every doc left in `docs_output` was deleted on the dispatch branch tip, the run skips with `source_doc_removed` and dispatches nothing, after the warning has already said a doc will be dispatched.\n  WHY: The case needs a stall dispatch, `docs_rc` of 3, no audit doc found, and every remaining doc gone from the branch tip (the #7021 purge scenario); only the stderr annotation is wrong, and stdout parsing and the dispatch decision are unaffected.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/apply_analysis_on_main.sh:1045-1046; 1062-1083 | severity=NIT | confidence=4\n  PROBLEM: The marker-cap warning says it is \u201cdispatching the newest other doc\u201d before the script checks that any candidate still exists on the dispatch branch.\n  WHY: When every candidate has been removed from that branch, the selection loop finds no `selected_doc` and exits with `reason=source_doc_removed`, so the warning claims a dispatch that did not happen.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/apply_analysis_on_main.sh:lines 1045-1047 (new warning), interacting with the branch-tip existence loop at lines 1060-1084 and `skip_dispatch source_doc_removed` at line 1083 | severity=NIT | confidence=4\n  PROBLEM: On a stall dispatch where the marker-search cap ends the past-cap audit search with no audit doc found (`stall_audit_docs` empty, `docs_rc` = 3), the `::warning::` says \"dispatching the newest other doc instead\" before the branch-tip existence check runs; if every doc in `docs_output` has been purged on the tip, `selected_doc` stays empty and the run exits via `skip_dispatch source_doc_removed` with nothing dispatched.\n  WHY: The dispatch branch tip can differ from the cycle's pinned checkout (the #7021/#7022 scenario documented at lines 1052-1058), so an operator reading the warning would believe a project was dispatched when it was not, which undermines the #11400 Visibility requirement; only stderr is affected.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a8e22080fdc956ea6746bb655a60668f3ae6c115741fca8f62e165fdf0dfe135",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11475,
+    "run_id": "50304656468",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50304656468",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218142129_4037f2d640",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11475,
+    "run_id": "50304656468"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T14:21:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

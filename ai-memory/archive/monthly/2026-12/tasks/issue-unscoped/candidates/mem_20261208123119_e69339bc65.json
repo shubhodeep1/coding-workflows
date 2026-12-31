@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:622 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `IMPLEMENT_APPROVAL_HOLD_PREFLIGHT_ENABLED` row contains the literal path `scripts/.gitignore`, a file generated at runtime that git does not track. `tests/inventory_parity.py` (pattern at line 47, `validate_secondary_documents` at lines 237-243) rejects it as an \"unexpected tracked-surface reference\".\n  WHY: The `quick / static-checks` CI check on head be92c069 (run 48051738845) already fails with \"FAIL: README.md:622: unexpected tracked-surface reference scripts/.gitignore\" and exits 1. An entry in `tests/inventory_exemptions.txt` cannot fix it, so the sentence must be reworded without the literal path. All reviewers said BLOCKER, mapped here to critical.\n- agents.d/10930-approval-hold-preflight.md:4 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment contains the same literal `scripts/.gitignore` reference. `tests/inventory_parity.py` folds agents.d fragments into agents.md (`_secondary_document_text`, lines 139-147), so the folded text at agents.md:3375 fails the same tracked-surface check.\n  WHY: The same `quick / static-checks` job fails with \"FAIL: agents.md:3375: unexpected tracked-surface reference scripts/.gitignore\". An exemption entry cannot fix it, so the literal path must be reworded out. All reviewers said BLOCKER, mapped here to critical.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:622; agents.d/10930-approval-hold-preflight.md:4 (folded into agents.md:3375) | severity=BLOCKER | confidence=5\n  PROBLEM: Both documents now contain the literal path `scripts/.gitignore`. The tests/inventory_parity.py line 47 pattern `(?<![A-Za-z0-9_./-])(?:\\./)?scripts/[A-Za-z0-9_./-]+` matches it, and `classify_surface_path` puts it in \"Scripts\" (line 27). Lines 161-165 extract it from code spans, and `validate_secondary_documents` reports it at lines 240-243 as \"unexpected tracked-surface reference\", because the file is generated at runtime (implement.yml:1769) and not tracked.\n  WHY: `quick / static-checks` on head be92c069 fails with \"FAIL: README.md:622: unexpected tracked-surface reference scripts/.gitignore\" and \"FAIL: agents.md:3375: unexpected tracked-surface reference scripts/.gitignore\". An exemption cannot fix it, because `main()` lines 261-263 fail any exemption not in `all_expected`. The fix is to reword both sentences without the literal path. `scripts/<entry>` and `scripts/` followed by a backtick do not match, and the changelog.d fragment is not scanned.\n- Non-findings noted: the consumer-repo filter (.github/workflows/implement.yml lines 2709-2722) matches scripts/implement_commit_changes.sh lines 379-402 and fails open. The trust boundary is fine (`python3 -I -B`, secrets stripped, symlink check). All #10930 deliverables are present. The copilot-pull-request-reviewer `custom_instructions_too_large` (HTTP 422) is a tool configuration issue outside this PR. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:622; agents.d/10930-approval-hold-preflight.md:4; tests/inventory_parity.py:47, 159-165, 237-243 | severity=BLOCKER | confidence=5\n  PROBLEM: Both documentation references contain the literal `scripts/.gitignore`, which the tracked-surface reference checker treats as a path. That file is generated at runtime and is not part of the tracked inventory.\n  WHY: `tests/inventory_parity.py` rejects references that are not in the tracked surface. The PR's `quick / static-checks` run fails with `unexpected tracked-surface reference scripts/.gitignore` for both README.md and the assembled agents.md.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:622 | severity=BLOCKER | confidence=5\n  PROBLEM: The `IMPLEMENT_APPROVAL_HOLD_PREFLIGHT_ENABLED` row contains the literal path `scripts/.gitignore`, a runtime-generated file (written by the implement job, `scripts/stage_workflow_support.sh`) that is not tracked. `tests/inventory_parity.py` (TRACKED_REFERENCE_PATTERNS, line 47) extracts it, and `validate_secondary_documents` (lines 219-243) rejects it.\n  WHY: `quick / static-checks` fails and exits 1 (run 48051738845: \"FAIL: README.md:622: unexpected tracked-surface reference scripts/.gitignore\"). An exemption cannot fix it, so the line must be reworded (e.g. \"the fetched helpers listed in the generated scripts ignore file\").\n- agents.d/10930-approval-hold-preflight.md:4 | severity=BLOCKER | confidence=5\n  PROBLEM: The fragment carries the same literal `scripts/.gitignore` reference. It is folded into agents.md by `_secondary_document_text` (lines 139-147, via `tests/agents_doc.py`), so agents.md:3375 is rejected.\n  WHY: The same job fails (\"FAIL: agents.md:3375: unexpected tracked-surface reference scripts/.gitignore\"). The fix is to reword and drop the literal path.\n- Note: the copilot-pull-request-reviewer `custom_instructions_too_large` (HTTP 422) is a Copilot configuration error that references no file in this PR.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e4c46662b070601f8d0d8b370390496de6986efd36d13f47de3c3e1216e4af83",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10934,
+    "run_id": "48051738773",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48051738773",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208123119_e69339bc65",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10934,
+    "run_id": "48051738773"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T12:31:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

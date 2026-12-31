@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_cancelled_rerun.py:2282-2301 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `_ftf` fake_run in the `failing-test-files` test returns the job log for any argv and never checks for `--allow-escape-sequences`, so the `_job_failing_found` read at scripts/ci_cancelled_rerun.py:1731 is not covered for the flag.\n  WHY: If a later edit drops the flag, every test still passes while real runners report `FAILING_TEST_FILES ... unreadable=N files=0`, which is the regression this PR fixes. Reviewers rated it NIT (mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_ci_cancelled_rerun.py:2282-2301 | severity=NIT | confidence=4\n  PROBLEM: The `_ftf` fake_run and `test_failing_test_files_reads_the_given_job_logs` check only `call[2]` (the endpoint). They never check for `--allow-escape-sequences` on the `_job_failing_found` read (scripts/ci_cancelled_rerun.py:1731). The fake `gh` in tests/test_review_rb_judge_red_check_repair.py (lines 108-112) also serves job logs without checking the flag.\n  WHY: The code is correct today. If the flag is later dropped, every test still passes and `failing-test-files` quietly reports `unreadable=N files=0` again.\n- HARDENING: tests/test_ci_cancelled_rerun.py `_ftf` fake_run, lines 2287-2288. Return `mock.Mock(returncode=1, stdout=b\"\", stderr=b\"use --allow-escape-sequences\")` when the flag is not in cmd (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_ci_cancelled_rerun.py:2282-2301 | severity=NIT | confidence=4\n  PROBLEM: The fake `gh` in `_ftf` returns the log for any argument list and the test asserts only `call[2]`. This is the only coverage of the `_job_failing_found` read at scripts/ci_cancelled_rerun.py:1731.\n  WHY: Nothing fails today. If the flag is dropped, every test still passes, and runners would report `unreadable=N files=0`. The refusing stub in tests/test_review_final_ci.py covers the `classify-delta-own` path only.\n- HARDENING: scripts/issue_pr_audit.py `GhTransport._run`, `subprocess.run(..., text=True)` at line 522. A log with invalid UTF-8 raises `UnicodeDecodeError`, which `_run` does not catch. Suggested fix: add `errors=\"replace\"` (1 line).\n- HARDENING: scripts/issue_pr_audit.py `tail_log` (around line 1406) and its `CONTROL_RE`. `CONTROL_RE` strips only the ESC byte, so ANSI fragments such as `[36;1m` now reach the model input. Suggested fix: strip full ANSI sequences with `re.sub(r\"\\x1b\\[[0-9;]*[A-Za-z]\", \"\", text)` (2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_ci_cancelled_rerun.py:2282-2301 | severity=NIT | confidence=4\n  PROBLEM: The `failing-test-files` test fake accepts the job log without checking for `--allow-escape-sequences`. The exercised code is scripts/ci_cancelled_rerun.py:1731.\n  WHY: If the flag is removed from `_job_failing_found`, the test still passes, although runner `gh` rejects the log and the production command returns no test filenames.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_cancelled_rerun.py:2282-2300 | severity=NIT | confidence=4\n  PROBLEM: The `_ftf` fake_run (tests/test_ci_cancelled_rerun.py:2282-2288) returns the log for any argv, and the assertion at :2300 checks only `call[2]`. The stand-in guard added in tests/test_review_final_ci.py:73 covers `_job_log_text` (scripts/ci_cancelled_rerun.py:1720) but not `_job_failing_found` (scripts/ci_cancelled_rerun.py:1731, used by scripts/review_rb_judge.sh:3152).\n  WHY: If the flag is later dropped, every test still passes while runner `gh` refuses the log. `FAILING_TEST_FILES` would silently report `unreadable=N files=0` and the review-blocked judge's test-file selection would degrade.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "400ae4c332ebfb5d25851462f4dffa9e63dc560162a0fa97748aff2f7aa0abaf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12427,
+    "run_id": "52354684610",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52354684610",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228183317_bf56a596f8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12427,
+    "run_id": "52354684610"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T18:33:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should the plan handle `tests/test_ci_poll_test_sharding.py`? It requires `timeout-minutes >= 135` for both release workflows and checks the inline orchestrate-poll step body: the `NR % total == n` awk split, `CI_POLL_TEST_SHARDS` defaulting to `'4'`, `wait \"${shard_pid}\"` before the failure count, and running itself before sharding.\nChoices:\n- A: Add `tests/test_ci_poll_test_sharding.py` to `files_touched`. Change only its timeout check: `test-and-mark-stable.yml` gets the new timeout of about 45, and `mark-stable.yml` keeps its own floor of at least 135 (that workflow is not changed). The orchestrate-poll step body stays inline in the workflow; each of the 5 legs first takes its `NR % total == leg` group, the way CI's `poll-group` does, and then runs today's inner shards. That way the body checks stay as they are. (RECOMMENDED)\n- B: Same as A, but the orchestrate-poll step body also moves into `scripts/release_gate_validate_scripts_leg.sh`, and the body checks are changed to read the script instead of the step's `run:`. This is a larger change to the test file.\n- C: Leave `tests/test_ci_poll_test_sharding.py` out of scope. The job keeps `timeout-minutes: 135`, which goes against the issue's target of about 45, and only the legs are added.\nQ2: Where should the unit-test command list live? AD-1 put it in a script or data file, which conflicts with registration tests that search the text of `test-and-mark-stable.yml` for exact invocation lines.\nChoices:\n- A: Keep every command line in the \"Unit tests\" step's `run:` in `test-and-mark-stable.yml`, for example as a heredoc list. The step sends that list to `scripts/release_gate_validate_scripts_leg.sh`, which keeps the lines where `NR % total == index` and runs them unchanged. Each invocation string stays in the workflow text, so the registration tests outside the scope still pass. The new test reads the same list from the YAML. (RECOMMENDED)\n- B: Move the list into a data file under `scripts/`, as AD-1 said, and add to `files_touched` every test that searches `test-and-mark-stable.yml` for an invocation string (at least `tests/test_conflict_manifest_union_contract.py` and `tests/test_review_synthesise_smoke.py`), changing them to read the data file.",
+  "fingerprint": "00094b7cd11e9dfdd13990af316691be90f7a18d1f8105c49982966affdd83fd",
+  "lineage": {
+    "issue_number": 11674,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50957653346",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50957653346",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261222025730_4faa84081a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11674,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50957653346"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11674 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-22T02:57:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

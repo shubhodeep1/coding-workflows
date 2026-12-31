@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:3410 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The supplied check-run log reports exit 143 after the runner received a shutdown signal, so run `review / codex-agent` (run 47296706224) did not complete its reviewer stage.\n  WHY: Runner shutdown terminated the reviewer subprocess and failed the check; the log does not map this failure to a defect in the PR diff (source labeled it SEVERITY: MAJOR, mapped here to high).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/review_autofix.yml:3410 | severity=high | confidence=5\n  PROBLEM: The supplied check-run log reports exit 143 after the runner received a shutdown signal, so run `review / codex-agent` (run 47296706224) did not complete its reviewer stage.\n  WHY: Runner shutdown terminated the reviewer subprocess and failed the check; the log does not map this failure to a defect in the PR diff (source labeled it SEVERITY: MAJOR, mapped here to high).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5d18787f513f910baf6dd9e682411821c85ed42a3a782f3c7e62ffba2203da90",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10657,
+    "run_id": "47319266473",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47319266473",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204112936_a8ebb01144",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10657,
+    "run_id": "47319266473"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-04T11:29:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

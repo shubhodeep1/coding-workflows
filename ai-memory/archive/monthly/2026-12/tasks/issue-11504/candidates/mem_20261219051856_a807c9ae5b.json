@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11504,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11504\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11516\",\"pr_number\":11516,\"branch\":\"ai/issue-11504\",\"run_id\":\"50440798542\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/50440798542\",\"changed_files\":[\"changelog.d/11504-poller-test-network-git-guard.md\",\"tests/test_orchestrate_poll_process.py\"]}",
+  "fingerprint": "2c4033b03c80ddda9b4284e370df3876182cdc5f71ccc965ca08587f4e4e7c81",
+  "lineage": {
+    "issue_number": 11504,
+    "parent_ids": [],
+    "pr_number": 11516,
+    "run_id": "50440798542",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50440798542",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11516"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261219051856_a807c9ae5b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11504,
+    "level": "run",
+    "pr_number": 11516,
+    "run_id": "50440798542"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11504: https://github.com/shubhodeep1/coding-workflows/pull/11516",
+  "timestamps": {
+    "created_at": "2026-12-19T05:18:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

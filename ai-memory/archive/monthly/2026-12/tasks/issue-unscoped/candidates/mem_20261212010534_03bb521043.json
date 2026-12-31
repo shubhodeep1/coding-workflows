@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11167: \"switch tests that read moved bodies\" so contract tests keep checking the code that actually runs after the move (tests that read moved bodies are updated to match)\n  expected_change_site: tests/test_test_and_mark_stable_gh_rate_limit_routing.py, STEP_SCRIPTS tuple (lines 35-50) and _all_raw_reads() (lines 402-410)\n  confidence=[4]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR does not change tests/test_test_and_mark_stable_gh_rate_limit_routing.py, STEP_SCRIPTS (lines 35-50) omits all five new scripts (scripts/stable_e2e_step_validate_prerequisites.sh, scripts/stable_e2e_step_hot_poller_guard.sh, scripts/stable_e2e_step_create_issue.sh, scripts/stable_e2e_step_wait_clarify.sh, scripts/stable_e2e_step_orchestrator_scripts.sh), and _all_raw_reads() scans only STEP_SCRIPTS plus raw workflow run: bodies, so test_gate_reads_go_through_rate_limit_aware_helpers (lines 542-556) no longer scans these bodies and a future raw gh read would pass CI (#10225 regression class). Severity MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\nTASK_GAP:\nRequirement: Issue #11167 says to \"switch tests that read moved bodies\" so contract tests keep checking the code that actually runs after the move.\nExpected change site: tests/test_test_and_mark_stable_gh_rate_limit_routing.py, the STEP_SCRIPTS tuple at lines 35-50.\nEvidence of absence: The PR does not change this file. _all_raw_reads() (lines 402-410) scans only STEP_SCRIPTS plus raw workflow run: bodies from _workflow() (WORKFLOW.read_text at line 346, no expansion). None of the five new scripts is in STEP_SCRIPTS, so test_gate_reads_go_through_rate_limit_aware_helpers (lines 542-556) no longer scans them. SEVERITY: MAJOR. ISSUE_CONFIDENCE: 4\nHARDENING_SUGGESTIONS: add the five scripts to STEP_SCRIPTS with a \"# #11167\" comment (about 6 lines); assert TEST_AND_MARK_STABLE_STEP_SCRIPTS values appear in STEP_SCRIPTS (about 4 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\nRequirement: \"Tests that read moved bodies are updated to match,\" so contract tests continue checking the moved release-gate scripts.\nExpected change site: tests/test_test_and_mark_stable_gh_rate_limit_routing.py, STEP_SCRIPTS and _all_raw_reads().\nEvidence of absence: STEP_SCRIPTS (lines 35-50) omits all five scripts added by this PR. _all_raw_reads() (lines 402-410) scans only scripts in that tuple and raw workflow run bodies, so the moved script bodies are not checked for unallowlisted GitHub reads. SEVERITY: MAJOR. ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\nRequirement: Issue #11167: \"switch tests that read moved bodies to `expanded_review_autofix_text()`\", so every contract test that read the moved run: bodies keeps checking the code that now runs from scripts/.\nExpected change site: tests/test_test_and_mark_stable_gh_rate_limit_routing.py, STEP_SCRIPTS tuple (lines 35-50) and the raw-read scan it feeds (module docstring contract (a), lines 12-17).\nEvidence of absence: The PR diff has no hunk in this file. STEP_SCRIPTS (lines 35-50) ends with the #10910 entry and lacks all five moved scripts. Their bodies are no longer workflow run: bodies, so they are in neither scanned surface. Precedent: lines 41-45 (#10344/#10410). A future raw read in any of the five scripts would pass CI silently. SEVERITY: MAJOR. ISSUE_CONFIDENCE: 4\nMINIMAL FIX: append the five script paths to STEP_SCRIPTS with a \"# Refs #11167:\" comment; optionally assert the stable_e2e_step_ entries equal set(TEST_AND_MARK_STABLE_STEP_SCRIPTS.values()).\nHARDENING_SUGGESTIONS: file tests/test_test_and_mark_stable_gh_rate_limit_routing.py, STEP_SCRIPTS tuple lines 35-50, assert in test_gate_reads_go_through_rate_limit_aware_helpers that the registry scripts are a subset of STEP_SCRIPTS (about 4 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ef07420d80d17018b64d35bc1842f6c87675ce6f9d5d13d94983cbf500d8e619",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11175,
+    "run_id": "48906186698",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48906186698",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212010534_03bb521043",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11175,
+    "run_id": "48906186698"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T01:05:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

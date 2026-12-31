@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12216-rotate-final-ci-sweep.md:2 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment's `rotate_offset=` description is narrower than the code in two ways. First, it calls the rotated group \"non-priority\", but with the priority lane off (`PRIORITY_LANE_ENABLED=false`) every known-success head is rotated (`$known_all`, scripts/review_final_ci_sweep.sh:625). Second, its list of zero cases leaves out offset 0 when `(slot * cap) mod n == 0`.\n  WHY: Nothing fails at runtime. This is a documentation precision gap in the log-contract registry, and earlier rounds classified it as a NIT that does not block. Both reviewers gave SEVERITY: NIT, which is mapped to low here. Confidence differed: sonnet gave 2 and glm gave 3, so the max (3) is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/12216-rotate-final-ci-sweep.md:line 2, the `rotate_offset=` description (\"start offset of the rotated non-priority known-success group ... `0` when the group fits the cap or the clock is unreadable\") | severity=NIT | confidence=2\n  PROBLEM: The wording is narrower than the code. With the priority lane off, the rotated group is every known-success head, not only non-priority ones. The offset can also be `0` when `(slot * cap) mod n == 0`, for example at slot 0.\n  WHY: Nothing fails at runtime, and the log field order and names match the code. This is only a documentation precision gap, and earlier rounds already classified it as a NIT that does not block.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/12216-rotate-final-ci-sweep.md:line 2 (`rotate_offset=` description) | severity=NIT | confidence=3\n  PROBLEM: The description is narrower than the code in two ways. (1) It says \"the rotated non-priority known-success group\", but with `PRIORITY_LANE_ENABLED=false` the jq branch at scripts/review_final_ci_sweep.sh:625 rotates ALL known-success heads (`$known_all`). (2) It leaves out offset 0 when `(slot * cap) mod n == 0`. The PR's own test `test_sweep_rotation_keeps_priority_heads_first` (tests/test_review_final_ci.py:1602-1610) asserts `rotate_offset=0` at slot 0 with n=12 and cap=1, even though the group rotates. Otherwise the format, field order and formula text match the code (scripts/review_final_ci_sweep.sh:596, 618, 625, 719).\n  WHY: Nothing fails at runtime. A reader of the contractual log-prefix registry would predict the wrong `rotate_offset` values when the lane is off and when the offset wraps to 0. The reviewer notes this was previously flagged as a NIT that does not block, and raises it again only because the last run created the fragment. HARDENING_SUGGESTION (same location, about 1 line changed): reword to \"... the start offset of the rotated known-success group (non-priority heads only when the priority lane is on; `(slot * cap) mod n`, slot = epoch / 1800; `0` when the group fits the cap, when the clock is unreadable, or when the product wraps to 0)\". HARDENING_RISK_SCORE: 1. (2 related items)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "27d0e92d81f312d1b52d779a9643b358b0044afeee5573dc23e2a406aa30da82",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12296,
+    "run_id": "52175439926",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52175439926",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227215356_ea1afe505d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12296,
+    "run_id": "52175439926"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T21:53:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

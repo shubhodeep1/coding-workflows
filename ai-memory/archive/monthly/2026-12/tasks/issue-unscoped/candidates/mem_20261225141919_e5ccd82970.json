@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:2538-2626 | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: Adoption in the wait loop (2618-2626, with 2538-2554 and the re-evaluation at 2621-2624) is not memoized per wait, so it re-fires every poll tick when the gate keeps blocking on a different completed required check.\n  WHY: Each tick can cost up to 6 `actions/runs/<id>` reads plus one extra check-runs re-read and a repeated `AUTOFIX_CI_RUN_ADOPTED` line. That is roughly 270 extra reads per 45-minute wait, against the documented \"at most 6\" budget. Source labels the severity MAJOR, mapped here to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pr_checks_lib.sh:2618-2626 (with 2538-2554 and 2621-2624) | severity=high (source: MAJOR) | confidence=4\n  PROBLEM: Adoption is not memoized per wait, so it re-fires on every poll tick when the gate keeps blocking for a different completed required check.\n  WHY: Each tick can cost up to 6 direct run reads plus one extra check-runs re-read and a repeated `AUTOFIX_CI_RUN_ADOPTED` line. That is roughly 270 extra reads per wait, against the \"at most 6\" budget. `_pr_wait_memo_active` (pr_checks_lib.sh:2568) exists but nothing caches adopted ids across ticks.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7eba40d36ab023895495c2fd729319eb0f07846c09d2d657c3a586d72f981f0c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12011,
+    "run_id": "51796434840",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51796434840",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225141919_e5ccd82970",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12011,
+    "run_id": "51796434840"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-25T14:19:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

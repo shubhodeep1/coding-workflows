@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-177 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The prune loop skips only the newly deployed snapshot (guard at line 173) and never protects `${current_image}`, so the previously deployed image can be deleted when newer leftover runner-bake-* snapshots exist.\n  WHY: The promised rollback image is removed and `previous=${current_image}` is logged for an image that no longer exists. All three reviewers rated this MAJOR, which is mapped to high.\n- tools/runner_scaler/bootstrap/rebake.sh:170-177 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: A failed `doctl compute snapshot list` (the head of the prune pipeline) fails the run under `set -euo pipefail` after `doctl apps update` at line 167 has already deployed the new image.\n  WHY: The workflow's `if: failure()` Telegram alert then falsely reports that the scaler stays on its current image. All three reviewers rated this NIT, which is mapped to low.\n- tools/runner_scaler/bootstrap/rebake.sh:174-176 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: A failed snapshot delete is logged as `outcome=prune_failed` and the run stays green, so no alert fires when the delete keeps failing.\n  WHY: Snapshots beyond `REBAKE_KEEP_SNAPSHOTS` pile up (billable) without notice. Confidence is 4 (openai_gpt-6-luna and anthropic_claude-opus-5_5; z-ai_glm-5_3-flash said 3). anthropic_claude-opus-5_5 raised it only as a hardening suggestion, not a finding. Severity is NIT in the source reviews, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-177 | severity=MAJOR | confidence=3\n  PROBLEM: The prune loop spares only the snapshot it just deployed. `${current_image}` has no guard, so it survives only if it is the second-newest runner-bake-* snapshot.\n  WHY: Leftover snapshots from a failed verification delete (line 159) or a failed `doctl apps update` (line 167) can push `${current_image}` out of the kept set with the default REBAKE_KEEP_SNAPSHOTS=2. The rollback target is then deleted. Fix: add `[ \"${id}\" = \"${current_image}\" ] && continue`.\n- tools/runner_scaler/bootstrap/rebake.sh:170-177 | severity=NIT | confidence=4\n  PROBLEM: The `doctl compute snapshot list` at the head of the prune pipeline is still fatal under `set -euo pipefail`, after the new image is deployed.\n  WHY: The Telegram alert then falsely says the scaler stays on its current image. Fix: `done || log \"outcome=prune_failed reason=list\"`.\n- HARDENING_SUGGESTIONS (3 related items):\n  - line 173: protect `current_image` from pruning.\n  - line 177: append `|| log \"outcome=prune_failed reason=list\"` to `done`.\n  - line 176: also print `::warning::rebake prune failed for snapshot ${name}` in the prune_failed branch so the run summary shows it (a failed prune currently leaves the run green with no alert).\n  - HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-176 | severity=MAJOR | confidence=4\n  PROBLEM: The prune loop excludes the newly deployed snapshot but not `${current_image}`. It deletes older runner-bake-* snapshots based only on creation order.\n  WHY: Newer leftover snapshots can push the previously deployed image past `REBAKE_KEEP_SNAPSHOTS`, so it is deleted and the promised rollback image is gone.\n- rebake.sh:170-177; .github/workflows/runner-image-rebake.yml:82-93 | severity=NIT | confidence=4\n  PROBLEM: A failed snapshot-list command exits the `set -euo pipefail` pipeline after `doctl apps update` has succeeded.\n  WHY: The workflow's failure alert wrongly reports that the scaler stays on its current image.\n- rebake.sh:175-176; .github/workflows/runner-image-rebake.yml:82-93 | severity=NIT | confidence=4\n  PROBLEM: Failed snapshot deletions are turned into success after logging `outcome=prune_failed`, and the workflow alerts only on failure.\n  WHY: Repeated delete failures let billed snapshots accumulate past the retention count without any alert.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-177 | severity=MAJOR | confidence=4\n  PROBLEM: The prune loop skips only the newly deployed snapshot (guard at line 173) and never excludes `${current_image}`. A leftover unverified snapshot newer than `${current_image}`, for example after `reason=snapshot_missing` or a run that exits before deploy, takes the second-newest slot.\n  WHY: On the next successful run `${current_image}` falls into the `tail -n +3` deleted set and line 175 deletes it, although line 168 logged it as `previous=` and the README and script header promise it is kept for rollback.\n- tools/runner_scaler/bootstrap/rebake.sh:170-171 | severity=NIT | confidence=4\n  PROBLEM: The earlier fix covers only the per-snapshot delete. A failed `doctl compute snapshot list` or any other stage of the pipeline still fails `main()` under `set -euo pipefail` after `doctl apps update` at line 167.\n  WHY: The workflow's `if: failure()` Telegram step then falsely reports that the scaler stays on its current image.\n- tools/runner_scaler/bootstrap/rebake.sh:174-176 | severity=NIT | confidence=3\n  PROBLEM: A failed snapshot delete is converted to a successful exit and the workflow alerts only on `failure()`, so a persistent delete failure leaves the run green with only a log line.\n  WHY: Unpruned runner-bake-* snapshots beyond `REBAKE_KEEP_SNAPSHOTS` accumulate (billable) with no alert until an operator reads the step summary.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0db85d6203ba64f40bb85be12e970853111980bbdc3a021d2c625a592478cdfc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11381,
+    "run_id": "49803645511",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49803645511",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216135820_254504d16d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11381,
+    "run_id": "49803645511"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T13:58:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

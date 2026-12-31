@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cRun the three tests locally and confirm each finishes under 60s.\u201d\n  expected_change_site: Validation evidence for the named tests in `tests/test_orchestrate_poll_process.py` and the PR Acceptance table.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR Acceptance table marks the targets \u201cnot run.\u201d The supplied test results do not establish a local run under 60 seconds for `test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_label` after the fixture assertion change; the earlier report says that test failed because the sandbox lacked `label_contract.v1.json`. The other three reviewers looked at this same pass-1 gap and chose not to raise it: they called it a verification-evidence item, not missing code, and said CI on head bc32e8c9 covers it (76 check runs, 0 failed, 0 incomplete).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cRun the three tests locally and confirm each finishes under 60s.\u201d\n  Expected change site: Validation evidence for the named tests in `tests/test_orchestrate_poll_process.py` and the PR Acceptance table.\n  Evidence of absence: The PR Acceptance table marks the targets \u201cnot run.\u201d The supplied test results do not establish a local run under 60 seconds for `test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_label` after the fixture assertion change; the earlier report says that test failed because the sandbox lacked `label_contract.v1.json`.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "da287f131757dc3885326169768111bb79a0a25da90dcfffb81e2bad4a1da91a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11516,
+    "run_id": "50632213312",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50632213312",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220144033_b64bc95dca",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11516,
+    "run_id": "50632213312"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-20T14:40:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

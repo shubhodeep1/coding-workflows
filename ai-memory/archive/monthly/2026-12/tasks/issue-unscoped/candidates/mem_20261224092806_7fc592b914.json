@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_collect_workflow_logs.py:5356-5357 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In test_heal_prompt_last_line_wins_and_skips_malformed, the case `\" \" * 600 + _HP_LINE` does not test the HEAL_PROMPT_MAX_LINE_BYTES cap its comment describes. The anchored regex rejects the leading spaces on its own.\n  WHY: Removing the byte-length guard in _heal_prompt_from_full_logs would leave every test passing, so the bounded-line requirement is untested. Reviewers rated it NIT, and glm-5_3-flash reported it only as a hardening suggestion. The opus and sonnet reviewers gave confidence 3 and luna gave 4. glm-5_3-flash disputed the mechanism: the byte cap at scripts/collect_workflow_logs.py:3313 runs before the fullmatch at :3315. It agreed that the test would still pass without the cap.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_collect_workflow_logs.py:5356-5357 | severity=NIT | confidence=3\n  PROBLEM: The case `\" \" * 600 + _HP_LINE` fails HEAL_PROMPT_LINE's anchored fullmatch on its own, so it never exercises the length cap its comment describes.\n  WHY: Deleting the HEAL_PROMPT_MAX_LINE_BYTES check would leave all tests passing. The suggested fix is `_HP_LINE + \" \" * 600`.\n- HARDENING_SUGGESTIONS: replace `\" \" * 600 + _HP_LINE` with `_HP_LINE + \" \" * 600` (about 1 line changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_collect_workflow_logs.py:test_heal_prompt_last_line_wins_and_skips_malformed (last `malformed` entry) | severity=NIT | confidence=3\n  PROBLEM: The 600 leading spaces make HEAL_PROMPT_LINE.fullmatch fail by itself, so the case never shows that the HEAL_PROMPT_MAX_LINE_BYTES skip does anything. The comment overstates what the case tests.\n  WHY: If the line-byte cap were removed, every test would still pass.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_collect_workflow_logs.py:5356-5357 | severity=NIT | confidence=4\n  PROBLEM: The oversized-line case has 600 leading spaces, so the anchored regex rejects it independently of the line-length guard.\n  WHY: A regression that removes the byte-length guard would go undetected by this test.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_collect_workflow_logs.py:test_heal_prompt_last_line_wins_and_skips_malformed (last `malformed` entry) | hardening suggestion\n  PROBLEM: The comment \"Over HEAL_PROMPT_MAX_LINE_BYTES even though the tokens would match.\" is inaccurate. The leading spaces mean the anchored regex would reject the line regardless.\n  WHY: Removing the byte-cap check in _heal_prompt_from_full_logs would leave every test green and the cap untested. The suggested fix is to reword the comment or drop the case. A true cap test would need to monkeypatch HEAL_PROMPT_MAX_LINE_BYTES below a valid line's ~172 bytes. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4a5fd2dbb814c676710c92e6f027d74dfd7cb25e36d5e54697826bb95186f051",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11936,
+    "run_id": "51550725625",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51550725625",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224092806_7fc592b914",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11936,
+    "run_id": "51550725625"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T09:28:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

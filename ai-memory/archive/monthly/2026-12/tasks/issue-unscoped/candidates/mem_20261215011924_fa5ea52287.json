@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_lib.py:4888-4893 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `classify_unrouted_blocked_issues` checks `is_reclarify_command_body` (lines 4744-4755 / 4749-4755) before it checks for a leading `/answer` or `/approved`. Because that function also matches `/reclarify` on a later line (\"\\n/reclarify\" in text, line 4752), a reply such as `/answer B\\n/reclarify if needed` is classified with command=\"/reclarify\".\n  WHY: If no pending run is found, `detect_unrouted_blocked_comments` (scripts/orchestrate_poll_process.sh, command_unrouted case) falls to the `*` branch and posts the generic \"contains a reclarify command\" advice instead of naming the leading resume command, which goes against the issue's \"make the advice name the command it saw\". Both flagging reviewers gave SEVERITY: NIT, mapped here to low. anthropic_claude-opus-5_5 confirmed the behaviour is real but declined to report it, calling it a wording NIT below the bar: the advice is accurate, the pending-run check still runs, the code is not in LAST RUN DIFF, and it is not a runtime failure.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Note: it checked the openai_gpt-6-luna finding (scripts/orchestrate_lib.py lines 4888-4893; is_reclarify_command_body lines 4744-4755) and confirmed the behaviour is real. It declined to report it as a defect and called it at most a wording NIT.\n- Note: it verified the last-run changes as correct: the date fallback chain in `_unrouted_pending_issue_run` (scripts/orchestrate_poll_process.sh lines 976-984), the return-3 page-cap path, the caller's rc handling (lines 1058-1064), and `|| pending_lookup_rc=$?` under `set -e`.\n- Note: TASK COMPLETENESS NONE. It listed two intentional deviations from the issue and said neither is a gap: the switch is not passed on from a repository variable (documented as job-environment-only), and the lookup uses a bounded 30-minute `created` window with up to 3 pages (documented).\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_lib.py:classify_unrouted_blocked_issues, lines 4888-4892 | severity=NIT | confidence=4\n  PROBLEM: The classifier checks `is_reclarify_command_body` before it checks for a leading `/answer` or `/approved`. Because `is_reclarify_command_body` also matches `/reclarify` on a later line, a reply such as `/answer B\\n/reclarify if needed` is classified with `command=\"/reclarify\"`.\n  WHY: When no pending run is found, the detector posts generic `/reclarify` advice instead of naming the leading resume command, contrary to the requested behavior.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_lib.py:classify_unrouted_blocked_issues, lines 4888-4893; is_reclarify_command_body, lines 4749-4755 | severity=NIT | confidence=4\n  PROBLEM: The classifier checks is_reclarify_command_body before _unrouted_resume_command. is_reclarify_command_body matches `/reclarify` on a later line (\"\\n/reclarify\" in text, line 4752), so a reply that starts with `/answer` or `/approved` is classified with command=\"/reclarify\". The shell `case` in detect_unrouted_blocked_comments (scripts/orchestrate_poll_process.sh, command_unrouted case) then falls to `*` and posts the generic \"contains a reclarify command\" advice.\n  WHY: A reply whose first line is `/answer waited for #10693 closed` and which mentions `/reclarify` later gets advice naming `/reclarify` instead of `/answer`, which goes against \"make the advice name the command it saw\". The advice text is still safe (fixed literals only), so this is an advisory mismatch, not a crash.\n- HARDENING_SUGGESTION: scripts/orchestrate_lib.py classify_unrouted_blocked_issues, lines 4888-4893: call _unrouted_resume_command first and fall back to is_reclarify_command_body only when it returns \"\" (2-line reorder, about 4 lines changed).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7c34ba951d02cf7c7b4e8bf7a47582c7a877478a221052240d6a80e699f78c9a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11044,
+    "run_id": "49432420243",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49432420243",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215011924_fa5ea52287",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11044,
+    "run_id": "49432420243"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T01:19:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

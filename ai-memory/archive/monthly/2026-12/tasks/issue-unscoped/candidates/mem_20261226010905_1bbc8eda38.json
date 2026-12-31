@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The same change goes to `hotfix/runner-scaler-live`, which the launcher runs from.\"\n  expected_change_site: the copy of `tools/runner_scaler/bootstrap/runner-boot.sh` on the `hotfix/runner-scaler-live` branch\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: PR diff updates `tools/runner_scaler/bootstrap/runner-boot.sh` on the PR branch only, no change to the launcher's `hotfix/runner-scaler-live` copy, the hotfix branch is not in this checkout, the PR description presents it as a separate push, and the previous autofix round deferred it (severity disagreement: openai_gpt-6-luna BLOCKER, anthropic_claude-sonnet-5_5 NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP:\n  Requirement: \"The same change goes to `hotfix/runner-scaler-live`, which the launcher runs from.\"\n  Expected change site: the copy of `tools/runner_scaler/bootstrap/runner-boot.sh` on the `hotfix/runner-scaler-live` branch.\n  Evidence of absence: this PR's diff touches only the PR branch, and the hotfix branch is not in this checkout. The PR description presents it as a separate push, and the previous autofix summary already deferred it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"The same change goes to `hotfix/runner-scaler-live`, which the launcher runs from.\"\n  Expected change site: `hotfix/runner-scaler-live`, in its copy of `tools/runner_scaler/bootstrap/runner-boot.sh`.\n  Evidence of absence: The PR diff updates `tools/runner_scaler/bootstrap/runner-boot.sh` on the PR branch, but contains no change to the launcher's `hotfix/runner-scaler-live` copy.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "739516cdc7dffe255f315db65910a609052367608382baac0bf7b3c03684e179",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12042,
+    "run_id": "51872478180",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51872478180",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226010905_1bbc8eda38",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12042,
+    "run_id": "51872478180"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T01:09:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

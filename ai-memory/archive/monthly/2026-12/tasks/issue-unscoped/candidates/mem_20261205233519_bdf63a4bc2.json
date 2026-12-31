@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_issue_ledger.sh:2282-2283 | severity=low | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The new `paired_live_copy_note` logic is gated on `REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_ACTIVE` but is evaluated without its own `REVIEW_UNREACHABLE_ACTIVE` check, so it is fragile.\n  WHY: The outer `if` on `REVIEW_UNREACHABLE_ACTIVE` prevents the problem today, but a later change to the outer scope or the check order could make the branch run unexpectedly. The reviewer rated this a NIT, which is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_issue_ledger.sh:2282-2283 | severity=NIT | confidence=2\n  PROBLEM: The new `paired_live_copy_note` logic is gated on `REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_ACTIVE` but is evaluated without its own `REVIEW_UNREACHABLE_ACTIVE` check, so it is fragile.\n  WHY: The outer `if` on `REVIEW_UNREACHABLE_ACTIVE` prevents the problem today, but a later change to the outer scope or the check order could make the branch run unexpectedly.\n- TASK_GAP (reported under TASK COMPLETENESS / INTENT GAPS, but the reviewer concluded the implementation is complete and correct) | severity=NIT | confidence=4\n  Requirement: \"Add a third author-side-note branch... before the status='unreachable' branch... It sets status='accepted-residual' and appends a row to no_change_site_rows... using the same field layout plus a distinct seventh field (for example paired_live_copy). The summary text says: 'paired live copy: the parity check and the live-copy sync/pre-merge hold carry this change'. It writes nothing to UNREACHABLE_NEW_FILE.\"\n  Expected change site: scripts/review_issue_ledger.sh\n  Evidence of absence: The reviewer found the status, the appended row, the seventh field and the absence of any `UNREACHABLE_NEW_FILE` write all correct. It also found the `[ \"${paired_live_copy_note}\" = \"0\" ]` condition added to the `unreachable` branch correct. It concluded the implementation appears complete and correct.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "833de72b5fc553249cb573e4637e5c7ebf6160552eab30451a4eb73fadc44948",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10724,
+    "run_id": "47581279760",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47581279760",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205233519_bdf63a4bc2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10724,
+    "run_id": "47581279760"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-05T23:35:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

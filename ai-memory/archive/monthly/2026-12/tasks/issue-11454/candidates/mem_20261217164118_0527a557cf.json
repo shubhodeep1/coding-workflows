@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: REFRAME\nQ2: A\n\nRATIONALE:\nQ1: Options A, B and C each ask for pasted log lines from CI job `tests-system-python (22)`. That log is not in the issue, the GitHub facts or the repository, so picking any of them would loop back to the same question (data-provision guard). Option D needs proof that a re-run passed, and the GitHub facts show no re-run. The leg's work is fully defined in `.github/workflows/ci.yml`, so the planner and implementer can run that work again at the failing commit and find the failure themselves. This replaces \"paste the log\" with \"reproduce it\".\nQ2: The leading candidate cause is the HEAD commit #11412, which changed `tools/runner_scaler/bootstrap/runner-boot.sh`. If reproduction shows the script is wrong rather than a test, limiting the fix to tests would either leave the release gate red or push the fix toward a weaker test, which the fix constraints forbid. Widening the scope to that one script, plus an `agents.d/*.md` fragment only if one is needed, is the smallest change that fixes the root cause. The `tool_cache_parent_unwritable` self-check stays.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: reframe\n  inputs:\n    - `.github/workflows/ci.yml` lines 3236-3243: the matrix `system-python-shard: [0..31]`, so `strategy.job-total` = 32 and the failing leg's `strategy.job-index` = 22.\n    - `.github/workflows/ci.yml` lines 3471-3548, step \"System-Python test shard\": it collects `tests/` once with `python3 -m pytest --collect-only -q -p no:cacheprovider tests`, strips parametrization, removes duplicates, keeps the lines where `NR % 32 == 22`, then runs `python3 -m pytest -q -p no:cacheprovider -o faulthandler_timeout=300 --durations=15 <those ids>`.\n    - `.github/workflows/ci.yml` lines 4013-4017, step \"Review-blocked judge label propagation contract test\" (leg 22): `PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rb_judge_label_propagation.py`.\n    - `.github/workflows/ci.yml` lines 5273-5334 onward, step \"Regression tests wired by the CI wiring guard (part 2)\" (leg 22): the `wg2_modules` list with `wg2_shards=4`.\n    - Commit `6bd0b5dbf7eb7dcb535a91d0574276a1628835f5` on `stable` (the failing SHA; `stable` has no later commits).\n    - `changelog.d/11412-runner-boot-toolcache-parent.md`, which documents the intended behaviour of #11412.\n  steps:\n    - On a checkout of the failing SHA, with `PYTHONDONTWRITEBYTECODE=1` and TMPDIR left at the default `/tmp`, run each of leg 22's three commands exactly as `ci.yml` defines them, in this order: the shard step (index 22, total 32), the review-blocked judge contract test, then the wiring guard part 2 step body. Record which interpreter version was used. CI uses the runner's `/usr/bin/python3`, which is 3.14 on ubuntu-26.04.\n    - Write down every `FAILED tests/...::<name>` line, every collection error and every assertion or traceback. Note any test that took more than 300 seconds (the faulthandler limit), and any shard step that took close to the 30-minute leg budget.\n    - If a test fails and the test is about `runner-boot.sh`, decide which side is wrong by comparing with `changelog.d/11412-runner-boot-toolcache-parent.md`: the tool cache's parent directory is mode 1775 and group-owned by the runner user, and the boot fails with `tool_cache_parent_unwritable` otherwise. Fix the stale assertion, or fix the script under Q2.\n    - If a test in any other module fails, fix that module's real fault and keep or add a regression test in the module that failed.\n    - If every command passes locally, run the leg-22 test ids again under a Python 3.14 interpreter if one is available. If they still all pass, the plan records the failure as not reproducible (possibly transient or environmental, per the fix constraints), names the interpreter versions tried, and makes no code change.\n    - Never re-run, skip or loosen `scripts/release_ci_gate.sh` or the `tests-system-python` matrix, and never drop a test.\n  replaces_acceptance_criterion: \"Paste the failing step's name, the `FAILED tests/...::<name>` lines and the assertion or traceback from the CI log of `tests-system-python (22)`.\"\n  equivalence_argument: Leg 22 runs only the three commands listed above, and `ci.yml` defines them exactly. Running them at the failing SHA brings out the same test failure or collection error that the log would show. The only kinds of failure this cannot reproduce are a runner-specific or timeout failure, and the plan's final step records those as not reproducible instead of inventing a code fix. That is stricter than reading a log, because the fix can be checked against the same commands before the PR is opened.\n  reversibility: If a human later supplies the real log and it shows a different failure, the PR can be closed or amended. The change touches only the failing test, its module, or `runner-boot.sh` (under Q2), so reverting it is a single commit.",
+  "fingerprint": "93db606201aa2f04fd81dd6992fa493edbdce36ba54289766999c9d83e090171",
+  "lineage": {
+    "issue_number": 11454,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50102643389",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50102643389",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11454"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261217164118_0527a557cf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11454,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50102643389"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11454",
+  "timestamps": {
+    "created_at": "2026-12-17T16:41:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

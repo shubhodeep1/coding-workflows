@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:7167 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The parenthetical \"CI_OVERFLOW_MINUTES=1-9999 (job environment only; no workflow maps a repository variable to it)\" is stale, because the PR now forwards vars.CI_OVERFLOW_MINUTES at every final-CI step.\n  WHY: It has no runtime effect and is a documentation contradiction only; the fix belongs in an agents.d/ fragment (\u00a725), and earlier rounds recorded it as not blocking. Reviewers rated it NIT. anthropic_claude-opus-5_5 noted the same staleness but did not raise it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.md:7167 | severity=NIT | confidence=3\n  PROBLEM: The sentence \"CI_OVERFLOW_MINUTES=1-9999 (job environment only; no workflow maps a repository variable to it)\" is now stale, because the PR forwards `vars.CI_OVERFLOW_MINUTES` at every final-CI step.\n  WHY: It does not fail at runtime. It is a documentation contradiction only. The edit belongs in an `agents.d/` fragment (\u00a725), and a direct edit of agents.md is outside the plan grant.\n- TASK COMPLETENESS / INTENT GAPS: no unmet requirement (SEVERITY: NIT, ISSUE_CONFIDENCE: 5). Gap 1 (helper staging) and Gap 3 (forwarding) are delivered. Gap 2 (the /ci-overflow handler in tools/runner_scaler/) is deferred to PR #11583.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:7167 | severity=NIT | confidence=3\n  PROBLEM: The parenthetical \"`CI_OVERFLOW_MINUTES=1-9999` (job environment only; no workflow maps a repository variable to it)\" is now false. Eight workflow env sites forward `${{ vars.CI_OVERFLOW_MINUTES || '' }}` (review_autofix.yml:154, review_autofix_sweep.yml:1334, cancel_on_pr_close.yml:523, orchestrate_poll.yml:430/2148/2545/2943, ci.yml:6496), and README.md:328 and both changelog fragments say the variable can be set.\n  WHY: It has no runtime effect. It is a documentation-only contradiction that could mislead a future operator. agents.md is outside the plan grant, and prior rounds recorded it as not blocking.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dad2cd71e45598b0b544381df3d438427b22a64c23a1b6148595be23d01d3e2e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12091,
+    "run_id": "52018568785",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52018568785",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226224529_769dfc7a60",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12091,
+    "run_id": "52018568785"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T22:45:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

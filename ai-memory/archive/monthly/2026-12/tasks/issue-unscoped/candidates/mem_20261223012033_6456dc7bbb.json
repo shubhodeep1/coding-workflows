@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_main_cycle.sh:942-947 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Refs are sorted ascending (`sort -n -u`) and the first 20 are kept (`pfl_idx -ge 20` cap), so once more than 20 fixes are pending the newest ones are hidden under `,+more`.\n  WHY: An operator checking a current failure streak would not see the newest merged fixes. Ascending is still a defensible literal reading of the spec, so all reviewers rated it NIT. Confidence ranged from 2 to 3, and I used the highest.\n- scripts/promote_main_cycle.sh:933 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `IFS= read -r pfl_first < \"${pfl_file}\" 2>/dev/null || true`, bash applies redirections left to right, so a failed open of an unreadable fragment writes its error to stderr before `2>/dev/null` takes effect.\n  WHY: This only adds a stray stderr line with the fragment path. `|| true` keeps the cycle running. It is NIT-level log noise, and a one-line fix is `{ IFS= read -r pfl_first < \"${pfl_file}\"; } 2>/dev/null || true`. openai_gpt-6-luna gave it only as a hardening suggestion, with no severity or confidence.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/promote_main_cycle.sh:942-947 | severity=NIT | confidence=3\n  PROBLEM: IDs are sorted ascending and the cap keeps the first 20, the oldest and lowest numbers. The checkout has 105 matching fragments, so the newest fixes (11620, 11536) would always fall under `+more`.\n  WHY: The newest pending fixes are the ones most likely tied to an active failure streak, and they are hidden. Descending sort (`sort -n -u -r`) would meet the spec too, but that needs the test expectations updated. Ascending is also defensible, so this is a NIT.\n- scripts/promote_main_cycle.sh:933 | severity=NIT | confidence=4\n  PROBLEM: The stderr from a failed `<` redirect escapes the trailing `2>/dev/null`.\n  WHY: This is log noise only (a path, no content). `|| true` keeps the cycle running. The fix is `{ IFS= read -r pfl_first < \"${pfl_file}\"; } 2>/dev/null || true`.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/promote_main_cycle.sh:942-947 | severity=NIT | confidence=2\n  PROBLEM: IDs are sorted ascending and the first 20 are kept, so the newest fixes are hidden behind `,+more` once there are more than 20.\n  WHY: Ascending matches the spec literally and the tests lock that order. This is a spec-conformant behavior note, and the reviewer would not change it.\n- scripts/promote_main_cycle.sh:933 | severity=NIT | confidence=3\n  PROBLEM: Redirections apply left to right, so a failed `<` open prints an error to stderr before `2>/dev/null` takes effect.\n  WHY: This is cosmetic, since `|| true` handles the failure. It adds a stderr line carrying a path and no file content.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_main_cycle.sh:933 (hardening suggestion; no severity or confidence given)\n  PROBLEM: If an individual fragment is unreadable, the input redirection can fail before `2>/dev/null` is applied, printing a shell error with the fragment path.\n  WHY: Grouping the `read` and its input redirection before applying `2>/dev/null` fixes it. Estimated lines changed: 1.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/promote_main_cycle.sh:942-947 | severity=NIT | confidence=3\n  PROBLEM: Refs are sorted ascending and the first 20 kept, so when more than 20 fixes are pending the cap drops the highest (newest) numbers. Against today's checkout, #11536 and #11620 would be the first hidden.\n  WHY: The newest known-unreleased fixes would read like the new defects the line was meant to distinguish them from. Ascending is a defensible literal reading of \"sorted\", so this is a usefulness defect, not a spec violation.\n- scripts/promote_main_cycle.sh:933 (hardening suggestion; no severity or confidence given)\n  PROBLEM: Redirections apply left to right, so when `< \"${pfl_file}\"` fails on an unreadable fragment, `2>/dev/null` has not been applied yet and bash writes `<path>: Permission denied` to stderr.\n  WHY: This is noise only, not a failure path, because `|| true` prevents a `set -e` abort. Suggested fix: `{ IFS= read -r pfl_first < \"${pfl_file}\"; } 2>/dev/null || true`.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f902e716ce9432af0d3a2fd76ea16ec3ab75348a36fb969267b45d04e52cf78f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11760,
+    "run_id": "51210897423",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51210897423",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223012033_6456dc7bbb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11760,
+    "run_id": "51210897423"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T01:20:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

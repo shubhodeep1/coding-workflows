@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The instruction to \"replace only the retired slug with `openai/gpt-6.2-sol` and keep the other entries\" can leave other retired slugs in the standard list, such as `minimax/minimax-m3`, or a Claude slot slug that is no longer on the panel.\n  WHY: `resolve_review_tier_active_models` rejects the whole list on the first unknown slug and fails open to the full panel (`fallback_full_invalid_subset`), so the pin is silently lost. All reviewers gave NIT severity, which is mapped to low.\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra, z-ai_glm-5_3-flash]\n  PROBLEM: The unconditional \"Set `REVIEW_TIER_LITE_REVIEWER_SLUG` to `openai/gpt-6.2-sol`\" creates a new lite pin for consumers whose only stale pin is in the standard list.\n  WHY: A non-empty lite slug takes the `configured_lite` path instead of the PR-seeded draw, so Sol reviews every lite run. The rescue path also no longer applies. All reviewers gave NIT severity, which is mapped to low. The advice should say to change the lite pin only if it names Luna or Astra.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=4\n  PROBLEM: \"replace only the retired slug with `openai/gpt-6.2-sol` and keep the other entries\" assumes Luna or astra is the only slug that left the panel, but `minimax/minimax-m3` and `google/gemini-3.1-flash-lite` also left, and the Claude slot moved.\n  WHY: The stale list makes `resolve_review_tier_active_models` (scripts/review_run_reviewers.sh:1983-2005) fail open to the full panel (`fallback_full_invalid_subset`). `classify_review_tier` (lines 2141-2146) forces `full`, and an unpinned lite tier falls back to the full panel (lines 1944-1958). The fix is wording only.\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=3\n  PROBLEM: \"Set `REVIEW_TIER_LITE_REVIEWER_SLUG` to `openai/gpt-6.2-sol`\" is unconditional and can create a lite pin that did not exist before.\n  WHY: A non-empty lite slug skips the seeded draw (lines 1932-1981) and gives `configured_lite` with Sol on every lite review. Sol becomes the sole reviewer, so the rescue path no longer applies. The fix is wording only.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=5\n  PROBLEM: \"Set REVIEW_TIER_LITE_REVIEWER_SLUG to openai/gpt-6.2-sol\" also applies when only the standard list has a retired slug, and it creates a lite pin where none existed.\n  WHY: An explicit Sol pin bypasses the seeded draw from the valid standard list and selects Sol for every lite review (scripts/review_run_reviewers.sh:1913-1935, 1943-1966, 2024-2025).\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=5\n  PROBLEM: \"replace only the retired slug ... and keep the other entries\" can leave MiniMax in the list, which also left the panel (changelog.d/review-panel-trim-astra.md:4).\n  WHY: The resolver rejects the whole configured list on the first unknown slug, so the consumer runs all three reviewers instead of its intended subset (scripts/review_run_reviewers.sh:1990-2005).\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=5\n  PROBLEM: The singular \"the retired slug\" does not cover a standard list holding more than one retired reviewer, such as `openai/gpt-6-luna` and `minimax/minimax-m3`.\n  WHY: `resolve_review_tier_active_models` rejects the whole list on the first unknown slug (scripts/review_run_reviewers.sh:1990-2005) and fails open to the full panel (`fallback_full_invalid_subset`), which silently undoes the tier pin and raises review spend.\n- changelog.d/review-panel-sol-cost-cut.md:13 | severity=NIT | confidence=4\n  PROBLEM: \"Set `REVIEW_TIER_LITE_REVIEWER_SLUG` to `openai/gpt-6.2-sol`\" is unconditional, and it creates a new lite pin for consumers whose only stale pin is in the standard list.\n  WHY: A non-empty lite slug takes the configured-slug path (`models_source=configured_lite`, scripts/review_run_reviewers.sh:1983-1999) instead of the seeded draw (scripts/review_run_reviewers.sh:1943-1966). The contract tests at tests/test_review_autofix_review_pipeline_contract.py:4716-4732 and 4767-4773 pin this distinction. The advice should say to change the lite pin only when it names a retired slug.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9039cf44b01b410daa7c2c07086e8b06334dc9d98ae48445af8e9f5e3ab617ba",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10815,
+    "run_id": "47765194791",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47765194791",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207074652_74a4681fc4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10815,
+    "run_id": "47765194791"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T07:46:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

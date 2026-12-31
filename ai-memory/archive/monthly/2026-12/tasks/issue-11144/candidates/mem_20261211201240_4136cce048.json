@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Where should the implementation get the measured times (run id, the `tests-system-python (28)` and `(5)` job times, and the \"Promote cycle unit tests (moved part 1)\" and \"(moved part 3)\" step times) for at least 3 main CI runs after PR #11127?\nChoices:\nA) An operator puts them in the `/answer` reply, as one line per run: `<run_id>: leg28=<mm>m<ss>s part1=<mm>m<ss>s leg5=<mm>m<ss>s part3=<mm>m<ss>s`. The plan copies these figures into the `ci.yml` comments and uses them to decide whether to rebalance. (RECOMMENDED)\nB) The implementation reads them itself from the GitHub Actions API during the implement run. Only choose this if you know the implement run has `actions: read` access and network. The #11127 autofix editor did not, so the run would likely fail again.\nC) Wait until at least 3 main CI runs have finished after PR #11127, then answer with A. Until then, leave this issue unplanned and do not change anything.\nQ2: If the measured times show both legs are under 22m30s, should this issue still make the optional item 4 change? That fix escapes or rejects a `\"` in the `job=\"...\"` field of the `CI_BUDGET_ISSUE ... action=cooldown_bypass` log line in `scripts/ci_budget_watch.py`.\nChoices:\nA) Yes: update the `ci.yml` comments and make the item 4 escape fix, with a test in `tests/test_ci_budget_watch.py`. (RECOMMENDED)\nB) No: only update the timing comments in `ci.yml` (and rebalance the steps if needed). Leave `scripts/ci_budget_watch.py` alone.",
+  "fingerprint": "1f0c0b486746755c730bab46857037c0b786e72152e14592d8aa4ee1416955fc",
+  "lineage": {
+    "issue_number": 11144,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48865744129",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48865744129",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261211201240_4136cce048",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11144,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48865744129"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11144 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-11T20:12:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

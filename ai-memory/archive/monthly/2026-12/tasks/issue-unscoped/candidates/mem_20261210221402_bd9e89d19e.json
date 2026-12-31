@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5502-5509 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment still says \"leg 24 or leg 15\" as the budget-watch rebalancing instruction (line 5508) and \"runs once, after leg 24's shard\" (5502-5503), but part 1 is now guarded to leg 25 at line 5523.\n  WHY: The next budget-watch pass on leg 25 is pointed at the wrong leg. The change is comment-only, so CI behaviour is unchanged. All three reviewers rated it NIT.\n- .github/workflows/ci.yml:3185-3187 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment says \"Since #10894, legs 25 and 15 also run parts 1 and 2\", but #10894 placed part 1 on leg 24. Leg 25 came from #11088.\n  WHY: The comment credits the wrong PR for the leg 25 placement. The change is comment-only. All three reviewers rated it NIT.\n- .github/workflows/ci.yml:5514-5523; 3193-3196 | severity=high | confidence=3\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The 12m06s step moved to leg 25 projects to 21m35s, only 55s below the 22m30s budget-watch line. Shard times vary and have reached 17 minutes.\n  WHY: A slow shard landing on leg 25 could approach the 30-minute timeout. The severity is MAJOR in this reviewer's report. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash looked at the same risk and judged it not a defect, or only NIT, as the next finding notes.\n- .github/workflows/ci.yml:4020, 5047, 5523 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: Leg 25 now carries the maximum three guarded steps, and a roughly 17m shard plus the 12.1m step plus setup would reach the 30-minute timeout.\n  WHY: The risk only materialises if a slow shard lands on leg 25. The PR follows the issue's instruction, so the reviewer recommends no code change. Rated NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:5502-5509 and 3185 | severity=NIT | confidence=5\n  PROBLEM: The comment above the moved step still says \"leg 24 or leg 15\". Line 3185 says \"Since #10894, legs 25 and 15 also run parts 1 and 2\", but leg 25 came from #11088.\n  WHY: The next budget-watch pass on leg 25 is told to act on leg 24. The change is comment-only.\n- Verification notes (no finding): the per-leg caps for #10432, #10662 and #10894 pass on leg 25. The pass-1 MAJOR finding on leg 25 timeout risk was not confirmed. The projected 21m35s is under the 22m30s line, and the fallback is already documented.\n- HARDENING_SUGGESTIONS: change \"leg 24 or leg 15\" to \"leg 25 or leg 15\" at line 5508, and attribute leg 25 to #11088 at line 3185 (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:3185-3187 and 5502-5509 | severity=NIT | confidence=5\n  PROBLEM: The comments say part 1 runs on leg 25 \"Since #10894\", but #10894 placed it on leg 24. The budget-watch guidance still says to inspect leg 24 or leg 15.\n  WHY: Following the guidance when leg 25 is flagged sends the investigation away from the leg now carrying part 1.\n- .github/workflows/ci.yml:5514-5523; 3193-3196 | severity=MAJOR | confidence=3\n  PROBLEM: The 12m06s step is assigned to leg 25 based on one run in which the whole leg took 9m29s. That projects to 21m35s, 55s below the 22m30s threshold, and shard times have reached 17 minutes.\n  WHY: A slow shard on leg 25 plus the added step leaves the job near its 30-minute timeout, so a timeout is realistic.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:5508 | severity=NIT | confidence=5\n  PROBLEM: The remediation pointer says \"leg 24 or leg 15\" for part 1, but the step's guard moved to leg 25 (line 5523). The sibling comment in tests/test_ci_poll_test_sharding.py line 9369 was updated to leg 25.\n  WHY: The comment misdirects the next budget-watch investigation. No runtime failure.\n- .github/workflows/ci.yml:5502-5503 | severity=NIT | confidence=5\n  PROBLEM: The statement \"runs once, after leg 24's shard\" is now false, since part 1 runs after leg 25's shard. The #11088 note at 5514-5521 corrects the history but not this sentence.\n  WHY: The comment misleads the next rebalancing pass to target leg 24. It is comment-only.\n- .github/workflows/ci.yml:3185 | severity=NIT | confidence=5\n  PROBLEM: The PR changed \"legs 24 and 15\" to \"legs 25 and 15\" in a sentence attributed to #10894, which rewrites history. #10894 used leg 24, and #11088 re-guarded part 1 to leg 25.\n  WHY: A reader tracing the history gets the wrong PR credited for leg 25. It is comment-only.\n- .github/workflows/ci.yml:4020, 5047, 5523 | severity=NIT | confidence=3\n  PROBLEM: Leg 25 now carries the maximum of three guarded steps. A roughly 17m shard plus the 12.1m step plus setup would reach the 30-minute timeout, the same failure mode as leg 24's 28m44s.\n  WHY: The risk only appears if a slow shard lands on leg 25. The PR follows the issue's instruction, so no code change is recommended.\n- TASK COMPLETENESS: none. The reviewer found all the issue's deliverables present.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f69a092da74faa03eb7e73d438f3047f533cf73c5b64e9d5411d70875c9d4d15",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11093,
+    "run_id": "48656216078",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48656216078",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210221402_bd9e89d19e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11093,
+    "run_id": "48656216078"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T22:14:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

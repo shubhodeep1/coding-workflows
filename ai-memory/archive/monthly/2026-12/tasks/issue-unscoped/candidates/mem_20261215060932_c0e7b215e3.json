@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/plan.yml:4407-4411 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The \"Auto-approve clear plan\" step refuses the bundle copy of plan_base_ci_gate.sh whenever `SUPPORT_SCRIPTS_VERIFY=head_only`, so the red-base hold and WIP cap are skipped (`helper=unverified`) and `/approved` is still posted.\n  WHY: No other consumer applies this check to the bundle (gh_helpers.sh and workflow_failure_heal.py come from the same head_only bundle unverified), so it adds no trust boundary and only disables a hold-only safety control; the reviewer labelled it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/plan.yml:4407-4411 | severity=low (source: NIT) | confidence=3\n  PROBLEM: The \"Auto-approve clear plan\" step refuses the bundle copy of plan_base_ci_gate.sh whenever `SUPPORT_SCRIPTS_VERIFY=head_only`, so the red-base hold and WIP cap are skipped (`helper=unverified`) and `/approved` is still posted.\n  WHY: No other consumer applies this check to the bundle (gh_helpers.sh and workflow_failure_heal.py come from the same head_only bundle unverified), so it adds no trust boundary and only disables a hold-only safety control.\n- HARDENING_SUGGESTION: .github/workflows/plan.yml lines 4424-4425 (`|| ! type red_base_approval_hold_check pipeline_wip_cap_hold_check >/dev/null 2>&1`) | The skip diagnostic fires when either hold function is missing, although each gate needs only its own function (lines 4435 and 4472). Suggested fix: emit the skip line only when the state is not `present`, and add a separate `helper=incomplete` note naming the missing function. Estimated lines changed: 4.\n- HARDENING_SUGGESTION: .github/workflows/plan.yml line 4431 | The `::warning::` is dropped only for the exact value `false`, while `_red_base_hold_flag_on` (scripts/plan_base_ci_gate.sh line 70) also treats `0`, `no` and `off` as off, so the warning is noise. Suggested fix: use a `case` skipping the warning for `false|0|no|off`. Estimated lines changed: 3.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION: .github/workflows/plan.yml line 4431 | The warning is suppressed only when the switch is exactly `false`, but scripts/plan_base_ci_gate.sh also treats `0`, `no` and `off` as disabled, so a spurious warning is emitted. Suggested fix: normalise the switch using the helper's accepted values and suppress the warning for `false|0|no|off`. Estimated lines changed: 3.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION: .github/workflows/plan.yml line 4431 (original PR code) | The warning gate drops the `::warning::` only for the exact value `false`, while scripts/plan_base_ci_gate.sh:72-80 (documented in agents.md:2784) also treats `0`, `no` and `off` as off. Suggested fix: replace the `!= \"false\"` test with a `case` matching `false|0|no|off`, plus one test case in tests/test_plan_base_ci_gate.py. Estimated lines changed: 4.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "17e721ca019235efa09603df02cb9d93c5014e77cfe50cfca1749f2888409ac7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11328,
+    "run_id": "49470667300",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49470667300",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215060932_c0e7b215e3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11328,
+    "run_id": "49470667300"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-15T06:09:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

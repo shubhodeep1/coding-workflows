@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/check_resolver_diff.sh:249-287 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `sh_names` scans shell one line at a time, and the `SH_TOKEN` quote alternatives only match strings that open and close on the same line. So a `<<EOF` inside a multi-line quoted string is taken as a heredoc opener and queues a false delimiter. A later real `EOF` closer then pops the queue and clears the buffered `body` (lines 273-275), which can hold duplicate top-level definitions. With the queue empty at end of file, the fail-closed recount (286-287) is skipped.\n  WHY: The file passes `bash -n`, the scan exits 0, and the `[ai-merge-resolve]` commit goes through with the duplicate definition. This is the fail-open path #10422 meant to block. Reviewers disagreed on severity: anthropic_claude-sonnet-5_5 rated it NIT (three unlikely conditions must combine, the file falls back to its pre-PR behaviour, and a proper fix needs cross-line quote state); openai_gpt-6-luna and z-ai_glm-5_3-flash rated it MAJOR. The highest rating (MAJOR, shown as high) is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/check_resolver_diff.sh:sh_names(), lines 269-287. The loop runs SH_TOKEN.finditer(line) on one line at a time (line 283). The quoted-string alternatives `'[^']*'` and `\\\"(?:[^\\\"\\\\]|\\\\.)*\\\"` (lines 252-253) only match when the string opens and closes on the same line. The heredoc queue pops and `body = []` clears at lines 273-275. | severity=NIT | confidence=4\n  PROBLEM: The scanner does not carry quote state from one line to the next, so a `<<WORD` inside a multi-line quoted string matches HEREDOC_START and queues a false delimiter.\n  WHY: Take a resolved file with that string, then a duplicated `one() {` pair, then a real `cat <<EOF ... EOF`. The duplicate lines go into `body`, and the real `EOF` pops the queue and clears it. The fail-closed recount at line 286 never runs, `bash -n` passes, the scan exits 0, and the `[ai-merge-resolve]` commit goes through with the duplicate. Rated NIT because three unlikely conditions must combine, the file only falls back to its pre-PR behaviour, and a proper fix needs cross-line quote state (more than a \u226410-line patch). The last run's ARITH_BODY change was checked: it is unambiguous, has no backtracking blow-up, and fails closed.\n- Task completeness: NONE. The reviewer found every deliverable from issue #10422 in the diff. The retry-prompt feed is conditional (\"if that path exists\"), and the agents.d fragment documents that it does not apply. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/check_resolver_diff.sh:253, 269-278, 283-285 | severity=MAJOR | confidence=5\n  PROBLEM: The shell scan does not carry quote state across lines. Its quoted-string pattern only matches within one line, while each line is scanned on its own for heredoc openers.\n  WHY: A multi-line quoted string containing `<<EOF` is treated as a heredoc opener. Duplicate function definitions after it are buffered until a later real `cat <<EOF ... EOF` closes the false queue and clears them, so the check passes and the resolver can commit the duplicates.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/check_resolver_diff.sh:249-255 (SH_TOKEN quoted-string alternatives), 269-285 (per-line scan and heredoc queue in sh_names), 273-275 (body reset on delimiter match), 286-287 (fail-closed recount gated on a non-empty queue) | severity=MAJOR | confidence=5\n  PROBLEM: Quote state is not carried across lines. The single-line `'[^']*'` / `\"(?:[^\"\\\\]|\\\\.)*\"` alternatives match nothing on the line after a multi-line quote opens, so `<<EOF` inside the quote matches HEREDOC_START and queues a delimiter. The buffered lines, including duplicate definitions, are then cleared at 273-275, and the recount at 286-287 is skipped.\n  WHY: The reviewer gave a reproducer (`x=\"text` / `<<EOF` / `\"` / `one() { echo theirs; }` / `cat <<EOF` / `hello` / `EOF`) that passes `bash -n`. On it the scanner counts only the first `one()`, exits 0, and lets the `[ai-merge-resolve]` commit through with the duplicate. This is fail-open, the exact case #10422 meant to block.\n- Hardening (risk score 4), scripts/check_resolver_diff.sh sh_names, lines 266-285. Problem: no cross-line quote tracking. Suggested fix (\u226410 lines): keep an `in_quote` flag that suppresses HEREDOC_START matching and definition scanning while a quote is open. Alternative: recount the `body` lines when a delimiter match empties the queue.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "12b3d724dad6cab61c3a6def5a1443c5a97eea0b2a474cb4f80faefb4f79d680",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10424,
+    "run_id": "46539551267",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46539551267",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201002944_278407ade6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10424,
+    "run_id": "46539551267"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T00:29:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

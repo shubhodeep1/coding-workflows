@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_poll_pat_budget.py:481-486 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `test_standalone_stall_check_reads_the_cache_before_the_direct_listing` looks up `'_std_rtr_direct_inflight_id=\"$(_direct_inflight_review_run_on_branch \"${head_ref}\" \"${pr_num}\")\"'` with `text.index`, but that string no longer exists. Merge commit 9fa8d50 (the issue #10503 settling guard) changed scripts/orchestrate_poll_process.sh:33841 to `_std_rtr_direct_inflight_id=\"$(_STALL_DI_RUNS_STASH_FILE=\"${_std_rtr_runs_stash_file}\" _direct_inflight_review_run_on_branch \"${head_ref}\" \"${pr_num}\")\"` and added a `mktemp` line at 33840. The fixed `text[direct - 200:direct]` window at line 486 is also fragile.\n  WHY: `str.index` raises `ValueError: substring not found` on every run before the order assertions execute. CI fails, and the cache-first check on the standalone path (the acceptance test for plan item 4) goes unverified. The managed-path twin anchor (test line 476 / scripts/orchestrate_poll_process.sh:25441) still matches. All reviewers rated it MAJOR (mapped to high).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_poll_pat_budget.py:line 484, in `test_standalone_stall_check_reads_the_cache_before_the_direct_listing`; line 486 window check | severity=MAJOR | confidence=5\n  PROBLEM: The anchor `_std_rtr_direct_inflight_id=\"$(_direct_inflight_review_run_on_branch \"${head_ref}\" \"${pr_num}\")\"` no longer exists in the poller. After merge commit 9fa8d50, scripts/orchestrate_poll_process.sh:33841 reads `_std_rtr_direct_inflight_id=\"$(_STALL_DI_RUNS_STASH_FILE=\"${_std_rtr_runs_stash_file}\" _direct_inflight_review_run_on_branch \"${head_ref}\" \"${pr_num}\")\"`, and a `mktemp` line was added at 33840, between the `elif` at 33839 and the call. The managed-path twin at test line 476 still matches scripts/orchestrate_poll_process.sh:25441.\n  WHY: `str.index` raises `ValueError: substring not found` on head 9fa8d506 before the order checks run. CI fails, and the cache-first order on the standalone path (plan item 4) goes unchecked. Suggested fix: match the prefix and suffix on the same line, then replace the 200-character window with a scan < elif < call order check.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_poll_pat_budget.py:line 486 (in the test file) | severity=MAJOR | confidence=5\n  PROBLEM: The test searches scripts/orchestrate_poll_process.sh for a fixed anchor string that no longer exists after changes in merge commit 9fa8d50.\n  WHY: str.index raises ValueError: substring not found at runtime, and the test suite fails immediately.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_poll_pat_budget.py:lines 481-486 (`test_standalone_stall_check_reads_the_cache_before_the_direct_listing`) | severity=MAJOR | confidence=5\n  PROBLEM: `text.index(...)` on line 484 looks for an anchor that is gone. After merge commit 9fa8d50, `scripts/orchestrate_poll_process.sh:33841` reads `_std_rtr_direct_inflight_id=\"$(_STALL_DI_RUNS_STASH_FILE=\"${_std_rtr_runs_stash_file}\" _direct_inflight_review_run_on_branch \"${head_ref}\" \"${pr_num}\")\"`.\n  WHY: The test raises `ValueError: substring not found` before any assertion runs, so the cache-first contract on the standalone path (plan item 4) is unverified. The managed twin at line 471-478 (`scripts/orchestrate_poll_process.sh:25441`) stays green. Suggested fix: split the anchor into a prefix and a suffix joined by `\\s*\\S*`, and replace the `text[direct - 200:direct]` window at line 486 with an `elif` index lookup (elif at line 33839) that asserts scan < elif < call.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_poll_pat_budget.py:484, `test_standalone_stall_check_reads_the_cache_before_the_direct_listing` | severity=MAJOR | confidence=5\n  PROBLEM: The test searches for an exact call string that the current poller no longer contains. The call at `scripts/orchestrate_poll_process.sh:33841` now has a `_STALL_DI_RUNS_STASH_FILE=...` prefix before `_direct_inflight_review_run_on_branch`.\n  WHY: Running the test raises `ValueError: substring not found` before it can verify the cache-first order.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_poll_pat_budget.py:line 484, in `test_standalone_stall_check_reads_the_cache_before_the_direct_listing`; line 486 window | severity=MAJOR | confidence=5\n  PROBLEM: The anchor substring no longer exists in scripts/orchestrate_poll_process.sh. After merge commit 9fa8d50, line 33840 holds a new `mktemp` line and line 33841 has the `_STALL_DI_RUNS_STASH_FILE=\"${_std_rtr_runs_stash_file}\"` prefix before the call. The fixed 200-character window at line 486 is fragile and breaks with any further insertion. The managed sibling at line 476 still matches scripts/orchestrate_poll_process.sh:25441.\n  WHY: Every pytest run on head 9fa8d506 errors at line 484 before the cache-order assertions execute, so the standalone-path cache-first contract (plan item 4) goes unverified. Suggested fix: anchor on the prefix plus suffix (or on `_STALL_DI_RUNS_STASH_FILE=\"${_std_rtr_runs_stash_file}\" _direct_inflight_review_run_on_branch`), and replace the window with a check that the `elif` at scripts/orchestrate_poll_process.sh:33839 comes before the call.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4f9bdae3f3204f7b8edf84bfc16b5202b8b0e969f202a8332aad81f8fce1a099",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10572,
+    "run_id": "47214720181",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47214720181",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203222801_47b2e442cf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10572,
+    "run_id": "47214720181"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T22:28:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

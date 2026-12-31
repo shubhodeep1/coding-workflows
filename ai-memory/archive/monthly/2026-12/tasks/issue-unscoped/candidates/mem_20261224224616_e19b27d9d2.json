@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_main_cycle.sh:118-131 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new PROMOTE_CYCLE_STABLE_LAG header entry (lines 123-130) was inserted in the middle of the PROMOTE_CYCLE_PENDING_FIXES entry. Line 122 ends \"no API\" and the tail \"calls (issue #11758)\" at line 131 now follows the STABLE_LAG block.\n  WHY: This is a comment only, so runtime behavior is unchanged. It garbles the contractual log-prefix documentation by misattributing issue #11758 to STABLE_LAG and adding a false \"calls\" claim. Reviewers rated it NIT, with no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/promote_main_cycle.sh:118-131 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The new STABLE_LAG header block (lines 123-130) sits between line 122 \"released); heuristic, log-only, no API\" and line 131 \"calls (issue #11758)\". This splits the PENDING_FIXES entry, and the STABLE_LAG entry now ends with the wrong issue (it should be #11907) and a false \"calls\" claim.\n  WHY: It has no runtime effect, but the contractual log-prefix documentation is wrong for both entries. The fix is to move line 131 back to directly after line 122.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/promote_main_cycle.sh:118-131 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The PROMOTE_CYCLE_STABLE_LAG block (lines 123-130) sits inside the PROMOTE_CYCLE_PENDING_FIXES entry. The PENDING_FIXES description is cut off, and the STABLE_LAG entry ends with \"log-only calls (issue #11758)\", which is the wrong issue number and a false \"calls\" claim.\n  WHY: It has no runtime effect and only garbles the log-prefix documentation. The fix is to move line 131 to directly after line 122.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_main_cycle.sh:118-131 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The new STABLE_LAG header entry splits the PENDING_FIXES description. The trailing \"calls (issue #11758)\" now appears under STABLE_LAG, so PENDING_FIXES loses its \"no API calls\" ending and the issue reference is misattributed.\n  WHY: Runtime behavior is unaffected, but the log-prefix documentation misstates the API-call claim and the issue attribution for both entries.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/promote_main_cycle.sh:118-131 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The PROMOTE_CYCLE_STABLE_LAG header entry (lines 123-130) was inserted in the middle of the PROMOTE_CYCLE_PENDING_FIXES entry. Line 122 ends with \"heuristic, log-only, no API\" and the tail \"calls (issue #11758)\" at line 131 now follows the STABLE_LAG block. STABLE_LAG makes zero API calls (per its comment at line 1954) but is misattributed to issue #11758.\n  WHY: It has no runtime effect, but the log-prefix documentation header misdocuments both entries. The fix is to move the STABLE_LAG block below the \"calls (issue #11758)\" line and give STABLE_LAG its own \"(issue #11907)\" tail.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "726e389810e4e612eacbc14eba4ff98af9ef3708c056f5e4f397434c1956fb47",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11966,
+    "run_id": "51678455865",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51678455865",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224224616_e19b27d9d2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11966,
+    "run_id": "51678455865"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T22:46:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

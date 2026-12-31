@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: The current `review_unreachable_followup_sync()` in `scripts/review_apply_fixes.sh` already does what the audit plan's first bullet asked for. Lines 1270-1294 run the `ru_find_jq` lookup whenever `ru_followup` is empty and there are findings, not only on the orphan path. The comment at lines 1179-1187 says #10564 added this. What is still missing is the check against closed follow-ups. Neither `skipped_already_filed` nor a closed-state lookup appears anywhere in `scripts/`; the only hit is the audit report. The GITHUB FACTS support this: all six duplicates for PR #10376 are now closed as completed, and a lookup limited to open issues cannot see any of them. So Q1-C (\"already fixed\") is wrong.\nBinding detail for the planner: leave the existing open lookup at line 1282 exactly as it is. Add one separate lookup for closed follow-ups, run only on the create path (no open match, and the open lookup succeeded). Narrow it by title and state closed, so it is not limited to the 100 most recent issues. A plain `--state all --limit 100` list would almost never reach older closed follow-ups in this busy repository. Then keep only the closed issues that match `ru_find_jq`'s exact title and the `<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=N -->` body marker. B's change to the open lookup is out of scope: switching the open path to search would add search-index delay just after a create, which could bring back the duplicates #10564 fixed.\nName the gate `REVIEW_UNREACHABLE_FOLLOWUP_CLOSED_DEDUP_ENABLED`, default `true`. It is unused in the repository. The audit's `..._LOOKUP_ALWAYS_ENABLED` would describe behaviour that already ships. With the gate off, the closed lookup and filter do not run, which is today's behaviour.\n\nQ2: #10564 documents warn-and-create for a failed plain-path lookup (lines 1186-1187, 1276-1277, 1291-1292), and dropping findings during an outage is worse than an occasional duplicate. Keep that rule unchanged. The new closed lookup follows the same rule: if it fails, log `closed_lookup_failed=1`, treat it as \"no closed match\" and create with every new row. The orphan path keeps skipping the create when its lookup fails.\n\nQ3: Ids repeated across #10388, #10407 and #10411 show that one id can be filed in several older issues. Ids added in later rounds arrive as comments (the comment branch at line 1449). So count body and comments of every matching closed follow-up for the PR, whatever the close reason. Fetch the comments in the same closed-lookup call (`--json number,title,body,comments`), so no extra API call is needed.\nTo keep untrusted users from hiding findings by posting fake text, a comment counts only when its author is the same as the issue's author (the pipeline login). An id counts only when it appears on a line of the exact form `- Ledger issue id: <id>`, as produced at line 1390.\nRows whose id has been filed before are removed from the new-findings rows before the body is built. If no rows are left, nothing is created, and the outcome records the skip. Add `skipped_already_filed=<n>` to the existing `REVIEW_UNREACHABLE` line, and also to the disabled-path line at line 1232 as `skipped_already_filed=0`, so both lines keep the same keys (#10680 rule). How the skipped rows' ledger entries are recorded is left to the planner, but it must not leave them \"pending\" forever and re-run the lookup every round. Add the tests listed in the issue to `tests/test_review_unreachable_followup.py`:\n- an empty header with an open match comments and does not create;\n- a closed match listing the same ids does not create;\n- a closed match plus a new id creates one issue holding only the new id;\n- a failed closed lookup creates (the Q2 rule);\n- with the flag off, behaviour is today's.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. Every decision is a lettered choice.\n\nESCALATION (required for any ESCALATE decision):\nNone.",
+  "fingerprint": "78e5fa44e2e2faf4d8ef03244ee492362a877870c86a983df624d089224673ea",
+  "lineage": {
+    "issue_number": 11988,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51741599827",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51741599827",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11988"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261225065147_6759a02bff",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11988,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51741599827"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11988",
+  "timestamps": {
+    "created_at": "2026-12-25T06:51:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: In `tools/alert-relay/src/index.ts`, `LevelSource` is `\"header\" | \"text\" | \"default\"` (line 121) and `parseLevel()` (lines 185-205) sets it. Adding `reader` would change the meaning of an existing `alert_inbox.v2` field, which breaks backward compatibility (\u00a710). The new `seen_by` field records origin (`relay`, `reader`, `relay+reader`), which is the information the issue wants from `level_source=reader`. It also lets the reader's records keep a real level parsed from the text.\nQ2: The issue only needs the cursor to survive a restart. Keeping it in the relay's Durable Object, behind a `ALERT_READER_TOKEN`-checked endpoint, means the reader app holds no GitHub token: it already holds the most sensitive secret in the system (the session). The inbox repo also keeps one writer: today `AlertBuffer` in `buffer.ts` is the only thing that writes to `shubhodeep1/alert-inbox` (lines 1-35, 86-88). Option B would add a second credential and a second writer that can race with the flush's non-force `PATCH git/refs`.\nQ3: The issue explicitly wants `seen_by=relay+reader` and a `reader_only` signal that is a true miss. Only option A gives both. Option C would wrongly flag every backfilled or post-flush message as `reader_only`, which defeats the reconciliation signal. Option B drops the `relay+reader` marking the issue asks for. Because Q2 is A, C cannot be chosen anyway. The flush already rewrites records at fixed paths (`buffer.ts` lines 19-22, \"Paths are fixed per record ... idempotent\"), so re-writing a matched record at its existing path uses the existing mechanism.\n\nEXECUTION PLAN (required for any non-letter decision):\nBinding constraints for the planner that follow from the letter picks (no non-letter decisions were made):\n  scope: add `tools/alert-relay/src/buffer.ts` and `tools/alert-relay/test/buffer.test.ts` to `files_touched`, alongside the issue's list.\n  Q1 details:\n    - `LevelSource` keeps its three values. Reader records get `level`/`level_source` from `parseLevel(null, text)`.\n    - Add `seen_by: \"relay\" | \"reader\" | \"relay+reader\"` to `AlertRecord` as a new field. Every new relay-written record carries `seen_by: \"relay\"`. Consumers that don't know the field ignore it, so the schema name stays `alert_inbox.v2`.\n  Q2 details:\n    - Cursor is stored in the `AlertBuffer` Durable Object under a new key prefix outside `RECORD_PREFIX`/`RATE_PREFIX` (for example `reader_cursor:<bot_id>`), so a flush never reads it.\n    - The relay exposes Worker routes, authenticated with the same `ALERT_READER_TOKEN` (constant-time compare, fail closed with 401/503 when unset), to read and advance the cursor.\n    - Advancing only moves forward: ignore a lower id.\n    - The reader advances the cursor only after a 2xx from `/reader/capture`. If it crashes between capture and advance, it re-sends the message and the dedup in Q3 absorbs it.\n  Q3 details:\n    - Dedup key is `(telegram_bot_id, sha256(date-to-the-second + text))`.\n    - On the relay send path, compute it from Telegram's sendMessage response (`result.date`, `result.text`; `result` is already read at `index.ts` line 610). Fall back to the request text only when `result.text` is absent. This way the relay and the reader hash the same rendered text, even when the sender used `parse_mode`.\n    - Keep `cap:<bot_id>:<hash>` -> `{path, content}` in the Durable Object for a retention window set by a new relay env var with a default of 72 hours. That is at least the 48 h backfill plus margin.\n    - Prune expired entries from the existing `alarm()`.\n    - On a reader match, re-buffer the stored record at its stored path with `seen_by: \"relay+reader\"`, log `duplicate`, and return 2xx.\n    - With no match, buffer a new record with `seen_by: \"reader\"`, store its own `cap:` entry (so a re-sent reader message is idempotent), and log `ALERT_RELAY outcome=reader_only bot=<id>`.\n    - Reader captures are exempt from the per-bot `CAPTURE_PER_BOT_PER_MIN` limit, or have a separate limit, so a backfill isn't throttled into a 429 loop. Document the choice.\n    - Tests cover: a relay-then-reader match, reader-only, a repeated reader message, the expiry prune, and a cursor that only moves forward.\n\nESCALATION (required for any ESCALATE decision):\nNone.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\n- ALERT_READER_TOKEN (secret): an operator sets the same random value as a Cloudflare Worker secret on `tools/alert-relay` and as an encrypted env var on the `tools/telegram-reader` DigitalOcean app. Until it is set, `/reader/capture` and the cursor routes refuse every request (fail closed). The reader logs `capture_failed` and does not advance its cursor.\n- TG_READER_SESSION, TG_READER_API_ID, TG_READER_API_HASH, TG_READER_CHAT_ALLOWLIST (secret / variable): the owner creates these with `login.py` and sets them as encrypted app env vars when the app is created. Until they are set, the reader logs `auth_failed` (or an empty allowlist reason) and reads nothing.",
+  "fingerprint": "5d5d191a97015b0ee4b2b7c928c84d8948d7dabc79f82e1bebc0e7c385f61d8a",
+  "lineage": {
+    "issue_number": 11431,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49999298535",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49999298535",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11431"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261217072917_c7df4bbfba",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11431,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49999298535"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11431",
+  "timestamps": {
+    "created_at": "2026-12-17T07:29:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

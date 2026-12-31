@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/memory_helpers.sh:650-660 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_memory_claim_failure_is_push_contention` excludes only `could not read Username` and `Authentication failed`, so a retry-fetch failure with `returned error: 401`, `invalid username or password` or `could not read Password` is treated as push contention and retried.\n  WHY: `_MEMORY_PUSH_AUTH_FAILURE_RE` (scripts/ai_memory_lib.py:3667-3677) treats these markers as permanent, but the retry fetch at scripts/ai_memory_lib.py:4114-4115 carries raw stderr with no `error_class=auth`; the claim then waits one or more jittered pauses before failing closed. Severity disagreement: sonnet-5_5 rated NIT, openai_gpt-6-luna and z-ai_glm-5_3-flash rated MAJOR (highest used). anthropic_claude-opus-5_5 raised it only as a hardening suggestion (risk 1), not a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nNote: the reviewer examined the pass-1 finding (scripts/memory_helpers.sh:653-660, HTTP 401 credential marker) and did not raise it as a defect. It listed it as a hardening suggestion: add `-e 'returned error: 401' -e 'could not read Password' -e 'nvalid username or password'` to the credential grep in `_memory_claim_failure_is_push_contention`, and add a 401 message to the parametrized test. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/memory_helpers.sh:`_memory_claim_failure_is_push_contention` credential exclusion `grep -qF -e 'could not read Username' -e 'Authentication failed'` | severity=low (NIT) | confidence=4\n  PROBLEM: The exclusion covers only two of the credential markers in `_MEMORY_PUSH_AUTH_FAILURE_RE` (`scripts/ai_memory_lib.py:3667-3677`). `returned error: 401`, `invalid username or password`, `could not read Password`, `terminal prompts disabled` and `Permission to <repo> denied` still pass through as contention, because the retry fetch at `scripts/ai_memory_lib.py:4114-4115` wraps raw git stderr without `error_class=auth`.\n  WHY: A permanent credential failure makes the claim wrapper sleep 30-60 s and re-run the CLI up to `AI_MEMORY_CLAIM_ATTEMPTS` times before failing closed. Runner time is wasted and failure is delayed, but the claim never succeeds wrongly.\nNote: HARDENING_RISK_SCORE: 1. The reviewer suggested adding `-e 'returned error: 401' -e 'invalid username or password' -e 'terminal prompts disabled'` plus a 401 test message.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/memory_helpers.sh:653-660 | severity=high (MAJOR) | confidence=5\n  PROBLEM: The classifier excludes two credential-error strings, then treats any \"Memory branch fetch failed while retrying push\" message as contention. A fetch failure containing `The requested URL returned error: 401` passes those checks. The CLI classifies it as a permanent auth failure at `scripts/ai_memory_lib.py:3667-3675`, but the retry-fetch error preserves raw stderr at `scripts/ai_memory_lib.py:4114-4115`.\n  WHY: A retry fetch rejected with HTTP 401 is retried as push contention, adding the configured delay (up to roughly two minutes with defaults) before the claim fails closed, without resolving the credential problem.\nNote: HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/memory_helpers.sh:650-655 | severity=high (MAJOR) | confidence=4\n  PROBLEM: The exclusion list matches only `could not read Username` and `Authentication failed`, but `_MEMORY_PUSH_AUTH_FAILURE_RE` (scripts/ai_memory_lib.py:3667-3677) also treats `returned error: 401`, `invalid username or password` and `could not read password` as permanent. A retry-fetch failure carrying one of those strings falls through to the generic `Memory branch fetch failed while retrying push` match at lines 656-660 and is classed as contention.\n  WHY: On an expired or revoked token, git emits `The requested URL returned error: 401`, and `memory_processed_command_claim` sleeps 30-600 s and re-invokes the CLI up to `AI_MEMORY_CLAIM_ATTEMPTS` times (default 3, max 5) on a failure the CLI itself treats as permanent. This contradicts the changelog bullet \"credential ... failures are not retried\". The 403 exemption at scripts/ai_memory_lib.py:3771-3777 does not apply to 401.\nNote: HARDENING_RISK_SCORE: 3. The reviewer suggested extending the grep on line 653 with `-e 'returned error: 401' -e 'invalid username or password' -e 'could not read password'` and adding matching test fixtures.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d03a5a30474d760fc11839d1beb522bd0785682968e19220af1768f6981ad7e4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12197,
+    "run_id": "51948872102",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51948872102",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226133316_a7994244a6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12197,
+    "run_id": "51948872102"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T13:33:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: Option A follows the issue's own test: \"the step's own text says the code stays off until it is done\". The judge only reaches this escalation when `step_placeholder` is set. `step_placeholder` comes from the verdict line \"Stays off behind `NAME` until the operator step is done.\" (`scripts/unblock_judge.sh` lines 1075-1084 and 5292). The judge only writes that line for `*_UNSET_OPERATOR_STEP` placeholders, so the line already shows the delivered code is gated behind the step. Option A also requires `fixup_done_text == \"merged\"` (line 4267), which shows the code was delivered. The success-no-op case (line 4273), where no code shipped through the fix-up, takes the safer route of listing and labelling. Option B adds a pull-request-files read that \u00a714 discourages, and option C is a keyword guess. Option D drops fix item 2, the part that stops the project from stalling.\nQ2: Option A leaves a record a person will act on. The step goes into the repository's `ai:operator-step` issue through the existing `operator_step_issue.py upsert` path (line 2373). That write is keyed, so reruns do not duplicate the entry. `ai:needs-human` on a closed item adds nothing, because the parked sweep and the `ai:needs-human` list only matter for items still waiting, and that would bring back the silent-stall problem in a different form. Option C again leaves nobody told, which is the bug the issue reports.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. Both decisions are letter choices. Binding constraints for the planner:\n- Q1 (A): the change sits in the escalation branch of `scripts/unblock_judge.sh` (lines 4364-4398, where `step_kind != \"variable_or_secret\"`).\n  - Close the item as completed (`state_reason=completed`) with a comment naming `step_placeholder`, and log `outcome=closed_delivered`, only when all of these hold:\n    - `fixup_done_text == \"merged\"`;\n    - `step_placeholder` is not empty (that means the \"Stays off behind\" line was parsed);\n    - `ITEM_KIND == \"issue\"`.\n  - Every other case adds `ai:needs-human` and logs `outcome=listed`. That covers the success-no-op fix-up, a PR item, and a failed close (the close failure is logged, and the item falls back to listed).\n  - On both paths, write the operator step through the existing `operator_step_issue.py upsert`. Reuse the existing key `unblock-${ITEM}`, which the escalation text at line 4374 already names, so reruns stay idempotent.\n  - Keep the existing escalation-comment marker check at lines 4378-4381, so the comment is posted once per fix-up.\n  - Emit `UNBLOCK_OPERATOR_STEP_ESCALATED item=<n> step=<NAME> outcome=<listed|closed_delivered>` once per handled escalation.\n- Q2 (A): on `closed_delivered`, upsert the operator-step entry with the item link and do not add `ai:needs-human`. If the upsert fails, do not close the item: keep the fix-up wait open, as the existing `escalation_record_failed` path does at lines 4389-4391, so the next run retries and the step is never lost.\n- Tests (contract tests, as the issue's item 4 requires) cover three cases:\n  - an unverifiable step after a success-no-op fix-up is labelled and listed (`outcome=listed`);\n  - a merged fix-up with a \"Stays off behind\" step closes the item (`outcome=closed_delivered`) and lists the step;\n  - a rerun does not create a second operator-step entry.\n\nESCALATION (required for any ESCALATE decision):\nNone.",
+  "fingerprint": "752c04abee1dddc012e6a73b2d70374fec7a92065299a0fe35bae73df1fb5ae7",
+  "lineage": {
+    "issue_number": 11515,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50447002363",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50447002363",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11515"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261219051332_37eae0e0ac",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11515,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50447002363"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11515",
+  "timestamps": {
+    "created_at": "2026-12-19T05:13:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

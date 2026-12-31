@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/env_gap_check.py:267-282 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: When a scan finds both a gap and a scan error, main() returns 2 at line 280 before `return 1 if failed` at line 282 can run, so the workflow (.github/workflows/runner-env-gap-check.yml:57-62, which exits 1 only on rc=1) treats it as a warning and the run stays green.\n  WHY: This defeats the stated intent that a persistent per-repository scan failure is not green; the loss of coverage shows only in the \"Also N scan error(s)\" line of the Telegram body. All three reviewers rated it NIT, and there was no severity disagreement.\n- tools/runner_scaler/env_gap_check.py:78-101 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Client._open retries only 403/429, and the blob download in Client.job_log (lines 100-101) has no retry, so a transient 5xx or blob timeout is recorded as a scan error.\n  WHY: With `failed = bool(summary[\"errors\"])` (line 269), one transient error in an hourly run gives outcome=partial, exit 1, a red run and a Telegram WARNING with no actual gap, which risks alert fatigue.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/env_gap_check.py:280-282 (and .github/workflows/runner-env-gap-check.yml:57-62) | severity=low | confidence=5\n  PROBLEM: A gap in the same run makes main() return 2 before the error can return 1, so a scan error leaves the workflow green.\n  WHY: The workflow treats rc 2 as a warning and fails only on rc 1, which defeats the stated goal in the comment at lines 267-268. Telegram still sends (the rc == '2' condition on line 65).\n- tools/runner_scaler/env_gap_check.py:Client._open (retry condition), Client.job_log, main() line 269 | severity=low | confidence=3\n  PROBLEM: Transient 5xx answers and blob-download timeouts are not retried, and since the last run any single scan error fails the run.\n  WHY: One transient 502 or 503 gives outcome=partial, exit 1, a red run and a Telegram WARNING with no gap behind it.\n- HARDENING_SUGGESTIONS (3 related items): fail the run on an error even when there are gaps (main() lines 280-282); retry 500/502/503/504 in Client._open; fix the `--telegram-output` help text to \"when there are gaps or scan errors\". HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/env_gap_check.py:280-282 | severity=low | confidence=5\n  PROBLEM: When a scan finds both a gap and an error, the `summary[\"gaps\"]` branch returns 2 before the error can return 1.\n  WHY: The workflow treats exit code 2 as a warning and succeeds, and only exit code 1 fails the step (.github/workflows/runner-env-gap-check.yml:57-62). A partial scan with a gap therefore gives a green run, though Telegram still gets the alert.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/env_gap_check.py:267-282 | severity=low | confidence=4\n  PROBLEM: When a scan finds a gap and also records an error, line 280 returns 2 whenever gaps exist, so `return 1 if failed` (line 282) never runs.\n  WHY: The workflow (.github/workflows/runner-env-gap-check.yml lines 57-62) only exits 1 on rc=1 and treats rc=2 as a `::warning::`, so the run stays green. A persistent per-repository failure is then visible only in the Telegram body's \"Also N scan error(s)\" line and in stderr.\n- tools/runner_scaler/env_gap_check.py:Client._open lines 78-85 and Client.job_log lines 100-101 | severity=low | confidence=3\n  PROBLEM: The transport layer retries only 403/429, and the blob download in `job_log` has no retry, so a single transient 5xx or blob failure is recorded as a scan error.\n  WHY: With `failed = bool(summary[\"errors\"])`, one transient 502 turns a clean hourly scan into outcome=partial, a red run and a Telegram WARNING, which is alert fatigue with no actionable signal.\n- HARDENING_SUGGESTIONS (3 related items): retry 500/502/503/504 in Client._open (lines 78-85); add a 2-attempt retry to the blob download in Client.job_log (lines 100-101); update the `--telegram-output` help text at line 253 to mention scan errors. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4d7af4260f2172cdea510f251b8bbe57842f7515d54fd6bba4288d900c11691d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11399,
+    "run_id": "49834636323",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49834636323",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216160218_ae0ab09ca0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11399,
+    "run_id": "49834636323"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T16:02:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/plan.yml:1934-1938 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The comment above the flatten in the \"Record decision scope grant (human /answer)\" step still says \"ISSUE_COMMENTS_FILE holds one JSON array per page (--paginate without --slurp)\". The \"Fetch issue comments\" step (line 1143: `... --paginate ... | jq -s 'add // []' > \"${ISSUE_COMMENTS_FILE}\"`) now writes a single joined array, so that comment is wrong.\n  WHY: Runtime behavior is unaffected because the flatten at line 1939 handles either shape, but the stale comment misleads future editors; the source severity was NIT, mapped here to low. anthropic_claude-sonnet-5_5, openai_gpt-6-luna and google_gemini-3_1-flash-lite raised the same stale comment, but only as hardening suggestions.\n- (CI check-run \"review / codex-agent\", run 47641119962, job 146059820802 \u2014 head 31982bf1):log_tail | severity=low | confidence=2\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The only failed check on the PR head is the reviewer job itself. Its log shows \"Process completed with exit code 143\" / \"The runner has received a shutdown signal\", after RUNNER_RESOURCE_SNAPSHOT reported mem_avail_mb=1523 with one opencode process at 13445 MB RSS.\n  WHY: This is runner memory pressure, not PR code, and nothing in the diff maps to it, so re-running the check should clear it; the source severity was NIT, mapped here to low. anthropic_claude-sonnet-5_5 reviewed the same failure and explicitly did not raise it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING: .github/workflows/plan.yml:1934-1937 (\"Record decision scope grant (human /answer)\" step comment)\n  PROBLEM: The comment \"ISSUE_COMMENTS_FILE holds one JSON array per page (--paginate without --slurp)\" is stale, because \"Fetch issue comments\" now writes one joined array; the flatten on line 1939 still works.\n  WHY: Suggested fix is to reword it to say the file is one array, joined in \"Fetch issue comments\", and that the flatten is kept as a defensive no-op (about 3 lines).\n- HARDENING: .github/workflows/plan.yml:1493-1494 (superseded-issue dedupe comment)\n  PROBLEM: The comment \"the paginated comments file may hold several JSON arrays back to back\" is out of date; the parser on lines 1497-1505 handles a single array correctly.\n  WHY: Suggested fix is to say the file holds one array and that the parser also accepts concatenated arrays (about 2 lines). HARDENING_RISK_SCORE: 1.\n- NOTE: The reviewer verified every reader of ISSUE_COMMENTS_FILE (lines 1330-1335, 1495-1509, 1787-1797, 1823-1861, 1939, 1985, 2076) and the new test `test_paginated_comments_reach_the_stale_answer_gate_as_one_thread`. All six deliverables from the issue are present. The failure in \"review / codex-agent\" (job 146059820802, exit 143, runner shutdown) is not a defect in this PR and was not raised as a finding.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n- HARDENING: .github/workflows/plan.yml:(Step \"Record decision scope grant (human /answer)\")\n  PROBLEM: The comment calls `ISSUE_COMMENTS_FILE` a \"snapshot\" with \"no extra read\", but the code now joins pages (`jq -s`) to get the full thread, so the comment is slightly out of date and could mislead future editors.\n  WHY: Suggested fix is to say the file is joined into a full thread view before the lookup (about 3 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING: .github/workflows/plan.yml:lines 1934-1937\n  PROBLEM: The comment says ISSUE_COMMENTS_FILE contains one JSON array per page, but the updated fetch step joins those pages into one array.\n  WHY: Suggested fix is to describe the joined array and note that the flattening handles either shape (about 3 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/plan.yml:lines 1934-1938 (\"Record decision scope grant (human /answer)\" step, comment above the `jq -s -c '[.[] | if type == \"array\" then .[] else . end]'` flatten at line 1939) | severity=NIT | confidence=4\n  PROBLEM: The comment says \"ISSUE_COMMENTS_FILE holds one JSON array per page (--paginate without --slurp), so the pages are joined into one thread first\". The line-1143 change (`... --paginate ... | jq -s 'add // []' > \"${ISSUE_COMMENTS_FILE}\"`) makes the file a single joined array, so that premise is now false.\n  WHY: There is no runtime failure, since the flatten handles a wrapped single array; it is stale documentation that contradicts code two hunks above it.\n- (CI check-run \"review / codex-agent\", run 47641119962, job 146059820802 \u2014 head 31982bf1):log_tail \"Process completed with exit code 143\" / \"The runner has received a shutdown signal\", preceded by RUNNER_RESOURCE_SNAPSHOT mem_avail_mb=1523 with one opencode process at 13445 MB RSS | severity=NIT | confidence=2\n  PROBLEM: The only failed check on the PR head is the reviewer job; the runner shut down under memory pressure, and nothing in the PR diff maps to the failure.\n  WHY: The cause is runner memory, not PR code; a re-run of the check should clear it.\n- NOTE: All deliverables from the linked issue were verified as present: the clarify-respond writer, the trusted human-/answer writer, the gate in plan.yml and in `_plan_auto_approval_gate`, the protected/destructive/heal-route stops, the `PLAN_DECISION_SCOPE_GRANT_ENABLED` switch, the D7 amendment, the agents.d and changelog.d fragments, and the tests. The join fix is sound for plan.yml:1330-1335 and plan.yml:1495-1509.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2339212fc802db2b81400d66cd44d15e91d42552f969be3c283073014ca3af83",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10745,
+    "run_id": "47646105102",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47646105102",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206122801_6f72554e2a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10745,
+    "run_id": "47646105102"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-06T12:28:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

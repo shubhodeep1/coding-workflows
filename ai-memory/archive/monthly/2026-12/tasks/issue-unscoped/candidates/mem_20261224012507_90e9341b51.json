@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1878-1887 (with ci_move_oldest_wait:347-359) | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `late` (created-during-overflow) check uses the age of the oldest queued job in the run, so a pre-overflow queued `static-checks` makes `late` False even when second-stage jobs were created during the overflow.\n  WHY: The run falls back to the 900 s stuck rule instead of moving at the next scan. Severity disagreement: NIT (opus, sonnet) vs MAJOR (luna, glm); the highest is used, and the delay is bounded by the stuck rule.\n- tools/runner_scaler/runner_scaler/reconcile.py:2031-2040 | severity=high | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: After a scaler restart, `ci_overflow_since` is set to the first-read time, not the real overflow start, so earlier-created jobs fail the `late` check.\n  WHY: Moves fall back to the 900 s wait for up to 15 minutes of queued jobs. Severity disagreement: NIT (sonnet) vs MAJOR (glm); the highest is used. Opus verified the behavior but did not report it as a defect, since the code comment documents it as intended.\n- README.md:6253 (also tools/runner_scaler/runner_scaler/reconcile.py:200-207) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `RUNNER_SCALER_CI_MOVE_STUCK_RUNS` README row and the comment above `CI_MOVE_MAX_STARTED_JOBS` describe only the old move rule. They omit the first-stage exclusion, the failed-first-stage block and the created-during-overflow rule.\n  WHY: This is documentation drift only. Operators see `ci_moved` outcomes that the documented rule does not explain. Reported severity was NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1883 (`_full_scan_ci`; `ci_move_oldest_wait` line 358) | severity=NIT | confidence=3\n  PROBLEM: The `late` check uses only the oldest queued movable job, so a pre-overflow queued `static-checks` makes `late` False even when second-stage jobs were created during the overflow.\n  WHY: The run waits on the old 900 s path instead of moving at the next scan. The delay is bounded by the `stuck` branch at line 1884.\n- README.md:6253 (also reconcile.py:200-207) | severity=NIT | confidence=4\n  PROBLEM: The README row and the constant's comment describe only the old move rule. The first-stage exclusion, the failed-first-stage block and the created-during-overflow rule are missing.\n  WHY: This is documentation drift, not a code failure.\n- HARDENING: reconcile.py `_full_scan_ci` lines 1883-1887 and the `ci_moved` log in `_ci_move_stuck_runs`. Add a `rule=` tag to the `ci_moved` log (4-6 lines). Also update README.md:6253 (1 line). HARDENING_RISK_SCORE: 1.\n- Verification notes: the restart behavior of `ci_overflow_since` (reconcile.py:2039-2040) was confirmed but not reported as a defect, because it is documented as intended and safe.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1878-1887 (with `ci_move_oldest_wait` line 358) | severity=NIT | confidence=3\n  PROBLEM: `move_wait` is the age of the oldest queued job, and `static-checks` counts in `waiting`. A pre-overflow queued `static-checks` makes `late` False even when second-stage jobs were created during the overflow.\n  WHY: The run moves only when the old job reaches 900 s. The error is in the safe direction.\n- tools/runner_scaler/runner_scaler/reconcile.py:2039-2040 (`_ci_update_overflow`) | severity=NIT | confidence=3\n  PROBLEM: After a restart, `ci_overflow_since` is the time of the first read, not the real overflow start.\n  WHY: Second-stage jobs created before the restart wait the full 900 s. The behavior is documented and intended, so the reviewer would not change it.\n- README.md:6253 (also reconcile.py:200-207) | severity=NIT | confidence=4\n  PROBLEM: The README row and the comment describe only the old rule (15 min wait, at most 3 jobs started).\n  WHY: This is documentation drift only.\n- HARDENING: add `rule=stuck|misrouted` to the `ci_moved` log (3-5 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1878-1887 (`_full_scan_ci`; `ci_move_oldest_wait` lines 347-359) | severity=MAJOR | confidence=4\n  PROBLEM: The `late` check infers creation during overflow from the age of the oldest eligible queued job. A pre-overflow `static-checks` job can stay queued while second-stage jobs are created.\n  WHY: The run is neither `late` nor `stuck`, so it is omitted from the move candidates until the older job starts or reaches 900 s.\n- HARDENING: none. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1883-1887 (with `ci_move_oldest_wait` line 358) | severity=MAJOR | confidence=4\n  PROBLEM: The created-during-overflow test uses only the oldest queued job's creation time. A pre-overflow still-queued `static-checks` makes `late` False, so the run is not added to `misrouted`.\n  WHY: This contradicts the PR's rule that jobs created while the overflow is on move at the next scan. The correct test is whether any qualifying queued job was created after `ci_overflow_since`.\n- tools/runner_scaler/runner_scaler/reconcile.py:2031-2040 (`_ci_update_overflow`) | severity=MAJOR | confidence=3\n  PROBLEM: A fresh process that reads an already-true overflow variable sets `ci_overflow_since` to the current time. No overflow-start timestamp is persisted.\n  WHY: After a restart or redeploy during an overflow, earlier-created runs are not moved until they reach 900 s. The delay is bounded.\n- README.md:6253 | severity=NIT | confidence=4\n  PROBLEM: The `RUNNER_SCALER_CI_MOVE_STUCK_RUNS` row describes only the old rule.\n  WHY: Documentation drift; operators see `ci_moved` lines that the documented rule contradicts.\n- tools/runner_scaler/runner_scaler/reconcile.py:200-207 | severity=NIT | confidence=4\n  PROBLEM: The comment above `CI_MOVE_MAX_STARTED_JOBS` omits the first-stage exclusion and the created-during-overflow rule.\n  WHY: Documentation drift only.\n- HARDENING: add `rule=stuck|misrouted` to the `ci_moved` log (4 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ccb285f27560337179361c43f54f2d73c92892ca43eba4888c442687cd70fda0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11888,
+    "run_id": "51478026491",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51478026491",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224012507_90e9341b51",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11888,
+    "run_id": "51478026491"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T01:25:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which log line should the heal intake write when it skips a superseded release-gate failure?\nChoices:\nA. `WORKFLOW_HEAL skip reason=release_gate_ci_superseded ...`, the same shape as the intake's other skips (`release_gate_runner_wait`, `downstream_gate_failure`) (RECOMMENDED)\nB. A new prefix `HEAL_SKIPPED reason=release_gate_ci_superseded`, exactly as the issue wrote it. This would also need a new entry in the stable log prefixes registry.\nC. Both lines.\nQ2: Which gate results should `scripts/release_ci_gate.sh` report as `reason=ci_cancelled superseded=true|false`?\nChoices:\nA. Both cases: (1) the aggregate concluded `failure` and every failing leg is `cancelled`, as in the incident; (2) the aggregate's own conclusion is `cancelled`. The `ci.yml` self-test cases `cancelled` and `newest_cancelled` change to expect `ci_cancelled`. (RECOMMENDED)\nB. Case (1) only. An aggregate whose own conclusion is `cancelled` keeps `reason=conclusion_cancelled`, and the `ci.yml` self-test stays as it is. The heal intake then still files an issue for that case.\nC. Case (1) only, and the heal intake also skips `reason=conclusion_cancelled` when `stable` has moved past the tested commit.",
+  "fingerprint": "69c63e84a111bfce09d14d65147ab92b1509931919ed4265fda155b620fd1899",
+  "lineage": {
+    "issue_number": 11519,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50451068715",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50451068715",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261219055540_1d6d78b483",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11519,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50451068715"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11519 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-19T05:55:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

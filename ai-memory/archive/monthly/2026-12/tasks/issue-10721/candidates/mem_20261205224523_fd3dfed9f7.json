@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10721,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10721\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10724\",\"pr_number\":10724,\"branch\":\"ai/issue-10721\",\"run_id\":\"47576605132\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47576605132\",\"changed_files\":[\"agents.d/ipa-2026-12-05-review-paired-live-copy-residual.md\",\"changelog.d/ipa-2026-12-05-review-paired-live-copy-residual.md\",\"prompts/_templates/mode-judge-unblock.txt\",\"prompts/mode-judge-unblock.txt\",\"scripts/review_issue_ledger.sh\",\"tests/test_assemble_prompt.py\",\"tests/test_review_issue_ledger.py\",\"tests/test_review_unreachable_followup.py\"]}",
+  "fingerprint": "b9142dbd13b08f32121b87b5b7dda00b27350321b9d82282fe146792f8c0fc65",
+  "lineage": {
+    "issue_number": 10721,
+    "parent_ids": [],
+    "pr_number": 10724,
+    "run_id": "47576605132",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47576605132",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10724"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261205224523_fd3dfed9f7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10721,
+    "level": "run",
+    "pr_number": 10724,
+    "run_id": "47576605132"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10721: https://github.com/shubhodeep1/coding-workflows/pull/10724",
+  "timestamps": {
+    "created_at": "2026-12-05T22:45:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

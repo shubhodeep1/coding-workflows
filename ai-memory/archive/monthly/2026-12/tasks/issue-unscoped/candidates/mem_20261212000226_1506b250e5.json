@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/semble_helpers.sh:221-230 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash, openai_gpt-6-luna]\n  PROBLEM: The comment above _semble_fallback_cause says \"Builtins only: no external process\", but the function calls _semble_bootstrap_mode (line 230), which forks tr at line 166. Both callers run it inside a command substitution (lines 362 and 373).\n  WHY: The cause token is correct, so nothing fails at runtime. The comment misstates the contract, and each fallback costs one extra tr fork. Reviewers rated this NIT, which is mapped to low. One reviewer (z-ai_glm-5_3-flash) also filed it as a separate performance item (confidence 4) and suggested fixing the comment rather than the call.\n- tests/test_semble_helpers.py:4-9 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The hunk removes the existing `import sys` line, although the issue's Discipline section says to make append-only edits.\n  WHY: `sys` has no remaining use and the tests pass, so there is no runtime effect. It is a deviation from the issue's stated process (NIT, mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Compute the fallback cause \"without new external calls.\"\n  expected_change_site: scripts/semble_helpers.sh, _semble_fallback_cause\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: _semble_fallback_cause calls _semble_bootstrap_mode at line 230, which runs tr at line 166. The comment at line 222 wrongly claims there is no external process.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/semble_helpers.sh:221-222,230 (calls tr at line 166; callers at lines 362 and 373) | severity=NIT | confidence=5\n  PROBLEM: The comment says no external process is used, but _semble_bootstrap_mode forks tr. The returned token is correct in all four cases.\n  WHY: Nothing fails at runtime. A maintainer who trusts the comment could call the function from a path that cannot afford forks. The suggested fix is a one-line rewording of line 222.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: Compute the fallback cause \"without new external calls.\"\n  Expected change site: `scripts/semble_helpers.sh`, `_semble_fallback_cause`.\n  Evidence of absence: `_semble_fallback_cause` calls `_semble_bootstrap_mode` at line 230. That helper runs `tr` at line 166, adding an external process to the fallback path. The comment at line 222 also incorrectly claims there is no external process.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/semble_helpers.sh:221-222,230,166 (callers at lines 362 and 373) | severity=NIT | confidence=5\n  PROBLEM: The comment says \"Builtins only: no external process\", but _semble_fallback_cause calls _semble_bootstrap_mode, which forks tr. Every reason=binary-unavailable fallback spawns one extra tr, which breaks the issue's \"no new external calls\" constraint.\n  WHY: Nothing fails, because the token is correct. The comment documents a contract the code does not keep, and it misleads future maintainers.\n- scripts/semble_helpers.sh:230 (tr at line 166; invoked from lines 362 and 373) | severity=NIT | confidence=4\n  PROBLEM: Each binary-unavailable fallback does one avoidable tr fork. semble_ensure_ready (line 257) has already resolved _SEMBLE_RESOLVED_BOOTSTRAP_MODE on paths that reach the first fallback site. Plain reuse is not fully equivalent, because the variable is unset on the early-return path at line 256, so the safe fix is to correct the comment.\n  WHY: The cost is one extra fork per fallback log line, which is negligible but real on a path meant to be call-free.\n- tests/test_semble_helpers.py:4-9 | severity=NIT | confidence=3\n  PROBLEM: The hunk removes `import sys`, although the issue says to make append-only edits.\n  WHY: There is no runtime effect, because `sys` is unused and the pre-push gate passed. The defect is a process-contract deviation.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0231d9ec02fbe24d99b7747a06af0a16fdb00fb809986332b99d53b75bdc216d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11173,
+    "run_id": "48900206141",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48900206141",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212000226_1506b250e5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11173,
+    "run_id": "48900206141"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T00:02:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

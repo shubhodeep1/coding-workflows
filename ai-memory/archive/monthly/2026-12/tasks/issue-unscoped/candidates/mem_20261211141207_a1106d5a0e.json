@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:4588-4594 (with scripts/test_and_mark_stable_clarify_negative_wait.sh:170-198) | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new ceiling fall-through calls the helper after a slow poll passes the hard ceiling, and if the clarify job started after the 2,700 s runner-wait cap, the helper's `started` branch sets a fresh `started_at + 1500` deadline without checking the cap.\n  WHY: The wait can overrun the 7,500 s `timeout-minutes: 125` budget, so GitHub ends the job as `timed_out` instead of the step's own verdict, and a timed_out job is not classified as a runner wait. Severity is NIT from all three reviewers (mapped to low); confidence ranged 2-3.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/test-and-mark-stable.yml:4588-4594 (with scripts/test_and_mark_stable_clarify_negative_wait.sh:188-196) | severity=NIT | confidence=2\n  PROBLEM: The fall-through itself is correct, but when a rate-limited read of more than 675 s crosses the queued-runner cap and the clarify job gets a runner during it, the helper's `started` branch sets DEADLINE = started_at + 1,500 instead of ending on runner_wait_cap.\n  WHY: The job can need more than the 7,500 s that `timeout-minutes: 125` allows and end as `timed_out`, which dispatch_watch_stop_release_gate counts as a real failure. This only happens in a rare double-rate-limit case where clarify also fails to act.\n- HARDENING_SUGGESTIONS: add a sentence to the budget comment (lines 4343-4357) about the uncovered cross-cap read, or cap DEADLINE after line 4612 at CREATED_AFTER_EPOCH + CNW_MAX_RUNNER_WAIT + 60 + 1500 (2-4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/test-and-mark-stable.yml:4588-4593; scripts/test_and_mark_stable_clarify_negative_wait.sh:170-195 | severity=NIT | confidence=3\n  PROBLEM: The new fall-through invokes the helper after a slow poll passes the hard ceiling, and if the clarify job started after the 2,700-second runner-wait cap, the `started` branch sets a fresh `started_at + 1500` deadline without checking the queue cap.\n  WHY: The wait continues instead of reporting `runner_wait=true`, so the release gate treats a later timeout or missing label as a clarify failure rather than a runner-wait failure.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:4588-4594 (with scripts/test_and_mark_stable_clarify_negative_wait.sh:188-198) | severity=NIT | confidence=3\n  PROBLEM: If the clarify job got its runner during the jump poll just after the 2,700 s cap, the helper's `started` branch sets a fresh DEADLINE, where the earlier code broke at the ceiling and failed immediately with \"Clarify did not act\".\n  WHY: The worst case reaches roughly 8,000 s against the 7,500 s budget, so GitHub can kill the job as timed_out and the step's diagnostic verdict is lost. test_job_timeout_holds_the_worst_case (tests/test_test_and_mark_stable_clarify_negative_wait.py:662-671) asserts a 7,365 s sum that this path can exceed. This only affects runs that fail anyway.\n- HARDENING_SUGGESTIONS: set CLARIFY_NEG_FALL_THROUGH=1 in the fall-through branch and skip the credit accrual at line 4683 when it is set (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "45a5750eba62b4e9f1366885b5d9480811d696b156d51d024e8e3ffc840e3016",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11089,
+    "run_id": "48795705156",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48795705156",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211141207_a1106d5a0e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11089,
+    "run_id": "48795705156"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T14:12:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

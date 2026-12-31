@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nI've written the plan below without changing any files. The only edit it calls for is replacing the contents of `tests/e2e_smoke_canary.txt` with the three lines from the issue. No test in the repository can confirm the edit on its own, so it is checked by reading the file and by CI being green.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check test\nACCEPTANCE: post-merge none: this updates a fixture data file only; there is no post-merge workflow to check\n\n## Functions or modules to implement\n- None. This is a data-file content change.\n\n## Data structures affected\n- `tests/e2e_smoke_canary.txt` today holds `status: ok` and `decompose-run: 41445772297`. It will hold exactly these three lines, each ending in a newline (LF):\n  ```\n  status: ok\n  run_id: alt-52109195618\n  updated-by: ai-pipeline\n  ```\n\n## API or interface changes\n- None. `tests/test_e2e_editor_smoke_canary.py` reads the canary it fetches from the PR branch through `E2E_CANARY_FILE`. It compares that against `tests/e2e_smoke_canary_spec.txt` and does not read this file.\n\n## Decisions\n### D1 \u2014 Trailing newline\n- Chosen: end the file with a single newline after the third line, matching the current file's LF-terminated lines.\n- Alternatives considered: leave out the final newline.\n- Why: the current file's lines all end in LF, and a POSIX text file normally ends with a newline.\n\n## Security considerations\n- No trust boundaries, endpoints or secrets are touched. The file is a static test fixture.\n\n## Potential risks or edge cases\n- Other tests mention this path (for example `tests/test_review_apply_fixes_smoke_deterministic.py`), but those tests use temporary copies or check paths, not the file's contents. If CI shows otherwise, that is a pre-existing coupling and not a reason to widen scope.\n- No conflict found between the issue and the codebase: the file exists, as the issue says.\n\n## Testing considerations\n- Check the result with `cat -A tests/e2e_smoke_canary.txt`: it should show three lines, each ending in `$`.\n- Confirm that `git diff --stat` touches only this one file.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue spells out the file's exact final content and limits changes to this single file. No helpers, tests or docs are needed, so the scope stays exactly as requested.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-27T12:44:12Z newest=2026-12-27T12:43:36Z -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "1b81f75b94af9e2567042fecc56bfe9c2faf7993df31666b8a99ab9e1e837957",
+  "lineage": {
+    "issue_number": 12263,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52110310734",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52110310734",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12263"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261227124912_339a8602d1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12263,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52110310734"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #12263",
+  "timestamps": {
+    "created_at": "2026-12-27T12:49:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

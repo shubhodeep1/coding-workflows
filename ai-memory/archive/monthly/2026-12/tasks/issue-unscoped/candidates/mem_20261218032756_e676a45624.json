@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11455-runner-boot-docker-compose.md:4 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog fragment says the script \"now installs `docker-compose-v2`\", but the merge resolution dropped that package and Compose now comes from `docker-compose-plugin` in `DOCKER_PACKAGES` (runner-boot.sh:62).\n  WHY: Nothing breaks at runtime, but the released changelog text would name a package the script does not install. Both reviewers rated it NIT, which is mapped to low here. anthropic_claude-opus-5_5 noted the same stale wording in its review notes but did not raise it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/11455-runner-boot-docker-compose.md:4 | severity=NIT | confidence=5\n  PROBLEM: The merge resolution dropped `docker-compose-v2` from `APT_PACKAGES`, and Compose now comes from `docker-compose-plugin` in `DOCKER_PACKAGES` (`runner-boot.sh:62`). The fragment also says droplets installed \"only `docker.io` and `docker-buildx`\", which no longer matches the script.\n  WHY: Nothing breaks at runtime. The released changelog text would name a package the script does not install.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11455-runner-boot-docker-compose.md:4 | severity=NIT | confidence=5\n  PROBLEM: The fragment states `tools/runner_scaler/bootstrap/runner-boot.sh` \"now installs `docker-compose-v2`\". The merge-resolution commit (e41bc3bd) dropped the d613214 side that added `docker-compose-v2` to `APT_PACKAGES`, and Compose is now provided by `docker-compose-plugin` in `DOCKER_PACKAGES` (runner-boot.sh:60-62).\n  WHY: There is no runtime failure. The released changelog text would tell operators the wrong package name, and the resolution is what made it stale.\n- TASK_GAP (reviewer-reported, concluded no gap remains open): \n  Requirement: PR description \u2014 \"add `docker-compose-v2` ... to `APT_PACKAGES`, and fail the boot self-check with `docker_compose_missing` when `docker compose version` does not run.\"\n  Expected change site: tools/runner_scaler/bootstrap/runner-boot.sh (`APT_PACKAGES` and `self_check()`)\n  Evidence of absence: The deliverable is met by an equivalent path. `docker-compose-plugin` is installed in `DOCKER_PACKAGES` (runner-boot.sh:62), and the `docker_compose_missing` self-check is present (runner-boot.sh:427), asserted at tests/test_runner_scaler_bootstrap.py:118 and :124. No gap remains open.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5e029a6356edca83d45d47db42f8a173683cb56c874ed008f29ef2ea0336977c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11455,
+    "run_id": "50209978645",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50209978645",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218032756_e676a45624",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11455,
+    "run_id": "50209978645"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T03:27:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

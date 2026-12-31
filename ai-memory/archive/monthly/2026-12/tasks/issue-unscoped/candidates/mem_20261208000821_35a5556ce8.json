@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/review-panel-luna-return.md:1-16 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The new fragment does not supersede the still-pending fragments changelog.d/review-panel-sol-cost-cut.md line 13 and changelog.d/review-panel-trim-astra.md line 14. Those fragments tell operators to pin `openai/gpt-6.2-sol` and say the ChatGPT slot logs `replaces_not_in_panel`. Both instructions are now wrong.\n  WHY: An operator who follows the Sol pin gets a tier that fails open to the full panel. Setting `REVIEWER_CHATGPT_REPLACES` to Sol keeps the ChatGPT slot off. The ChatGPT slot now really swaps Luna out. Severity is MAJOR in all three reviews, mapped here to high. Line 12 is the cited line in one review.\n- scripts/review_run_reviewers.sh:6317-6335 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol, anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: `REVIEWER_MODELS` comes from the workflow revision, but the helper scripts come from the promote-candidate tip. A run that spans a promotion can get a Sol roster with a Luna-only rescue gate (`grep -Fxq 'openai/gpt-6-luna'`), so the sole-reviewer rescue is skipped.\n  WHY: The pass then ends \"All reviewers failed\". Severity disagreement: sol rated it MAJOR, while opus and glm rated it NIT, saying earlier seat swaps had the same exposure and this diff did not introduce it. The highest value is used.\n- scripts/codex_model_catalog.json:644 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The `openai/gpt-6-luna` catalog description does not record the 2026-12 trim and the 2026-12-07 return. The Astra and Sol descriptions were rewritten to record this.\n  WHY: This is documentation drift only. Nothing changes at runtime.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/review-panel-luna-return.md:1-16 | severity=MAJOR | confidence=4\n  PROBLEM: The new fragment does not withdraw the instructions in changelog.d/review-panel-sol-cost-cut.md line 13 and changelog.d/review-panel-trim-astra.md line 14.\n  WHY: Following the Sol pin guidance breaks tier pins and the ChatGPT slot. The ChatGPT slot now really swaps Luna out, and the fragment does not mention this.\n- scripts/codex_model_catalog.json:644 | severity=NIT | confidence=3\n  PROBLEM: The Luna catalog description omits the seat history that the Astra and Sol entries now record.\n  WHY: Documentation drift only.\n- scripts/review_run_reviewers.sh:6317-6329 | severity=NIT | confidence=2\n  PROBLEM: The rescue gate is hardcoded to Luna, while `REVIEWER_MODELS` can come from a different workflow revision than the helper scripts.\n  WHY: A lite-tier sole reviewer that is skipped around a promotion gets no rescue. The reviewer notes this is transient and was not introduced by this diff.\n- HARDENING_SUGGESTIONS: tests/test_review_autofix_review_pipeline_contract.py, `test_reviewer_failback_mapping_covers_live_reviewer_roster` (around lines 5221-5246). Add a test that asserts the rescue slug hardcoded in scripts/review_run_reviewers.sh is on the workflow `REVIEWER_MODELS`. About 5 lines. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- scripts/review_run_reviewers.sh:6317-6335 | severity=MAJOR | confidence=5\n  PROBLEM: The workflow supplies `REVIEWER_MODELS` from its own revision, but the support code is checked out from the promote-candidate tip (.github/workflows/review_autofix.yml:518-535, 2256-2279). An old Sol roster can meet the Luna-only rescue helper.\n  WHY: If the sole Claude reviewer returns skipped_pool, the helper rejects the roster and no rescue is attempted. The pass exits with \"All reviewers failed\" (scripts/review_run_reviewers.sh:6745-6778).\n- changelog.d/review-panel-luna-return.md:12 | severity=MAJOR | confidence=5\n  PROBLEM: The new fragment says consumers stay on Luna, but changelog.d/review-panel-sol-cost-cut.md:13 and changelog.d/review-panel-trim-astra.md:14 are still in the same release. The assembler orders them by filename (scripts/assemble_changelog.py:134-154, 412-443), so the obsolete instructions appear after the Luna correction.\n  WHY: A consumer following the Sol instructions gets an unknown-model warning and a full-panel fallback (scripts/review_run_reviewers.sh:1983-2005). Setting `REVIEWER_CHATGPT_REPLACES` to Sol also disables the opted-in ChatGPT slot (scripts/review_autofix_step_resolve_ai_engine.sh:68-78).\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/review-panel-luna-return.md:1-16 | severity=MAJOR | confidence=4\n  PROBLEM: The new fragment does not supersede the earlier unreleased fragments (changelog.d/review-panel-sol-cost-cut.md line 13 and changelog.d/review-panel-trim-astra.md line 14). The release notes would tell operators to pin Sol, which this release removes from the panel, and would claim the ChatGPT slot cannot swap.\n  WHY: A Sol pin fails open to the full panel and loses the promised cost cut. The ChatGPT-slot guidance is inverted after this PR.\n- scripts/review_run_reviewers.sh:6324,6329 | severity=NIT | confidence=3\n  PROBLEM: A run dispatched from the pre-merge revision gets a Sol roster, but its support SHA can resolve after this PR lands (.github/workflows/review_autofix.yml:516-535 and 162-165). The helper's Luna-only `grep -Fxq` roster check then fails and the sole-reviewer rescue is skipped.\n  WHY: This only happens when a promotion lands between dispatch and the resolve_support step. The window is narrow and recurs once per seat swap. The reviewer says this PR neither introduces nor worsens it.\n- HARDENING_SUGGESTIONS: tests/test_review_autofix_review_pipeline_contract.py, `test_reviewer_failback_mapping_covers_live_reviewer_roster` (around lines 5221-5246). Add a test that asserts the rescue slug hardcoded in scripts/review_run_reviewers.sh:6324/6329 is in `_workflow_reviewer_models()`. About 6 lines. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3c1892a3f5430c639775432c70bebc1b520fe366e2cd05d342ec1550eca2f74c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10882,
+    "run_id": "47946190622",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47946190622",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208000821_35a5556ce8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10882,
+    "run_id": "47946190622"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T00:08:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

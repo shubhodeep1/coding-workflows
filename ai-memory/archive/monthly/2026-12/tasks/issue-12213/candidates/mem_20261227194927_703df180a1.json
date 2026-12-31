@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12213,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12213\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12294\",\"pr_number\":12294,\"branch\":\"ai/issue-12213\",\"run_id\":\"52159278174\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52159278174\",\"changed_files\":[\".github/workflows/implement.yml\",\"changelog.d/11616-clear-implementation-failed-label.md\",\"tests/test_implement_failed_label_cleared.py\"]}",
+  "fingerprint": "e80eef02b8fba0b30a112465a036c5f15631a1da017752ba197855d874d99880",
+  "lineage": {
+    "issue_number": 12213,
+    "parent_ids": [],
+    "pr_number": 12294,
+    "run_id": "52159278174",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52159278174",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12294"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261227194927_703df180a1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12213,
+    "level": "run",
+    "pr_number": 12294,
+    "run_id": "52159278174"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12213: https://github.com/shubhodeep1/coding-workflows/pull/12294",
+  "timestamps": {
+    "created_at": "2026-12-27T19:49:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the repository should this issue change?\nChoices:\nA) The clarify phase (`ai-clarify.yml`, `prompts/mode-clarify.txt`, and its helper scripts) (RECOMMENDED)\nB) The plan or implement phase\nC) The review/autofix pipeline (`review_autofix.yml` and its scripts)\nD) The orchestrator (`orchestrate_poll.yml` / `scripts/orchestrate_poll_process.sh`)\nE) Documentation only (README.md / docs/)\nF) Other: name the file, workflow, or feature\nQ2: What does \"better\" mean for the area you chose in Q1?\nChoices:\nA) Fix a specific bug or failure: please link the run ID, log line, or issue number (RECOMMENDED)\nB) Lower cost or latency, such as fewer tokens, API calls, or runner minutes\nC) Make it more reliable, such as fewer stalls, retries, or false failures\nD) Make the output clearer, such as comments, logs, or Telegram messages\nE) Other: describe the behaviour you see now and the behaviour you want\nQ3: How large a change is acceptable?\nChoices:\nA) A surgical fix to one root cause, with contract tests (RECOMMENDED)\nB) A moderate change across several related scripts and workflows in the area\nC) A broad redesign of the area (the plan phase would need to approve this explicitly)",
+  "fingerprint": "91c01167a93992f43be781c91e28419d44929dd34f55b218f9019a12a90008f9",
+  "lineage": {
+    "issue_number": 11349,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49710414893",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49710414893",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261216033356_5741ec04ae",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11349,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49710414893"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11349 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-16T03:33:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

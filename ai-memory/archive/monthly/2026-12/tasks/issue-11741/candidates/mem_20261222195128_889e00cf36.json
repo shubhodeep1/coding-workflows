@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11741,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11741\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11748\",\"pr_number\":11748,\"branch\":\"ai/issue-11741\",\"run_id\":\"51148136155\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51148136155\",\"changed_files\":[\"changelog.d/wfopt-2026-12-22-collector-failing-test.md\",\"scripts/analyze_workflow_logs.py\",\"scripts/collect_workflow_logs.py\",\"tests/test_analyze_workflow_logs.py\",\"tests/test_collect_workflow_logs.py\"]}",
+  "fingerprint": "998e4bce544fe17b6a602143c1e244608f14b1dc90e9d3384412dfac88db3e28",
+  "lineage": {
+    "issue_number": 11741,
+    "parent_ids": [],
+    "pr_number": 11748,
+    "run_id": "51148136155",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51148136155",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11748"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261222195128_889e00cf36",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11741,
+    "level": "run",
+    "pr_number": 11748,
+    "run_id": "51148136155"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11741: https://github.com/shubhodeep1/coding-workflows/pull/11748",
+  "timestamps": {
+    "created_at": "2026-12-22T19:51:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

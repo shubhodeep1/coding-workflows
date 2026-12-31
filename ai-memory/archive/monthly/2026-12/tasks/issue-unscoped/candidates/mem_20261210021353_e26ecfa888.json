@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/alert-relay-p1-worker.md:4 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The changelog presents two capture conditions as sufficient: \"Telegram answered 200 with `ok:true`\" and \"`X-Alert-Source` names this repository or a repository in `.github/ai/consumer_repos.json`\". The real capture gate in tools/alert-relay/src/index.ts (createHandler/capture) also requires: parseBotId, the bot id in `ALERT_CAPTURE_ALLOWLIST`, a matching `result.from.id`, an allow-listed `result.chat.id`, the source listed for the bot, the bot under `CAPTURE_PER_BOT_PER_MIN`, and `INBOX_GITHUB_TOKEN` set.\n  WHY: Nothing fails at runtime, but a reader of this changelog alone would expect a private-inbox record that is never written (capture skips silently). changelog.d/alert-relay-capture-gate.md documents the full gate. The source rated this NIT, which is outside the allowed scale, so low is used here. anthropic_claude-opus-5_5 made the same point informally as a wording issue and did not file it as a finding.\n- changelog.d/alert-relay-p1-worker.md:7 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The activation line (\"Activation (deploy and the `INBOX_GITHUB_TOKEN` secret) is an operator step.\") names only `INBOX_GITHUB_TOKEN`. Capture also requires `ALERT_CAPTURE_ALLOWLIST`, per loadAllowlist \u2192 skip(\"allowlist_missing\") and wrangler.toml's secret list.\n  WHY: Nothing fails in code, but an operator following only this line would get a relay that forwards and never captures, logging `ALERT_RELAY capture outcome=skipped reason=allowlist_missing`. changelog.d/alert-relay-capture-gate.md and the README document this correctly. The source rated this NIT, which is outside the allowed scale, so low is used here. anthropic_claude-opus-5_5 made the same point informally as a wording issue and did not file it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- note (informal, no severity/confidence stated): The last autofix run changed only changelog.d/alert-relay-p1-worker.md. Line 4's claim about unmarked replies matches tools/alert-relay/src/index.ts: the relay's own 502/504 replies call relayError(..., false). Line 7's claim that senders try the relay first and fall back to direct matches changelog.d/alert-relay-p2-senders.md.\n- note (informal wording point, \"neither a runtime problem\"): Line 4 shortens the capture condition and leaves out the allow-list. The full gate is in changelog.d/alert-relay-capture-gate.md.\n- note (informal wording point, \"neither a runtime problem\"): Line 7 names only the INBOX_GITHUB_TOKEN secret for activation. ALERT_CAPTURE_ALLOWLIST is listed in the capture-gate changelog and the README.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/alert-relay-p1-worker.md:line 4 (the \"buffers one `alert_inbox.v2` record\" sentence) | severity=NIT | confidence=4\n  PROBLEM: The changelog presents \"Telegram answered 200 with `ok:true`\" and \"`X-Alert-Source` names this repository or a repository in `.github/ai/consumer_repos.json`\" as sufficient. The capture gate in tools/alert-relay/src/index.ts also requires: parseBotId, the bot id in `ALERT_CAPTURE_ALLOWLIST`, `result.from.id` == bot id, an allow-listed `result.chat.id`, the source listed for the bot (`source_not_allowed`), the bot under `CAPTURE_PER_BOT_PER_MIN`, and `INBOX_GITHUB_TOKEN` set. With only the two stated conditions met, capture is skipped (`allowlist_missing` / `bot_not_allowed` / `chat_not_allowed`).\n  WHY: Nothing fails at runtime. A reader would expect a private-inbox record that is never written. changelog.d/alert-relay-capture-gate.md documents the full gate, so this is a completeness nit.\n- changelog.d/alert-relay-p1-worker.md:line 7 (\"Activation (deploy and the `INBOX_GITHUB_TOKEN` secret) is an operator step.\") | severity=NIT | confidence=4\n  PROBLEM: The activation list names only `INBOX_GITHUB_TOKEN`. Per tools/alert-relay/src/index.ts (loadAllowlist \u2192 skip(\"allowlist_missing\")) and wrangler.toml, `ALERT_CAPTURE_ALLOWLIST` is also required.\n  WHY: Nothing fails in code. An operator would get a relay that forwards and never captures (`ALERT_RELAY capture outcome=skipped reason=allowlist_missing`). changelog.d/alert-relay-capture-gate.md and the README document this correctly, so this is a doc-consistency nit.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bf269ee30e5aa8c6d9cab53a00117d78d6402f6d2b8a8533497130a95e51af0f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10940,
+    "run_id": "48444688878",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48444688878",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210021353_e26ecfa888",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10940,
+    "run_id": "48444688878"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T02:13:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

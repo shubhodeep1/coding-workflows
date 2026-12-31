@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cRead the `Internal: Issue-PR Status Sync` run log for PR #12144 to find the `PARTIAL_DELIVERY` outcome.\u201d (fix-plan step 1)\n  expected_change_site: Diagnosis supporting `.github/workflows/issue_pr_status.yml::handle_partial_delivery_merge` and the conditional choice of close path.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description says the run-log line has not been read, and the PR diff contains no run-log outcome or other evidence establishing that `not_partial` caused the reported closure; the change handles that branch without confirming it was the branch involved, so the plan's conditional later-closer investigation also remains unresolved (reviewer severity=MAJOR; anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly declined to raise this, citing the out-of-scope deferral and AD-1's Candidate-1 choice).\n- requirement: Fix-plan step 4. If the `PARTIAL_DELIVERY mode=merge pr=12144` log shows `kept_open` or `reopened`, find the later closer from the issue's ClosedEvent and add the same marker check to that path (Candidate 2).\n  expected_change_site: the poller close sweep in `scripts/orchestrate_poll_process.sh`, or whichever later close path the log points to.\n  confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The diff changes only the `not_partial` branch of `handle_partial_delivery_merge`; step 4 only applies if the log shows `kept_open` or `reopened`; AD-1 chose Candidate 1; the PR's issue summary and the agents fragment both list \"a close made later by another path\" as not covered, so the reviewer calls it a recorded deferral, not an omission (reviewer severity=NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1): .github/workflows/issue_pr_status.yml handle_partial_delivery_merge, just after the CLOSED-state check at line 394 (the parse-failure branch)\n  PROBLEM: an empty or unknown close state reaches kept_open with no trace. The parse path then applies ai:clarification and logs kept_open, even if the issue is in fact closed and the prefetch missed it.\n  WHY: suggested minimal fix: add an elif for a state other than OPEN that echoes \"PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=reopen_skipped reason=close_meta_unavailable\" before falling through, matching line 470 (estimated 2 lines; recorded as not blocking in convergence round 3 and not raised again).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: Fix-plan step 4. If the `PARTIAL_DELIVERY mode=merge pr=12144` log shows `kept_open` or `reopened`, find the later closer from the issue's ClosedEvent and add the same marker check to that path (Candidate 2). Step 1 asks someone to read that run log first.\n  Expected change site: the poller close sweep in `scripts/orchestrate_poll_process.sh`, or whichever later close path the log points to.\n  Evidence of absence: The diff changes only the `not_partial` branch of `handle_partial_delivery_merge`. Step 1 is a diagnosis that no repository edit can perform. Step 4 only applies if that log shows `kept_open` or `reopened`. AD-1 chose Candidate 1. The PR's issue summary and the agents fragment both list \"a close made later by another path\" as not covered. This is a recorded deferral, not an omission.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cRead the `Internal: Issue-PR Status Sync` run log for PR #12144 to find the `PARTIAL_DELIVERY` outcome.\u201d\n  Expected change site: Diagnosis supporting `.github/workflows/issue_pr_status.yml::handle_partial_delivery_merge` and the conditional choice of close path.\n  Evidence of absence: The PR description says the run-log line has not been read, and the PR diff contains no run-log outcome or other evidence establishing that `not_partial` caused the reported closure. The change handles that branch without confirming it was the branch involved; the plan's conditional later-closer investigation therefore also remains unresolved.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b5e71ff98306fbe4fbf28101e1b859d84d99c20bd6ee6169acd7afe4582e1ba7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12411,
+    "run_id": "52371155931",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52371155931",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228200153_5cb0a6f793",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12411,
+    "run_id": "52371155931"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T20:01:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

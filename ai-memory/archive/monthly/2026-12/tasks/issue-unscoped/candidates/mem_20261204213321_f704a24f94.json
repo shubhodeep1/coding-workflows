@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:596-602 | severity=high | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  PROBLEM: The e2e-smoke-test job (`timeout-minutes: 360`) makes 6 Claude-pool analyser calls, but its timeout was not raised to cover the new 3-minute pool setup steps and the 345-second Claude analyser legs.\n  WHY: If every Claude leg hangs to its cap, the job adds about 40.5 minutes (6 \u00d7 345 s + 360 s) against a 360-minute cap that GitHub does not allow to be raised, so GitHub cancels the job and the trailing `if: always()` cleanup steps never run. Severity disagreement: google_gemini-3_1-flash-lite rated it MAJOR and z-ai_glm-5_3-flash rated it NIT because the trigger is narrow. The highest rating is used here.\n- .github/workflows/test-and-mark-stable.yml:2718 | severity=high | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The orphan-workflows-test job calls the Claude-pool analyser, but its timeout-minutes was not raised to cover the new 3-minute pool setup steps and the 345-second Claude analyser legs.\n  WHY: In the worst case, where every analyser call hangs for its full 345 s timeout, the added overhead could exceed the job cap and get the job cancelled before the cleanup step runs.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Implement the Claude pool conversion for the interim judge (Phase 4), or remove the interim judge from the documentation/title if deferred.\n  expected_change_site: PR title, README.md, agents.d/claude-pool-capacity-tiers.md\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The interim judge role remains in the PR title, README.md, and agents.d/claude-pool-capacity-tiers.md as a Claude role, but the Phase 4 implementation (including the engine wiring) is explicitly deferred/dropped in docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md.\n- requirement: Phase 3 requires raising the timeout of every test-and-mark-stable.yml job that calls `run-soft-error-analyzer` so the added Claude pool steps and Claude leg fit inside the job's runtime cap (Refs #10483 plan \u00a7Phase 3).\n  expected_change_site: `.github/workflows/test-and-mark-stable.yml` job `orphan-workflows-test` (timeout-minutes at line 2962) and `e2e-smoke-test` (timeout-minutes at line 602).\n  confidence=3\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: `orphan-workflows-test` (3 calls, cap 240) and `e2e-smoke-test` (6 calls, cap 360) kept their pre-PR caps. orphan-workflows-test's new worst case is about 263 min against a 240-min cap. The e2e-smoke-test cap is already GitHub's 360-minute maximum and cannot be raised.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/test-and-mark-stable.yml:Lines 600, 2718 | severity=MAJOR | confidence=3\n  PROBLEM: The jobs e2e-smoke-test and orphan-workflows-test call the Claude-pool analyzer but did not receive timeout-minutes increases to accommodate the new 3-minute pool setup steps and the 345-second Claude analyzer legs.\n  WHY: In the worst-case scenario where all analyzer calls hang for their full timeout (345s), e2e-smoke-test adds approximately 40 minutes of overhead, which could exceed the 360-minute hard cap of the workflow and result in job cancellation before the cleanup step runs.\n- TASK_GAP | severity=MAJOR | confidence=4\n  Requirement: Implement the Claude pool conversion for the interim judge (Phase 4), or remove the interim judge from the documentation/title if deferred.\n  Expected change site: PR title, README.md, agents.d/claude-pool-capacity-tiers.md\n  Evidence of absence: The interim judge role remains in the PR title, README.md, and agents.d/claude-pool-capacity-tiers.md as a Claude role, but the Phase 4 implementation (including the engine wiring) is explicitly deferred/dropped in docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP | severity=NIT | confidence=3\n  Requirement: Phase 3 requires raising the timeout of every test-and-mark-stable.yml job that calls `run-soft-error-analyzer` so the added Claude pool steps and Claude leg fit inside the job's runtime cap (Refs #10483 plan \u00a7Phase 3).\n  Expected change site: `.github/workflows/test-and-mark-stable.yml` job `orphan-workflows-test` (timeout-minutes at line 2962) and `e2e-smoke-test` (timeout-minutes at line 602).\n  Evidence of absence: The reviewer says the bumps to orchestrate-decompose-test (113 min) and e2e-alt-model-test (139 min) are correct, and the three single-call jobs already have headroom. But `orphan-workflows-test` (3 calls, cap 240) and `e2e-smoke-test` (6 calls, cap 360) kept their pre-PR caps. The e2e-smoke-test cap is GitHub's 360-minute maximum and cannot be raised. orphan-workflows-test adds about 23 min (6 min of pool steps + 3 \u00d7 345 s \u2248 17.25 min), for a worst case of about 263 min against a 240-min cap. The trigger is narrow: the broker Worker must have been redeployed and every call must hang. Earlier autofix rounds chose not to raise this cap. The reviewer calls the Phase 4 (`JUDGE_INTERIM`) mention a non-defect because it was explicitly dropped (`docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md` lines 460\u2013462).\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:e2e-smoke-test job header, `timeout-minutes: 360` (lines ~596-602); added pool steps + 6 `run-soft-error-analyzer` calls with `engine: claude` (`scripts/analyze_soft_errors.py:65` `CLAUDE_RUN_TIMEOUT_SECONDS = 300`, subprocess cap `timeout + 45`) | severity=NIT | confidence=3\n  PROBLEM: e2e-smoke-test has the most analyser calls (6) but kept its pre-PR cap. The worst case adds 6 \u00d7 345 s + 360 s \u2248 40.5 minutes against a 360-minute cap that cannot be raised above GitHub's limit.\n  WHY: If the broker is live and every Claude leg hangs to its cap before the exit-75 OpenRouter fallback, the job can exceed `timeout-minutes: 360`. GitHub then cancels it, the trailing `if: always()` cleanup steps never run, smoke-test state is left behind and the release gate turns red. The reviewer rated it NIT because the trigger is narrow.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "98fa900d74ddad0dc9d7776257113f4fccda7fbe1eb65ffc222bd5c5828c4bd4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10487,
+    "run_id": "47421014983",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47421014983",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204213321_f704a24f94",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10487,
+    "run_id": "47421014983"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T21:33:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

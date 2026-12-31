@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:2954-2967 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_resolver_summary_blocked()` silently skips an allowlisted path that is missing from both the working tree and the retry-base snapshot, and does not count it in `_rsb_files`. When another allowlisted file still has conflict markers, `_marker_count > 0 && _marker_count == _rsb_files` can hold even though an unmerged modify/delete path was never checked.\n  WHY: A `BLOCKED:` summary then stops the run after one attempt as `RESOLVER_OUTCOME=blocked reason=semantic_conflict`, applies `ai:review-autofix-failed`, skips the heal reporter and hands off to the unblock judge, which contradicts the documented trigger \"every conflicted file still has its markers\". `_verify_no_unmerged_left()` (lines 5932-5936) does not catch this mixed case because it runs only when `_marker_count` is zero. Both reviewers said SEVERITY: MAJOR, mapped here to high. anthropic_claude-opus-5_5 reviewed this pass-1 claim and did not promote it: an absent-at-both path arises only from rename/delete-style conflicts with no file for markers, and the deliberate BLOCKED outcome matches the issue's intent. z-ai_glm-5_3-flash notes the state is host-produced and not exploitable, and proposes a fix of 3 lines or fewer at line 2961 (return 1 when the snapshot entry is absent, or consult `RESOLVER_ATTEMPT_BASE_MISSING_FILE`) plus a test in tests/test_review_conflict_resolve_blocked_short_circuit.py.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_conflict_resolve.sh:_resolver_summary_blocked(), lines 2957-2967; snapshot handling at lines 2265-2267; _verify_no_unmerged_left() call at lines 5932-5936 | severity=MAJOR | confidence=4\n  PROBLEM: An allowlisted path absent from both the working tree and the retry-base snapshot is skipped and left out of `_rsb_files`. If another allowlisted file still has conflict markers, `_marker_count` can equal `_rsb_files` even though an unmerged conflict path has no markers.\n  WHY: A modify/delete conflict path that stays absent next to a marker-bearing conflict lets a `BLOCKED:` summary pass the short-circuit check and exit as `semantic_conflict`. The unresolved-index check runs only when `_marker_count` is zero, so it misses this case and the resolver skips the retry despite an unresolved conflicted path.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_conflict_resolve.sh:`_resolver_summary_blocked()`, lines 2954-2967 (loop body at 2957-2964, equality check at 2967); snapshot recording at lines 2259-2273 (`RESOLVER_ATTEMPT_BASE_MISSING_FILE`, line 2266); allowlist construction in scripts/review_conflict_prepare.sh:216 (`git diff --name-only --diff-filter=U`) | severity=MAJOR | confidence=4\n  PROBLEM: The helper requires `_marker_count > 0 && _marker_count == _rsb_files`, and both counts include only files that exist. An allowlisted path absent from both the working tree and the snapshot fails `[ -f ]` and the elif at 2961, so it is neither counted nor rejected. With one unchanged marker-bearing file plus one absent modify/delete path, both counts are 1 and the blocked branch at lines 6025-6052 fires. This contradicts README.md and agents.d/11003-resolver-blocked-short-circuit.md (\"every conflicted file still has its markers\" / \"A missing snapshot means no match\").\n  WHY: The run is classified `blocked`/`semantic_conflict` on an incomplete file set: the PR is labeled `ai:review-autofix-failed`, the heal reporter skips, and the unblock judge gets a verdict from a check that never inspected every conflicted path. Mitigations: the state is host-produced and not exploitable. Suggested fix: return 1 in the else branch at line 2961 when the snapshot entry is absent, or consult `RESOLVER_ATTEMPT_BASE_MISSING_FILE`, and add a test case to tests/test_review_conflict_resolve_blocked_short_circuit.py.\n- HARDENING: scripts/review_conflict_resolve.sh:`_resolver_summary_blocked()` loop, line 2961 (the `elif [ -e \"${_rsb_snap}\" ] || [ -L \"${_rsb_snap}\" ]` branch) | HARDENING_RISK_SCORE: 3\n  PROBLEM: Allowlisted paths absent from both the working tree and the snapshot are silently skipped instead of failing the match.\n  WHY: Suggested fix is to make the else branch unconditional (`else return 1; fi`), optionally asserting against `RESOLVER_ATTEMPT_BASE_MISSING_FILE`; about 3 lines changed.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d489ca20e82c964c60f953f7058ea7e84ce63291d7b9175472ecf3f709d8364c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11008,
+    "run_id": "48897455713",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48897455713",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211234806_7535afdfe0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11008,
+    "run_id": "48897455713"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T23:48:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

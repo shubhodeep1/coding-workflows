@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the repository should this issue change?\nChoices:\nA) One specific workflow or pipeline phase, such as clarify, plan, implement, review/autofix, orchestrate or validate. Name it in your answer. (RECOMMENDED)\nB) One specific script or helper under `scripts/`. Name the file in your answer.\nC) The documentation (README.md, docs/) only.\nD) Something else. Name the file, workflow or feature in your answer.\nQ2: What problem should the change fix?\nChoices:\nA) A bug or failure you have seen. Add a run link, a log excerpt or the steps to reproduce it. (RECOMMENDED)\nB) Speed or cost: runtime, API calls, runner slots or model spend.\nC) Reliability: stalls, flaky retries or missed recovery.\nD) Usability or clarity of docs, messages or alerts.\nQ3: What result would show the issue is done?\nChoices:\nA) A specific behaviour change that tests can check. Describe the expected before and after in your answer. (RECOMMENDED)\nB) A measurable target, such as \"runtime under N minutes\" or \"fewer than N failures per week\". Give the number in your answer.\nC) Close this issue and open a new one with a concrete description instead.",
+  "fingerprint": "f18da222476d6f15f0664030a19410e886693c2204facbdc6b7fa7a6cefef70c",
+  "lineage": {
+    "issue_number": 10969,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48153426073",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48153426073",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261208204344_689e0e7977",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10969,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48153426073"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #10969 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-08T20:43:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cFor an implement run with STALL_THRESHOLD_IMPLEMENTING_MINUTES unset, use 250 minutes when the general threshold is lower; an explicit value still wins.\u201d\n  expected_change_site: scripts/orchestrate_poll_process.sh, normalize_stall_guard_thresholds and workflow_run_stall_threshold_seconds; mirrored in extracted/poller_stall.sh.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: normalize_stall_guard_thresholds sets STALL_THRESHOLD_IMPLEMENTING_MINUTES to 90 when CODEX_STALL_GUARD_ENABLED is true and the variable is unset (scripts/orchestrate_poll_process.sh:4635-4636), workflow_run_stall_threshold_seconds then treats 90 as an explicit threshold instead of applying its 250-minute fallback (scripts/orchestrate_poll_process.sh:25627-25636), the added threshold tests cover the unset case only with the guard disabled (tests/test_codex_stall_guard_poller.py:351-379), so with the guard enabled a running implement build older than 90 minutes is excluded from the active set and can trigger duplicate recovery before 250 minutes; source severity=MAJOR. Note: anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each checked this gap and rejected it. Their reasons: kill mode is opt-in and defaults to false; the 90-minute window is the documented kill-mode safety net that existed before this PR; it counts as an explicit value under \"an explicit value still wins\"; and the README rows and the changelog both state that kill mode still uses 90.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1)\n  file: scripts/orchestrate_poll_process.sh (mirrored in extracted/poller_stall.sh)\n  location: build_active_issue_set, jq function tagged_issue_num, the new `(.display_title == .name)` branch (line 25764)\n  PROBLEM: When the issue title starts with \"[E2E \", the wrapper run-names evaluate to '' (for example workflow-templates/ai-implement.yml line 9), and GitHub falls back to its default title. If GitHub then copied that fallback title (the issue title) into `name`, an issue titled \"[E2E x] AI Implement [issue:123]\" would mark issue 123 active while the run is queued or in progress.\n  WHY: The PR assumes \"an issue title cannot equal name\" because `name` reverts to the workflow name, and nothing in the repository verifies that. Suggested fix: in the `display_title == .name` branch, also require `(.name | startswith(\"[E2E \") | not)`. The same guard fits the Python watchdog and heal matchers. Estimated lines changed: 3.\n- Rejected the pass-1 TASK_GAP about kill mode (90 minutes when CODEX_STALL_GUARD_ENABLED=true). Reasons: kill mode is opt-in (.github/workflows/orchestrate_poll.yml lines 2222 and 2579; scripts/orchestrate_poll_process.sh line 4628); the 90-minute value existed before this PR and is written as an explicit value (lines 4635-4637); the README and the changelog document it; and kill mode cancels the run, so there are not two concurrent builds.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- Dropped the pass-1 TASK_GAP about kill mode. `normalize_stall_guard_thresholds` in `scripts/orchestrate_poll_process.sh` (lines 4623-4638) sets the value to 90 in kill mode, and that is the intended outer safety net (comments at lines 4623-4626 and line 25521). Kill mode is off by default, the issue's plan says an explicit value still wins, and the README and changelog document the 90. Tests were not run. HARDENING_SUGGESTIONS: NONE (HARDENING_RISK_SCORE: 0).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \u201cFor an implement run with STALL_THRESHOLD_IMPLEMENTING_MINUTES unset, use 250 minutes when the general threshold is lower; an explicit value still wins.\u201d\n  Expected change site: scripts/orchestrate_poll_process.sh, normalize_stall_guard_thresholds and workflow_run_stall_threshold_seconds; mirrored in extracted/poller_stall.sh.\n  Evidence of absence: normalize_stall_guard_thresholds sets STALL_THRESHOLD_IMPLEMENTING_MINUTES to 90 when CODEX_STALL_GUARD_ENABLED is true and the variable is unset (scripts/orchestrate_poll_process.sh:4635-4636). workflow_run_stall_threshold_seconds then treats 90 as an explicit threshold instead of applying its 250-minute fallback (scripts/orchestrate_poll_process.sh:25627-25636). The added threshold tests cover the unset case only with the guard disabled (tests/test_codex_stall_guard_poller.py:351-379). Thus, with the guard enabled, a running implement build older than 90 minutes is excluded from the active set and can trigger duplicate recovery before 250 minutes.\n- HARDENING_SUGGESTIONS: NONE (HARDENING_RISK_SCORE: 0).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Rejected the pass-1 TASK_GAP about kill mode. `normalize_stall_guard_thresholds` (scripts/orchestrate_poll_process.sh:4627-4638) sets 90 in kill mode, and that is the documented kill-mode design that existed before this PR (comment at lines 4623-4626). Both README rows and the changelog document it. Extending the window to 250 in kill mode would defeat the kill switch.\n- Missing-context note: scripts/orchestrate_poll_process.sh:995 contains another `endswith(\"[issue:\" + $n + \"]\")` jq selector that the reviewer could not read in full context. The diff does not touch it and no finding is raised against it; the reviewer suggests the editor confirm whether it feeds an issue-linkage decision and needs the live shape too.\n- Note: the Python watchdog accepts a `\\b`-bounded family prefix, while the poller's watchdog jq filter requires `(^|\\s)`. The reviewer found the difference safe for every reachable live shape and did not report it as a defect.\n- Note: PR check-runs show no failures (one review job in progress). The pre-push gate's unverified/timeout entries are runner-time artifacts, and the two inherited failures also exist on the merge-base.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3e6a41617479f17e09c6934fdc2f56966b4f2e66ffed9279c2cecf9c109a2b82",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12003,
+    "run_id": "51754078912",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51754078912",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225083618_473c25a638",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12003,
+    "run_id": "51754078912"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-25T08:36:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

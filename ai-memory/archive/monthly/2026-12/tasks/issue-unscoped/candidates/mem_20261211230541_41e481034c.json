@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5555-5556 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment reads \"Leg 14 is still the validation self-test leg (leg 4 since #11156)\", which contradicts the live guard and the neighbouring comments at ci.yml:5735-5736.\n  WHY: The comment has no runtime effect, but it gives maintainers conflicting leg-assignment information. Both reviewers rated it NIT (mapped to low). anthropic_claude-opus-5_5 examined the same lines and did not report them, because it read the sentence as accurate history inside the #11088 paragraph.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:5555-5556 | severity=low | confidence=5\n  PROBLEM: The comment says \"Leg 14 is still the validation self-test leg\" and then says the step runs on leg 4 since #11156.\n  WHY: Workflow execution is unaffected, but the comment contradicts the current guard and gives maintainers conflicting information about leg workloads and budgets.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:5555-5556 | severity=low | confidence=4\n  PROBLEM: The comment still reads \"Leg 14 is still the validation self-test leg (leg 4 since #11156)\". The parenthetical is correct, but the main clause contradicts the live guard `if: strategy.job-index == 4` at ci.yml:3702 and the corrected sibling comment at ci.yml:5735-5736.\n  WHY: There is no workflow execution impact. The comment misleads maintainers who rebalance per-leg budgets, since these comments are the leg-assignment record.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fe9d8967b4377ab9549d9138a7c26a240005aeb5e7c0c379a0a3e7f8aaace27e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11158,
+    "run_id": "48892760233",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48892760233",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211230541_41e481034c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11158,
+    "run_id": "48892760233"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T23:05:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

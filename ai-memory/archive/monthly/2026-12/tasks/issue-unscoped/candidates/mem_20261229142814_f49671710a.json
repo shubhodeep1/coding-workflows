@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:2293 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: `_judge_superseded_prompt_section` silently caps the superseded sub-issues list at the first 200 entries (`.[0:200]`), but the approval path accepts up to 20 issues per verdict and keeps existing entries, so a project can build up more than 200 valid entries.\n  WHY: Entries past the first 200 (sorted by issue number) are left out of the judge context, so the judge can report those superseded sub-issues as gaps, against the completeness rule; the reviewer rated it MAJOR, mapped here to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:`_judge_superseded_prompt_section`, line 2293 (`.[0:200]`) | severity=MAJOR | confidence=4\n  PROBLEM: The prompt builder silently limits the superseded sub-issues list to the first 200 entries. The approval path accepts up to 20 issues per verdict and retains existing entries, so a project can accumulate more than 200 valid entries.\n  WHY: Entries after the first 200, sorted by issue number, are omitted from the judge context. The judge can then report those superseded sub-issues as gaps, contrary to the completeness rule.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "224ee20f0cdb21e1b45b15082e1453123756c56b48bbc4e57af69abda7ecf31e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12519,
+    "run_id": "52537648846",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52537648846",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229142814_f49671710a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12519,
+    "run_id": "52537648846"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-29T14:28:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

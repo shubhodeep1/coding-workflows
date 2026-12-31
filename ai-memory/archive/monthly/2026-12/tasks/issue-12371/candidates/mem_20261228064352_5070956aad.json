@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nI picked **A**: build nothing, because #12196 already covers this loop.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: PR #12196 (issue #12032) merged into `main` on 2026-12-28. It delivers what AUD-001 asks for, as `agents.d/12032-judge-verified-noop-dedup.md` documents. The judge now saves each judge-addition's fingerprint (`judge_fixup_meta`: sha, files, tests). On the next cycle, `_judge_fixup_duplicate_filter` drops a repeat that has the same files and overlapping tests on the same judged integration SHA. It only does this when the earlier addition closed `completed` with `ai:closed` and carries the `<!-- ai:implement-success-noop:v1 issue=<n> -->` marker. The plan-phase close already posts that marker (`scripts/plan_nothing_to_implement_verify.sh:517,612`). On the second repeat, the poller posts one tracking comment and sends one Telegram WARNING, and the stall budget stays bounded. That covers both of AUD-001's goals: stop the re-filing loop on project #11904 (#12012, #12017, #12018, #12020, #12021), where the integration commit never changed between cycles, and show a person the ref disagreement after two cycles.\n\nOption C would add a second suppression rule and a second WARNING on the same path, which competes with an existing mechanism (\u00a79).\n\nOption B is not an improvement. Today the filter compares judged SHA with judged SHA. B would also treat a matching plan-phase SHA as verified, which hides more findings: it could drop a real gap when planning checked a different commit than the judge. The \"known limitation\" in the #12032 fragment does not leave the loop unbounded either, because the stall-cycle cap and the second-repeat WARNING still apply. #11904 is closed and `orchestrator/project-11904` no longer exists, so there is nothing left to fix for that project.\n\nThe planner should take its existing \"nothing to implement\" path and cite #12196 / #12032 as the delivering change. That path closes the issue `completed`, not \"not planned\" as A's wording says; there are no execution steps to add.",
+  "fingerprint": "bfc01ee4dfba0a364ae6eaa632c6ca68f719149dafe3ce274b9ecc0f70720732",
+  "lineage": {
+    "issue_number": 12371,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52240870952",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52240870952",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12371"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261228064352_5070956aad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12371,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52240870952"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12371",
+  "timestamps": {
+    "created_at": "2026-12-28T06:43:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

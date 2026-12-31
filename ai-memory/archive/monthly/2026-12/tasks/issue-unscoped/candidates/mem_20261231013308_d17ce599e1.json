@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:723,3660 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  PROBLEM: The `IMPL_NOOP_ANCESTRY_THRESHOLD` README rows (line 3660, and line 723 which also mentions it) don't mention the new 10-hop clamp (logged as `IMPL_NOOP_ANCESTRY_THRESHOLD clamped=10`) or the new filter that counts only pipeline-login comments carrying the `ai:implement-noop:v1` marker (or the legacy phrase for one release).\n  WHY: Nothing breaks, but an operator who sets the variable above 10 gets a silent clamp that the docs don't explain. Reviewers rated it NIT, which is mapped to low here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The noop-hardening change (issue #12590) caps the no-op ancestor walk at 10 hops and counts only ancestors whose comment was written by the pipeline login and carries the `ai:implement-noop:v1` marker (or the legacy phrase for one release). The operator-facing variable documentation should reflect this.\n  expected_change_site: README.md `IMPL_NOOP_ANCESTRY_THRESHOLD` rows (line 3660 variable table; line 723 variable reference section)\n  confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: README.md:3660 and README.md:723 still describe the old behavior and mention neither the 10-hop clamp (.github/workflows/implement.yml, \"Handle no-op implementation\" step) nor the trusted-login/marker filter. The changelog fragment `changelog.d/wfopt-2026-12-30-implement-noop-hardening.md` and `agents.d/12590-implement-noop-hardening.md` do document it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:3660 (line 723 also mentions the variable) | severity=NIT | confidence=3\n  PROBLEM: The `IMPL_NOOP_ANCESTRY_THRESHOLD` row describes the pre-PR walk. It omits the 10-hop clamp (`IMPL_NOOP_ANCESTRY_THRESHOLD clamped=10`) and the pipeline-login plus `<!-- ai:implement-noop:v1 ` marker filter, which accepts the old phrase for one release.\n  WHY: Nothing breaks. An operator who sets the variable to 20 gets 10 hops with no explanation in the variable reference.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:3660 (line 723 also mentions the variable) | severity=NIT | confidence=3\n  PROBLEM: The `IMPL_NOOP_ANCESTRY_THRESHOLD` row doesn't mention the new cap of 10 hops or the rule that only pipeline-login no-op comments carrying the `ai:implement-noop:v1` marker (or the legacy phrase for one release) count.\n  WHY: It is a documentation gap only. A value above 10 is silently clamped to 10, with a log line the README doesn't explain. Only one reviewer raised it, and the row is outside LAST RUN CHANGED FILES.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP:\n  Requirement: The noop-hardening change (issue #12590, delivered in this PR) caps the no-op ancestor walk at 10 hops and counts only ancestors whose comment was written by the pipeline login and carries the `ai:implement-noop:v1` marker (or the legacy phrase for one release). The operator-facing variable documentation should reflect this delivered behavior.\n  Expected change site: README.md `IMPL_NOOP_ANCESTRY_THRESHOLD` rows (line 3660 variable table; line 723 variable reference section).\n  Evidence of absence: README.md:3660 still reads \"closes the issue with `ai:closed` when the `Re-issued from #N` chain already has this many no-op ancestors\" and README.md:723 still reads \"walks up `Re-issued from #N` markers up to this many hops and counts how many ancestors posted the ... warning comment\". Neither row mentions the 10-hop clamp (logged as `IMPL_NOOP_ANCESTRY_THRESHOLD` clamped=10 at .github/workflows/implement.yml, \"Handle no-op implementation\" step) or the trusted-login/marker filter. The changelog fragment (`changelog.d/wfopt-2026-12-30-implement-noop-hardening.md`) and the `agents.d/12590-implement-noop-hardening.md` fragment do document the new behavior, so only the README surface is stale.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1a0157e3cf3850e535fd49299c2ffc1512e46454e14bfa31f849958266299b02",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12619,
+    "run_id": "52876959979",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52876959979",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231013308_d17ce599e1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12619,
+    "run_id": "52876959979"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T01:33:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

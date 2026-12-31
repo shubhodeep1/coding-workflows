@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) scripts/orchestrate_poll_process.sh | location: _pr_named_review_dispatch_runs, where _pnr_memo_file is built from TMPDIR, `$$` and the window (`pnr_memo.$$.<window>.json`), plus the glob in _pnr_memo_invalidate\n  PROBLEM: The memo is keyed only by PID and window. On a self-hosted runner that keeps TMPDIR between jobs, a later poller process with the same PID inside the 120-second lifetime, and with the same window and default branch, would read the earlier job's listing.\n  FIX: add `${GITHUB_RUN_ID:-0}` to the memo file name and to the _pnr_memo_invalidate glob (estimated lines changed: 2); HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) scripts/orchestrate_poll_process.sh | location: _pr_named_review_dispatch_runs where _pnr_memo_file is built\n  PROBLEM: The listing memo filename is keyed only by PID (`$$`) and window, which risks collision on persistent self-hosted runners if PIDs are reused rapidly within the 120-second TTL.\n  FIX: Append `-${GITHUB_RUN_ID:-0}` to the memo filename and update the invalidation glob in `_pnr_memo_invalidate`; HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) scripts/orchestrate_poll_process.sh | location: `_pnr_memo_file` at scripts/orchestrate_poll_process.sh:34798 and the glob in `_pnr_memo_invalidate` at scripts/orchestrate_poll_process.sh:34951\n  PROBLEM: The memo file is keyed only by `$$` and `_pnr_window_min`. On a self-hosted runner where two jobs reuse the same PID within `STALL_INFLIGHT_PR_NAMED_MEMO_SECS` (default 120 s) and share TMPDIR, the later job could read the earlier job's memo. The TTL filter checks the memo's stored epoch, not the job, so it would not block this.\n  FIX: Add `${GITHUB_RUN_ID:-0}` to both the memo filename and the `_pnr_memo_invalidate` glob (estimated lines changed: 2); HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) scripts/orchestrate_poll_process.sh | location: `_pr_named_review_dispatch_runs` memo filename (`${TMPDIR:-/tmp}/pnr_memo.$$.${_pnr_window_min}.json`, ~line 34798) and `_pnr_memo_invalidate` glob (~line 34950)\n  PROBLEM: The memo is keyed only by PID and window in TMPDIR. On a long-lived self-hosted runner where PIDs are reused within the 120-second TTL, a call with the same PID, window and default branch could read another run's listing. Trust is not lost, but the freshness guarantee weakens.\n  FIX: include `${GITHUB_RUN_ID:-0}` in the memo filename and in the `_pnr_memo_invalidate` glob (estimated lines changed: 2); HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ed928594d31909b1c97e86f651095d4bc8a89b14d3b98145cbaa8ed90566257a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10572,
+    "run_id": "47035348421",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47035348421",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203053705_54c0b0127c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10572,
+    "run_id": "47035348421"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-03T05:37:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

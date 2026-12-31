@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_prepush_test_gate.py:1428,1593-1594 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  PROBLEM: The comment in test_acceptance_fetch_ignores_an_inherited_rate_limit_breaker says the isolation comes from the `_setup` pin and that the test guards that pin. `_with_fake_gh` (line 1428) also pins GH_RATE_LIMIT_BREAKER_FILE and overwrites the `_setup` value, so the test passes without the `_setup` pin and fails only when both pins are gone.\n  WHY: The comment is stale and overstates what the test guards; no runtime breakage. Both reviewers rated it NIT.\n- tests/test_review_prepush_test_gate.py:139-145 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  PROBLEM: The merge resolution left two stacked comment blocks (\"Issue #10510: ...\" and \"Per-test rate-limit breaker: ...\") that describe the same cause above the GH_RATE_LIMIT_BREAKER_FILE entry in `_setup`.\n  WHY: This costs readability only and has no runtime effect. Both reviewers rated it NIT.\n- tests/test_review_prepush_test_gate.py:145,1428 | severity=low | confidence=4\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: `_setup` pins the breaker file to `tmp_path / \"breaker\"`, while `_with_fake_gh` pins it to `work / \"gh_rate_limit_breaker\"`. The rest of the repo (e.g. tests/test_evidence_pack.py:95, tests/test_gh_api_retry.py:106) uses `gh_rate_limit_breaker`.\n  WHY: The filenames are inconsistent but both paths are per-test, so there is no runtime failure. Rated NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_review_prepush_test_gate.py:1593-1594 and 1428 | severity=low | confidence=4\n  PROBLEM: The comment in test_acceptance_fetch_ignores_an_inherited_rate_limit_breaker says the `_setup` pin provides the isolation. `_with_fake_gh` (line 1428) also sets GH_RATE_LIMIT_BREAKER_FILE and overwrites it, so the test fails only when both pins are gone.\n  WHY: The comment is stale and overstates what the test guards; nothing breaks. Source severity was NIT.\n- tests/test_review_prepush_test_gate.py:139-145 | severity=low | confidence=4\n  PROBLEM: The merge resolution left two comment blocks (\"Issue #10510: ...\" and \"Per-test rate-limit breaker: ...\") describing the same cause. `_setup` pins `tmp_path / \"breaker\"` and `_with_fake_gh` pins `work / \"gh_rate_limit_breaker\"`, so the names differ.\n  WHY: There is no runtime effect, since both paths are per-test. Source severity was NIT.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_review_prepush_test_gate.py:1590-1608 (comment at 1593-1594) | severity=low | confidence=4\n  PROBLEM: The comment says the isolation comes from the `_setup` pin and that the test guards that pin. `_with_fake_gh` (line 1428) also pins GH_RATE_LIMIT_BREAKER_FILE and overwrites it, so the test passes if the `_setup` pin is removed and fails only when both are missing.\n  WHY: The assertion `assert \"kind=breaker\" not in proc.stderr` passes either way. The comment misstates what the test guards, but test behavior is correct. Source severity was NIT.\n- tests/test_review_prepush_test_gate.py:139-144 | severity=low | confidence=4\n  PROBLEM: Two adjacent comment blocks above the GH_RATE_LIMIT_BREAKER_FILE line describe the same root cause: the \"Issue #10510\" block (lines 139-140) and the \"Per-test rate-limit breaker\" block (lines 141-144).\n  WHY: This is a readability cost only, with no runtime effect. Source severity was NIT.\n- tests/test_review_prepush_test_gate.py:145 vs 1428 | severity=low | confidence=4\n  PROBLEM: `_setup` pins `tmp_path / \"breaker\"` (line 145) and `_with_fake_gh` pins `work / \"gh_rate_limit_breaker\"` (line 1428). The rest of the repo (e.g. tests/test_evidence_pack.py:95, tests/test_gh_api_retry.py:106) uses `gh_rate_limit_breaker`.\n  WHY: The inconsistency is cosmetic, since both paths are per-test. Source severity was NIT.\n=== END FINDINGS FROM minimax_minimax-m3 ===",
+  "fingerprint": "5dccaa25ffcdb9395edb2d34a4a32c634c5195515a10d567481d6a40b8c9d263",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10512,
+    "run_id": "46899416920",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46899416920",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202144437_8b59d925ca",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10512,
+    "run_id": "46899416920"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T14:44:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

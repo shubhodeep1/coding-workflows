@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_evaluate_gate.sh:680 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The new \"Clean security pass route (issue #10516)\" comment at line 680 (`# (deterministic_skip=true, det_skip_security_pass=true). That job's pass`) puts the lowercase token `det_skip_security_pass` before the first `DET_SKIP_SECURITY_PASS_REQUIRED` initialisation. Three reviewers place that initialisation at line 1325 and gemini places it at line 1323. This breaks the assertion at tests/test_single_issue_security_pass.py:1516 in `test_gate_switch_off_keeps_todays_suppression_and_outputs`.\n  WHY: This is the single failing test in final CI on head 57640765 (tests-system-python shards 12 and 25, and tests-release-and-log-analysis). It turns the `lint` aggregate red and triggers the `ai:final-ci-failed:v1` hand-back, which blocks the merge. Three reviewers rated it BLOCKER (mapped to critical here); gemini gave no severity. Suggested fix: reword only the line-680 comment so it no longer contains the lowercase token, and leave the test unchanged.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_autofix_step_evaluate_gate.sh:line 680, in the new \"Clean security pass route (issue #10516)\" comment block: \"# (deterministic_skip=true, det_skip_security_pass=true). That job's pass\" | severity=BLOCKER | confidence=5\n  PROBLEM: The comment places `det_skip_security_pass` before the first `DET_SKIP_SECURITY_PASS_REQUIRED`, which is the initialisation at line 1325. Line 1516 asserts `\"det_skip_security_pass\" not in text[: text.index('echo \"force_rb_judge_conflict_skip=')].split(\"DET_SKIP_SECURITY_PASS_REQUIRED\")[0]`, and line 680 falls inside that slice, so the assertion fails.\n  WHY: This is the one failing test in final CI on head 57640765 (tests-release-and-log-analysis, and tests-system-python shards 12 and 25). The `lint` aggregate goes red, `ai:final-ci-failed:v1` hands the head back, and the PR cannot merge. The pre-push gates labelled this failure \"inherited\", but this PR causes it. Fix: reword the line-680 comment, for example \"(deterministic_skip=true, with the skip job's security pass required)\", and do not change the test.\n- TASK COMPLETENESS / INTENT GAPS: NONE. All issue #10516 deliverables are present: the workflow `env:` switch (script default `true`), the parser exception for `status=clean`, the route to `deterministic-skip-merge` with `det_skip_security_pass=true`, the route blocks, the README row, the agents.d and changelog.d fragments, and the tests.\n- HARDENING_SUGGESTIONS: NONE (HARDENING_RISK_SCORE: 0)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_autofix_step_evaluate_gate.sh:680 | confidence=5\n  PROBLEM: The new comment block at line 680 contains the lowercase token `det_skip_security_pass`, which appears before the initialisation of `DET_SKIP_SECURITY_PASS_REQUIRED` (at line 1323). This makes `tests/test_single_issue_security_pass.py::test_gate_switch_off_keeps_todays_suppression_and_outputs` fail.\n  WHY: The test probably runs a grep-style check that matches the token in the comment and gets the order wrong. This causes the final CI failure on head 57640765.\n- TASK COMPLETENESS / INTENT GAPS: NONE\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/review_autofix_step_evaluate_gate.sh:line 680, inside the \"Clean security pass route (issue #10516)\" comment block \u2014 `# (deterministic_skip=true, det_skip_security_pass=true). That job's pass` | severity=BLOCKER | confidence=5\n  PROBLEM: The lowercase token at line 680 comes before the first `DET_SKIP_SECURITY_PASS_REQUIRED=\"false\"` initialisation at line 1325. The assertion at test line 1516 slices up to the first `echo \"force_rb_judge_conflict_skip=` (line 2510) and splits on `DET_SKIP_SECURITY_PASS_REQUIRED`, so the prefix includes line 680 and the assertion fails.\n  WHY: Final CI fails on head `57640765fb748d5278ce1c0a1df6e6724339d020`. `lint` is red (tests-release-and-log-analysis and tests-system-python), and shards 12 and 25 each report \"1 failed, N passed\". `ai:final-ci-failed:v1` was posted as PR comment entry[26]. Fix: reword only the line-680 comment, for example `(deterministic_skip=true, with the skip-job security pass required)`.\n- TASK COMPLETENESS / INTENT GAPS: NONE. All issue #10516 deliverables are present: `REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED`, `security_pass_clean`, `gate_security_pass_clean_route_block`, the route to `deterministic-skip-merge`, the README row, the fragments and the tests. The `tests/test_skip_ai_marker_rule.py` change (`== 4` \u2192 `== 5`) matches the `GATE_SKIP_RECORDED=\"true\"` sites at lines 357, 660, 1040, 1048 and 1296.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_evaluate_gate.sh:line 680 (comment block of the \"Clean security pass route (issue #10516)\" section), interacting with tests/test_single_issue_security_pass.py:1516 | severity=BLOCKER | confidence=5\n  PROBLEM: The comment `# (deterministic_skip=true, det_skip_security_pass=true). That job's pass` puts the lowercase token before the first `DET_SKIP_SECURITY_PASS_REQUIRED` (line 1325). The assertion at test line 1516 cuts the prefix at line 2510 and splits at line 1325, so line 680 is in the tested prefix and the assertion fails.\n  WHY: `test_gate_switch_off_keeps_todays_suppression_and_outputs` fails with an AssertionError on head 57640765fb748d5278ce1c0a1df6e6724339d020. It is the single failing test in tests-system-python (12, 25) and tests-release-and-log-analysis in final CI runs 47117354044 and 47100022096. It turns `lint` red and blocks the merge through `ai:final-ci-failed:v1` (PR comment entry[26]).\n- HARDENING: scripts/review_autofix_step_evaluate_gate.sh:line 680. A contract test keeps a text invariant, and prose that happens to use that exact token trips it even though behaviour is unchanged. Fix: reword only the comment, for example `# (deterministic_skip=true, with the skip-job security pass required). That job's pass` (about 1 line). HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS / INTENT GAPS: NONE. The last-run diff in tests/test_skip_ai_marker_rule.py was verified: the `GATE_SKIP_RECORDED=\"true\"` sites at lines 357, 660, 1040, 1048 and 1296 match `== 5`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d7adb1eff93ee2b60275e8b595827e56987f3f7d27197b8312563ca86c490c51",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10521,
+    "run_id": "47135193140",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "47135193140",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203154640_5325ee8fad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10521,
+    "run_id": "47135193140"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T15:46:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps \u2026 into the CI job with the most headroom, unchanged, keeping job and step names.\" The PR description also lists `MovedSystemPythonLegSix11156RepairStepsContractTest` as an acceptance target.\n  expected_change_site: `.github/workflows/ci.yml` step placement/guard and `tests/test_ci_poll_test_sharding.py` contract tests\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR diff changes only workflow comments and test docstrings, with no step-placement or guard change. The current self-test guard is `strategy.job-index == 25` at `.github/workflows/ci.yml:3706-3708`, and `MovedSystemPythonLegSix11156RepairStepsContractTest` is absent from the test file. (Severity stated as MAJOR. Other reviewers, anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash, found the move already implemented on the merged base and raised no gap.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Move its slowest steps \u2026 into the CI job with the most headroom, unchanged, keeping job and step names.\" The PR description also lists `MovedSystemPythonLegSix11156RepairStepsContractTest` as an acceptance target.\n  Expected change site: `.github/workflows/ci.yml` step placement/guard and `tests/test_ci_poll_test_sharding.py` contract tests.\n  Evidence of absence: The PR diff changes only workflow comments and test docstrings; it contains no step-placement or guard change. The current self-test guard is `strategy.job-index == 25` at `.github/workflows/ci.yml:3706-3708`, and `MovedSystemPythonLegSix11156RepairStepsContractTest` is absent from the test file. Thus the PR diff does not implement the requested move or provide its listed acceptance test.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "661683942a2ef748d37ad5262845d1f0988d092e5ada3e6a7d7ac65fb4206055",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11236,
+    "run_id": "50173620901",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50173620901",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217230557_775c3b3e30",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11236,
+    "run_id": "50173620901"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-17T23:05:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

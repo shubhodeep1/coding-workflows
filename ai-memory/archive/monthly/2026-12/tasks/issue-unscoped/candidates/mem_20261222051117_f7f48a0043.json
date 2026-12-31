@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/auto_release_stable.sh:76-79 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The header comment and agents.d/wfopt-2026-12-21-auto-release-pending-fixes.md:2 say a marker that \"differs in case\" is still released as Fixed. That is true only for the category word, because `CATEGORY_MARKER` (scripts/assemble_changelog.py:124) has no re.IGNORECASE and only the category word is lowercased (line 184).\n  WHY: A fragment such as `<!-- CHANGELOG: fixed -->` does not match the marker and ships under Added, so the contractual log-prefix registry misleads operators. All four reviewers rated it NIT, and the NIT label was mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/auto_release_stable.sh:77-79 (also agents.d/wfopt-2026-12-21-auto-release-pending-fixes.md:2) | severity=NIT | confidence=4\n  PROBLEM: The \"differs in case or spacing\" claim is only partly true. `CATEGORY_MARKER` (scripts/assemble_changelog.py:124) has no re.IGNORECASE, and line 184 lowercases only the category word. `<!-- CHANGELOG: fixed -->` therefore falls back to Added.\n  WHY: The registry over-claims. Nothing fails at runtime. The suggested fix is to change \"differs in case or spacing\" to \"whose category word differs in case, or that differs in spacing\".\n- HARDENING_SUGGESTIONS: reword the same comment and the agents.d line 2 (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/auto_release_stable.sh:76-79 (also agents.d/wfopt-2026-12-21-auto-release-pending-fixes.md:2) | severity=NIT | confidence=3\n  PROBLEM: The \"differs in case\" claim is correct only for the category word. `CATEGORY_MARKER` at scripts/assemble_changelog.py:124 is case-sensitive on `changelog:`, and only the category word is lowercased (line 184).\n  WHY: An operator could conclude that a fragment with a differently cased `changelog:` word ships as Fixed, when it ships as Added. Nothing fails at runtime, and the current wording is ambiguous rather than wrong.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/auto_release_stable.sh:77-78; agents.d/wfopt-2026-12-21-auto-release-pending-fixes.md:2 | severity=NIT | confidence=4\n  PROBLEM: The documentation says a marker that \"differs in case\" is still released as Fixed. The assembler matches `changelog:` case-sensitively, and only the category word is case-normalized.\n  WHY: A fragment beginning `<!-- CHANGELOG: fixed -->` does not match `CATEGORY_MARKER` (scripts/assemble_changelog.py:124,182-184) and is categorized as Added. The claim can mislead operators reading pending-fix logs.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/auto_release_stable.sh:76-79 (same wording at agents.d/wfopt-2026-12-21-auto-release-pending-fixes.md:2) | severity=NIT | confidence=4\n  PROBLEM: The \"case\" claim is true only for the category word. `CATEGORY_MARKER` (scripts/assemble_changelog.py:124) has no re.IGNORECASE, and parse_fragment (lines 182-184) lowercases only the category word. `<!-- CHANGELOG: fixed -->` and `<!-- Changelog: fixed -->` fall back to DEFAULT_CATEGORY \"Added\" (lines 122, 176).\n  WHY: The comment and the contractual registry state the opposite, so operators are misled. This is a documentation-accuracy defect in wording the last run introduced. The spacing and leading-blank-line claims are accurate.\n- HARDENING_SUGGESTIONS: reword the header comment, and add a note that a case-variant `changelog:` token releases under Added (about 4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d3e69510aea71b833b997a8c537bbbf0eeb2b0d8eb5d9e476c2eab3bcb8e486b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11689,
+    "run_id": "50970080146",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50970080146",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222051117_f7f48a0043",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11689,
+    "run_id": "50970080146"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T05:11:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

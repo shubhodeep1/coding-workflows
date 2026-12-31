@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:53286-53292,53574-53578 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: When `post_issue_comment_json` fails in the non-ledger (Step 3a) mode, `_noop_infra_rereview_rearm` logs `outcome=rearm_post_failed` but returns 0, and Step 3a dispatches the review without checking whether the re-arm succeeded. The ledger mode returns 1 on the same failure and skips the dispatch, so the two modes are inconsistent.\n  WHY: The gate in `scripts/review_autofix_step_evaluate_gate.sh` (lines 643-676) keeps the terminal same-head skip unless a trusted `ai:stall-retrigger-review:v1` marker exists at or after the terminal marker, so each dispatch after a failed post ends with `AUTOFIX_GATE_SKIP reason=terminal_same_head`, `N_NOOP_COUNT` never advances, and every poll tick repeats one wasted dispatch. Severity disagreement: anthropic_claude-opus-5_5 rated it NIT (bounded impact, no worse than base, recovers once the post succeeds); openai_gpt-6-luna and z-ai_glm-5_3-flash rated it MAJOR (glm: the PR never reaches the cap or the `ai:needs-human` escalation); highest is used. anthropic_claude-sonnet-5_5 looked at this path and chose not to report it, calling it a documented fail-open that heals itself. Suggested fix: return 1 on a failed post in non-ledger mode too, and call it as `_noop_infra_rereview_rearm ... || continue` in Step 3a.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:Step 3a, lines 53574-53578 (`_noop_infra_rereview_rearm \"${N_PR}\" \"${N_HEAD_OID}\" \"${N_NOOP_LATEST_TS:-}\"` followed straight away by `_dispatch_review_for_conflicts`). In `_noop_infra_rereview_rearm`, the non-ledger path returns 0 after logging `outcome=rearm_post_failed`. | severity=NIT | confidence=4\n  PROBLEM: When the re-arm comment fails to post, Step 3a still dispatches the review. Without a trusted `ai:stall-retrigger-review:v1` marker, the gate in scripts/review_autofix_step_evaluate_gate.sh (lines 650-676) ends the run with `AUTOFIX_GATE_SKIP reason=terminal_same_head` (line 714). The run posts no review and no warning, so the noop count does not move.\n  WHY: Each failed post wastes one dispatch, and this repeats every tick until a post succeeds. The impact is bounded, no worse than base, and recovers once the API is healthy. Hardening suggestion (risk score 1, about 2 lines): return 1 on a failed post in non-ledger mode, and call it as `_noop_infra_rereview_rearm ... || continue` at line 53575.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:`_noop_infra_rereview_rearm()` lines 53286-53292; Step 3a caller lines 53574-53578 | severity=MAJOR | confidence=5\n  PROBLEM: When the re-arm comment post fails outside `ledger` mode, the helper logs the failure but still returns success, and Step 3a dispatches without checking whether re-arming succeeded.\n  WHY: The review gate keeps the terminal same-head skip unless it sees a trusted re-arm marker (`scripts/review_autofix_step_evaluate_gate.sh`, lines 643-675). The dispatch is skipped, the warning count stays below the cap, and later ticks repeat this without reviewing the PR.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:`_noop_infra_rereview_rearm()` lines 53286-53292 (non-ledger failure path) and its Step 3a caller at lines 53574-53578 | severity=MAJOR | confidence=4\n  PROBLEM: In non-ledger mode, a `post_issue_comment_json` failure logs `outcome=rearm_post_failed` but falls through to `return 0`, and Step 3a dispatches anyway (lines 53577-53578). The ledger mode returns 1 on the same failure and its caller skips the dispatch (line 53627: `elif ! _noop_infra_rereview_rearm ... ledger; then ... outcome=dispatch_failed`).\n  WHY: The gate's terminal same-head skip (`scripts/review_autofix_step_evaluate_gate.sh:649-676`) needs the trusted `ai:stall-retrigger-review:v1` marker, so each dispatch is skipped and `N_NOOP_COUNT` never advances. The PR is then re-dispatched forever, never re-reviewed, and never reaches the at-cap ledger or the `ai:needs-human` escalation. Fix: return 1 in non-ledger mode and gate the Step 3a dispatch on it.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5da4182fa9c886a0091e44a08435394789f7305ee9c929298d5702d09a693a51",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12037,
+    "run_id": "51907319897",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51907319897",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226063314_11e3c55dfa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12037,
+    "run_id": "51907319897"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T06:33:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

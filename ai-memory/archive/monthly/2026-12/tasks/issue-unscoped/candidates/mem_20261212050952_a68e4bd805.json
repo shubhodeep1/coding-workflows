@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"When `ref` is still empty after the PR read, retry the PR read once. Fall back to the judge's own `_pr_json` `.head.ref`.\" (issue #11092 step 1)\n  expected_change_site: scripts/pr_checks_lib.sh, `_pr_ensure_final_ci`, the caller-fallback condition (line 1662).\n  confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The retry at lines 1637\u20131640 handles a PR object without `.head.ref`, but the caller fallback at lines 1662\u20131664 requires `head_repo` to be empty. If the retried object names the same repository (`head_repo` equals `${repo}`) and still has no `.head.ref`, the judge's validated `PR_FINAL_CI_HEAD_REF_FALLBACK` is never used. The helper then ends `dispatch_failed reason=head_ref_unavailable detail=head_ref_missing` at lines 1671\u20131674. Both reviewers rated it SEVERITY: NIT. glm notes the fork exit at line 1643-1648 returns before the fallback, so the fork path is not affected. anthropic_claude-opus-5_5 explicitly declined this gap and listed it only as a hardening suggestion.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not reported as a finding or task gap; no severity stated; HARDENING_RISK_SCORE: 1): scripts/pr_checks_lib.sh, _pr_ensure_final_ci, caller-fallback condition, line 1662\n  PROBLEM: If a read ever returns a same-repository object without `.head.ref`, the validated `PR_FINAL_CI_HEAD_REF_FALLBACK` is skipped because `head_repo` is not empty. The run then ends `head_ref_unavailable detail=head_ref_missing`.\n  WHY: The judge already had a usable same-repository ref. Suggested fix: replace `[ -z \"${head_repo}\" ]` with `{ [ -z \"${head_repo}\" ] || [ \"${head_repo}\" = \"${repo}\" ]; }`. Fork heads still return earlier at line 1643. Estimated 1 line changed.\n- Note: the reviewer explicitly did not adopt the pass-1 task gap. It says issue #11092 step 1 retry (scripts/pr_checks_lib.sh:1637-1640) and fallback (:1661-1667) are both present. It also says no evidence shows GitHub returning `head.repo.full_name` set with `head.ref` missing on two reads in a row.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP\nRequirement: \"When `ref` is still empty after the PR read, retry the PR read once. Fall back to the judge's own `_pr_json` `.head.ref`.\"\nExpected change site: `scripts/pr_checks_lib.sh`, `_pr_ensure_final_ci`.\nEvidence of absence: The retry at lines 1637\u20131640 handles a PR object without `.head.ref`, but the caller fallback at lines 1662\u20131664 requires `head_repo` to be empty. If the retried object identifies the same repository but still lacks `.head.ref`, the judge's fallback is not used and the helper exits with `head_ref_unavailable` at lines 1671\u20131674.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP\nRequirement: \"When `ref` is still empty after the PR read, retry the PR read once. Fall back to the judge's own `_pr_json` `.head.ref`.\" (issue #11092 step 1)\nExpected change site: scripts/pr_checks_lib.sh, `_pr_ensure_final_ci`, the caller-fallback condition (line 1662).\nEvidence of absence: The retry now covers a first read that returns an object with no `.head.ref` (line 1637-1639). The fallback condition at line 1662 still requires both `ref` and `head_repo` to be empty. If both reads return a same-repository PR object with `head.repo.full_name` set but an empty `head.ref`, the judge's validated `PR_FINAL_CI_HEAD_REF_FALLBACK` is never consulted. The line then ends `dispatch_failed reason=head_ref_unavailable detail=head_ref_missing` (line 1671-1673). The fork exit at line 1643-1648 returns before the fallback, so the fork path is not affected.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "acd266964be38b6927bac310db38a0d02c34272174d3f45f531fec0415730ed0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11099,
+    "run_id": "48933570346",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48933570346",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212050952_a68e4bd805",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11099,
+    "run_id": "48933570346"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T05:09:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

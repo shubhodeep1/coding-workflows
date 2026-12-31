@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11893,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11893\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12179\",\"pr_number\":12179,\"branch\":\"ai/issue-11893\",\"run_id\":\"51914125260\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51914125260\",\"changed_files\":[\"changelog.d/self-hosted-runner-lost-wording.md\",\"scripts/ci_cancelled_rerun.py\",\"scripts/workflow_failure_heal.py\",\"tests/test_ci_cancelled_rerun.py\",\"tests/test_review_runner_lost_rerun.py\",\"tests/test_workflow_failure_heal.py\"]}",
+  "fingerprint": "a954782f3a370ba2c486c68ab14f661e31b96927107fe695c6ddab405886e2ff",
+  "lineage": {
+    "issue_number": 11893,
+    "parent_ids": [],
+    "pr_number": 12179,
+    "run_id": "51914125260",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51914125260",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12179"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226093005_d95748184b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11893,
+    "level": "run",
+    "pr_number": 12179,
+    "run_id": "51914125260"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11893: https://github.com/shubhodeep1/coding-workflows/pull/12179",
+  "timestamps": {
+    "created_at": "2026-12-26T09:30:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

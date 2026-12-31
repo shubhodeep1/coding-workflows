@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2069-2083 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `_ci_move_stuck_runs`, `room += 1` hands the move slot back on every non-RateLimited 4xx, but only a 422 records the run in `ci_move_skipped_runs`, so a plain 403 or 404 keeps the run eligible and the per-scan cap no longer holds.\n  WHY: `api.py` lines 58-60 raise `RateLimited` only for a 429 or a 403 with `x-ratelimit-remaining == \"0\"`, so a plain 403 or 404 gets its slot back and the loop dispatches for every stuck candidate on every scan. Severity disagreement: opus, sonnet and luna say MAJOR, and glm says NIT (confidence 3). The highest severity is used.\n- tools/runner_scaler/runner_scaler/reconcile.py:2069-2075 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: A `RateLimited` dispatch clears the moved-head mark but does not restore `room`, so it uses up a per-scan slot although no run started.\n  WHY: With three eligible candidates and room for two, one rate-limited refusal leaves only one run moved in that scan. Opus-5_5 considered this behaviour intentional and not a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The same change is on `hotfix/runner-scaler-live`, which the live scaler runs.\"\n  expected_change_site: the runner-scaler implementation on `hotfix/runner-scaler-live`, or a synchronization artifact in this PR\n  confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: the PR diff has no hunk touching or referencing `hotfix/runner-scaler-live`, and `docs/deploy-activation/pr-9725.md` says the app still deploys from that branch. Luna rated it MAJOR with confidence 4, and glm rated it MAJOR with confidence 2. The opus and sonnet reviewers saw the same line and did not treat it as a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2069-2083 | severity=MAJOR | confidence=4\n  PROBLEM: `_ci_move_stuck_runs` gives the move slot back (`room += 1`, line 2075) on every non-RateLimited 4xx, and only a 422 records the run as skipped.\n  WHY: A plain 403 or 404 arrives as `ApiError`, so `room` never reaches 0 and every stuck candidate gets `get_pull` and `dispatch_workflow` calls on each scan. This breaks the documented per-scan cap and sends more requests during a secondary rate limit. The fix is to move `room += 1` inside the 422 branch or to `break` on other 4xx.\n- HARDENING: reconcile.py lines 2067-2083. After a `RateLimited` or plain 403, the loop continues to the next candidate. Break on `RateLimited` or 403 and keep `room += 1` only for 422 (about 3 lines). HARDENING_RISK_SCORE: 3\n- Task gaps: none. The `hotfix/runner-scaler-live` line was not treated as a gap.\n- Not adopted: the NIT that a rate-limited dispatch uses up its slot is not a defect.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2069-2083 | severity=MAJOR | confidence=4\n  PROBLEM: The slot is given back for every non-RateLimited 4xx, but only a 422 records the run in `ci_move_skipped_runs`.\n  WHY: A secondary-rate-limit 403, a missing-permission 403 or a 404 arrives as a plain `ApiError`. One scan then calls `get_pull` and `dispatch_workflow` for every stuck candidate instead of at most `CI_MOVE_PER_SCAN` (2), and the next scan repeats them. The fix is to give the slot back only in the 422 branch.\n- HARDENING: `_ci_move_stuck_runs` dispatch `except ApiError` block. After a `RateLimited` dispatch the loop continues, and the dispatch also uses up a slot. Break on `RateLimited` (about 2 lines). HARDENING_RISK_SCORE: 3\n- Task gaps: none.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2069\u20132083 | severity=MAJOR | confidence=4\n  PROBLEM: `room += 1` restores capacity for every non-rate-limited 4xx, but only a 422 is recorded in `ci_move_skipped_runs`, so a plain 403 leaves the run eligible and restores the slot.\n  WHY: A plain 403 is raised as `ApiError` rather than `RateLimited` (`api.py`, lines 58\u201360), so failed dispatches bypass the per-scan capacity bound and later scans retry the same candidates.\n- TASK_GAP:\n  Requirement: \"The same change is on `hotfix/runner-scaler-live`, which the live scaler runs.\"\n  Expected change site: the runner-scaler implementation on `hotfix/runner-scaler-live`, or a change that synchronizes this implementation to that branch.\n  Evidence of absence: The PR diff contains no change or synchronization artifact for `hotfix/runner-scaler-live`. `docs/deploy-activation/pr-9725.md` says the app still deploys from that branch.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- HARDENING: none. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2073-2082 | severity=NIT | confidence=3\n  PROBLEM: `room += 1` fires for every non-RateLimited 4xx (line 2075), but only a 422 records the run in `ci_move_skipped_runs` (lines 2076-2082). A plain 403 or 404 gets its slot back and its `ci_moved_heads` mark cleared with no skip record.\n  WHY: While a plain-403 refusal persists, every 600 s scan dispatches for every stuck candidate instead of at most `CI_MOVE_PER_SCAN` (2). The suggested fix is to `break` the loop on a non-RateLimited 403.\n- tools/runner_scaler/runner_scaler/reconcile.py:2069-2075 | severity=NIT | confidence=4\n  PROBLEM: A `RateLimited` dispatch clears the moved-head mark but does not restore `room`, although no run started and the next scan retries the same head.\n  WHY: With three eligible candidates and room for two, a rate-limited refusal uses up a slot, so only one run moves in that scan.\n- TASK_GAP:\n  Requirement: PR description, Change section: \"The same change is on `hotfix/runner-scaler-live`, which the live scaler runs.\"\n  Expected change site: the runner-scaler implementation mirrored on branch `hotfix/runner-scaler-live`, or a synchronization artifact in this PR.\n  Evidence of absence: The PR diff (9 files) has no hunk touching or referencing `hotfix/runner-scaler-live`. A PR cannot modify another branch, so this is a deployment fact the review cannot confirm from the checkout.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 2\n- HARDENING: reconcile.py lines 2067-2083. After a `RateLimited` dispatch the loop continues to the next candidate. Break on `RateLimited` (about 2 lines). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9121d0b1fccf24ed5935b96e4f167f24711c5430803041e76c5e2b9e2c1f8daa",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11783,
+    "run_id": "51302032103",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51302032103",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223101126_b801582baa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11783,
+    "run_id": "51302032103"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T10:11:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

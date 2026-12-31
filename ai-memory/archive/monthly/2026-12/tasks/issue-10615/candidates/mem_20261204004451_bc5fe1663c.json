@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which area of the repository should this issue change?\nChoices:\nA. The clarify, plan and implement workflows (`ai-clarify.yml` and the plan/implement workflows) (RECOMMENDED)\nB. The review and autofix pipeline (`review_autofix.yml` and its scripts)\nC. The orchestrator: the poller, the merge lease and stall recovery\nD. Documentation only (README.md, `agents.d/` fragments)\nE. Other: name the file, workflow or script path\nQ2: What kind of improvement do you mean?\nChoices:\nA. Fix a specific bug or failure (link the run, issue or PR that shows it) (RECOMMENDED)\nB. Lower cost or run volume (fewer runners, fewer API calls)\nC. Make it faster (wall-clock time to a result)\nD. Make docs clearer or easier for a new user\nE. Add a new feature (describe it)\nQ3: How will we know the change is done?\nChoices:\nA. A specific failing run, test or log line now succeeds (name it) (RECOMMENDED)\nB. A measurable metric gets past a threshold (name the metric and the target)\nC. You review the PR and decide (no objective criterion)",
+  "fingerprint": "a281bfa0a4a4b28d084808d8ab1c0abbd25992ceb054ade8d4b6c37ec5b9844b",
+  "lineage": {
+    "issue_number": 10615,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47238020080",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47238020080",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261204004451_bc5fe1663c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10615,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47238020080"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10615 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-04T00:44:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

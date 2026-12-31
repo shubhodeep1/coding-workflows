@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nPlanning ref: `main` @ `89b50fa2c9482482a6ee54d4ce17c2bd558eb929`. The \"Integration branch mismatch\" line reads `unknown`, not `true`, so the mismatch block does not apply.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check CI\nACCEPTANCE: post-merge none: this smoke canary changes a text file only and needs no workflow to run after merge\n\n## Functions or modules to implement\n- None. Replace the whole content of `tests/e2e_smoke_canary.txt` with these exact bytes: `status: ok\\nrun_id: 52194351475\\nupdated-by: ai-pipeline\\n`. That is three lines, each ending with a newline (LF).\n\n## Data structures affected\n- None.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Overwrite the whole file\n- Chosen: replace the full file content with the three lines given in the issue.\n- Alternatives considered: change only the lines that differ in the current content.\n- Why: the issue asks for exactly these three lines and nothing else. Writing the whole file guarantees no old content is left behind.\n\n## Security considerations\n- No trust boundary is touched. The file is a static text file and no code reads it in a security-sensitive way. It contains no secrets: the run_id is a public Actions run number.\n\n## Potential risks or edge cases\n- The file must not get CRLF line endings or a byte-order mark, and must not miss the final newline.\n- No other file may change, including changelog and agents fragments. The issue limits the change to this one file.\n\n## Testing considerations\n- Check the result with `printf 'status: ok\\nrun_id: 52194351475\\nupdated-by: ai-pipeline\\n' | cmp - tests/e2e_smoke_canary.txt`. It should print nothing.\n- Check with `git diff --stat` that only this one file changed.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a change to one existing file and forbids touching anything else. The plan keeps exactly that scope: no new helpers, tests or docs.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-28T00:31:52Z newest=2026-12-28T00:31:12Z -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "ad7e3d473b67ccba9ceda24461f7a9acba8ed0532e75493af7f3bfef7cd85795",
+  "lineage": {
+    "issue_number": 12316,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52195446497",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52195446497",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12316"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261228003546_8827df7720",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12316,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52195446497"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #12316",
+  "timestamps": {
+    "created_at": "2026-12-28T00:35:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

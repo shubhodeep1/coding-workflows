@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_poll_test_sharding.py:9718-9727 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: group_awk_expression() and shard_awk_expression() are called inside the group/leg/shard loops in test_groups_and_offload_legs_run_every_test_exactly_once, and each call re-parses the full ci.yml.\n  WHY: This is test-only wasted work (about 45 parses of a ~406 KB file) in the CI step this PR tries to shorten. The reviewer rated it NIT, mapped here to low. Another reviewer (anthropic_claude-opus-5_5) saw the same pattern at 9719-9721 and chose not to adopt it, because the pattern predates the PR and no timing shows an effect.\n- .github/workflows/ci.yml:offload step `\"${offload_python}\" -m venv \"${offload_venv}\"` line | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: If venv creation fails, `set -e` ends the step with only Python's stderr and no `::error::` line naming the offload Python.\n  WHY: This is a hardening suggestion only, and the 3.12 check that follows already emits an `::error::` line. The suggested fix is an `if ! ...; then echo \"::error::...\"; exit 1; fi` wrapper (about 4 lines).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:offload step `\"${offload_python}\" -m venv \"${offload_venv}\"` line (just after the CI_POLL_OFFLOAD_PYTHON check) | severity=low | confidence=2\n  PROBLEM: If the venv cannot be created, `set -e` ends the step with only Python's stderr and no `::error::` line naming the offload Python.\n  WHY: This is a hardening suggestion (HARDENING_RISK_SCORE: 1). The 3.12 check that follows does have an `::error::` line. The suggested fix is an `if ! ...; then echo \"::error::...\"; exit 1; fi` wrapper.\n- (Other categories reported NONE. The reviewer did not adopt the pass-1 NIT at tests/test_ci_poll_test_sharding.py:9719-9721, because the pattern predates the PR.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_poll_test_sharding.py:9718-9727 | severity=NIT | confidence=3\n  PROBLEM: group_awk_expression() (line 9719) and shard_awk_expression() (lines 9721 and 9727) are called inside the loops, and each call re-parses ci.yml through poll_step() -> load_poll_job(). That is roughly 45 parses for one test.\n  WHY: This is test-only wasted work in the step the PR tries to shorten, and it causes no failure. Computing both expressions once before the loops removes the repeated parses.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3ff55ebdaf1d7c8f2180d2f01ff98a2d5e40933f7fc312b21746ec91587ffa81",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11159,
+    "run_id": "48897538709",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48897538709",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211234705_996db96f8b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11159,
+    "run_id": "48897538709"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-11T23:47:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

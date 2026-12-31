@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cagents.md: item 1 of the `PIPELINE_WIP_CAP` list says unset means `10` in `shubhodeep1/coding-workflows`.\u201d\n  expected_change_site: agents.md:3707, item 1 of the second PIPELINE_WIP_CAP documentation block\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR updates the item at agents.md:3234 to say 10, but the duplicate item at agents.md:3707 still says unset or empty means 5; the PR diff updates only the first copy at agents.md:3234, and the agents.d/pipeline-wip-cap.md fragment does not remove or correct the stale copy at agents.md:3707.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP\nRequirement: \u201cagents.md: item 1 of the PIPELINE_WIP_CAP list says unset means 10 in shubhodeep1/coding-workflows.\u201d\nExpected change site: The duplicate PIPELINE_WIP_CAP procedure in agents.md, around line 3707.\nEvidence of absence: The PR updates the item at agents.md:3234 to say 10, but the duplicate item at agents.md:3707 still says unset or empty means 5.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP\nRequirement: \"agents.md: item 1 of the `PIPELINE_WIP_CAP` list says unset means `10` in `shubhodeep1/coding-workflows`.\"\nExpected change site: agents.md, the second copy of the PIPELINE_WIP_CAP documentation block, item 1 at agents.md:3707 (the block spanning agents.md:3704-3724).\nEvidence of absence: The PR diff updates only the first copy (agents.md:3234, now saying \"Unset or empty means `10`\"); the working tree still shows agents.md:3707 reading \"Unset or empty means `5` in `shubhodeep1/coding-workflows`\". The new agents.d/pipeline-wip-cap.md fragment appends a corrected copy to the \"Workflow architecture\" section but does not remove or correct the stale copy at 3707, so after fragment folding agents.md will still contain a line saying the unset default is 5. Confirmed against the working tree at review time.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c7ff4f95bb63024269c24dc3465f2eb9f8c1384be3b9217b4195423bbffa34ff",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12031,
+    "run_id": "51861144316",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51861144316",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225230519_57c3b78486",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12031,
+    "run_id": "51861144316"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T23:05:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

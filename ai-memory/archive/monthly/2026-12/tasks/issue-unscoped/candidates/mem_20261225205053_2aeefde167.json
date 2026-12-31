@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:4474 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The comment \"# helper's default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.\" still gives the old default of 5, but the default is now 10 in `scripts/plan_base_ci_gate.sh` and `scripts/pipeline_loop_vitals.py`.\n  WHY: Only the comment is wrong; nothing fails at runtime because the poller sources `plan_base_ci_gate.sh` and gets 10. The file is not in the linked issue's `files_touched`. The source severity was NIT, mapped here to low. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash saw the same comment and chose not to report it as out of scope.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/orchestrate_poll_process.sh:line 4474, the comment \"# helper's default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.\" | severity=NIT | confidence=3\n  PROBLEM: The comment still gives the old default of 5. The default is now 10 in `scripts/plan_base_ci_gate.sh` and `scripts/pipeline_loop_vitals.py`, and the matching `plan.yml` comment was reworded so it no longer names a number.\n  WHY: It does not fail at runtime because the poller sources `plan_base_ci_gate.sh` and gets 10. The file is not in `files_touched`, and the previous editor run skipped it. This is a documentation nit for a follow-up.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1e0655068d102068c7859b7e65cd26a17b792f5f6f1212fddadf49e929a09f47",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12031,
+    "run_id": "51844171915",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51844171915",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225205053_2aeefde167",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12031,
+    "run_id": "51844171915"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-25T20:50:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

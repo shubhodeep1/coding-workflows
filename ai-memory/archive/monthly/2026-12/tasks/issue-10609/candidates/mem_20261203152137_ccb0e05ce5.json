@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which job that `lint` depends on failed in the CI run that owns check-run `143319458174` for `97b88d7af355bffe5a1dc25dc7929395014e4d68`? Please paste the job name, whether it ended `failure` or `timed_out`, and its first `##[error]` line.\nChoices:\nA) `tests-heal-plan-and-validation` timed out (30 min). Move the \"Regression tests wired by the CI wiring guard (part 1)\" step, which #10443 put there, to a job that has measured headroom. (RECOMMENDED if the run shows this)\nB) `orchestrate-poll (0)` timed out (30 min). Move the \"Review autofix review-pipeline plumbing contract test\" step, which #10443 put there, to a group or job that has measured headroom.\nC) A real test failed (please paste the test id and the assertion). Fix the side that contradicts the documented behaviour and keep or extend the test.\nD) It was flaky or the runner was lost, and re-running CI on `stable` at `97b88d7` turns `CI / lint` green. Make no code change and dispatch the release gate again; close this issue as transient. (RECOMMENDED if a re-run is green)\n**Note:** if you choose D, Q2 and Q3 do not apply.\nQ2: Should the fix's scope include `.github/workflows/ci.yml`? The heal-scope marker on this issue currently excludes it.\nChoices:\nA) Yes. Add `.github/workflows/ci.yml` to the allowed paths so a timed-out step can be moved (needed for Q1:A or Q1:B). Keep `timeout-minutes` unchanged and update the placement contract in `tests/test_ci_poll_test_sharding.py`. (RECOMMENDED)\nB) No. Stay within `tests/**` and `changelog.d/*.md`.\n**Note:** B is incompatible with Q1:A and Q1:B, because moving a step needs a `ci.yml` edit. Choosing B with either of them will require re-clarification.\nQ3: Which branch should the fix go to? The issue targets `stable`, but `main` has since changed `ci.yml` and `tests/test_ci_poll_test_sharding.py` again (#10591, #10583, #10533, #10568).\nChoices:\nA) Make the fix on `main` against its current `ci.yml` and step timings, then let the normal promotion carry it to `stable`, where the release gate re-runs. (RECOMMENDED)\nB) Patch `stable` directly at `97b88d7`, then forward-merge into `main`.",
+  "fingerprint": "59664cdc958f68ab144307852f4732a5d091b2baa1e6d9c3325b13b1bb89480b",
+  "lineage": {
+    "issue_number": 10609,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47136375425",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47136375425",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261203152137_ccb0e05ce5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10609,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47136375425"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10609 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-03T15:21:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

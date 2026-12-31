@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue step 5 test list \u2014 \"git/tags error or timeout: `workflow_sha_unverifiable`\" (a dedicated timeout case in the broker tests).\n  expected_change_site: `tools/claude-pool-broker/test/broker.test.ts`, `peelFailures` cases\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The `peelFailures` cases at lines 837-846 (~line 850) cover a thrown network error (\"throw\", http=000), HTTP 503/403/429/422 errors, invalid JSON / malformed responses, a missing object and a malformed commit sha, but none simulates a timeout or abort (e.g. an `AbortError`-style rejection); the implementation handles fetch rejection at `tools/claude-pool-broker/src/index.ts:834-842`, so runtime behaviour is fail-closed and this is a literal test-list item only (both reviewers: SEVERITY: NIT); note: anthropic_claude-opus-5_5 explicitly did not confirm this gap, saying the \"a network error\" case exercises the same catch branch an `AbortSignal.timeout(VERIFY_TIMEOUT_MS)` rejection takes, which satisfies \"git/tags error or timeout\".\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP\nRequirement: The broker tests must cover a `git/tags` timeout returning `workflow_sha_unverifiable`.\nExpected change site: `tools/claude-pool-broker/test/broker.test.ts`, in the `peelFailures` cases.\nEvidence of absence: The `peelFailures` cases at lines 837-846 cover a thrown network error, HTTP errors, and malformed responses, but none simulates a timeout or abort. The implementation handles fetch rejection at `tools/claude-pool-broker/src/index.ts:834-842`, but the requested timeout regression test is absent.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP\nRequirement: Issue step 5 test list \u2014 \"git/tags error or timeout: `workflow_sha_unverifiable`\" (a dedicated timeout case).\nExpected change site: `tools/claude-pool-broker/test/broker.test.ts`, `peelFailures` table (~line 850).\nEvidence of absence: The `peelFailures` table covers a thrown network error (\"throw\", http=000), HTTP 503/403/429/422, invalid JSON, missing object and a malformed commit sha, but no case simulates an abort/timeout (e.g. an `AbortError`-style rejection). The runtime behaviour is fail-closed and correct: the same `catch` block in `peelStableTagSha` that the \"a network error\" case exercises catches a real timeout rejection. This is a literal test-list item only.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "72dcdf39e9be14c3043d5ea6dd2a61b17b5eac472fa2411e86d42e59724ccc66",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11416,
+    "run_id": "49925255139",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49925255139",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216232623_e92d8223e7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11416,
+    "run_id": "49925255139"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T23:26:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

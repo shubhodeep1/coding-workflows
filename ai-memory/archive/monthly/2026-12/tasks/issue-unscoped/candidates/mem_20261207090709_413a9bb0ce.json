@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:6642 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The claude-pool-broker row in the Cloudflare resources table attaches \"each only when its signed SHA is reachable from main/stable\" to the whole grant list, including refs/heads/main, but tools/claude-pool-broker/src/index.ts:1151-1153 returns the repository for refs/heads/main before the signed-SHA path at line 1155 and later.\n  WHY: The row overstates the gate that applies to main-ref grants, which misleads an audit reader. The reviewer rated it NIT and no runtime failure results.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:6642 | severity=low | confidence=4\n  PROBLEM: The claude-pool-broker row in the Cloudflare resources table attaches \"each only when its signed SHA is reachable from main/stable\" to the whole grant list, including refs/heads/main, but tools/claude-pool-broker/src/index.ts:1151-1153 returns the repository for refs/heads/main before the signed-SHA path at line 1155 and later.\n  WHY: The row overstates the gate that applies to main-ref grants, which misleads an audit reader. The reviewer rated it NIT and no runtime failure results.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6c879adcb7778aff8ce91c72ab59d7a96cd6de8dd83ad4fb79ffbf0dc8ccb0d3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10831,
+    "run_id": "47775503326",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47775503326",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207090709_413a9bb0ce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10831,
+    "run_id": "47775503326"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-07T09:07:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

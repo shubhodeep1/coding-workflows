@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal_intake.sh:3984-3987 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment says the `step_scripts outcome=partial reason=helper_failed` diagnostic goes to stderr, but `log()` (lines 280-283) is `echo \"WORKFLOW_HEAL $*\"` and writes to stdout.\n  WHY: No functional failure, but the comment contradicts the code. The test harness `_sss_run_freeze` redefines `log()` to stderr, so tests check a stream production never uses. Both reviewers rated it NIT.\n- scripts/workflow_failure_heal.py:11603-11612 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `heal_scope_linked_workflow_paths` matches by the failed step's name only, across steps flattened from every job of every loaded workflow, and `step_bodies` collects the `run:` body of every same-named step.\n  WHY: A same-named step in another job or callee workflow can add scripts or prompts to the frozen heal scope, which authorizes edits to files the failing step never ran. Both reviewers rated it MAJOR, which is mapped to high here. anthropic_claude-opus-5_5 saw the same code but did not report it, because it is unchanged #8360 design.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/workflow_failure_heal_intake.sh:3984-3987 | severity=NIT | confidence=4\n  PROBLEM: The comment in the `_heal_scope_source_step_scripts` else branch says the diagnostic goes to stderr, but `log()` (lines 280-283) writes to stdout. The test harness redefines `log()` to stderr.\n  WHY: Nothing breaks. The comment contradicts the code. Suggested fix: change the comment to \"(WORKFLOW_HEAL log line)\". Adding `>&2` would make the line differ from the suspect_scope line at 3903.\n- HARDENING_SUGGESTIONS: scripts/workflow_failure_heal_intake.sh, comment at line 3985, replace \"(stderr)\" with \"(WORKFLOW_HEAL log line)\" (1 line). HARDENING_RISK_SCORE: 1\n- Note: the reviewer deliberately did not re-report the MAJOR finding at scripts/workflow_failure_heal.py:11603-11612. The code is unchanged #8360 design, the linked issue prescribes it, and the impact is bounded by `_safe_heal_path`, the `scripts/` and `prompts/` name pattern, and the HEAL_SCOPE_STEP_SCRIPTS_MAX cap of 4.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/workflow_failure_heal.py:11603 (step bodies appended at 11611-11612) | severity=MAJOR | confidence=4\n  PROBLEM: Matching uses only the failed step's name across flattened steps from every job and loaded workflow, and does not bind the match to the failed job.\n  WHY: Another job's same-named step has its `run` body scanned too. Any safe, existing scripts or prompts it references can enter the frozen heal scope, authorizing edits to files the failing step did not run.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/workflow_failure_heal.py:11603-11612 | severity=MAJOR | confidence=4\n  PROBLEM: `_linked_scope_workflow_steps` (lines 11484-11491) flattens steps across every job of every doc, and the match is by step name only. `step_bodies` therefore collects the `run:` body of every same-named step across all jobs and both workflows. It is used by `heal_scope_source_step_scripts` at line 11729.\n  WHY: A name collision adds scripts and prompts from another step's body to the frozen heal scope (`step_scripts`), so the scope marker authorizes edits to files the failing step never ran. The frozen scope is the trust boundary for the heal editor.\n- scripts/workflow_failure_heal_intake.sh:3984-3987 | severity=NIT | confidence=4\n  PROBLEM: The comment says \"Diagnostic only (stderr)\", but `log()` (lines 280-283) is `echo \"WORKFLOW_HEAL $*\"` and writes to stdout, the same stream as the contractual `HEAL_SCOPE_STEP_SCRIPTS` line.\n  WHY: No functional failure, because the helper still fails open. The test harness `_sss_run_freeze` redefines `log()` to stderr, so tests verify a stream production never uses.\n- HARDENING_SUGGESTIONS: scripts/workflow_failure_heal.py:11603-11612, restrict the `step_bodies` append to the first matched step only, or to steps whose job id equals the failed job's id (2-4 lines). HARDENING_RISK_SCORE: 3\n- HARDENING_SUGGESTIONS: scripts/workflow_failure_heal_intake.sh:3987, add `>&2` to the `log` call or reword the comment (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a3105a24f34c3bc5e59bba744c6451c7b0e15429bb290d51549c5770a7259ba0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11229,
+    "run_id": "49083269480",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49083269480",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213075506_55f3e221d1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11229,
+    "run_id": "49083269480"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T07:55:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

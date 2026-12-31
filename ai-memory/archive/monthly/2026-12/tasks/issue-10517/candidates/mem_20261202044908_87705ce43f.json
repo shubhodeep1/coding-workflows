@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10517,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10517\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10519\",\"pr_number\":10519,\"branch\":\"ai/issue-10517\",\"run_id\":\"46810430163\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46810430163\",\"changed_files\":[\"changelog.d/10517-test-breaker-file-isolation.md\",\"tests/conftest.py\",\"tests/test_review_prepush_test_gate.py\"]}",
+  "fingerprint": "9d779b6bff4cf884bf3952fb3a57ebcdb36ed73549b3da9912192e3c0a8e0999",
+  "lineage": {
+    "issue_number": 10517,
+    "parent_ids": [],
+    "pr_number": 10519,
+    "run_id": "46810430163",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46810430163",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10519"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261202044908_87705ce43f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10517,
+    "level": "run",
+    "pr_number": 10519,
+    "run_id": "46810430163"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10517: https://github.com/shubhodeep1/coding-workflows/pull/10519",
+  "timestamps": {
+    "created_at": "2026-12-02T04:49:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11335,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11335\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11946\",\"pr_number\":11946,\"branch\":\"ai/issue-11335\",\"run_id\":\"51590645349\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51590645349\",\"changed_files\":[\".github/ai/alert_inbox.json\",\"agents.d/11335-relay-fallback-capture.md\",\"changelog.d/11335-relay-fallback-capture.md\",\"scripts/alert_inbox_capture.sh\",\"scripts/alert_inbox_store.sh\",\"scripts/alert_triage.py\",\"scripts/tg_helpers.sh\",\"tests/test_alert_inbox_store.py\",\"tests/test_alert_triage.py\",\"tests/test_tg_helpers_alert_inbox.py\",\"tools/alert-relay/src/buffer.ts\",\"tools/alert-relay/src/index.ts\",\"tools/alert-relay/test/buffer.test.ts\",\"tools/alert-relay/test/relay.test.ts\"]}",
+  "fingerprint": "4a8754c8dbc11531d6a3e24fce5c8e50ceb7579dc904b10c9bc52c79799756c8",
+  "lineage": {
+    "issue_number": 11335,
+    "parent_ids": [],
+    "pr_number": 11946,
+    "run_id": "51590645349",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51590645349",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11946"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261224140729_b3b4de875b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11335,
+    "level": "run",
+    "pr_number": 11946,
+    "run_id": "51590645349"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11335: https://github.com/shubhodeep1/coding-workflows/pull/11946",
+  "timestamps": {
+    "created_at": "2026-12-24T14:07:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

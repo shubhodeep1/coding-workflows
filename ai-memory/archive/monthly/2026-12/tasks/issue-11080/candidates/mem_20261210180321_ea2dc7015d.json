@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The issue's two fixes cannot work as written, because every slow phase depends on the issue or PR from the phase before it. Which fix should the plan use? Raising `timeout-minutes` stays forbidden, as the issue says.\nChoices:\n- A) Add a total-time limit to the wait phases: Phase 2, and the same pattern for Phases 1, 3b and 4. Each wait stops at a deadline taken from `E2E_JOB_TIMEOUT_MINUTES` minus the time the later phases and `E2E_FINALIZATION_RESERVE_MINUTES` need. The job then fails early with a named reason and cleanup still runs, instead of being cancelled at 360m. The job structure stays the same (no new job or runner).\n- B) Find out why Phase 2 took 144m in run 48548732123 (runner queue, a slow plan run, or a re-dispatched Plan run that restarted the inactivity timer) and fix that cause in the plan wait or plan path. The scope depends on what the plan phase finds.\n- C) Move Phase 6 (review-blocked simulation, 30m) into a new job that creates its own test issue and takes it through clarify, plan and implement to its own PR. This adds a runner slot on every release (\u00a726 asks for a written reason) and roughly doubles the model cost of those phases. The step names stay the same, but the step now runs on a different PR.\n- D) Change nothing in the code. Treat 281m as a one-run outlier and close the issue with a written explanation.\n- A+B) Do both: fix the cause of the 144m Phase 2 wait, and add the total-time limits as a guard. (RECOMMENDED)\nNote: several open PRs also edit these files. #11018 and #11061 change `test-and-mark-stable.yml`, and #10809, #10920 and #10933 change `ci.yml` (#10933 also changes `scripts/ci_budget_watch.py`). I did not check whether any of them already covers this issue. That should be checked during planning; I am not treating it as something to wait for.",
+  "fingerprint": "da1177f1a5c1c692a63adf23761272cf4e3f3119a460646be809254eeea954b3",
+  "lineage": {
+    "issue_number": 11080,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48610670033",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48610670033",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261210180321_ea2dc7015d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11080,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48610670033"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11080 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-10T18:03:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

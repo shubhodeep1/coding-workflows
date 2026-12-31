@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_untrusted_sandbox.sh:406 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The same EOVERRIDE fault this PR fixes in scripts/codex_isolated_exec.sh remains here: npx is npm, and it reads package.json in its working folder before it starts pnpm. The review-sandbox bounded install (`run_bounded_install pnpm bounded_install npx pnpm install --frozen-lockfile --ignore-scripts`) runs npx with the project as its working folder.\n  WHY: A pnpm project whose package.json has an npm `overrides` entry that conflicts with a direct dependency fails the review sandbox's bounded install with EOVERRIDE instead of installing dependencies. The source severity was NIT, mapped here to low. The reviewer marked this as outside the PR diff and outside the issue's step-4 scope, for follow-up tracking only. anthropic_claude-opus-5_5 also called this item out of scope and for awareness only.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- NOTE (not a finding): rejects the pass-1 claim that yarn's `--cwd` placement after the subcommand is wrong (scripts/codex_isolated_exec.sh lines 826, 847 and 1458). Yarn classic parses `--cwd` wherever it appears, so `yarn install --cwd <dir>` works. This is a low-confidence note: no test in the repo runs yarn for real.\n- NOTE (not a finding): scripts/review_untrusted_sandbox.sh line 406 is outside the issue's scope, since step 4 covers only scripts/codex_isolated_exec.sh lines 816-840. Flagged for awareness only, not a gap.\n- HARDENING_SUGGESTION: scripts/codex_isolated_exec.sh | line 1437 (lockfile regeneration container); line 822 (dependency container) has the same pattern\n  ISSUE: when `mktemp -d` fails, the only trace is bash's \"npx_cwd: parameter null or not set\" in resolve.log. The report then shows `reason=resolve_failed` with no `code=`, which looks the same as a registry failure.\n  FIX: print a fixed line before clearing the variable, e.g. `npx_cwd=\"$(mktemp -d /tmp/codex-npx-cwd.XXXXXX 2>/dev/null)\" || { echo \"lockfile regen: npx working folder unavailable\"; npx_cwd=\"\"; }`. Status tokens stay the same. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/codex_isolated_exec.sh | Lines 822 and 1437\n  ISSUE: if creating the temporary npx working folder fails, the later `${npx_cwd:?}` failure is recorded as a generic install failure. Nothing identifies the temp-folder creation problem.\n  FIX: emit a fixed diagnostic in each `mktemp` failure branch before setting `npx_cwd=\"\"`. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_untrusted_sandbox.sh:line 406 (`run_bounded_install pnpm bounded_install npx pnpm install --frozen-lockfile --ignore-scripts`) | severity=NIT | confidence=4\n  PROBLEM: The same EOVERRIDE fault this PR fixes in scripts/codex_isolated_exec.sh remains in the review-sandbox bounded install, which runs npx with the project as its working folder. This is outside the PR diff and the issue's step-4 scope, so it is reported for follow-up tracking only.\n  WHY: A pnpm project whose package.json has an npm `overrides` entry that conflicts with a direct dependency fails the review sandbox's bounded install with EOVERRIDE instead of installing dependencies.\n- NOTE (not a finding): the pass-1 yarn `--cwd` placement claim (scripts/codex_isolated_exec.sh:826, 847, 1458) is REFUTED, because yarn 1.x parses `--cwd` wherever it appears. Residual risk: there is no behavioral yarn test, since the e2e covers pnpm only. This matches the issue's test plan.\n- HARDENING_SUGGESTION: scripts/codex_isolated_exec.sh | lines 822 and 1437 (`npx_cwd=\"$(mktemp -d ...)\" || npx_cwd=\"\"`)\n  ISSUE: if mktemp fails, the only trace is bash's \"npx_cwd: parameter null or not set\", in resolve.log (lockfile regen) or raw stderr (dependency phase). The report then shows `reason=resolve_failed` with no `code=`, which looks the same as a registry or resolver failure.\n  FIX: log a fixed diagnostic line in the failure branch, e.g. `|| { echo \"lockfile regen: npx working folder unavailable\" >&2; npx_cwd=\"\"; }`. The dependency-phase variant keeps its existing `::warning::` wording. Status tokens unchanged. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a37b1e7e9c2d51229fe50f949955876a9cc8b505f123338d8f5e5444b13b9c96",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12274,
+    "run_id": "52115278791",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52115278791",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227134808_f608bd71d1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12274,
+    "run_id": "52115278791"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T13:48:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

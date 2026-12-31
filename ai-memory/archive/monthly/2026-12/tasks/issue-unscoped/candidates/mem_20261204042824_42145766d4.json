@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/conftest.py:63-71 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The module docstring (\"Runner step variable\" section) claims scripts/gh_helpers.sh's call counter names the step from GITHUB_ACTION and references a `top=unknown:1` expectation, but the call-counter shim (scripts/gh_call_counter/gh:60) writes only `v1 cmd=%s paginate=%s token=%s`, reads no GITHUB_ACTION, and no `top=` key exists under scripts/.\n  WHY: Documentation describes a mechanism belonging to unmerged sibling PR #10572, so it misleads readers; no runtime failure (reviewer severity NIT, mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/conftest.py:63-71 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The module docstring (\"Runner step variable\" section) claims scripts/gh_helpers.sh's call counter names the step from GITHUB_ACTION and references a `top=unknown:1` expectation, but the call-counter shim (scripts/gh_call_counter/gh:60) writes only `v1 cmd=%s paginate=%s token=%s`, reads no GITHUB_ACTION, and no `top=` key exists under scripts/.\n  WHY: Documentation describes a mechanism belonging to unmerged sibling PR #10572, so it misleads readers; no runtime failure.\n- TASK_GAP (confirmed complete, no gap):\n  Requirement: \"the session fixture in `tests/conftest.py` strips `GITHUB_ACTION` along with the other workflow-runtime variables, and restores it after the session\"\n  Expected change site: tests/conftest.py \u2014 `RUNNER_STEP_ENV_VARS`, `WORKFLOW_RUNTIME_ENV_VARS`, `_isolate_repo_pinning_git_environment`\n  Evidence of absence: none; the diff at tests/conftest.py:128-135 and the fixture at lines 138-160 implement it, and the regression test is at tests/test_pytest_git_env_isolation.py:108-115.\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e2deed8339ef4347768a1884a332a83997b70fc8e93eb687d5a4a5964cb06241",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10637,
+    "run_id": "47264921521",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47264921521",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204042824_42145766d4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10637,
+    "run_id": "47264921521"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-04T04:28:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

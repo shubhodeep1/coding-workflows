@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:17367-17381 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `integration_judge_result -eq 6` skip branch updates `integration_judge_prompt_too_long.skips` in STATE_FILE, and may raise `integration_conflict_total_dispatches`, but does not call `post_state_comment || true`. The sibling `-eq 5` branch (line 17359) and `-eq 0` branch (line 17404) both call it.\n  WHY: The reviewers disagree on severity, and the highest is used. openai_gpt-6-luna rated it MAJOR: the persisted state keeps a stale skip count on the next poll, so the count never reaches INTEGRATION_CONFLICT_LIFETIME_MAX and the lifetime cap never ends the loop. z-ai_glm-5_3-flash rated it NIT: the state file on disk is still updated, so only the tracking-issue state comment goes stale. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 raised the same gap only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/orchestrate_poll_process.sh, the `if [ \"${integration_judge_result}\" -eq 6 ]` branch, lines 17376-17381\n  ISSUE: The branch writes `integration_judge_prompt_too_long.skips`, and may raise `integration_conflict_total_dispatches` to the cap, in STATE_FILE. It does not call `post_state_comment`, but the sibling `-eq 5` branch (line 17359) and `-eq 0` branch (line 17404) do. The lifetime bound on skips depends on that counter being saved across ticks. Today it depends indirectly on a later post in the same tick.\n  FIX: add `post_state_comment || true` right after the `jq ... && mv` at line 17379 (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: `scripts/orchestrate_poll_process.sh`, the `integration_judge_result -eq 6` branch (lines 17367-17381)\n  ISSUE: The branch updates `integration_judge_prompt_too_long.skips`, and possibly `integration_conflict_total_dispatches`, in `STATE_FILE` but does not call `post_state_comment`. The sibling `-eq 5` branch (line 17359) and `-eq 0` branch do. The skip counter is persisted only if a later state post happens in the same tick, which the reviewer did not confirm.\n  FIX: add `post_state_comment || true` after the `jq`/`mv` at line 17379 (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:17373-17381 | severity=MAJOR | confidence=5\n  PROBLEM: The identical-prompt skip count is updated in STATE_FILE but not persisted with post_state_comment before this branch returns. The state writer at lines 5541-5545 persists orchestrator state to the tracking issue.\n  WHY: On the next poll, the persisted state still has the original skip count, so each skip counts from a stale value. The count never reaches INTEGRATION_CONFLICT_LIFETIME_MAX, and the lifetime cap never ends the loop.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:17367-17381 (`integration_judge_result -eq 6` skip branch) | severity=NIT | confidence=4\n  PROBLEM: The branch changes `STATE_FILE` (increments `integration_judge_prompt_too_long.skips`, and after `INTEGRATION_CONFLICT_LIFETIME_MAX` skips raises `integration_conflict_total_dispatches`) but does not call `post_state_comment || true`. The sibling `-eq 5` branch (line 17359) and `-eq 0` branch (line 17404) both call it. The on-disk state is correct, but the tracking-issue state comment does not show the skip progress or the counter raise.\n  WHY: Anyone reading the tracking issue's state comment between the skip tick and the next state-changing branch sees stale skip and dispatch counters.\n- HARDENING_SUGGESTION: scripts/orchestrate_poll_process.sh line 17379, the end of the `-eq 6` skip branch. Add `post_state_comment || true` right after `mv \"${STATE_FILE}.tmp\" \"${STATE_FILE}\"`, matching lines 17359 and 17404 (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fb0dcd693064d5477ce7d0f58a0409b60edfb91e4893573fc318aa288ec0fe2b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11782,
+    "run_id": "51284865673",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51284865673",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223083506_80458f9546",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11782,
+    "run_id": "51284865673"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T08:35:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12620,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12620\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12627\",\"pr_number\":12627,\"branch\":\"ai/issue-12620\",\"run_id\":\"52720377343\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52720377343\",\"changed_files\":[\".github/workflows/orchestrate_poll.yml\",\".github/workflows/review_autofix.yml\",\"README.md\",\"agents.d/12620-validation-head-freeze.md\",\"changelog.d/12620-validation-head-freeze.md\",\"scripts/orchestrate_poll_process.sh\",\"scripts/review_autofix_step_evaluate_gate.sh\",\"tests/test_validation_dispatch_integration_sync.py\",\"tests/test_validation_head_freeze_review_gate.py\"]}",
+  "fingerprint": "601d62fe1ff71fbaa4f7fed8ca0aaf2de9218548d1bea585c7250c98bd69fc0a",
+  "lineage": {
+    "issue_number": 12620,
+    "parent_ids": [],
+    "pr_number": 12627,
+    "run_id": "52720377343",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52720377343",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12627"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261230105607_09902d9cce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12620,
+    "level": "run",
+    "pr_number": 12627,
+    "run_id": "52720377343"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12620: https://github.com/shubhodeep1/coding-workflows/pull/12627",
+  "timestamps": {
+    "created_at": "2026-12-30T10:56:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/11227-merge-lease-waiter-recovery.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The green-since description in the agents.d fragment still describes only the success-run rule and omits that the head-gate run also ends at the first status from a different creator (`since(\"ai-review/head-gate\"; true)`).\n  WHY: The documented contract is stale, so someone checking a softened `waiter_recovery` entry against it would compute the wrong start time of the 2 x MERGE_LEASE_MAX_HOLD_MINUTES window. All three reviewers rated it NIT.\n- scripts/pr_checks_lib.sh:7218-7220 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `_merge_lease_waiter_recovery` header comment still describes the old green-since rule (\"oldest `created_at` of each context's current run of `success` statuses\") and omits the head-gate creator-change stop at lines 7262-7266.\n  WHY: The code behaves correctly, but the contract text is stale. Operators or log checkers could derive the wrong start time and wrongly expect or reject a soften.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/11227-merge-lease-waiter-recovery.md:2 and scripts/pr_checks_lib.sh:7218-7220 | severity=low | confidence=4\n  PROBLEM: The last run made the ai-review/head-gate run also stop at the first status from a different creator (`since(\"ai-review/head-gate\"; true)`, lines 7262/7266). Only the inline comment at lines 7255-7257 describes this. The agents.d fragment and the function header still describe the old rule.\n  WHY: The code is correct and only the documented contract is out of date. Someone checking a softened `waiter_recovery` entry against the agents.d text would compute the wrong start time.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/11227-merge-lease-waiter-recovery.md:2 | severity=low | confidence=4\n  PROBLEM: The green-since description says the head-gate uses the oldest success in its current run, but does not state that the run also ends when a status creator differs from the newest status's creator. The recovery logic enforces that boundary at scripts/pr_checks_lib.sh:7262-7264.\n  WHY: A reader diagnosing when a waiter became eligible can attribute the threshold to an older success from another login, even though the implementation excludes it.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pr_checks_lib.sh:7218-7220 | severity=low | confidence=4\n  PROBLEM: The header comment of `_merge_lease_waiter_recovery` (block starting line 7200) still says green-since is the \"oldest `created_at` of each context's current run of `success` statuses\". The last run changed the jq to `since(\"ai-review/head-gate\"; true)` (line 7266), which also ends the head-gate run at the first status from a different creator. That is documented only in the inline comment at lines 7252-7257. The same stale wording is in agents.d/11227-merge-lease-waiter-recovery.md:2, and changelog.d/11227-merge-lease-waiter-recovery.md:5 is only imprecise.\n  WHY: This is not a code failure. The contract text is stale, so an operator deriving the 2 x MERGE_LEASE_MAX_HOLD_MINUTES start time from the header could wrongly expect or judge a soften.\n- agents.d/11227-merge-lease-waiter-recovery.md:2 | severity=low | confidence=4\n  PROBLEM: The \"(b) head-gate `success` created by the pipeline login ... later green-since time of the two\" clause describes only the success-run rule. It omits that the head-gate run also stops at the first status posted by a different creator (`since(\"ai-review/head-gate\"; true)`, scripts/pr_checks_lib.sh:7266).\n  WHY: This is documentation-contract drift, not a code failure. The described start time of the 2 x MERGE_LEASE_MAX_HOLD_MINUTES window diverges from the implemented one whenever an older foreign-login head-gate success sits under the pipeline's own success.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "cc3ec5e1b5a57d4b433a56b1580a62c27b4238242a1082e3677a61af2b0bf3f2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11230,
+    "run_id": "49092751283",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49092751283",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213094022_e1ee57a662",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11230,
+    "run_id": "49092751283"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T09:40:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_runner_scaler_bootstrap.py:719-746 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The stub loop at line 719 has no stub for `dockerd-rootless.sh`, so the extracted `self_check` (tools/runner_scaler/bootstrap/runner-boot.sh:428, `command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing`) fails on the real PATH and the assertion at line 746 fails (`tests-system-python (25)`, run 50218753424).\n  WHY: The boot script exits 1 with `FAIL docker_rootless_missing`, which keeps the aggregate `lint` check red. The failure is inherited from main and is not caused by this PR's diff. Severity disagreement: the opus and sonnet reviewers gave NIT, the luna and glm reviewers gave MAJOR; the highest is used. The smallest fix is a PATH shim stub for `dockerd-rootless.sh`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_runner_scaler_bootstrap.py:719,746 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The stub loop has no stub for `dockerd-rootless.sh`, while `_boot_main_script` pulls the real `self_check`, whose line 428 in runner-boot.sh runs `command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing`. The assertion `assert result.returncode == 0` at line 746 fails.\n  WHY: The failing check is `tests-system-python (25)` on head b6c440b5 (run 50218753424), which keeps the `lint` check red. The PR did not cause it, and issue #11292 does not ask for a fix. The smallest fix is an executable `dockerd-rootless.sh` stub on PATH in the test.\n- Note: the last autofix edits (`short_temp_dir()`, the `RUNNER_TEMP` ordering after `enable_fake_isolation`, the `shutil` import, the `finally` cleanup) were checked and found correct. No task gaps.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_runner_scaler_bootstrap.py:719,746 | severity=low (source: NIT) | confidence=4\n  PROBLEM: `tests-system-python (25)` (run 50218753424) fails on `FAIL docker_rootless_missing`. The stubs at lines 715-729 are by function name and do not replace the builtin `command -v` at tools/runner_scaler/bootstrap/runner-boot.sh:428, so the extracted `self_check` looks for `dockerd-rootless.sh` on the real PATH.\n  WHY: The returncode assertion at line 746 fails and the aggregate `lint` job stays red. This PR touches neither file; the failure is inherited from main. A fix belongs in a separate change and would widen this PR's scope.\n- Note: all deliverables of issue #11292 are in the diff. No task gaps.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_runner_scaler_bootstrap.py:719,746 (and tools/runner_scaler/bootstrap/runner-boot.sh:428) | severity=high (source: MAJOR) | confidence=5\n  PROBLEM: The `tests-system-python (25)` check fails on this PR head. The test stubs do not provide `dockerd-rootless.sh`, while `self_check` looks for it on the host PATH.\n  WHY: On a runner without `dockerd-rootless.sh`, `self_check` logs `FAIL docker_rootless_missing` and exits non-zero, so the assertion at line 746 fails. This is outside the PR diff but leaves a CI check red.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_runner_scaler_bootstrap.py:719,700,746 (and tools/runner_scaler/bootstrap/runner-boot.sh:428) | severity=high (source: MAJOR) | confidence=5\n  PROBLEM: `test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts` fails in `tests-system-python (25)` (run 50218753424) with `FAIL docker_rootless_missing` / `assert 1 == 0` at line 746. `self_check()` is extracted verbatim and run against the real PATH, and `command -v` is a bash builtin, so the stubs at line 719 cannot replace that lookup.\n  WHY: Every PR run of shard 25 on a runner image without `dockerd-rootless.sh` exits non-zero, and the aggregate `lint` job fails, so the PR cannot merge. The cause is inherited from main and not introduced by this diff. The smallest fix is a PATH shim stub for `dockerd-rootless.sh` next to the stub loop at line 719.\n- Note: the last-run changes were verified correct (`short_temp_dir()` at tests/codex_isolation_fakes.py:177-179, `enable_fake_isolation` at tests/codex_isolation_fakes.py:261-262, `shutil` import at tests/test_orchestrate_poll_process.py:13, and the changelog claim matches scripts/gh_helpers.sh:1455 and :1535). No task gaps.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "522d488de0f8db6fb8739bf28bc6d42189f63887431de342c57b0d7782b7a399",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11469,
+    "run_id": "50247067395",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50247067395",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218080558_3403cfd9b8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11469,
+    "run_id": "50247067395"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T08:05:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:11977,12252 | severity=critical | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: Python heredoc syntax error (unexpected indent) due to indentation within the heredoc block (cited as \"Within the python heredoc in issue_dedup_gate_pending_tick (slop_scan lines 11977 and 12252)\").\n  WHY: The shell execution fails to interpret the Python code correctly, preventing the issue_dedup_gate_pending_tick function from running (source severity BLOCKER mapped to critical; anthropic_claude-sonnet-5_5, minimax_minimax-m3 and z-ai_glm-5_3-flash said these lines are older heredocs outside the last-run diff, a limit of the scanner, with check-runs failed_count 0).\n- scripts/orchestrate_poll_process.sh:46498 | severity=high | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: Silent failure if the hits.txt file write fails or read fails without any explicit warning in the logs.\n  WHY: If the file write fails, the exclusion list is empty, held sibling PRs are not correctly excluded from verification, potentially leading to duplicate issue opening (source severity MAJOR mapped to high; anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna and z-ai_glm-5_3-flash raised the same point only as a hardening suggestion).\n- scripts/orchestrate_poll_process.sh:46861 | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: Brittle prefix match \"already_tracked*\" for outcome.\n  WHY: While not currently triggering a bug, the prefix match could misidentify future outcome values as \"already_tracked\" and delete a marker incorrectly (source severity NIT mapped to low; anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash said the prefix match is correct and causes no runtime defect).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/orchestrate_poll_process.sh `issue_dedup_gate_pending_tick`, `printf '%s\\n' \"${idg_hits[@]}\" > \"${idg_dir}/hits.txt\" 2>/dev/null || true`, and `except OSError: pass` in `IDG_CANDIDATES_PY`\n  PROBLEM: If the write fails, the tick quietly goes back to excluding only the PRs it read this tick, which reopens the sibling-PR gap, and no log line shows it.\n  WHY: Suggested fix is to echo `ISSUE_DEDUP_GATE op=pending_tick outcome=warn reason=hits_unavailable` when hits.txt is missing or empty (about 3 lines; HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/orchestrate_poll_process.sh:Within the python heredoc in issue_dedup_gate_pending_tick (slop_scan lines 11977 and 12252) | severity=BLOCKER | confidence=5\n  PROBLEM: Python heredoc syntax error (unexpected indent) due to indentation within the heredoc block.\n  WHY: The shell execution fails to interpret the Python code correctly, preventing the issue_dedup_gate_pending_tick function from running.\n- scripts/orchestrate_poll_process.sh:Near the hits.txt write/read (line 46498) | severity=MAJOR | confidence=3\n  PROBLEM: Silent failure if the hits.txt file write fails or read fails without any explicit warning in the logs.\n  WHY: If the file write fails, the exclusion list is empty, held sibling PRs are not correctly excluded from verification, potentially leading to duplicate issue opening.\n- scripts/orchestrate_poll_process.sh:46861 | severity=NIT | confidence=3\n  PROBLEM: Brittle prefix match \"already_tracked*\" for outcome.\n  WHY: While not currently triggering a bug, the prefix match could misidentify future outcome values as \"already_tracked\", potentially deleting a marker incorrectly if the tracked issue has moved on.\n- HARDENING (not a finding): scripts/orchestrate_poll_process.sh line 46503\n  PROBLEM: Silent failure when hits.txt write fails or is empty when hits were expected.\n  WHY: Suggested fix is to emit ISSUE_DEDUP_GATE op=pending_tick outcome=warn reason=hits_unavailable if hits.txt is missing or empty while triage search returned results (3 lines; HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/orchestrate_poll_process.sh line 46503 \u2014 `printf '%s\\n' \"${idg_hits[@]}\" > \"${idg_dir}/hits.txt\" 2>/dev/null || true`\n  PROBLEM: `|| true` swallows the write failure, so the IDG_CANDIDATES_PY reader's `except OSError: pass` returns `hit_numbers = []` and the fix silently falls back to the old buggy behaviour with no log line.\n  WHY: Suggested fix is to log `ISSUE_DEDUP_GATE op=pending_tick outcome=warn reason=hits_unavailable prs=${#idg_hits[@]}` when the array is non-empty and the file is missing or empty (about 3 lines; HARDENING_RISK_SCORE: 3).\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/orchestrate_poll_process.sh lines 46503, 46681-46684\n  PROBLEM: If writing or reading hits.txt fails, the code silently continues without excluding PRs found by the pending-marker search, which can reintroduce the held-sibling duplicate path.\n  WHY: Suggested fix is to fail closed for the tick when the hits list cannot be written or read (3-5 lines; HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/orchestrate_poll_process.sh line 46503 (`printf '%s\\n' \"${idg_hits[@]}\" > \"${idg_dir}/hits.txt\" 2>/dev/null || true`) and the Python reader's `except OSError: pass` at lines 46683-46684\n  PROBLEM: If the hits.txt write or read fails, the tick silently falls back to the pre-fix behaviour (held sibling PRs missing from `exclude_numbers`) and no log line records it.\n  WHY: Suggested fix is to emit `ISSUE_DEDUP_GATE op=pending_tick outcome=warn reason=hits_unavailable` (3 lines; HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2c4e3501df644c718aa8b61446e37a7a46dcaee2159f04c0c1e2ef06094d04db",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10646,
+    "run_id": "47615235017",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47615235017",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206061925_eee973844d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10646,
+    "run_id": "47615235017"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-06T06:19:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

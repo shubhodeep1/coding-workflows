@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:18-112 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The encoder (repo_checks_json_string_array, lines 18-45) now accepts an embedded line feed in a direct CUSTOM_TESTS or SKIP_TESTS override, but the SKIP_LIST and TEST_LIST decoders (lines 56-77 and 91-112) split on that line feed, so one override becomes several array entries.\n  WHY: A direct env override with a line continuation runs as separate checks, or fails to match the skip entry it was meant to match. The manifest renderer rejects line breaks, so only the direct-override path is affected. Both reviewers rated it NIT; confidence is 5 from openai_gpt-6_2-sol and 4 from z-ai_glm-5_3-flash.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:23-45, 56-77, 91-112 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The encoder now accepts an embedded line feed in a direct CUSTOM_TESTS or SKIP_TESTS environment override, but the decoder treats that line feed as an entry separator.\n  WHY: json.loads restores the line feed, Python prints it verbatim, and Bash splits the output into separate array entries. A command with a backslash-newline continuation is therefore split into separate checks. The manifest renderer rejects line breaks, so only direct environment overrides are affected.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:18-38 (repo_checks_json_string_array), decoders at 56-77 and 91-112 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The new encoder escapes bytes 0x01-0x1F as \\u00XX, including the line feed, so a direct CUSTOM_TESTS or SKIP_TESTS override containing a newline now reaches the container as valid JSON. The decoders restore the newline and the host-side `IFS=$'\\n' read` splits it into two array entries.\n  WHY: The changelog fragment (changelog.d/10817-validation-renderer-and-text-override-json.md) documents one-command semantics, but a multi-line override is delivered as two separate checks. A multi-line SKIP_TESTS entry fails to match the command it was meant to skip. The pre-PR behavior rejected this input loudly. The manifest renderer's guard is bypassed on the direct env-override path.\n- HARDENING_SUGGESTIONS: reject overrides containing a newline in repo_checks_json_string_array (lines 18-38) before encoding, matching the manifest renderer's guard (about 4 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9849e6b2d77725b3c883190a164db7b5bcfdf2be87b2030eb1eb9b01eac00a9f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10855,
+    "run_id": "47852469700",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47852469700",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207155155_99a9cda8e0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10855,
+    "run_id": "47852469700"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T15:51:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

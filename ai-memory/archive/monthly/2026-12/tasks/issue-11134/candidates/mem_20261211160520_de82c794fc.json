@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The poller already sorts closed wave items by `state_reason` and labels it gets in one fetch. `tests/test_orchestrate_poll_process.py` feeds both into `_run_closed_kind_poller` (lines 37741-37807), and the #10059 \"closed as already delivered\" path is a label-plus-reason classification of the same kind. So a new label set only by the plan-stage \"no work\" close adds no GitHub API calls (\u00a714). It also keeps every other `not_planned` close blocking (superseded, conflict-resolver, manual), so `test_completion_status_closed_not_planned_keeps_critical` and `test_completion_status_mixed_closed_kinds_keeps_critical` stay as they are. Option B would let any `not_planned` close count as finished, which weakens the guard in item 4 of the issue. Option C needs a comment read for each closed item on every poll, which \u00a714 forbids when the label data already answers the question. The name `ai:not-planned-decision` is not used anywhere in the repository; the planner may keep it or pick another name that is also unused.",
+  "fingerprint": "f006819b73ec4c1edcbfc83be91a81a769ddf1611fefca83b9abc2ec9539bdee",
+  "lineage": {
+    "issue_number": 11134,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48819597765",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48819597765",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11134"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261211160520_de82c794fc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11134,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48819597765"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11134",
+  "timestamps": {
+    "created_at": "2026-12-11T16:05:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

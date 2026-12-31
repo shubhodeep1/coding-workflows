@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_superseded_merged_pr.py:446-627 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: NO_WORK_ASKS_FOR_WORK_RE (lines 464-467) checks only a fixed list of ten work verbs. An option such as \"Close this issue as not planned and update the retry wrapper\" still matches the close branch of NO_WORK_RE (lines 446-450) and qualifies as no-work in not_planned_decision (lines 625-627). The gap also covers other unlisted verbs (change, remove, delete, migrate, move, rename, replace, restore, extend, wire, edit, port), \"rewrite\" (the leading \\b cannot match inside the word) and \"shipping\"/\"adding\" (the suffix group does not allow a doubled consonant).\n  WHY: A trusted /answer or an automatic RECOMMENDED pick, together with `PLAN_OUTCOME: not_planned`, returns outcome=not_planned. The plan.yml step \"Close answered not-planned decision\" then closes the issue as not planned. cmd_check_wave_status (scripts/orchestrate_lib.py:4140-4153) sets closed_as_not_planned_decision without setting any_failed_blocking, so the requested work is never built and no alert is sent. All reviewers reported SEVERITY: MAJOR, mapped here to high; there is no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/plan_superseded_merged_pr.py:lines 464-467, NO_WORK_ASKS_FOR_WORK_RE = re.compile(r\"\\b(?:implement|build|add|fix|ship|deliver|re-?deliver|write|create|refactor)(?:s|es|ing)?\\b(?!\\s+nothing\\b)\", re.IGNORECASE). It is applied in not_planned_decision through the option_not_no_work refusal (\"or NO_WORK_ASKS_FOR_WORK_RE.search(option_text)\"). | severity=MAJOR | confidence=4\n  PROBLEM: The verb blocklist has only ten verbs. \"Close this issue as not planned and update the retry wrapper\" matches the NO_WORK_RE close branch (line 448) and is not caught by NO_WORK_NEGATED_RE (lines 452-456), NO_WORK_QUALIFIED_RE (line 451) or NO_WORK_ASKS_FOR_WORK_RE. The same gap covers remove, delete, migrate, move, rename, replace, restore, extend, wire, edit and port, in either word order. \"rewrite\" is missed because of the leading \\b, and \"shipping\"/\"adding\" are missed because the suffix does not allow a doubled consonant. The tests check only the listed verbs.\n  WHY: The answered option plus PLAN_OUTCOME: not_planned gives outcome=not_planned. plan.yml \"Close answered not-planned decision\" closes the issue, and cmd_check_wave_status in scripts/orchestrate_lib.py sets closed_as_not_planned_decision without setting any_failed_blocking. The work is never built and no CRITICAL alert or Telegram warning is sent. Suggested fix: add a \\b(?:re-?)? prefix, add the missing verbs, allow doubled-consonant -ing forms, and add update/rewrite/shipping refusal cases to test_not_planned_option_text_needs_a_bounded_positive_no_work_phrase. Extra refusals fall back to the blocked path, so failing closed is safe.\n- HARDENING_SUGGESTION: scripts/plan_superseded_merged_pr.py, NO_WORK_ASKS_FOR_WORK_RE, lines 464-467. Same root cause as the finding above. Proposed regex: r\"\\b(?:re-?)?(?:implement|build|add|fix|ship|deliver|write|create|refactor|update|change|remove|delete|migrate|move|rename|replace|restore|extend|wire|edit|port)(?:s|es|ing|ping|ding)?\\b(?!\\s+nothing\\b)\", plus refusal cases. Existing accepted cases still pass. About 2 lines in the regex and 4 in the test. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_superseded_merged_pr.py:464-467, 625-627 | severity=MAJOR | confidence=5\n  PROBLEM: NO_WORK_ASKS_FOR_WORK_RE blocks only a fixed list of verbs. \"Close this issue as not planned and update the retry wrapper\" passes the close-as-not-planned match because `update` is not blocked.\n  WHY: The classifier returns `outcome=not_planned`, the plan workflow closes the issue, and the poller treats it as finished. The requested work is never built.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/plan_superseded_merged_pr.py:lines 464-467 (NO_WORK_ASKS_FOR_WORK_RE), applied at line 626 in not_planned_decision; interacts with the close branch of NO_WORK_RE at lines 446-450 | severity=MAJOR | confidence=4\n  PROBLEM: The work-verb blocklist covers only implement, build, add, fix, ship, deliver, re-deliver, write, create and refactor. Update, change, remove, delete, migrate, port, move, rename, replace, restore, extend, wire and edit are absent. \"rewrite\" is missed because of \\b, and \"shipping\" is missed because of the (s|es|ing)? suffix. The NO_WORK_RE close branch has no clause-end check, so \"Close this issue as not planned and update the retry wrapper\" qualifies as no-work.\n  WHY: A trusted /answer or a RECOMMENDED auto-pick, plus `PLAN_OUTCOME: not_planned`, returns outcome=not_planned. The plan.yml \"Close answered not-planned decision\" step closes the issue as not planned. cmd_check_wave_status (scripts/orchestrate_lib.py:4140-4153) sets closed_as_not_planned_decision without setting any_failed_blocking, so the work is never built and nobody is paged. Suggested fix: extend the verb list, add an optional re-? prefix and a -ping suffix, and add refusal cases (\"...and update the retry wrapper\", \"...then rewrite the parser\", \"Migrate the poller and close this issue as not planned\") to test_not_planned_option_text_needs_a_bounded_positive_no_work_phrase.\n- HARDENING_SUGGESTION: scripts/plan_superseded_merged_pr.py, NO_WORK_ASKS_FOR_WORK_RE (lines 464-467). The narrow verb blocklist lets unlisted work verbs through. Extend the alternation and add an optional re-? prefix and a -ping suffix, plus 3-4 refusal cases. Estimated 2 lines (regex) + 4 (tests). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0dd0f7c337e39446fa5680b78d9fb52b293496eda9f62a678f3cea80e4c27d9d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11140,
+    "run_id": "48879502732",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48879502732",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211215316_05dc8bf603",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11140,
+    "run_id": "48879502732"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T21:53:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

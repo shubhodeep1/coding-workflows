@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12158-review-gate-overflow.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  PROBLEM: The fragment says the scaler answers a closed pull request with `pr_not_open`, \"a cancel and a re-run\", but for a closed `pull_request` run (not a `workflow_dispatch`) the scaler drops the re-run (`ci_reroute_skipped`).\n  WHY: Severity NIT. The documentation gives the wrong reason for the `github.event.action != 'closed'` guard and could lead a maintainer to remove it, which would lose post-merge jobs. Source: reconcile.py lines 338-347, 1925-1929, 1944-1945, 1989-1992.\n- tests/test_cw_do_overflow_contract.py:58-60 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment says the scaler cancels a closed-PR review run and drops its re-run, so post-merge jobs would be lost. These reviewers say the scaler re-runs review dispatches (reconcile.py:1925-1929, 1993-2000).\n  WHY: Severity NIT. The reviewers dispute this against anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5, who say the comment is correct and the agents fragment is wrong. The two claims are contradictory. The Anthropic reviewers note the re-run applies only to `workflow_dispatch` runs.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/12158-review-gate-overflow.md:2 | severity=NIT | confidence=5\n  PROBLEM: The fragment says the scaler cancels and then re-runs a closed-PR review run, but the scaler drops the re-run for closed `pull_request` runs (`ci_reroute_skipped reason=pr_not_open`).\n  WHY: The text is documentation only, but it makes the closed-PR guard look harmless to remove, and post-merge jobs (`post-merge-validate-dispatch`, `post-merge-force-poll`) would be lost without it.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/12158-review-gate-overflow.md:2 | severity=NIT | confidence=4\n  PROBLEM: The fragment misdescribes the scaler's handling of a closed-PR review run. `ci_run_is_review_dispatch` requires `workflow_dispatch`, so a closed `pull_request` run reaches `pr_not_open` and `_process_pending_ci_reroutes` drops the re-run (reconcile.py 1925-1929, 1944-1945, 1989-1992).\n  WHY: Documentation only. Once folded into `agents.md` it gives the wrong reason for the guard and could lead a maintainer to remove it.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_cw_do_overflow_contract.py:60 | severity=NIT | confidence=5\n  PROBLEM: The comment says the scaler drops a closed review dispatch's re-run and loses its post-merge jobs, but the review-dispatch path allows that re-run (reconcile.py:1925-1929, 1993-2000).\n  WHY: No runtime failure. The comment misstates the recovery behavior, and `tests/test_runner_scaler_reconcile.py:1120-1131` verifies a closed review dispatch is re-run on hosted runners.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_cw_do_overflow_contract.py:58-60 | severity=NIT | confidence=5\n  PROBLEM: The comment says the scaler cancels a closed-PR review run and drops its re-run, which the reviewer says is the opposite of the actual behavior. `_ci_reroute_stale` returns `\"\"` for a review dispatch (reconcile.py:1925-1929), so `rerun_failed_jobs` is called (line 1994).\n  WHY: Comment only. It contradicts the code and the agents fragment (`agents.d/12158-review-gate-overflow.md:2`), and a maintainer could misread why the closed-PR guard exists.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f31cc2a40e4ecb7ed5b3521a11517071e31a5299c1845a0e77415831d7ca2312",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12180,
+    "run_id": "51936100688",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51936100688",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226114850_faadedad5b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12180,
+    "run_id": "51936100688"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T11:48:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

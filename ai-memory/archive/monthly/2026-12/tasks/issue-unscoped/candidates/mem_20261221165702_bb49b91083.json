@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/files_touched_scope_guard.py:229-233 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The comment above `ORIGIN_PR_REFERENCE_PATTERN` says the pattern reads \"the same forms scripts/lint_pr_body_auto_close.py reads\", but `AUTO_CLOSE_RE` (scripts/lint_pr_body_auto_close.py:79-86) has no `/pull/N` alternative, while the guard pattern also reads `/(?:issues|pull)/` URLs.\n  WHY: This is a comment-only problem with no runtime failure, but a future maintainer who \"aligns\" the guard to the lint could drop the `/pull/` alternative and silently undo the fail-closed behavior that test case (h) pins; the source rated it SEVERITY: NIT, mapped here to low, the lowest allowed value.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/files_touched_scope_guard.py:lines 229-233 (comment block directly above `ORIGIN_PR_REFERENCE_PATTERN`, whose separator line 235 the last run changed) | severity=NIT | confidence=5\n  PROBLEM: The comment states the pattern reads \"the same forms scripts/lint_pr_body_auto_close.py reads\", but `AUTO_CLOSE_RE` (scripts/lint_pr_body_auto_close.py:79-86) has no `/pull/N` alternative. It accepts only `#N`, `owner/repo#N`, and `/issues/N` URLs. The guard reads `/pull/` on purpose as a safe superset, pinned by test case (h), so the comment misstates the parity contract.\n  WHY: No runtime failure, because only the comment is wrong. A future maintainer \"aligning\" the guard to the lint could drop the `/pull/` alternative and silently revert the fail-closed behavior that test case (h) locks in. Hardening suggestion (1 related item): reword the parenthetical to \"(a superset of the forms scripts/lint_pr_body_auto_close.py reads: it also accepts /pull/N keyword URLs and the owner/repo#N shorthand)\", about 2 lines changed, HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "59363727ba397e59b6cc4de63bd11c6781e68d145da4388e543fc6decf6b46ee",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11638,
+    "run_id": "50848288835",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50848288835",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221165702_bb49b91083",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11638,
+    "run_id": "50848288835"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-21T16:57:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

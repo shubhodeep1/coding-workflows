@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/10865-eager-final-pr-tracking-closed.md:2-3 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog's clause \"no conflict state recorded for the closed project\" overstates what the closure skip does. When ensure_eager_final_pr returns 2, heal_integration_branch_conflict returns early (scripts/orchestrate_poll_process.sh:16052-16059). That skips only the heal function's own warning and its write of integration_sync_status/integration_sync_last_error (16060-16065). Before the heal call at line 16823, the sync caller has already written .sync.status=\"conflict\", last_sync_outcome, last_conflict_paths and last_conflict_fingerprint (16791-16800). On a new fingerprint it has also posted the \"Integration sync conflict\" comment and the Telegram notice (16802-16817).\n  WHY: The poller's behaviour is unaffected; this is an inaccurate operator-facing release note. The agents fragment is accurate. Every reviewer rated it SEVERITY: NIT, mapped here to low because the output scale has no NIT value. Minimal fix: narrow the clause to say no missing-final-PR error is recorded, meaning no warning and no integration_sync_status/integration_sync_last_error write.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/10865-eager-final-pr-tracking-closed.md:Line 2, the sentence added in the last run: \"The integration-conflict heal also treats the skip as a no-op, with no \"could not obtain a final PR\" warning and no conflict state recorded for the closed project.\" | severity=NIT | confidence=5\n  PROBLEM: The changelog claims more than the code does. When ensure_eager_final_pr returns 2, heal_integration_branch_conflict in scripts/orchestrate_poll_process.sh (lines 16054-16059) returns 0. That skips only the heal function's own write of integration_sync_status=\"conflict\" and integration_sync_last_error (lines 16060-16065). The sync caller (lines 16791-16800) has already written .sync.status=\"conflict\", .sync.last_sync_outcome=\"conflict\", .sync.last_conflict_paths and .sync.last_conflict_fingerprint. On a new fingerprint it has also posted the \"Integration sync conflict\" tracking comment and the Telegram DEBUG notice (lines 16802-16817). All of this happens before the heal call at line 16823. The agents fragment is accurate.\n  WHY: The poller's behaviour is unaffected; this is an inaccurate user-facing changelog entry. An operator who later finds conflict state on a project closed mid-tick could take it for a regression. Minimal fix: replace the phrase with \"no integration_sync_status/integration_sync_last_error error recorded for a missing final PR\".\n- TASK COMPLETENESS / INTENT GAPS: NONE. The reviewer confirmed the required deliverables are present: the create-path tracking re-read with EAGER_FINAL_PR_SKIPPED reason=tracking_closed, test_eager_final_pr_skips_create_when_tracking_closed_at_create_point, and test_eager_final_pr_existing_open_pr_returned_without_tracking_read. The other create paths are optional in the issue and listed as deferred in the PR description.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- changelog.d/10865-eager-final-pr-tracking-closed.md:Line 2, \"no conflict state recorded for the closed project\"; scripts/orchestrate_poll_process.sh:16793-16824 and 16052-16065. | severity=NIT | confidence=5\n  PROBLEM: The changelog overstates what the closure skip suppresses.\n  WHY: When branch sync finds a new conflict, sync_default_into_integration_branch writes .sync.status=conflict and posts the \"Integration sync conflict\" comment before calling heal_integration_branch_conflict. The closure skip only stops the heal function from logging or recording a missing-final-PR error; it does not stop the branch-sync conflict record. Fix: narrow the changelog to say no missing-final-PR error is recorded.\n- TASK COMPLETENESS / INTENT GAPS: NONE\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/10865-eager-final-pr-tracking-closed.md:line 3, clause \"The integration-conflict heal also treats the skip as a no-op, with no 'could not obtain a final PR' warning and no conflict state recorded for the closed project.\" | severity=NIT | confidence=5\n  PROBLEM: The clause \"no conflict state recorded for the closed project\" claims more than the code does. The closure skip in `heal_integration_branch_conflict` (scripts/orchestrate_poll_process.sh:16052-16059) suppresses only the heal function's own warning and its `integration_sync_status=\"conflict\"` / `integration_sync_last_error` write (scripts/orchestrate_poll_process.sh:16061-16064). Before the heal call at line 16823, the sync-conflict caller has already written `.sync.status=\"conflict\"`, `last_sync_outcome`, `last_conflict_paths` and `last_conflict_fingerprint` (scripts/orchestrate_poll_process.sh:16793-16800). It has also posted the \"Integration sync conflict\" comment (scripts/orchestrate_poll_process.sh:16802-16817).\n  WHY: This is not a runtime failure; it is a factual overstatement in operator-facing release notes. The sibling agents fragment (agents.d/10865-eager-final-pr-tracking-closed.md, line 2) is accurate. Fix: narrow the clause to say the skip records no missing-final-PR error (no warning, no `integration_sync_last_error`).\n- TASK COMPLETENESS / INTENT GAPS: NONE\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f70c01bf77d1a3a1a65074c3c6b5407a324a714c8cc3571a21cb1e86367a9513",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10868,
+    "run_id": "47883727717",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47883727717",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207181933_68a8dd3d7a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10868,
+    "run_id": "47883727717"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T18:19:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

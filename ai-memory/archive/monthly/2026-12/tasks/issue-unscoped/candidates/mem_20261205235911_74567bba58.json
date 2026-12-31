@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"When the repair round for a final-CI-failed head ended in an infrastructure failure, the sweep re-dispatches the review for that head.\"\n  expected_change_site: `scripts/review_sweep_head_gate.sh`, `review_sweep_final_ci_repair_retry`; `scripts/review_sweep_round_cap.sh`, `review_sweep_round_counts`.\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: `review_sweep_final_ci_repair_retry` returns `skip failed_ci_outside_window` when the failed final CI is older than the listing window (`SWEEP_REVIEW_ROUND_WINDOW_HOURS`, 48 hours by default), and the round-cap listing is limited to that window, so a runner-loss repair run older than 48 hours is never classified or retried, and no other lookup or mechanism handles that case (both reviewers rated it SEVERITY: MAJOR)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: \"When the repair round for a final-CI-failed head ended in an infrastructure failure, the sweep re-dispatches the review for that head.\"\n  Expected change site: `scripts/review_sweep_head_gate.sh`, `review_sweep_final_ci_repair_retry`\n  Evidence of absence: The implementation returns `skip failed_ci_outside_window` when the failed final CI is older than the listing window (default 48 hours). If a runner-loss repair run occurred more than 48 hours earlier, the sweep will not classify or retry it, and no other mechanism retries these specific infrastructure failures.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"When the repair round for a final-CI-failed head ended in an infrastructure failure, the sweep re-dispatches the review for that head.\"\n  Expected change site: `scripts/review_sweep_head_gate.sh`, `review_sweep_final_ci_repair_retry`; `scripts/review_sweep_round_cap.sh`, `review_sweep_round_counts`.\n  Evidence of absence: The round-cap listing is limited to `SWEEP_REVIEW_ROUND_WINDOW_HOURS` (48 hours by default). When the failed final CI predates that listing window, `review_sweep_final_ci_repair_retry` returns `skip failed_ci_outside_window` and keeps the existing skip, without classifying or retrying the repair run. No alternate lookup handles that case, so an infrastructure failure outside the window remains unretried.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "30739b82cd19506c40a578df906e6a2bcc9b025c1168d9090180a0f5b859605a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10714,
+    "run_id": "47583879422",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47583879422",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205235911_74567bba58",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10714,
+    "run_id": "47583879422"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T23:59:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

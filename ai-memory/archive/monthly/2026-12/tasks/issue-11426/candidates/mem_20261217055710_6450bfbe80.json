@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should the transient detail (`rate_limited` / `fresh_read_failed`) reach `scripts/review_autofix_step_telegram_rb_judge_decision.sh` so it can send WARNING instead of CRITICAL?\nChoices:\nA) Have the gate write one more output line, `hold_detail=<detail>`. In `scripts/review_rb_judge_security_pass.sh`, a `markers_unverifiable` hold with a transient detail sets `RB_SECURITY_HOLD_REASON=markers_unverifiable_transient`. That makes `judge_skip_reason=security_hold_markers_unverifiable_transient` with no change to `review_rb_judge.sh` or any workflow YAML. The gate's own `hold_reason=markers_unverifiable` log stays the same. This adds one file, `scripts/review_rb_judge_security_pass.sh`, to `files_touched`. The only other users of `markers_unverifiable` outside tests are the deterministic-skip step, docs, changelog fragments and `stage_switches.json`; no workflow or judge script matches the exact `judge_skip_reason`. (RECOMMENDED)\nB) Leave `judge_skip_reason` as it is. Pass the detail as a separate value from `review_rb_judge_security_pass.sh` through `review_rb_judge.sh` and a new step output in `.github/workflows/review_autofix.yml` into the Telegram step's `env:`. This adds three files, including the workflow YAML, which is subject to the \u00a724 size guard.\nC) Keep `files_touched` as listed. The Telegram step reads the PR's newest `ai:security-pass-transient-hold:v1` marker itself to decide the level. This adds a GitHub API call (\u00a714) at the moment the PAT quota is known to be exhausted. If that read fails, the alert falls back to CRITICAL.",
+  "fingerprint": "0f5577de67d47f54fe3603c2e6af995f4fead5243f9bae74bf4133f05e190d90",
+  "lineage": {
+    "issue_number": 11426,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49987275107",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49987275107",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261217055710_6450bfbe80",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11426,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49987275107"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11426 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-17T05:57:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

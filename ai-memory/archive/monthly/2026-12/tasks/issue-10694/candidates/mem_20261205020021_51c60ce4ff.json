@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\nQ2: REFRAME\nQ3: C\n\nRATIONALE:\nQ1: The heal scope (`scripts/auto_release_stable.sh`, `tests/**`, `changelog.d/*.md`, the two release workflows) excludes `.github/workflows/ci.yml` and `scripts/promote_main_cycle.sh`, so C is out of scope. The fix constraints rule out A (no change) and any retry or re-run. The defect B names is real in the repo. The documented skip reasons in `scripts/auto_release_stable.sh` (lines 20-61) include no CI check before the dispatch, so the script spent all 3 gate attempts (`AUTO_RELEASE_STABLE_MAX_ATTEMPTS`, line 335) on a tip whose `CI / lint` had already finished red. After that it waits for a human re-run (lines 1026-1031) even if CI on the tip later turns green. B fixes this without weakening the gate. A+B adds nothing B lacks, because the planner cannot act on the promote cycle.\nQ2: The repo cannot tell us which CI job failed: Actions logs are not in the checkout, and the GITHUB FACTS only say gate run 47108874199 failed. B needs a job name or `##[error]` line we cannot supply, so the data-provision guard rules it out. Picking A or C would be a guess. The Q1:B fix does not depend on the answer: it holds back a dispatch whenever CI finished red on the tip, whatever the job. So the question is replaced by a check that does not need the job name (plan below).\nQ3: Whether `stable` has moved past `97b88d7` is not in the GITHUB FACTS or the checkout. C is the conservative fallback the question offers: plan Q1:B only, and leave a stuck promote cycle to its own heal.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ2:\n  strategy: reframe\n  inputs:\n    - scripts/release_ci_gate.sh (usage `release_ci_gate.sh <owner/repo> <40-hex-sha>`, lines 11-35. With `RELEASE_CI_GATE_WAIT_SECS=0` it checks once without waiting. Exit 1 with `reason=conclusion_<value>` means CI completed with a non-success result. `wait_timeout`, `api_unreadable` and `sha_mismatch` are the other exit-1 reasons. Log prefix `RELEASE_CI_GATE`.)\n    - scripts/auto_release_stable.sh (skip reasons in the header at lines 20-61; `last_gate_failed` path at lines 1026-1034; `report_release_blocker()` at line 504; reporter docs at lines 214-239; API budget comment at lines 189-212)\n    - scripts/workflow_failure_heal.py line 521 (`_BLOCKER_REASON_RE = ^[a-z_:]{1,80}$`, so a new lower_snake blocker reason is accepted without editing that file)\n    - Fixture SHAs: tip `97b88d7af355bffe5a1dc25dc7929395014e4d68`, tag commit `e6384379cf7133500e39ef9e5363d0bbc15a5b18`, both from the issue evidence\n  steps:\n    - In `scripts/auto_release_stable.sh`, on the path that would dispatch: after the `last_gate_failed` budget check (keep its position and behaviour) and before the dispatch, run `scripts/release_ci_gate.sh \"${GITHUB_REPOSITORY}\" \"${branch_tip}\"` once with `RELEASE_CI_GATE_WAIT_SECS=0`. Capture its `RELEASE_CI_GATE` line. Do not edit `release_ci_gate.sh`.\n    - Skip only when the result is `reason=conclusion_*` (CI completed and did not succeed). Then call `skip_release` with a new reason. Use `tip_ci_failed` (`AUTO_RELEASE_SKIPPED reason=tip_ci_failed sha=<tip> conclusion=<c> check_run_id=<id>`), and first grep the repo to confirm the name is not already used; if it is, pick a distinct name (\u00a710). This path spends no gate attempt. Every other outcome (`wait_timeout`/pending/missing, `api_unreadable`, `sha_mismatch`, invalid input) dispatches exactly as today and logs `AUTO_RELEASE_CI_PRECHECK outcome=pass|not_final|read_failed`. Failing open here is safe because the gate's own \"Verify CI passed on source branch\" step (`.github/workflows/test-and-mark-stable.yml`, line 5784) still fails closed.\n    - Add a default-on kill switch `AUTO_RELEASE_STABLE_CI_PRECHECK_ENABLED` (default `true`, defaulted inside the script per \u00a78). Document it in the header's Environment list. Add 2 check-runs reads per dispatch-path tick to the API budget comment.\n    - Release-blocker reporter: on the `tip_ci_failed` skip, call `report_release_blocker tip_ci_failed`. Use the same age source and threshold as `stable_release_stale` (unreleased-work age vs `RELEASE_BLOCKER_STABLE_STALE_SECS`). The evidence holds `sha`, `check_run_id` and `conclusion`, so the next heal names the red CI rather than the gate. Make `stable_release_stale` not fire on a tick that already reported `tip_ci_failed`.\n    - Add a regression test under `tests/`, extending the existing auto-release test module and its gh stub harness if one exists. Inputs: the stub returns the fixture tip and tag, zero gate runs on the tip, and a `lint` check-run from github-actions on a `.github/workflows/ci.yml` run with head_sha = tip, `status=completed`, `conclusion=failure`. Expect `AUTO_RELEASE_SKIPPED reason=tip_ci_failed` and zero workflow dispatches. Without the fix, the current script dispatches. Add companion cases: CI `success` dispatches; CI `in_progress` dispatches; a failed check-runs read dispatches and logs `read_failed`; the kill switch set to `false` dispatches as before; spent budget plus red CI still logs `last_gate_failed` (unchanged).\n    - Run the regression test against the unfixed script (it must fail) and against the fixed one (it must pass), and record both results in the PR body.\n    - Add `changelog.d/<issue>-auto-release-ci-precheck.md`. For any agents.md note (the new log prefix and skip reason), add a fragment under `agents.d/` (\u00a725), not a direct edit.\n  replaces_acceptance_criterion: \"Identify which CI job failed on stable@97b88d7 and fix it\" is replaced by \"the auto-release never spends a gate attempt on a tip whose CI has already finished red, and reports that red CI as the release blocker; a regression test fails on the current script and passes with the fix\".\n  equivalence_argument: Whichever job failed (a timeout fixed on `main` by #10628, a real test failure, or a flake), the in-scope defect is the same: the script spends its budget on a known-red tip and then stays held until a human re-runs the gate, even after CI turns green. With the pre-check, a re-run of CI to green, or a new tip, releases on the next tick by itself, and a persistent red CI comes back as a `tip_ci_failed` heal that points at CI. The release gate's CI check stays fail-closed, and `AUTO_RELEASE_STABLE_MAX_ATTEMPTS` is unchanged.\n  reversibility: Set `AUTO_RELEASE_STABLE_CI_PRECHECK_ENABLED=false` to restore today's dispatch behaviour, or revert the single PR. No identifiers or log prefixes are renamed or removed.\n\nQ3 (letter C, noted for the planner): add no step that inspects, waits for or changes `promote-main-to-stable.yml` or `scripts/promote_main_cycle.sh`. If that cycle stays stuck, its own skip lines or heal cover it.",
+  "fingerprint": "cb597690ec68d8c3e7b03265a9b6bcc70763101a52da697da1d19e95f404bb0e",
+  "lineage": {
+    "issue_number": 10694,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47463652449",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47463652449",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10694"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261205020021_51c60ce4ff",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10694,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47463652449"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10694",
+  "timestamps": {
+    "created_at": "2026-12-05T02:00:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/sync_claude_live_copies.py:1783-1792 | severity=critical | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `premerge_auto_inputs` rejects changed `.claude/` paths that are not mirrored, but it never rejects changed `workflow-templates/.claude/` paths that are missing from the mirrored `paths`. So a PR can mirror template path A and also change template-only path B, and `premerge_hold` (lines 2154-2158) still returns `review_mirror_commit` with only A in `paths`.\n  WHY: The tripwires and the AI review run only over `paths`. The signed approve record and `_auto_check_release` recompute the same incomplete set, so path B merges automatically without any pre-merge check or person review. Severity disagreement: openai_gpt-6-luna rated it BLOCKER and z-ai_glm-5_3-flash rated it MAJOR; the highest is used. z-ai_glm-5_3-flash notes the impact is bounded because the post-merge sync routes the drift through the #10627 review and the exposure is limited to non-refused trusted-author, non-pipeline PRs. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 examined this same pass-1 finding and dropped it: on an authorized branch such drift is already `exempt`/`authorized_branch` before this PR, and refused branches end in `template_ahead_of_live_copy`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The acceptance table requires a red-on-base run of `tests/test_claude_live_copy_premerge_hold.py`.\n  expected_change_site: Acceptance results for `tests/test_claude_live_copy_premerge_hold.py`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR acceptance table marks this red-on-base check \"not run\". The later report of passing tests on the PR head does not show that the test fails on the base. The other three reviewers say this is CI gate status, not a missing deliverable.\n- requirement: The acceptance table requires a red-on-base run of `tests/test_claude_live_sync_auto_approve.py`.\n  expected_change_site: Acceptance results for `tests/test_claude_live_sync_auto_approve.py`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR acceptance table marks this red-on-base check \"not run\". The later report of passing tests on the PR head does not show that the test fails on the base. The other three reviewers say this is CI gate status, not a missing deliverable.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nHARDENING_SUGGESTION: .github/workflows/review_autofix.yml | \"Pre-merge .claude live-copy check\" step env, `GH_TOKEN: ${{ secrets.GH_PAT }}` has no fallback. It fails closed, and the log says only `comments_unavailable` or `record_post_failed`. Fix: `${{ secrets.GH_PAT || github.token }}` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\nHARDENING_SUGGESTION: .github/workflows/review_autofix.yml | \"Pre-merge .claude live-copy check\" step env, `GH_TOKEN` uses `secrets.GH_PAT` with no fallback, and the log says only `comments_unavailable`. Fix: log a distinct `gh_token_unset` reason when `GH_TOKEN` is empty. Do not add a `github.token` fallback, because a job-token comment has a different author (3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/sync_claude_live_copies.py:premerge_auto_inputs, lines 1783-1790 | severity=BLOCKER | confidence=5\n  PROBLEM: The path validation rejects extra changed paths under `.claude/`, but does not reject changed `workflow-templates/.claude/` paths that lack a corresponding mirror trailer.\n  WHY: A PR can mirror and review template path A while also changing template-only path B. The hold still returns `review_mirror_commit`, and the signed approval is accepted after the same incomplete validation is recomputed. Path B merges without tripwires or AI review.\n- TASK_GAP\n  Requirement: The acceptance table requires a red-on-base run of `tests/test_claude_live_copy_premerge_hold.py`.\n  Expected change site: Acceptance results for `tests/test_claude_live_copy_premerge_hold.py`.\n  Evidence of absence: The PR acceptance table marks this red-on-base check \"not run\". The passing tests reported on the PR head do not show that the test fails on the base.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: The acceptance table requires a red-on-base run of `tests/test_claude_live_sync_auto_approve.py`.\n  Expected change site: Acceptance results for `tests/test_claude_live_sync_auto_approve.py`.\n  Evidence of absence: The PR acceptance table marks this red-on-base check \"not run\". The passing tests reported on the PR head do not show that the test fails on the base.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/sync_claude_live_copies.py:premerge_auto_inputs lines 1783-1792 (the extra_live_path check) and premerge_hold lines 2154-2158 (mirror-hold precedence over within-cap drift) | severity=MAJOR | confidence=4\n  PROBLEM: `premerge_auto_inputs` checks that every changed `.claude/` path is a mirrored trailer path (line 1788) and that changed GATE_PATHS files hold (lines 1791-1792). It never checks that every changed `workflow-templates/.claude/` path is in `paths`. The tripwires and AI review run only over `paths` (line 1794 loop).\n  WHY: A non-refused PR with one mirrored path plus a template-only change takes the branch at lines 2154-2158 and gets `review_mirror_commit` listing only the mirrored path. `_auto_check_release` then recomputes the same incomplete set and releases the head with an unreviewed template change. The impact is bounded: the post-merge sync routes the drift through the #10627 review, and pipeline branches are unaffected (line 2161). Fix: hold when any changed TEMPLATE_PREFIX path is not in `paths`.\nHARDENING_SUGGESTION: .github/workflows/review_autofix.yml | \"Pre-merge .claude live-copy check\" step env, line 4412 (`GH_TOKEN: ${{ secrets.GH_PAT }}`) has no fallback, while the sibling steps at lines 1340 and 4360 use `${{ secrets.GH_PAT || github.token }}`. Fix: match them (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7c89a9e3413c2b997be90be812fbd022263b2378d9ae19958862fba733e34501",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12340,
+    "run_id": "52325440715",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52325440715",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228155518_eadec87d52",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12340,
+    "run_id": "52325440715"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T15:55:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

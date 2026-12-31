@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10585,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10585\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10592\",\"pr_number\":10592,\"branch\":\"ai/issue-10585\",\"run_id\":\"47052902584\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47052902584\",\"changed_files\":[\".github/ai/claude_engine.json\",\".github/workflows/ci.yml\",\".github/workflows/review_autofix.yml\",\"README.md\",\"agents.d/interim-judge-claude-pool.md\",\"agents.md\",\"changelog.d/interim-judge-claude-pool.md\",\"scripts/claude_engine.py\",\"scripts/review_autofix_step_resolve_ai_engine.sh\",\"scripts/review_run_judge_interim.sh\",\"scripts/review_untrusted_sandbox.sh\",\"tests/test_claude_engine.py\",\"tests/test_claude_pool_tiers.py\",\"tests/test_review_judge_interim_claude_engine.py\",\"tests/test_review_sandbox_claude_roles.py\",\"tests/test_summarize_reviewer_consensus_sandbox_pin.py\"]}",
+  "fingerprint": "01292e23fe3be20d219fb30532bde752a77c431bccef3beaefb885aa7c8d3214",
+  "lineage": {
+    "issue_number": 10585,
+    "parent_ids": [],
+    "pr_number": 10592,
+    "run_id": "47052902584",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47052902584",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10592"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261203084531_75bd25a879",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10585,
+    "level": "run",
+    "pr_number": 10592,
+    "run_id": "47052902584"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10585: https://github.com/shubhodeep1/coding-workflows/pull/10592",
+  "timestamps": {
+    "created_at": "2026-12-03T08:45:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

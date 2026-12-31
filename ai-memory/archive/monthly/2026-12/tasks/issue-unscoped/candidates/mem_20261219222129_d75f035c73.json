@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_test_and_mark_stable_deep_verify_fail_closed.py:13-16 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The module docstring still says the step prints the `::error::DEEP_VERIFY_FAILED ...` lines \"after the script returns\", but that tail now lives inside `scripts/stable_e2e_step_deep_verify.sh` (lines 307-333) and runs before the script returns.\n  WHY: There is no runtime impact, but the stale prose could send a future reader to the wrong place for the #11078 behavior. Source severity was NIT. anthropic_claude-opus-5_5 noted the same wording as an observation and did not report it as a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_test_and_mark_stable_deep_verify_fail_closed.py:13-16 | severity=NIT | confidence=4\n  PROBLEM: The docstring says the workflow step prints one `::error::DEEP_VERIFY_FAILED ...` line per failure \"after the script returns\". The tail was moved into `scripts/stable_e2e_step_deep_verify.sh` (lines 307-333), so the sourced script now prints those lines before it returns.\n  WHY: There is no runtime failure. The `_run_step` harness is unaffected, and only the prose is wrong.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "56a62634dc8d1305f3d6ad830ff11cccd1afdcb66d962e4d5e001fc076e4f123",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11175,
+    "run_id": "50545089814",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50545089814",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219222129_d75f035c73",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11175,
+    "run_id": "50545089814"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T22:21:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

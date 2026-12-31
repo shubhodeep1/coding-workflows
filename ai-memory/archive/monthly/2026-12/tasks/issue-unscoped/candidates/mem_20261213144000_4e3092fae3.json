@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_judge.sh:621-650 | severity=low | confidence=1\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The fork filter (projection at line 623, filter at line 646) counts a run with an empty or missing head repository as this repository's run, so a pull request run from a since-deleted fork (`head_repository: null`) on a same-named branch can meet the hold.\n  WHY: This is the fork case the filter was added to exclude, and line 4907 of the same script requires `.head_repository.full_name == $repo` outright. The reviewer gave only HARDENING_RISK_SCORE: 1, with no severity or confidence field, so the values here are placeholders.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"It resolves when a run of that workflow on that branch completed after the marker's creation time.\" (issue Tests: \"the wait resolves on a run completed after the marker; it does not resolve before then.\")\n  expected_change_site: scripts/unblock_judge.sh, unblock_workflow_run_condition (projection lines 621-623, comparison lines 644-650), and tests/test_unblock_judge.py, test_workflow_run_hold_resolves_only_after_marker\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The projection keeps only `run_started_at` (falling back to `created_at`) and no completion time, and the met test is `usable and .started > $since`, so a run that started before the hold and completed after it stays unmet. tests/test_unblock_judge.py:9931-9939 pins this started-after boundary. Severity disagreement: openai_gpt-6-luna rated it MAJOR, and the other two rated it NIT. The two NIT reviewers note the behavior is deliberate and documented in prompts/mode-judge-unblock.txt:18, prompts/_templates/mode-judge-unblock.txt:11 and the changelog.d and agents.d fragments. They also say it only delays a resume by at most one workflow cycle and was previously deferred as TASK_GAP_DEFERRED.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/unblock_judge.sh:621-650 (HARDENING_SUGGESTIONS) | confidence=1\n  PROBLEM: The fork filter counts a run with an empty or missing head repository as this repository's run, so a pull request run from a since-deleted fork on a same-named branch can meet the hold. The suggested fix is to also keep `event` in the projection and ignore empty-repo runs whose event matches `^pull_request`.\n  WHY: This is the fork case the filter was meant to exclude, and line 4907 of the same script requires `.head_repository.full_name == $repo`. The source gave HARDENING_RISK_SCORE: 1 and no severity.\n- TASK_GAP:\n  Requirement: \"It resolves when a run of that workflow on that branch completed after the marker's creation time.\"\n  Expected change site: scripts/unblock_judge.sh, unblock_workflow_run_condition (lines 621-623 and 644-650); tests/test_unblock_judge.py, test_workflow_run_hold_resolves_only_after_marker\n  Evidence of absence: Only a start time is kept, and the met test is `usable and .started > $since`. This is a documented, deliberate tightening that earlier editor rounds deferred. The effect is only a later resume, and the reviewer asked for no code change in this pass.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"It resolves when a run of that workflow on that branch completed after the marker's creation time.\"\n  Expected change site: scripts/unblock_judge.sh, unblock_workflow_run_condition, and its workflow-run tests\n  Evidence of absence: The run projection retains `run_started_at` (falling back to `created_at`) but no completion timestamp. It compares that start-time value to the marker timestamp (lines 621\u2013623, 644\u2013650). tests/test_unblock_judge.py:9931\u20139934 keeps waiting for a run that started before the hold, including one completed after it.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP:\n  Requirement: \"It resolves when a run of that workflow on that branch completed after the marker's creation time.\" (issue #11231, Change item 2)\n  Expected change site: scripts/unblock_judge.sh, unblock_workflow_run_condition (jq at lines 644-651), and the boundary tests in tests/test_unblock_judge.py\n  Evidence of absence: Only `run_started_at` (falling back to `created_at`, line 622) is compared to the hold's `created_at` (line 649). tests/test_unblock_judge.py:9931-9939 pins the started-after boundary, and no test covers completed-after-but-started-before. The deviation is on the stricter, fail-safe side, is documented consistently, and was deferred in three prior editor rounds (PR comment 7674044952). The last run diff did not change it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- scripts/unblock_judge.sh:644-655 | (note, no finding) The reviewer verified that the action_required exclusion and fork-head filter added in the last run are correct, and that the cache at lines 625-631 is only written on well-formed reads.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5331377fabc6629e4f79335f4f800104d61f0c78d225d69dcae0dacbcec8a386",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11232,
+    "run_id": "49121326730",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49121326730",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213144000_4e3092fae3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11232,
+    "run_id": "49121326730"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T14:40:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

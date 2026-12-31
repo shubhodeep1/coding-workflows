@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/stable_e2e_step_review_blocked_sim.sh:329-336,404-433 | severity=major | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The inactivity timer (LAST_ACTIVITY) resets only on label changes; CUR_STATE (labels, poller status and conclusion) is assigned to PREV_STATE but never compared, so poller progress does not reset the timer.\n  WHY: A progressing poller with unchanged labels can hit a false status=timeout. Severity disagreement: sonnet-5_5 and glm-5_3-flash rated it NIT, noting the logic was moved verbatim from the original inline body and is not a regression. minimax and luna rated it MAJOR. The highest is used.\n- tests/review_autofix_step_scripts.py:40-41,148-150 | severity=nit | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: Comments and docstrings credit #10410 with the Phase 3c move. The same stale attribution is in tests/test_test_and_mark_stable_gh_rate_limit_routing.py:41 and tests/test_test_and_mark_stable_step_scripts_contract.py:11-14,140.\n  WHY: The corrected artefacts (agents and changelog fragments, docs/INVENTORY.md, the inject_bait header) credit #10344, so the tree is inconsistent. There is no runtime effect.\n- .github/workflows/test-and-mark-stable.yml:1285-1296 | severity=medium | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The wait-implement (Phase 3b) step is claimed to have lost its `if:` condition and `env` variables in the move.\n  WHY: The step would then run when not approved and lack IMPL_CREATED_AFTER_INPUT. Three other reviewers (anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash) checked the workflow and found Phase 3b never had an `if:`, with the env keys intact. The source gave no severity, so medium is a placeholder.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Assert the expected `if:` line for Phase 3b in `test_moved_steps_keep_id_if_and_env`\n  expected_change_site: tests/test_test_and_mark_stable_step_scripts_contract.py, test_moved_steps_keep_id_if_and_env\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The test omits the Phase 3b `if:` assertion. Three other reviewers (anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash) found that the Phase 3b step has no `if:` (workflow lines 1275-1293), so there is nothing to assert.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/stable_e2e_step_review_blocked_sim.sh:404-410,421-427 | severity=NIT | confidence=4\n  PROBLEM: CUR_STATE is assigned to PREV_STATE but never compared, so poller progress does not reset the inactivity timer.\n  WHY: The logic was moved verbatim and is not a regression. It can still end in status=timeout.\n- tests/test_test_and_mark_stable_step_scripts_contract.py:11-14,140 (also tests/review_autofix_step_scripts.py:40-41,148 and tests/test_test_and_mark_stable_gh_rate_limit_routing.py:41) | severity=NIT | confidence=4\n  PROBLEM: Comments and docstrings wrongly credit #10410 with the Phase 3c move.\n  WHY: The tree is inconsistent with the corrected #10344 attribution. There is no runtime effect.\n- TASK_GAP: Requirement: Copilot's inline comment asks the test to assert Phase 3b's `if:` guard. | Expected change site: tests/test_test_and_mark_stable_step_scripts_contract.py, test_moved_steps_keep_id_if_and_env | Evidence of absence: Not a gap, because the Phase 3b step (workflow lines 1275-1278) has no `if:`. | SEVERITY: NIT | ISSUE_CONFIDENCE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/test-and-mark-stable.yml:1285-1296 | confidence=5\n  PROBLEM: The wait-implement (Phase 3b) step lost its `if:` condition and env variables during the move.\n  WHY: The step may run when not approved, and it lacks IMPL_CREATED_AFTER_INPUT.\n- scripts/stable_e2e_step_review_blocked_sim.sh:410-433 | confidence=4\n  PROBLEM: LAST_ACTIVITY resets only on label changes, not on poller progress.\n  WHY: A false timeout can occur while the poller is actively progressing.\n- TASK_GAP: Requirement: Assert the expected `if:` line in Phase 3b in test_moved_steps_keep_id_if_and_env. | Expected change site: tests/test_test_and_mark_stable_step_scripts_contract.py | Evidence of absence: The test removes the Phase 3b `if:` assertion. | SEVERITY: MAJOR | ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/stable_e2e_step_review_blocked_sim.sh:~322-328,~410-425 | severity=MAJOR | confidence=4\n  PROBLEM: LAST_ACTIVITY resets only on label changes. CUR_STATE is assigned to PREV_STATE but never compared, so poller progress does not reset the timer.\n  WHY: A false status=timeout can occur while the poller is still working. The defect was moved verbatim from the original inline body and should be tracked separately.\n- tests/review_autofix_step_scripts.py:40,148; tests/test_test_and_mark_stable_gh_rate_limit_routing.py:41; tests/test_test_and_mark_stable_step_scripts_contract.py:11-14,140 | severity=NIT | confidence=4\n  PROBLEM: Test comments and docstrings still credit #10410 with the Phase 3c move.\n  WHY: The corrected artefacts credit #10344, so the tree is inconsistent. There is no runtime effect.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/stable_e2e_step_review_blocked_sim.sh:329-335,407-410,421-427 | severity=MAJOR | confidence=4\n  PROBLEM: The inactivity timer resets on label changes but not on poller state changes. CUR_STATE is assigned to PREV_STATE without comparison.\n  WHY: A still-active poller can hit the timeout path, and the tracking issue is closed as not planned.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/stable_e2e_step_review_blocked_sim.sh:407-410 (timer reset at 329-336) | severity=NIT | confidence=4\n  PROBLEM: LAST_ACTIVITY resets only on label changes. CUR_STATE is assigned to PREV_STATE but never compared, so poller progress never resets the timer.\n  WHY: A false timeout can occur at lines 422-428. The logic was moved verbatim, so the fix belongs in a follow-up.\n- tests/review_autofix_step_scripts.py:40-41,148-150 | severity=NIT | confidence=4\n  PROBLEM: The docstring and registry comment credit #10410 with the Phase 3c move. The same stale attribution is in tests/test_test_and_mark_stable_gh_rate_limit_routing.py line 41 and tests/test_test_and_mark_stable_step_scripts_contract.py lines 11-13.\n  WHY: The tree is inconsistent with the corrected #10344 attribution. There is no runtime failure.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2b718f97364c25f5f2b52ca2a98a264aec803175f302474e323f4995db6d69fd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10414,
+    "run_id": "46650551202",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46650551202",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201145232_e35f51797b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10414,
+    "run_id": "46650551202"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T14:52:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

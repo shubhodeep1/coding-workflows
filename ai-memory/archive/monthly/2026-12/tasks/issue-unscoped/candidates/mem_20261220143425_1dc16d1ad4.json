@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:770-772,1644-1649 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The pause-hold log dedup key `pause_hold_logged_at` is compared against `ci_boot_failed_at`, which `_boot_outcome` overwrites on every CI boot failure, so a failure during an active pause makes the same run log `skipped reason=ci_boot_paused` again.\n  WHY: This contradicts the \"once per run and pause\" wording in the code comment and agents.d/11568-runner-scaler-hotfix-sync.md. It is log noise only: the hold (`want = 0`) is correct and the repeats are bounded by the number of failures. Severity is NIT from three reviewers. opus-5_5 did not report it as a defect and called it a wording point.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:770-772,1644-1648 | not reported as a defect (reviewer listed all checklist sections as NONE)\n  PROBLEM: The hold-log dedup key is the timestamp of the latest failure, not the start of the pause, so a failure inside an active pause logs the hold again for each admitted run. This appeared only as a note and a hardening suggestion.\n  WHY: The pause is really extended and the repeats are bounded, one extra line per boot failure. Droplet creation, rerouting and alerting are unchanged. Only the \"once per run and pause\" wording is inexact. Hardening suggestion: add `ci_boot_pause_started_at`, set only where `ci_boot_paused` is logged and alerted, and key `pause_hold_logged_at` on it (about 4 lines), or change the comment and agents.d text. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:`_reconcile_ci` pause-hold block with `_boot_outcome` | severity=NIT | confidence=4\n  PROBLEM: The dedup key `ci_boot_failed_at` changes on every CI boot failure, so a failure arriving during an active pause makes the same admitted run log `skipped reason=ci_boot_paused` again.\n  WHY: The comment and the agents.d entry say \"once per run and pause\". The line count is bounded by the number of failures and the hold behaves correctly, so this is a log-accuracy mismatch only. The new test covers exactly `CI_BOOT_FAILURE_LIMIT` failures and no later failure inside the pause. Hardening suggestion: a pause-start timestamp as the key (about 4 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:770-772,1647-1649 | severity=NIT | confidence=4\n  PROBLEM: The pause-hold log dedup key uses `ci_boot_failed_at`, which is overwritten on every CI boot failure, so a further failure during an active pause makes an already-held run log `skipped reason=ci_boot_paused` again.\n  WHY: The next reconcile pass sees a different timestamp and emits a duplicate hold log for the same run and pause. This contradicts the comment and the agents fragment, which say once per run and pause. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:772 with reconcile.py:1644-1650 | severity=NIT | confidence=4\n  PROBLEM: The hold log's dedup compares `state.get(\"pause_hold_logged_at\") != self.ci_boot_failed_at` (line 1647), but `_boot_outcome` overwrites `ci_boot_failed_at = now` on every CI boot failure (line 772). A later pass within the same pause therefore logs `skipped reason=ci_boot_paused` again for the same admitted run.\n  WHY: This contradicts the comment on lines 1645-1646 and agents.d/11568-runner-scaler-hotfix-sync.md (\"once per run and pause\"). It is log noise only, since the `want = 0` hold is unchanged. The test `test_an_admitted_run_creates_no_replacement_during_a_ci_boot_pause_then_times_out` in tests/test_runner_scaler_reconcile.py has no intra-pause failure, so it cannot catch this. The task-completeness section reported no gaps. The PR description defers #11568 steps 2-3.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0985c613085e948344ef4468557a859aa4942a9d71ac8aac5e57cc3a71b58fc5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11583,
+    "run_id": "50631820890",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50631820890",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220143425_1dc16d1ad4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11583,
+    "run_id": "50631820890"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T14:34:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

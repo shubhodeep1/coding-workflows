@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12256-system-python-weighted-shard.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment still says the table holds the issue's measured per-leg means with `shard_seconds_total` (19147), but the PR replaced the table with single-run (CI run 52347857001) values and a total of 19966.\n  WHY: There is no runtime effect, but the fragment will be folded into agents.md and contradict the committed table. All three reviewers rated it NIT. Opus said a fix is optional, and Sonnet noted that `changelog.d/12256-system-python-weighted-shard.md` has the same stale wording.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Change leg 14's `pinned_seconds` entry (and `shard_seconds_total`) in `tests/ci_system_python_leg_load.json` in a pull request that changes only that table.\"\n  expected_change_site: tests/ci_system_python_leg_load.json only\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR also changes tests/test_ci_budget_watch.py at lines 2181-2185. Severity was NIT. Other reviewers (anthropic_claude-opus-5_5, z-ai_glm-5_3-flash) judged this edit a necessary companion change, not a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/12256-system-python-weighted-shard.md:2 | severity=NIT | confidence=3\n  PROBLEM: The fragment still gives the old source and the old `shard_seconds_total` (19147). The PR's table was measured in single CI run 52347857001 and its total is 19966.\n  WHY: There is no runtime effect, but the folded agents.md would disagree with the committed table. The reviewer said it must not block the PR and could be left alone or fixed with a one-line wording change.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/12256-system-python-weighted-shard.md:2 | severity=NIT | confidence=4\n  PROBLEM: The fragment still gives the old `shard_seconds_total` and the old description of the table's source. The PR's values come from CI run 52347857001 and the total is 19966. changelog.d/12256-system-python-weighted-shard.md has the same stale wording about runs 52069827207 and 52080014577.\n  WHY: There is no runtime effect, but the folded agents.md would state a table total that contradicts the committed table. If fixed, drop the literal number.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: \"Change leg 14's `pinned_seconds` entry (and `shard_seconds_total`) in `tests/ci_system_python_leg_load.json` in a pull request that changes only that table.\"\n  Expected change site: `tests/ci_system_python_leg_load.json` only.\n  Evidence of absence: The PR also changes `tests/test_ci_budget_watch.py` at lines 2181-2185.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/12256-system-python-weighted-shard.md:2 | severity=NIT | confidence=5\n  PROBLEM: The fragment still states the total as 19147 and describes the values as the #12256 two-run means. The PR set the table to the single-run values from CI run 52347857001, with `shard_seconds_total` 19966.\n  WHY: There is no runtime failure. It is documentation-only drift that will contradict the committed table once folded into agents.md.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "42d301e2aa818c737f76765cf836f53c785505a7a9fedff6dc5d553bea676080",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12434,
+    "run_id": "52381589302",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52381589302",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228210716_bd5c23764f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12434,
+    "run_id": "52381589302"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T21:07:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

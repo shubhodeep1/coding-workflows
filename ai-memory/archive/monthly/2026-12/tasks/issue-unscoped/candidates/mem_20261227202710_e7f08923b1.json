@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_main_cycle.sh:341-353, 636, 2748-2753, 2941 (also .github/workflows/promote-main-to-stable.yml:294-295) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Comments still say only a base_not_ancestor skip on heads/<stable> writes the forward-merge marker and gets retried, but require_code_changes (lines 1415-1417) now also writes stable_branch_diverged=true on the guard 3 release-tag compare skip.\n  WHY: Behavior is correct, but the stale comments could lead an operator to conclude a forward_merge_landed retry after a tag-compare skip was wrong. All three reviewers rated it NIT (severity mapped to low). Confidence ranged 3-4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/promote_main_cycle.sh:341-353, 636, 2748-2750, 2941 (and .github/workflows/promote-main-to-stable.yml:294) | severity=NIT | confidence=4\n  PROBLEM: Comments still say only the heads/<stable> skip writes the forward-merge marker and gets retried, but require_code_changes (lines 1415-1417) now also writes it on the guard 3 release-tag compare skip.\n  WHY: An operator who sees a forward_merge_landed retry after a skip with no ref=heads/ in its detail would read these comments and wrongly conclude the retry should not have happened. The fix is to add \"or the release tag compare (guard 3)\" to each of the five comments.\n- HARDENING (scripts/promote_main_cycle.sh:1415-1417, require_code_changes): The marker is written whenever the diverged base is the release tag, without checking that the tag is still on the stable branch's history. Optional fix: write it only when resolve_stable_branch_commit returns ${tag_commit} or a descendant. About 4 lines.\n- HARDENING (scripts/promote_main_cycle.sh:1819-1823, promote_cycle_forward_merge_pending): The operator WARNING fires only for skip details that contain ref=heads/, so the guard 3 tag skip sends no alert naming the pending forward-merge PR. This was already the case before the PR. About 3 lines.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/promote_main_cycle.sh:345-348, 636, 2749-2753, 2941 (and .github/workflows/promote-main-to-stable.yml around 294-295) | severity=NIT | confidence=3\n  PROBLEM: Comments say only a base_not_ancestor skip on heads/<stable> writes stable_branch_diverged=true and gets the forward_merge_landed retry, but require_code_changes (line 1416) now also writes the marker on the release-tag compare skip.\n  WHY: Only the documentation is stale, and a reader would wrongly conclude a tag-compare skip leaves no marker.\n- HARDENING (scripts/promote_main_cycle.sh:1415-1417, require_code_changes): The marker is written whenever the diverged base equals tag_commit, and PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX bounds any repeat skips. Fix: update the stale comments, or optionally write the marker only when resolve_stable_branch_commit returns ${tag_commit}. About 4 lines.\n- HARDENING (scripts/promote_main_cycle.sh:1815, promote_cycle_forward_merge_pending): It acts only when the skip detail contains ref=heads/, so the release-tag skip does not trigger the PROMOTE_CYCLE_FORWARD_MERGE_PENDING alert.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/promote_main_cycle.sh:341-353, 636, 2748-2750, 2941 (and .github/workflows/promote-main-to-stable.yml:294-295) | severity=NIT | confidence=4\n  PROBLEM: All five comment sites still say the marker or retry applies only to a base_not_ancestor skip on heads/<stable>, but require_code_changes (scripts/promote_main_cycle.sh:1415-1417) now also writes stable_branch_diverged=true on the release-tag compare skip.\n  WHY: Nothing breaks at runtime, but an operator would conclude from the comments that a forward_merge_landed retry after a tag-compare skip should not have happened. The fix is to add \"or on the release tag (guard 3)\" to the five sites.\n- HARDENING (scripts/promote_main_cycle.sh:1415-1417, require_code_changes): The marker is emitted whenever the diverged base equals tag_commit, without confirming the tag is the stable branch tip. This is advisory only, because the poller re-verifies heads/<stable> ancestry before dispatching. Optional fix: gate the emit on resolve_stable_branch_commit returning ${tag_commit}. About 4 lines.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "632d6cee20f897a87d55eb64b69752b494195b8825ffc0ea97d8d3085f64a50c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12295,
+    "run_id": "52164840567",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52164840567",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227202710_e7f08923b1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12295,
+    "run_id": "52164840567"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T20:27:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

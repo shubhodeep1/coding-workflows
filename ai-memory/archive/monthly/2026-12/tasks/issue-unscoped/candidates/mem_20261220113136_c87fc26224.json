@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows (CI check-run \"lint\", run 50609647773, job 156175858723; no line in the diff) | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The \"lint\" aggregator failed because tests-hooks-and-orchestrator, tests-heal-plan-and-validation, orchestrate-poll and tests-system-python were cancelled, not failed.\n  WHY: Nothing in the diff causes this. The newer run 50617024162 on the same head is in progress, which fits a superseded-run cancellation. Both reviewers rated it NIT. Another reviewer (anthropic_claude-sonnet-5_5) noted the same failure as not a defect and gave no severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows (CI check-run \"lint\", run 50609647773, job 156175858723; no line in the diff) | severity=NIT | confidence=2\n  PROBLEM: The final \"lint\" aggregator failed. The four jobs it needs (tests-hooks-and-orchestrator, tests-heal-plan-and-validation, orchestrate-poll, tests-system-python) were cancelled, not failed.\n  WHY: Nothing in the diff causes this. The only code changes are to test fixtures, and those files run in jobs that succeeded. The newer run 50617024162 on the same head is in progress, so the check should go green when it finishes.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/ai/web_egress_probation.json (CI check-run `lint`, run 50609647773, job 156175858723) | severity=NIT | confidence=2\n  PROBLEM: The `lint` aggregator failed with \"CI jobs that did not succeed: tests-hooks-and-orchestrator, tests-heal-plan-and-validation, orchestrate-poll, tests-system-python\". All four were `cancelled`, not failed.\n  WHY: The newer CI run 50617024162 on the same head SHA superseded run 50609647773 through a cancel-in-progress concurrency group, and the aggregation step failed closed on the cancelled jobs. No hunk in the PR diff causes this, and the in-progress rerun resolves it.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3ac513849005c253e23e404904bf05c8ac5dec92c2baace212cb5683ae8c1a84",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11581,
+    "run_id": "50616941540",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50616941540",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220113136_c87fc26224",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11581,
+    "run_id": "50616941540"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T11:31:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

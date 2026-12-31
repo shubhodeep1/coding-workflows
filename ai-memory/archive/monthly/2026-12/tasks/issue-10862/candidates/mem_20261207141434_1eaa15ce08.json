@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1. Which runs should get the post-agent lockfile phase? The issue says \"implement and review-autofix runs\". But only implement runs the dependency phase: `scripts/implement_step_run_codex_implementation.sh:647` and `scripts/implement_step_post_codex_syntax_repair.sh:40` call `codex_isolated_exec.sh prepare --deps`, and the shared root is reused through `CODEX_ISOLATED_ROOT` in `scripts/ai_engine.sh:670`. No review-autofix script or workflow calls `prepare --deps`. Neither `codex_isolated_exec.sh` nor `ai_engine.sh` knows about the `files_touched` grant today.\nChoices:\n- A: Implement only: the main implement run plus the repair and pre-push-gate steps that reuse the prepared `--deps` root. The phase gets the issue's `files_touched` grant from the implement job. (RECOMMENDED)\n- B: Implement and review-autofix. Review-autofix would also gain a networked dependency phase, which it does not have today, and the phase would read the linked issue's `files_touched` grant.\n- C: Any `codex_isolated_exec.sh run` that was prepared with `--deps`, whoever called it. The grant is passed in as a new optional input, and the phase is skipped when the grant is missing.\nQ2. What should happen to `.npmrc`? The issue calls it \"read-only, already filtered\", but the isolated executor does not filter it. `scripts/codex_isolated_workspace.py:130` lists `.npmrc` as a credential name, and `stage_deps` (line 871) never stages it, so today's `npm ci` phase runs without it. A credential-free `.npmrc` check exists only in `scripts/validation_harness_sandbox.sh` (`stage_npmrc_verdict`, line 1037).\nChoices:\n- A: Never stage `.npmrc`, the same as today's dependency phase. Resolution uses the default registry plus `DEPENDENCY_PROXY_ALLOWED_HOSTS`. (RECOMMENDED)\n- B: Stage `.npmrc` only when it passes the same credential-free check the validation harness uses (`stage_npmrc_verdict`), reused in the executor. Any other `.npmrc` is dropped.\n- C: Skip regeneration (`outcome=skipped reason=npmrc_present`) for any project that has a `.npmrc`.\nQ3. What should happen with `file:` local packages? The issue says to stage them under the \"same staging rules as stage-deps\", but stage-deps has no such rules. The root project stages only `package.json` plus one lockfile, nested projects get only `package.json` plus the lockfile (`stage_nested_node`, line 775), and stage-deps drops `file:` lines in the Python requirements filter (line 706). Staging them would put source directories into the networked container for the first time.\nChoices:\n- A: Don't stage `file:` packages. If a changed manifest names any `file:`/`link:` dependency, log `outcome=skipped reason=file_dependency` and leave its lockfile alone, so the agent's `BLOCKED` reason names that. (RECOMMENDED)\n- B: Add new staging that copies only the `package.json` of each named `file:` package. It would use the same size and depth limits as nested projects, no other source, and stay inside the work tree.\n- C: Stage each named `file:` package directory in full, after the same screening as the work-tree snapshot.\nQ4. When does the phase run, and does the agent ever see the new tree? The executor runs the agent once per `run` call, and implement attempts, repair and the pre-push gate share one prepared root. The issue suggests both a host-side `package.json` diff and a `LOCKFILE_REGEN_REQUEST` file as the trigger, and mentions an optional \"second agent pass\".\nChoices:\n- A: At the end of each `run`, before the write-back at `codex_isolated_exec.sh:1128`. The trigger is a changed manifest AND a lockfile in `files_touched`, and the request file is not needed. The phase then refreshes `node_modules` in the shared root so the next attempt, repair or pre-push gate sees the new tree. No extra agent pass in the same call. (RECOMMENDED)\n- B: Same as A, but regenerate only for project dirs listed in the agent's `LOCKFILE_REGEN_REQUEST` file that also pass the manifest-changed AND `files_touched` checks.\n- C: Same as A, then resume the agent once more in the same `run` call so it can validate against the new lockfile before write-back.",
+  "fingerprint": "2fc80f53a1a7e730d2b91b5118ab7976a6c953bceb1db0be8eb92d8305a6c528",
+  "lineage": {
+    "issue_number": 10862,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47837401260",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47837401260",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261207141434_1eaa15ce08",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10862,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47837401260"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10862 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-07T14:14:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

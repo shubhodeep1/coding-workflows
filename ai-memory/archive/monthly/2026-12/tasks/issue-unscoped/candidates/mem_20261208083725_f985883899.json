@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #10886, design point 5: \"API budget (\u00a715): +1 compare read, only on a due candidate carrying the new marker.\"\n  expected_change_site: scripts/promote_main_cycle.sh, promote_cycle_retry_check, lines 2061-2067 (the forward_merge_landed block), plus the PR description\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol]\n  EVIDENCE: The forward_merge_landed block makes two REST calls for each due candidate that carries the marker: line 2061 calls resolve_stable_branch_commit, which reads git/ref/heads/<stable> (line 789), and line 2067 then reads compare/<main>...<sha>. The extra read avoids comparing against the `stable` release tag. The script header, agents.d and changelog.d record \"+2 reads\", but the PR description, the linked issue and the .github/workflows/orchestrate_poll.yml comment at lines 2518-2520 still say \"+1 compare read for that candidate\". The PR provides no one-read path that is safe for the branch, and the linked issue and PR description do not approve the higher budget. The dispatch test at tests/test_promote_main_cycle.py:2408\u20132413 explicitly requires both reads. Severity disagreement: anthropic_claude-opus-5_5=NIT (mismatch in the documentation only, no runtime defect); openai_gpt-6_2-sol=MAJOR. z-ai_glm-5_3-flash checked this gap again and reported NONE, because the deviation from +1 to +2 reads was deferred with documented justification.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Issue #10886, design point 5: \"API budget (\u00a715): +1 compare read, only on a due candidate carrying the new marker.\"\n  Expected change site: scripts/promote_main_cycle.sh, promote_cycle_retry_check, lines 2061-2067 (the forward_merge_landed block), plus the PR description.\n  Evidence of absence: Line 2061 calls resolve_stable_branch_commit, which reads git/ref/heads/<stable> (line 789), and line 2067 then reads compare/<main>...<sha>, so the block makes two REST calls. The extra read is needed because the bare name `stable` is also the release tag; test_retry_check_forward_merge_holds_without_dispatching shows that a compare against the tag would wrongly dispatch. The script header, agents.d and changelog.d record \"+2 reads\", but the PR description, the linked issue and the .github/workflows/orchestrate_poll.yml comment at lines 2518-2520 still say \"+1 compare read for that candidate\". The previous editor deferred the PR description update. No runtime defect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- HARDENING_SUGGESTIONS: None. The exact case match at lines 2073-2077 is correct, and the dispatch gate at line 2083 still fails closed. The trailing-newline concern from pass 1 was not raised. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- TASK_GAP\n  Requirement: Issue #10886 budgets one additional REST compare read, only for a due candidate carrying the forward-merge marker.\n  Expected change site: scripts/promote_main_cycle.sh:2061\u20132067, promote_cycle_retry_check.\n  Evidence of absence: The check reads git/ref/heads/stable and then compares main against the returned SHA, which correctly avoids the release tag. It spends two additional REST reads on each eligible poller tick while the branch stays diverged. The PR provides no one-read path that is safe for the branch, and the linked issue and PR description do not approve the higher budget. tests/test_promote_main_cycle.py:2408\u20132413 explicitly requires both reads.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- HARDENING: scripts/promote_main_cycle.sh, promote_cycle_retry_check, lines 2067\u20132084 | severity=NIT\n  Issue: Bash command substitution strips trailing newlines, so a malformed JSON status of \"behind\" followed by a newline reaches the dispatch gate as \"behind\" instead of being logged as unexpected.\n  Suggested minimal fix: Classify the original JSON value in jq before passing it to Bash, and emit only a recognized status, \"unexpected\", or an empty result. Estimated lines changed: 8. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1d2f72394c1be972e70a64871afe649a4291bb8910e042422120a6440b538645",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10897,
+    "run_id": "48004765909",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48004765909",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208083725_f985883899",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10897,
+    "run_id": "48004765909"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T08:37:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:3197-3209 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: A malformed later resolver-detail line does not clear reasons from an earlier valid line, because the parser only updates `last_reasons` when a line matches, so stale reasons are attached to the last `resolver_terminal` entry.\n  WHY: The requirement is to parse the last detail line and have malformed input yield nothing; the reviewer rated it NIT, which is mapped to low severity here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:3197-3209 (especially 3207-3209) | severity=low (source: NIT) | confidence=4\n  PROBLEM: A malformed later resolver-detail line does not clear reasons from an earlier valid line, because the parser only updates `last_reasons` when a line matches, so stale reasons are attached to the last `resolver_terminal` entry.\n  WHY: When full logs contain a valid detail line followed by a malformed line with the same marker, the earlier reason list is attached. This contradicts the requirement to parse the last detail line and have malformed input yield nothing.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0d7f58b7c4d353e1b1797b2a7c16705c5844f6b6873b92e29eb78b7c8c02bbba",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12402,
+    "run_id": "52292328238",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52292328238",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228123108_f813cc54bd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12402,
+    "run_id": "52292328238"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T12:31:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

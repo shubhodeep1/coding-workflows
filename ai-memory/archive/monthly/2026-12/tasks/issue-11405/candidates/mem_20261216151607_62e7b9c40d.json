@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The repo checkout doesn't have the failing CI job's name, its first `##[error]` line, or its pytest node ids. GITHUB FACTS only cover runs 49774056825 and 49822183599, not the `ci.yml` run that owns check-run 153396644005. B asks for exactly that data, so the data-provision guard rules it out. C would need confirmation that `lint` is green on the current `stable` tip, which I can't get, so it is ruled out for the same reason. A stays inside the heal scope (`scripts/release_ci_gate.sh`, `tests/**`, `changelog.d/*.md`). It closes the lineage's real gap: three heals in a row could not name the failing job, and after this change the gate's own log will. The failing job on `fdf006b9` is left to later `stable` commits and the generation-cap human escalation.\nQ2: `scripts/release_ci_gate.sh` `_rcg_poll` (lines 134-136) already reads `repos/<repo>/commits/<sha>/check-runs?check_name=<name>&filter=all&per_page=100` through `gh_retry gh api --paginate --slurp`. It already builds the CI check-suite set (`ci_suites`, lines 185-196) from the `ci.yml` runs read. Making that same endpoint read once more, without `check_name` and only on the `conclusion_*` path, reuses an existing endpoint and the existing suite filter. Passing and waiting polls cost nothing extra. B adds pagination cost to every poll for up to 30 minutes. C adds a new API path, which the issue rules out.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1 and Q2 are both letter decisions. These binding constraints apply to the combined A+A delivery:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/release_ci_gate.sh: `_rcg_poll` (lines 126-234), the `ci_suites` and `is_ci_actions` logic (lines 185-207), `_rcg_log` and its optional 6th `extra` argument (lines 68-76), and the `fail)` branch (lines 260-263)\n    - tests/test_release_ci_gate.py: the fake-`gh`-on-PATH harness (`_check`, `_pages`, `_write_case`, `_case`, `_run`, `_assert_gate`), `test_failed_conclusions_fail_at_once` (line 207), `test_api_calls_are_pinned` (line 284) and `test_log_line_carries_only_sanitized_tokens` (line 309)\n    - changelog.d/*.md (one new fragment)\n  steps:\n    - In `scripts/release_ci_gate.sh`, only when the poll result is `fail` with a reason starting `conclusion_`, make one more `gh_retry gh api --paginate --slurp \"repos/${_rcg_repo}/commits/${_rcg_sha}/check-runs?filter=latest&per_page=100\"` read into `${RCG_TMP}`. Filter it in an isolated `python3 -I -B` heredoc:\n      - keep check-runs whose `app.slug == \"github-actions\"`, whose `check_suite.id` is in the same CI suite set derived from `runs.json`, whose `head_sha` equals the SHA, and whose `conclusion` is in {failure, timed_out, cancelled};\n      - exclude the aggregate check name itself (`RCG_CHECK_NAME`).\n      Pass the suite set or `runs.json` path through env, as the existing heredoc does.\n    - Sanitize each name with the same rule as `clean()`, `[A-Za-z0-9_.-]`, which turns spaces and `/` into `_`. Sort and de-duplicate the names and cap the list (for example 20 names, plus a count of the rest). Append the result to the existing fail line through `_rcg_log`'s 6th argument as `failed_jobs=<n1>,<n2>`, plus `failed_jobs_truncated=<k>` when capped. When nothing qualifies, log `failed_jobs=none`.\n    - Fail open for observability only: if the extra read or the parse fails, append `failed_jobs=unavailable` and continue. In every case, keep the existing `::error::` plus plain line and `exit 1`. Do not change the pass/wait/fail decision, the reason tokens, the exit codes 0/1/2, or the field order before `waited_secs`.\n    - Update the script's header \"API budget (\u00a714)\" comment: the extra read happens only on a completed non-success conclusion, it reuses the commit check-runs endpoint, and it is fail-open.\n    - In `tests/test_release_ci_gate.py`, extend the fake `gh` so a check-runs request without `check_name` returns a fixture. The fixture holds:\n      - the failed `lint`;\n      - a CI-suite `tests (3)` check with conclusion `failure`;\n      - a CI-suite `shellcheck` check with conclusion `timed_out`;\n      - a CI-suite check with conclusion `success`;\n      - a failed check from a non-CI suite;\n      - a failed check from another app.\n      Add a regression test asserting that the `outcome=fail reason=conclusion_failure` line contains `failed_jobs=` with only the two CI-suite failing names (sanitized), and that rc stays 1. This test fails on the current script because there is no `failed_jobs=` today, and passes with the fix. Record both runs in the PR.\n    - Add tests that:\n      - a broken extra read yields `failed_jobs=unavailable` with rc 1;\n      - pass and wait cases make no unfiltered check-runs call;\n      - `test_api_calls_are_pinned` and the sanitized-token test still hold, with the pinned call list extended only for the failure path.\n    - Add one changelog fragment under `changelog.d/` describing the observability-only change.\n    - Do not touch `tools/runner_scaler/**`, `docs/INVENTORY.md`, `.github/workflows/test-and-mark-stable.yml`, `RELEASE_CI_GATE_WAIT_SECS`, `AUTO_RELEASE_STABLE_MAX_ATTEMPTS`, or the gate's fail-closed default.\n  replaces_acceptance_criterion: The issue requires \"a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix\". The failing CI job is unknown, so that becomes: a regression test against the gate, built from a fixture CI run with failed jobs, that fails on the current `scripts/release_ci_gate.sh` (no failed job names logged) and passes with the change.\n  equivalence_argument: The deterministic defect that falls inside this issue's scope is that the lineage cannot be diagnosed. The gate fails closed correctly, but its log never names the red job, and that is why #10609 and #10694 closed without a root cause. With the new log, any future `conclusion_*` failure names the job in the release log itself, so the next heal has what it needs. The gate's decision stays exactly as strict as it is now.\n  reversibility: The change only adds fields to a log line and makes one failure-path-only read. Reverting the commit restores today's behaviour. Nothing gates on the `failed_jobs=` field. If a human later identifies the failing CI job, they can fix it in a separate issue with `tools/runner_scaler/**` in scope.\n\nESCALATION (required for any ESCALATE decision):\n\nSETUP REQUIRED (only when a decision relies on a placeholder):",
+  "fingerprint": "b918f508ec437db7273f42cfd69c6e2c52d000eb53ad2260dc2e114375902a2c",
+  "lineage": {
+    "issue_number": 11405,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49828186446",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49828186446",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11405"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261216151607_62e7b9c40d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11405,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49828186446"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11405",
+  "timestamps": {
+    "created_at": "2026-12-16T15:16:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

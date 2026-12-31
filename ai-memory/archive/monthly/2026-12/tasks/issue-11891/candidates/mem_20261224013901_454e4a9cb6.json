@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The leg timeout this issue reports appears to be fixed already by #11819, and the measured run predates it. How should this issue proceed?\nChoices:\nA) Close as not planned: already fixed by #11819. Do not reopen unless a release-gate run that uses the #11819 file shows leg 1 at or above 75% of 45 minutes. Re-filing from old runs is handled by open PR #11877. (RECOMMENDED)\nB) Keep it open but do nothing until the next release-gate run that uses the #11819 file finishes. Then re-measure all `validate-scripts (unit-tests, N)` legs and split further only if a leg still reaches 75% of 45 minutes.\nC) Split now anyway. Move more entries off leg 1, or add a 7th unit-tests leg, keeping the job id, the step names and `timeout-minutes: 45`. This is based on the old run's timings, which no longer match the current leg layout.",
+  "fingerprint": "e9b6a0195862db7951de0e0688faeb860309f24ab04d1d7a01d5eaf8145fabf7",
+  "lineage": {
+    "issue_number": 11891,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51483647148",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51483647148",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261224013901_454e4a9cb6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11891,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51483647148"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11891 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-24T01:39:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

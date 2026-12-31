@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11812,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11812\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11831\",\"pr_number\":11831,\"branch\":\"ai/issue-11812\",\"run_id\":\"51365478329\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51365478329\",\"changed_files\":[\".github/workflows/implement.yml\",\"changelog.d/11812-implement-comments-rate-limit-wait.md\",\"tests/test_workflow_gh_retry_fallback_contract.py\"]}",
+  "fingerprint": "54a51005cab3e5500bda68a56449ea5a83292b98f77cc6968e3d2dcbd246e46b",
+  "lineage": {
+    "issue_number": 11812,
+    "parent_ids": [],
+    "pr_number": 11831,
+    "run_id": "51365478329",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51365478329",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11831"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261223153234_09940b02b2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11812,
+    "level": "run",
+    "pr_number": 11831,
+    "run_id": "51365478329"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11812: https://github.com/shubhodeep1/coding-workflows/pull/11831",
+  "timestamps": {
+    "created_at": "2026-12-23T15:32:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

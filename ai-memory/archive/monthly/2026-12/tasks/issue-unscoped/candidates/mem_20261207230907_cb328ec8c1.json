@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/stage_workflow_support.sh:944-951 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The older-pin branch of stage_consumer_validation_renderer_entry delegates to stage_optional_preserve_entry, which calls copy_from_ref_or_local with the main fallback allowed. When neither the pin nor the consumer has a renderer, main's renderer is staged.\n  WHY: This contradicts the documented \"never the per-file main fallback, so a main renderer is never paired with ref templates\" contract, and the older-pin test never exercises the missing-consumer-renderer path. Severity disagreement: anthropic_claude-opus-5_5 rated it NIT (confidence 3) and called it pre-existing base behaviour with an overbroad doc claim. The other two rated it MAJOR (confidence 5). The highest, MAJOR (mapped to high), is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/stage_workflow_support.sh:944-951 (stage_consumer_validation_renderer_entry; stage_optional_preserve_entry 756-758; copy_from_ref_or_local 618-620) | severity=NIT | confidence=3\n  PROBLEM: The older-pin fallback goes through stage_optional_preserve_entry, which can copy main's renderer. This contradicts the \"never paired\" claim in the comment (lines 909-910) and in agents.d/10875-validation-consumer-renderer.md line 2.\n  WHY: This is not a regression, because the base routed through the same call. It does not reproduce the reported failure, which was an old renderer with newer templates. The real defect is the overbroad documentation, and the fix is to reword the comment and fragment.\n- HARDENING: reword the comment and the agents fragment so the guarantee covers only the ref-copy branch (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- scripts/stage_workflow_support.sh:944-951 (stage_optional_preserve_entry 748-764; copy_from_ref_or_local 616-621) | severity=MAJOR | confidence=5\n  PROBLEM: The older-pin branch calls the generic preserve helper even when there is no consumer renderer to preserve, and that helper enables the per-file fallback to main.\n  WHY: When neither the pin nor the consumer has a renderer but main does, main's renderer is installed. Validation then runs it against the pinned templates (scripts/validate_process.sh:3161-3165). The older-pin test always supplies a consumer renderer and returns before this fallback (tests/test_validate_workflow_validate_bootstrap.py:1090-1105).\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/stage_workflow_support.sh:949-951 (stage_optional_preserve_entry 748-760; copy_from_ref_or_local 616-621) | severity=MAJOR | confidence=5\n  PROBLEM: On an older pin with no consumer renderer, stage_optional_preserve_entry passes allow_main_fallback=\"true\" (line 758). The main fallback (lines 618-620) then installs main's scripts/render_validation_templates.py, so the renderer run on the host (scripts/validate_process.sh:2969) comes from main while the templates come from the pinned ref.\n  WHY: This contradicts the contract in the comment (lines 910-911) and in the agents.d/changelog fragments. SUPPORT_MAIN_ROOT is populated whenever GH_TOKEN is set (line 597). The \"Template renderer not on <ref> yet\" notice (lines 674-676) is logged just before main's copy is silently installed. The older-pin test never exercises this path.\n- scripts/stage_workflow_support.sh:949-951 (stage_optional_preserve_entry 748-777) | severity=MAJOR | confidence=5\n  PROBLEM: Same code path as above, listed under CORRECTNESS & LOGIC. The older-pin fallback violates the documented pin-pairing invariant, so main's renderer can be staged while the templates render from the pinned ref.\n  WHY: This brings back the renderer/template version-skew failure mode. A `::warning::... falling back to main` line and the contradictory \"not on <ref> yet\" notice appear in stdout.\n- HARDENING: in the older-pin branch, call stage_optional_preserve_entry only when the consumer has a regular-file renderer. Otherwise call emit_optional_missing_notice, or call copy_from_ref_or_local with allow_main_fallback=\"false\". Add a test where both the support ref and the consumer workspace lack the renderer (about 6 lines in the script and 20 in tests). HARDENING_RISK_SCORE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d93168ae52defc15aa61fa96468816743769f246201907d7feac2539e1cc29c5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10879,
+    "run_id": "47936808133",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47936808133",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207230907_cb328ec8c1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10879,
+    "run_id": "47936808133"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T23:09:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

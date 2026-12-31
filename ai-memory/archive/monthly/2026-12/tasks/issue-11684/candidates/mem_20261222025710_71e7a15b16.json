@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-22.md\",\"issues\":[{\"id\":\"wfopt1222-r1-jobless-last\",\"title\":\"Collector: sort zero-second, job-less failures last in log selection (wfopt 2026-12-22 R1)\",\"priority\":2},{\"id\":\"wfopt1222-c1-heal-prompt-size\",\"title\":\"Heal intake: log the diagnosis prompt size once per run (wfopt 2026-12-22 C1)\",\"priority\":3},{\"id\":\"wfopt1222-r2-update-fetch-retry\",\"title\":\"update_workflows.yml: retry the upstream template fetch and log a reason code (wfopt 2026-12-22 R2)\",\"priority\":2},{\"id\":\"wfopt1222-r3-tg-verify-reason\",\"title\":\"tg_group_pool.yml: give each support-verify check its own reason token (wfopt 2026-12-22 R3)\",\"priority\":3},{\"id\":\"wfopt1222-o1-pending-fixes\",\"title\":\"Promote cycle: log merged fixes still waiting for @stable (PROMOTE_CYCLE_PENDING_FIXES) (wfopt 2026-12-22 O1)\",\"priority\":3},{\"id\":\"wfopt1222-r4-failing-test\",\"title\":\"Collector: record failure_point.failing_test for CI failures and pass root_failure_class to the analysis view (wfopt 2026-12-22 R4)\",\"priority\":4},{\"id\":\"wfopt1222-final-report\",\"title\":\"Record verdicts for workflow-optimization-2026-12-22.md and delete the source doc\",\"priority\":9}],\"dependency_edges\":[{\"from\":\"wfopt1222-r1-jobless-last\",\"to\":\"wfopt1222-r4-failing-test\"},{\"from\":\"wfopt1222-r1-jobless-last\",\"to\":\"wfopt1222-final-report\"},{\"from\":\"wfopt1222-c1-heal-prompt-size\",\"to\":\"wfopt1222-final-report\"},{\"from\":\"wfopt1222-r2-update-fetch-retry\",\"to\":\"wfopt1222-final-report\"},{\"from\":\"wfopt1222-r3-tg-verify-reason\",\"to\":\"wfopt1222-final-report\"},{\"from\":\"wfopt1222-o1-pending-fixes\",\"to\":\"wfopt1222-final-report\"},{\"from\":\"wfopt1222-r4-failing-test\",\"to\":\"wfopt1222-final-report\"},{\"from\":\"wfopt1222-r2-update-fetch-retry\",\"to\":\"wfopt1222-c1-heal-prompt-size\"},{\"from\":\"wfopt1222-r2-update-fetch-retry\",\"to\":\"wfopt1222-o1-pending-fixes\"},{\"from\":\"wfopt1222-r2-update-fetch-retry\",\"to\":\"wfopt1222-r3-tg-verify-reason\"},{\"from\":\"wfopt1222-c1-heal-prompt-size\",\"to\":\"wfopt1222-o1-pending-fixes\"},{\"from\":\"wfopt1222-c1-heal-prompt-size\",\"to\":\"wfopt1222-r3-tg-verify-reason\"},{\"from\":\"wfopt1222-o1-pending-fixes\",\"to\":\"wfopt1222-r3-tg-verify-reason\"}]}",
+  "fingerprint": "91302bb403181230faaf3cd9ad583a64172f1dc7eb99de549bca47916bf00ce8",
+  "lineage": {
+    "issue_number": 11684,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50957128034",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50957128034",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261222025710_71e7a15b16",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11684,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50957128034"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-22.md' into 7 issues (tracking #11684)",
+  "timestamps": {
+    "created_at": "2026-12-22T02:57:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12508,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12508\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12518\",\"pr_number\":12518,\"branch\":\"ai/issue-12508\",\"run_id\":\"52531701963\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52531701963\",\"changed_files\":[\"agents.d/wfopt-2026-12-29-memory-read-clone-timeout.md\",\"changelog.d/wfopt-2026-12-29-memory-read-clone-timeout.md\",\"scripts/ai_memory_lib.py\",\"tests/test_ai_memory_read_retry.py\"]}",
+  "fingerprint": "0556772f9e26ae367dff329eb9d1946453bba471036bb97d3d2068783f9be4a0",
+  "lineage": {
+    "issue_number": 12508,
+    "parent_ids": [],
+    "pr_number": 12518,
+    "run_id": "52531701963",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52531701963",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12518"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261229140238_27afe34ea9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12508,
+    "level": "run",
+    "pr_number": 12518,
+    "run_id": "52531701963"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12508: https://github.com/shubhodeep1/coding-workflows/pull/12518",
+  "timestamps": {
+    "created_at": "2026-12-29T14:02:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

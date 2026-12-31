@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cPass them through env: only where the script's other APPLY_ANALYSIS_* vars are passed today.\u201d\n  expected_change_site: The dispatcher-related env blocks in `.github/workflows/orchestrate_poll.yml` and `.github/workflows/promote-main-to-stable.yml`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Those blocks pass `APPLY_ANALYSIS_ON_MAIN_ENABLED` but do not pass `APPLY_ANALYSIS_STALL_HOURS` or `APPLY_ANALYSIS_MAX_PROJECTS`. The new README rows document both as script-environment-only overrides with no workflow forwarding, so scheduled runs cannot configure these settings through repository variables and use the script defaults. (The source marked this SEVERITY: MAJOR. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each checked this same gap and rejected it: the issue makes the requirement conditional (\"only if the new vars need passing\"), both variables have validated defaults in the scripts, the README documents them as script-environment-only, workflows forward only `APPLY_ANALYSIS_ON_MAIN_ENABLED` (orchestrate_poll.yml:1975, :2347; promote-main-to-stable.yml:225), and the plan's `files_touched` includes no workflow file.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cPass them through env: only where the script's other APPLY_ANALYSIS_* vars are passed today.\u201d\n  Expected change site: The dispatcher-related env blocks in `.github/workflows/orchestrate_poll.yml` and `.github/workflows/promote-main-to-stable.yml`.\n  Evidence of absence: Those blocks pass `APPLY_ANALYSIS_ON_MAIN_ENABLED` but do not pass `APPLY_ANALYSIS_STALL_HOURS` or `APPLY_ANALYSIS_MAX_PROJECTS`. The new README rows document both as script-environment-only overrides with no workflow forwarding, so scheduled runs cannot configure these settings through repository variables and use the script defaults.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a5713a1b671ba27811b7bfcf87b2c3c29a926ae36496f0cb95acf4e9d1dd458f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11475,
+    "run_id": "50317210409",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50317210409",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218152439_7685be05f7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11475,
+    "run_id": "50317210409"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-18T15:24:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

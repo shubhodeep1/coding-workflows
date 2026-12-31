@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/promote-main-to-stable.yml:102-107, 515 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  PROBLEM: The target_sha input description (lines 102-107) and the \"Fast-forward stable to main\" step comment (line 515) still state the old rule, \"must be on main and ahead of stable\". The step now also accepts a two-parent merge of commits on main when rebuilding the merge gives the same tree.\n  WHY: Nothing breaks at runtime, but the docs misdescribe the acceptance rule. Both reviewers rated it NIT, so low is the mapped severity. Confidence is 4 from one reviewer and 3 from the other.\n- scripts/orchestrate_poll_process.sh:20946-20947 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: `-f \"head=${cpm_stable}\"` passes a commit SHA to the GitHub merge endpoint's `head` parameter, which expects a branch name. The existing integration-sync call uses a branch name.\n  WHY: On the pinned, diverged stable-merge path GitHub rejects the merge. The helper returns `merge_failed` and the poller abandons the promotion. The source rated it MAJOR, so high is the mapped severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/promote-main-to-stable.yml:102-107, 515 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The target_sha input description and the step comment still state the old rule. The step now also accepts a two-parent merge whose parents are both on origin/main, when `git merge-tree --write-tree` on those parents gives the same tree as the target.\n  WHY: Nothing breaks at runtime, but an operator would wrongly conclude that any target_sha outside main is refused.\n- HARDENING_SUGGESTION: .github/workflows/promote-main-to-stable.yml, target_sha input description (lines 103-107). Add one sentence saying a clean two-parent merge whose parents are both on main is also accepted (issue #11980). About 2 lines changed. HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS / INTENT GAPS: NONE. The reviewer saw another reviewer's gap that a manual dispatch with cycle_retry_reason=infra bypasses both caps, and did not report it. The issue asks only that the poller's infra retries count against PROMOTE_CYCLE_INFRA_RETRY_MAX. Dispatch needs write access, and the limitation is documented.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/promote-main-to-stable.yml:107, 515 (check at lines 530-556) | severity=low (source: NIT) | confidence=3\n  PROBLEM: The target_sha input description (line 107) and the step comment (line 515) still state the old rule. The check at lines 530-556 now also accepts a two-parent merge of commits on main when a merge rebuilt from those parents gives the same tree.\n  WHY: Nothing breaks, but the docs have drifted from the code.\n- TASK COMPLETENESS / INTENT GAPS: NONE. All the issue's deliverables are in the diff (Parts A, B.2 and C, plus the named files).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:20946-20947 | severity=high (source: MAJOR) | confidence=4\n  PROBLEM: `-f \"head=${cpm_stable}\"` passes a commit SHA to the GitHub merge endpoint's `head` parameter, which expects a branch name. The existing integration-sync call uses a branch name.\n  WHY: On the pinned, diverged stable-merge path GitHub rejects the merge. The helper returns `merge_failed` and the poller abandons the promotion instead of promoting the merge commit.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- (No findings reported.)\n- HARDENING_SUGGESTION: scripts/promote_main_cycle.sh, promote_cycle_gate_outcome_tail() body, lines 3149-3153. The new variables `gate_failure_jobs_json`, `gate_failure_where` and `gate_failure_cause_value` are assigned without `local`, so they leak into the script's global scope. Suggested fix: add `local gate_failure_jobs_json=\"\" gate_failure_where=\"\" gate_failure_cause_value=\"\"` at the top of the function. About 1 line changed. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0a472f586a2e7c63ccc71ef632e0b3ca3d12309d294313c9ce4db78325126dd1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11998,
+    "run_id": "51757652513",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51757652513",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225090647_10470f3d3a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11998,
+    "run_id": "51757652513"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T09:06:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

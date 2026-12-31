@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/plan.yml:4436-4439 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The WIP-cap-on check in the \"Auto-approve clear plan\" step strips all whitespace from PIPELINE_WIP_CAP with `tr -d '[:space:]'`. `pipeline_wip_cap_value` in scripts/plan_base_ci_gate.sh:371-372 trims only leading and trailing whitespace, so a value like \"1 0\" is read as 10 (cap on) here and as invalid (cap off) in the helper.\n  WHY: When the helper is unavailable and the red-base hold is off, this prints a misleading \"Work-in-progress cap skipped\" warning for a cap the helper would never apply. Approval behaviour is unchanged. All three reviewers rated it NIT, which maps to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/plan.yml:4436-4438 | severity=NIT | confidence=5\n  PROBLEM: `tr -d '[:space:]'` removes all whitespace, while the helper (scripts/plan_base_ci_gate.sh lines 371-372, 381, 385-386) trims only the ends. \"1 0\" is therefore cap-on in the step and cap-off in the helper.\n  WHY: Only the warning log is wrong; approval behaviour is unchanged. Suggested fix: trim with parameter expansion, as the helper does.\n- .github/workflows/plan.yml:4437 | hardening suggestion\n  PROBLEM: The literal \"shubhodeep1/coding-workflows\" repeats PIPELINE_WIP_CAP_SOURCE_REPO from scripts/plan_base_ci_gate.sh line 352.\n  WHY: The two can drift silently, which would affect only the log. Suggested fix: add a comment naming the helper constant, or a test assertion that the values match.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/plan.yml:4436-4438 | severity=NIT | confidence=5\n  PROBLEM: The cap-on warning check removes all whitespace from PIPELINE_WIP_CAP, unlike `pipeline_wip_cap_value`, which trims only leading and trailing whitespace before validating.\n  WHY: With the hold off, the helper unavailable and PIPELINE_WIP_CAP=\"1 0\", the check reads 10 and warns that an active cap was skipped. The helper treats the value as invalid, so the warning is misleading.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/plan.yml:4436-4439 | severity=NIT | confidence=5\n  PROBLEM: The `plan_hold_wip_raw` check claims to mirror pipeline_wip_cap_value but uses `tr -d '[:space:]'`. The helper (scripts/plan_base_ci_gate.sh:371-372) trims only the ends before validating against `^[0-9]{1,4}$`. \"1 0\" is cap-off in the helper (`printf '0\\n'` at line 386) but becomes \"10\", cap-on, here.\n  WHY: With the helper unavailable, the hold off and PIPELINE_WIP_CAP=\"1 0\", the step prints a misleading \"Work-in-progress cap skipped\" warning. Approval behaviour is unchanged because the skip path is fail-open either way.\n- Hardening suggestion: replace `tr -d '[:space:]'` with leading/trailing-only trimming, or reject values with internal whitespace first (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "21a12846bb16c3a60945b10969efac3770165f054226068553f516bb33d82d50",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11328,
+    "run_id": "49487541914",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49487541914",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215074941_6c6f6d2bcd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11328,
+    "run_id": "49487541914"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T07:49:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

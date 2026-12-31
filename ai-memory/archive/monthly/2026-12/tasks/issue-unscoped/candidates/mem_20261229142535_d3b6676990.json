@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ai_memory_lib.py:3656-3673 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_read_clone_timeout_secs` returns any finite positive value with no upper bound. A very large value (above about 2,147,483 s) makes `subprocess.run` raise `OverflowError` from `poll()`, and `_run_git` catches only `subprocess.TimeoutExpired` (line 3176).\n  WHY: The documented rollback is \"set the variable very high\", for example `99999999` or `1e9`. That makes every read clone crash instead of falling back to the old behaviour. `_run_memory_read_with_retry` (line 3898) and the callers catch only `MemoryGitError`, so reads exit with a traceback instead of the fail-open `status: unavailable`. The `ai-memory-read-*` temp directory (line 4215) is also leaked, because `shutil.rmtree` (line 4232) only runs when `_run_git` returns. The reviewers rated it MAJOR, which is mapped to high. There was no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ai_memory_lib.py:3656-3673 | severity=MAJOR | confidence=4\n  PROBLEM: `_read_clone_timeout_secs` has no upper limit on a finite value. The value goes to `_run_git(..., timeout=_read_clone_timeout_secs())` at line 4229 and then to `subprocess.run` at lines 3166-3175. Above INT_MAX ms, `poll()` raises `OverflowError`, which escapes the `except subprocess.TimeoutExpired:` at line 3176.\n  WHY: Setting `AI_MEMORY_READ_CLONE_TIMEOUT_SECS=99999999` or `1e9` (the documented rollback) breaks every read clone. `_run_memory_read_with_retry` (line 3898) and the `scripts/ai_memory.py` callers (lines 262, 533, 602, 1010, 2307, and others) catch only `MemoryGitError`, so `retrieve` and the other read commands exit with a traceback instead of the fail-open `status: unavailable`. The temp directory from line 4215 leaks. No test uses a large finite value. Suggested fix: add `_MEMORY_READ_CLONE_TIMEOUT_MAX_SECS = 86400.0`, return `min(parsed_value, cap)`, and add a `(\"1e12\", 86400.0)` test case.\n- Task gaps: none.\n- Hardening: clamp with a named constant, about 3 lines changed. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/ai_memory_lib.py:3656-3673 (call site about line 4229, catch about line 3176) | severity=MAJOR | confidence=4\n  PROBLEM: There is no upper bound on the timeout. The documented rollback says to set it \"very high\", for example `99999999` or `1e9`. The new tests cover only `inf` and `nan` on the high side.\n  WHY: Above INT_MAX ms, `PollSelector` `poll()` raises `OverflowError`, which is not a `TimeoutExpired`. It escapes `_run_git`, `_run_memory_read_with_retry` and the fail-open callers, so the read crashes with a traceback instead of `status: unavailable`. The temp directory leaks because `shutil.rmtree` only runs after the clone returns. Suggested fix: cap at 86400.0 and add a `(\"1e12\", 86400.0)` test row.\n- Hardening: add the cap constant and a parametrized test, and mention the cap in the agents.d and changelog.d fragments. About 3-4 lines. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ai_memory_lib.py:3667-3673 (also lines 3174, 4229, 3898, 3176) | severity=MAJOR | confidence=4\n  PROBLEM: Any finite positive timeout is accepted without an upper bound. On Linux, a large value such as `99999999` overflows the millisecond timeout used by subprocess polling and raises `OverflowError`, which the handler at line 3176 does not catch (it catches only `subprocess.TimeoutExpired`).\n  WHY: The `OverflowError` escapes the memory-read retry and `cmd_retrieve`'s `MemoryGitError` handling. A large rollback value therefore makes retrieval fail instead of returning the fail-open unavailable result. The documented rollback says to set the variable \"very high.\"\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ai_memory_lib.py:3656-3673 (return at 3673; also lines 3166-3176, 4229, 3898, 4215, 4232) | severity=MAJOR | confidence=4\n  PROBLEM: `_read_clone_timeout_secs` accepts any finite positive value and passes it unclamped to `subprocess.run`. Values above about 2,147,483 s raise `OverflowError`, which `except subprocess.TimeoutExpired` (line 3176) does not catch. `_run_memory_read_with_retry` (line 3898) neither retries nor redacts it, and every fail-open caller of `read_memory_root_from_branch` exits with a traceback. The `ai-memory-read-` mkdtemp directory (line 4215) leaks.\n  WHY: The code comment (lines 3650-3651), `changelog.d/wfopt-2026-12-29-memory-read-clone-timeout.md` and `agents.d/wfopt-2026-12-29-memory-read-clone-timeout.md` all instruct \"Rollback: set AI_MEMORY_READ_CLONE_TIMEOUT_SECS very high\". A value such as `99999999` or `1e9` makes every memory read crash and orphans the temp clone directory each time. Suggested fix: add `_MEMORY_READ_CLONE_TIMEOUT_MAX_SECS = 86400.0` next to line 3653, return `min(parsed_value, cap)` at line 3673, add a `(\"1e9\", 86400.0)` test row, and document the cap in both fragments.\n- Hardening: tests/test_ai_memory_read_retry.py (`test_read_clone_receives_env_timeout` parametrize list, lines ~790-800) has no large-finite-value row. Add `(\"1e9\", 86400.0)`, about 1 line. HARDENING_RISK_SCORE: 4\n- Task gaps: none. The reviewer confirmed all issue #12508 deliverables are present.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "74da7b29beb38bf04f2d27b0a16454e7f86223f3645177e60ee7422a97f008a4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12518,
+    "run_id": "52536743010",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52536743010",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229142535_d3b6676990",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12518,
+    "run_id": "52536743010"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T14:25:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

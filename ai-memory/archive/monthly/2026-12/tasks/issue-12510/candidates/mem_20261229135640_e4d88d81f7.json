@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12510,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12510\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12516\",\"pr_number\":12516,\"branch\":\"ai/issue-12510\",\"run_id\":\"52531804597\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52531804597\",\"changed_files\":[\"changelog.d/wfopt-2026-12-29-semble-python-fallback-cause.md\",\"scripts/targeted_file_context.py\",\"tests/test_targeted_file_context.py\"]}",
+  "fingerprint": "8789e54b0b909d6aa73d7ce6fe6cfff2eb02ff6c870e01621710123e01bfee93",
+  "lineage": {
+    "issue_number": 12510,
+    "parent_ids": [],
+    "pr_number": 12516,
+    "run_id": "52531804597",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52531804597",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12516"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261229135640_e4d88d81f7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12510,
+    "level": "run",
+    "pr_number": 12516,
+    "run_id": "52531804597"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12510: https://github.com/shubhodeep1/coding-workflows/pull/12516",
+  "timestamps": {
+    "created_at": "2026-12-29T13:56:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

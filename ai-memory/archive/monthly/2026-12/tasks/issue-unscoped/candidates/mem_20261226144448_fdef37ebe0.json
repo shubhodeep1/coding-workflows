@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_agents_md_direct_edit_check.sh:38-40 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `quick / static-checks` job (job 160655030796, head 820b81fc) exited 128 at `git fetch --no-tags --depth=2 origin \"${head_fetch[@]}\"` with a GnuTLS handshake failure, so the agents.md direct-edit check never ran.\n  WHY: The reviewers agree it is a transient runner-to-GitHub transport failure unrelated to the PR diff, and that re-running the job is the fix. Severity disagreement: opus rated it MAJOR (the gate stays red until re-run), sonnet and luna rated it NIT, and glm rated it NIT. The highest severity is used, mapped from MAJOR to high.\n- scripts/memory_helpers.sh:708-713 | severity=low | confidence=2\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: A zero-padded `AI_MEMORY_CLAIM_ATTEMPTS` value such as `05` fails the `^[1-9][0-9]*$` regex and falls back to 3, while the delay variable now strips leading zeros.\n  WHY: The outcome is safe because a warning is logged, the retry budget stays bounded and the step fails closed. This is a consistency nit only. glm rated it NIT with confidence 2, and opus raised it only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ci_agents_md_direct_edit_check.sh:38 | severity=MAJOR | confidence=5\n  PROBLEM: The required static-checks job failed with a GnuTLS handshake error and exit code 128 at `git fetch --no-tags --depth=2 origin \"${head_fetch[@]}\"`. Under `set -euo pipefail` (line 9), the step stopped before check_agents_md_direct_edits.py ran at lines 39-40.\n  WHY: This is a TLS failure between the runner and github.com, and the PR does not touch this script, ci.yml or agents.md. Re-running the job is the fix, and the gate stays red until it passes.\n- HARDENING: scripts/memory_helpers.sh, lines 708-713 (AI_MEMORY_CLAIM_ATTEMPTS validation)\n  PROBLEM: A zero-padded value such as \"05\" falls back to 3 with a warning.\n  WHY: The outcome is safe. The suggested fix is to strip leading zeros the same way as lines 721-722 before the regex test (about 2 lines).\n- HARDENING: tests/test_ai_memory_processed_command_entry.py, test_memory_processed_command_claim_delay_strips_leading_zeros\n  PROBLEM: The test covers only the all-zero case, and a non-zero padded value such as \"0030\" or \"0001\" is never checked.\n  WHY: The suggested fix is a second call with \"0001\" and fail_first=1 that asserts \"retrying in 1s\" or \"retrying in 2s\" and not \"retrying in 3\" (about 7 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/ci_agents_md_direct_edit_check.sh:38-40 | severity=NIT | confidence=4\n  PROBLEM: The `quick / static-checks` job failed with a GnuTLS handshake error and exit code 128 at the `git fetch` step. The agents.md direct-edit check never ran. This was not independently verified, because the cite comes from the CI log tail.\n  WHY: It is a transient runner-to-GitHub network failure. The PR does not touch this script, ci.yml or agents.md, and no source change is warranted.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_agents_md_direct_edit_check.sh:38 | severity=NIT | confidence=5\n  PROBLEM: The `quick / static-checks` run exited 128 at `git fetch --no-tags --depth=2 origin \"${head_fetch[@]}\"` with a GnuTLS handshake failure, before the agents.md direct-edit check ran.\n  WHY: The log indicates a Git transport failure rather than a defect in the PR diff, and the check needs a successful run to verify.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/memory_helpers.sh:708-712 | severity=NIT | confidence=2\n  PROBLEM: A zero-padded `AI_MEMORY_CLAIM_ATTEMPTS` value such as `05` fails the regex and falls back to 3, while the delay variable in the same function now strips leading zeros (lines 721-725).\n  WHY: It does not fail at runtime. A warning is logged, the retry budget stays finite and the step still fails closed.\n- .github CI check `quick / static-checks` (job 160655030796, head 820b81fc), step bash scripts/ci_agents_md_direct_edit_check.sh | severity=NIT | confidence=5\n  PROBLEM: The failed check-run is a git transport/TLS failure during a remote fetch (exit 128), not a defect in the PR diff.\n  WHY: It is a transient runner-to-github.com TLS failure under `set -euo pipefail`, and a CI re-run clears it. No code change is warranted.\n- HARDENING: scripts/memory_helpers.sh, memory_processed_command_claim, lines 708-712\n  PROBLEM: Zero-padded attempt values are rejected to the default 3 rather than normalized.\n  WHY: The suggested fix is to reuse the `%%[!0]*` prefix-removal idiom before the length/cap test, so `05` clamps to 5 (about 2 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6915de585a2a070addbfbc309c659e7300d91370b5b53b39e87a9805031e8407",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12197,
+    "run_id": "51961318619",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51961318619",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226144448_fdef37ebe0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12197,
+    "run_id": "51961318619"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T14:44:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

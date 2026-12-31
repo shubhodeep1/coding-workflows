@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal_intake.sh:558-567 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The new unset of ALERT_INBOX_CAPTURE_OPT_OUT fires whenever SOURCE_REPO equals SELF_REPO, but for source_kind=alert_triage reports (source_repo set to coding-workflows by scripts/alert_triage.py:1245-1268) the failure_evidence and alert_source_repo can carry consumer data, so captured ERROR/WARNING alerts (lines 5823-5829) with diagnosis excerpts can reach the public ai/alert-inbox branch.\n  WHY: Both reviewers rate this MAJOR. The anthropic_claude-opus-5_5 reviewer rejected the same finding, saying every inbox group comes from coding-workflows itself. Suggested fix: keep capture disabled for triage reports whose alert_source_repo is not coding-workflows, or gate the clear on SOURCE_KIND != alert_triage.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- scripts/workflow_failure_heal_intake.sh:558-567 (also 4682-4688, 4721-4725, 5823-5829) | severity=high (MAJOR) | confidence=4\n  PROBLEM: The opt-out exception treats the reporting repository as the origin of the evidence. For alert_triage reports, scripts/alert_triage.py:1245-1268 sets source_repo to coding-workflows while carrying the affected repository in alert_source_repo and the diagnosis in failure_evidence.\n  WHY: A valid triage report about a consumer that is classified consumer-config puts the diagnosis summary in an ERROR alert after the opt-out is cleared. The store's self-repository guard accepts it, so consumer details reach the public inbox. Keep capture disabled for triage reports whose alert_source_repo is not coding-workflows.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/workflow_failure_heal_intake.sh:559-566 (interacting with 4682-4688, 4721-4725, 5823-5831) | severity=high (MAJOR) | confidence=3\n  PROBLEM: The clear is keyed only on SOURCE_REPO == SELF_REPO, and its comment claims such reports carry only this repository's data. For source_kind=alert_triage, scripts/alert_triage.py:1254-1266 always sets source_repo=self_repo while failure_evidence is untrusted triage-model diagnosis text. alert_source_repo is validated only as a slug (scripts/workflow_failure_heal.py:3391-3392).\n  WHY: After the unset, the alerts at line 5829 (consumer-config, ERROR) and line 5827 (release_blocker, WARNING) interpolate SUMMARY_LINE, so consumer-naming diagnosis excerpts can reach the public ai/alert-inbox branch. Fix: add `[ \"${SOURCE_KIND}\" != \"alert_triage\" ]` to the clear condition, and narrow the README, agents.d and changelog wording.\n- scripts/workflow_failure_heal_intake.sh:564-566 (HARDENING_SUGGESTIONS) | confidence=3\n  PROBLEM: The opt-out clear fires for every self-sourced kind, including alert_triage, whose payload evidence is untrusted model output over alert-group data not guaranteed to be this-repository data.\n  WHY: Suggested minimal fix: add `[ \"${SOURCE_KIND}\" != \"alert_triage\" ]` to the clear condition and reword the comment (about 2 lines changed). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "db17f2233ae75054648fcad4768c9815bb6afd810484e190f9b3a21b4856219f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10890,
+    "run_id": "48010220518",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48010220518",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208091334_1d1b3df21d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10890,
+    "run_id": "48010220518"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T09:13:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:372 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: add_swap() relies on `umask 077`, which only sets the mode of a newly created file, so a pre-existing /swapfile keeps looser permissions and is still enabled by swapon (no `chmod 600`).\n  WHY: Swapped-out memory, which can include tokens from job processes, could sit in a file readable by other local users. All reviewers rated it NIT and a hardening item (HARDENING_RISK_SCORE 1). Sonnet-5_5 and glm-5_3-flash gave confidence 3 and judged the trigger unlikely on fresh droplets. Fix: add `&& chmod 600 \"${file}\"` before `mkswap`.\n- tools/runner_scaler/bootstrap/runner-boot.sh:915-918 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment at line 915 says pages swapped out during a warm spare's wait are left out of swapped_out_mb, but the baseline is written at line 916 before run.sh starts, so that wait is counted.\n  WHY: The comment misleads operators about the measurement window. All reviewers rated it NIT. Fix: change the comment to \"(bootstrap)\".\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:372 | severity=NIT | confidence=4\n  PROBLEM: The swap file is protected only by `umask 077`, which applies to newly created files, so a pre-existing /swapfile keeps its looser mode. add_swap only checks SwapTotal. The previous autofix claimed to add `chmod 600` but head 5c424e9 lacks it.\n  WHY: swapon only warns about insecure permissions, so swapped-out memory could be readable by any local user. Fix: add `&& chmod 600 \"${file}\"` before `mkswap`. HARDENING_RISK_SCORE: 1.\n- tools/runner_scaler/bootstrap/runner-boot.sh:915-916 | severity=NIT | confidence=5\n  PROBLEM: The comment says pages swapped out during a warm spare's wait are left out of swapped_out_mb, but the baseline is taken at line 916 before run.sh starts, and job_resources_report subtracts only that baseline (lines 840-845).\n  WHY: The comment contradicts the agents.d fragment and the comment at line 833, so operators would misread swapped_out_mb. Fix: change the comment to \"(bootstrap)\".\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:372 | severity=NIT | confidence=3\n  PROBLEM: `umask 077` only sets the mode of a newly created file, so an existing /swapfile keeps its old mode. The `chmod 600` that the previous autofix claimed is not in the file.\n  WHY: Only a leftover /swapfile on a baked image or warm droplet could be affected, and droplets are fresh and single-use, so this is unlikely. It is hardening only (HARDENING_RISK_SCORE 1).\n- tools/runner_scaler/bootstrap/runner-boot.sh:915-918 | severity=NIT | confidence=5\n  PROBLEM: The comment says a warm spare's wait is left out of swapped_out_mb, but the baseline at line 916 is written before run.sh starts at line 918, so only bootstrap swapping is excluded.\n  WHY: The measurement itself is correct, but the comment misleads operators. Fix: change the comment to \"(bootstrap)\".\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:915-918 | severity=NIT | confidence=5\n  PROBLEM: The comment says swap during a warm spare's wait is left out of swapped_out_mb, but the baseline is taken before that wait. job_resources_report() filters usage samples from the \"Running job\" line at lines 817-828.\n  WHY: Swap used while the runner waits for a job is included in the reported total, so the field does not match the stated measurement window.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:372 | severity=NIT | confidence=3\n  PROBLEM: `umask 077` only sets the mode of a newly created file, and neither `fallocate` nor `mkswap` changes permissions on an existing /swapfile. The `chmod 600` that autofix run 52389262199 claimed is absent.\n  WHY: On a droplet with a pre-existing loosely-permissioned /swapfile, swap is activated on a file other local users can read. Fix: add `&& chmod 600 \"${file}\"` before `mkswap`. HARDENING_RISK_SCORE: 1.\n- tools/runner_scaler/bootstrap/runner-boot.sh:915-918 | severity=NIT | confidence=5\n  PROBLEM: The comment says a warm spare's wait is left out of swapped_out_mb, but the baseline at line 916 is written before run.sh starts at line 918, and job_resources_report() at lines 840-845 counts everything after it. The `(bootstrap)` wording that autofix run 52389262199 claimed is absent.\n  WHY: An operator reading swapped_out_mb from a warm spare's report would misread the measurement window.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "889474b01537ae68312cf696f495ca4adf18e4379a19084cd97fc40f2be2f7c8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12435,
+    "run_id": "52393022909",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52393022909",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228221352_15aa4f5769",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12435,
+    "run_id": "52393022909"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T22:13:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

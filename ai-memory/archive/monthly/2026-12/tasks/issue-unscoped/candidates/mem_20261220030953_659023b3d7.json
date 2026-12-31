@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"when a conflict hunk is pure append on both sides (the base is empty, or one side's line is a strict prefix of the other in the same paragraph), keep both sides, then run the touched test files. Use the model only for the rest.\"\n  expected_change_site: `scripts/review_conflict_prepare.sh`, `_conflict_prepare_additive_kind` (lines 1506-1523) and the additive pre-pass eligibility loop\n  confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: `_conflict_prepare_additive_kind` admits only documents and selected test-file names, not other text source files such as ordinary `*.py` files, and `test_ineligible_paths_are_left_to_the_model` explicitly verifies that an additive conflict in `src/feature.py` is left for the model (openai_gpt-6-luna, SEVERITY: MAJOR), `_conflict_prepare_additive_kind` echoes a kind only for `*.md|*.txt|*.rst` and the enumerated test-file patterns; any other unmerged path (e.g. `src/feature.py`, `scripts/foo.sh`) is skipped in the pre-pass loop (line 1628) even when every conflict hunk meets the pure-append condition, so it goes to the model instead of being kept (z-ai_glm-5_3-flash, SEVERITY: NIT; it calls this a documented, deliberate scope narrowing with a safe fallback to the model). Severity disagreement: MAJOR vs NIT, so the highest (MAJOR) applies. anthropic_claude-opus-5_5 explicitly declined to raise this gap: both incidents in the issue were documentation and test-file conflicts, the narrower scope is documented in the README and the agents.d fragment, and it fails safe.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \u201cWhen a conflict hunk is pure append on both sides,\u201d keep both sides and use the model only for the remaining conflicts.\n  Expected change site: `scripts/review_conflict_prepare.sh`, `_conflict_prepare_additive_kind` and the additive pre-pass eligibility loop.\n  Evidence of absence: `_conflict_prepare_additive_kind` admits documents and selected test-file names, but not other text source files such as ordinary `*.py` files. The test `test_ineligible_paths_are_left_to_the_model` explicitly verifies that an additive conflict in `src/feature.py` is left for the model, so the pre-pass does not handle every pure-append conflict described by the requirement.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP:\n  Requirement: \"when a conflict hunk is pure append on both sides (the base is empty, or one side's line is a strict prefix of the other in the same paragraph), keep both sides, then run the touched test files. Use the model only for the rest.\"\n  Expected change site: `scripts/review_conflict_prepare.sh`, `_conflict_prepare_additive_kind` (lines 1506-1523)\n  Evidence of absence: `_conflict_prepare_additive_kind` echoes a kind only for `*.md|*.txt|*.rst` and the enumerated test-file patterns; any other unmerged path (e.g. `src/feature.py`, `scripts/foo.sh`) is skipped in the pre-pass loop (line 1628) even when every conflict hunk meets the pure-append condition, so it goes to the model instead of being kept. The delivery documents this file-type restriction (README `CONFLICT_ADDITIVE_PREPASS_ENABLED` row, `changelog.d/11513-integration-conflict-rearm.md`, `agents.d/11513-integration-conflict-rearm.md`), the issue's own examples are a README paragraph and tests appended to a test file, and the fallback is the model path the issue itself designates, so this is a scope-narrowing interpretation rather than a missing implementation of the issue's cited cases.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "157106bc54faf489d220a8a053f10d415f810e11bfbf9216a1fa9ea222187d9f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11524,
+    "run_id": "50572599073",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50572599073",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220030953_659023b3d7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11524,
+    "run_id": "50572599073"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T03:09:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

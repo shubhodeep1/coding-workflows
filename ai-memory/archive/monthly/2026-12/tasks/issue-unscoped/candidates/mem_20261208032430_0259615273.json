@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:3792-3795 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6_2-sol]\n  PROBLEM: The timing comment treats the 19m09s shard time from run 47921070076 as a bound for leg 14 after the swap, but the shard uses collection position modulo 32 (line 3646) and the new tests change that assignment.\n  WHY: Replaying the cited timings gives 26m51s before setup, already above the 22m30s budget-watch threshold, so the new leg's margin is unverified. The reviewer labelled this a NIT, which maps to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- .github/workflows/ci.yml:3792-3795 (shard assignment at line 3646) | severity=low | confidence=5\n  PROBLEM: The comment treats the 19m09s shard time from run 47921070076 as a bound for leg 14 after the swap, but the shard uses collection position modulo 32 and the new tests change that assignment.\n  WHY: Replaying the cited timings gives 26m51s before setup, already above the default 22m30s budget-watch threshold. The new leg's timeout margin is unverified until a full CI run measures it. The reviewer labelled this a NIT.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7360e8939eaefb73179a1ba3d53b09378a168ffdc8544b6d537b62f9a84fcc14",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10887,
+    "run_id": "47968262525",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47968262525",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208032430_0259615273",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10887,
+    "run_id": "47968262525"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T03:24:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

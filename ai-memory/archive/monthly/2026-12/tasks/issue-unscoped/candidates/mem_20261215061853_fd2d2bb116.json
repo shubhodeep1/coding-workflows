@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/operator_step_issue.py:835 | severity=low | confidence=2\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: The `tick` guard `elif _unticked_steps(body) and not _is_release_entry(body):` only sees unticked steps in the `**Title**` shape. A body whose unticked `- [ ]` lines have another shape falls through to the ancestry path, where `_render_ticked` ticks every `- [ ]` line. `resolve` refuses the same body as `not_release`.\n  WHY: `tick` fails open where `resolve` fails closed, which contradicts the \"same rule as resolve\" claim. Neither reviewer found a current writer that can reach this: `clean()` in scripts/activation_verify.sh:213-219 stops a title spanning lines. Severity is NIT per z-ai_glm-5_3-flash and hardening only per anthropic_claude-opus-5_5.\n- scripts/operator_step_issue.py:835 | severity=low | confidence=2\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: The `tick` guard omits the `RELEASE_ENTRY_KEY_RE` key-shape check that `resolve` applies at :1353. A sourced entry whose key is not `pr-<n>` or `project-<n>` is classified differently by the two paths.\n  WHY: The two paths diverge only if a future writer uses another key shape. `scripts/activation_verify.sh` uses `pr-`/`project-` keys, and `_is_release_entry` still gates person steps. Severity is NIT per z-ai_glm-5_3-flash and hardening only per anthropic_claude-opus-5_5.\n- README.md:4821 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: The new \"Operator-step auto-resolve\" bullet names two ways to clear a held entry, a person ticking it or `/deploy-activate`. It omits `operator_step_issue.py done`, which the docstring and the agents.d fragment also name.\n  WHY: This is a documentation mismatch only. Severity is NIT per z-ai_glm-5_3-flash and hardening only per anthropic_claude-opus-5_5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/operator_step_issue.py:835 | hardening\n  PROBLEM: The guard relies on `_unticked_steps(body)` being non-empty. A sourced entry whose only unticked lines are `- [ ]` in a shape other than `**Title**` takes the ancestry path, and `_render_ticked` ticks them. `resolve` refuses the same body as `not_release` (lines 1351-1353).\n  WHY: The two paths do not follow the same rule for that shape. The reviewer judged it unreachable from the only sourced writer. The suggested one-line fix is `elif any(line.startswith(\"- [ ]\") for line in body.split(\"\\n\")) and not _is_release_entry(body):`.\n- scripts/operator_step_issue.py:835 | hardening\n  PROBLEM: `resolve` also requires `RELEASE_ENTRY_KEY_RE.match(key)` (line 1353) and `tick` does not.\n  WHY: A sourced entry with a key other than `pr-<n>` or `project-<n>` would be classified differently by the two paths. The suggested fix is to add `not RELEASE_ENTRY_KEY_RE.match(key) or` to the condition.\n- README.md:4821 | hardening\n  PROBLEM: The new bullet omits `operator_step_issue.py done` as a way to clear a held entry.\n  WHY: This is a documentation mismatch only.\n- Overall, the reviewer reported NONE in every category, including TASK COMPLETENESS / INTENT GAPS, and gave HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/operator_step_issue.py:835 (vs :1353) | severity=NIT | confidence=2\n  PROBLEM: The `tick` `not_release` branch omits the `RELEASE_ENTRY_KEY_RE` check that `resolve` applies, so the two paths diverge for a sourced entry whose key is not `pr-`/`project-` shaped.\n  WHY: A future writer using another key shape would have its entry auto-ticked by the promote cycle while `resolve` holds it. `_is_release_entry` still gates every key, so no person step can be ticked through this.\n- scripts/operator_step_issue.py:835 (vs :1217-1231, :771-775) | severity=NIT | confidence=2\n  PROBLEM: The guard only sees unticked steps that `UNTICKED_STEP_RE` parses. A malformed unticked `- [ ]` line gives an empty step list, falls to the ancestry path, and `_render_ticked` ticks it, while `resolve` fails closed.\n  WHY: `tick` fails open where `resolve` fails closed. The reviewer could not verify reachability from any current writer.\n- README.md:4821 | severity=NIT | confidence=4\n  PROBLEM: The bullet names two clearing paths. The docstring (`scripts/operator_step_issue.py:46-47`), the agents.d fragment and the PR description name three, including `operator_step_issue.py done`.\n  WHY: The documentation is incomplete. An operator reading only the README would not know `done` closes a held entry.\n- Overall, the reviewer reported NONE for TASK COMPLETENESS / INTENT GAPS and said all PR deliverables are present.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2c528c4b7ffb690dfde88626aea08f05a758131801479364989a5c8195f77244",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11329,
+    "run_id": "49470825923",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49470825923",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215061853_fd2d2bb116",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11329,
+    "run_id": "49470825923"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T06:18:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

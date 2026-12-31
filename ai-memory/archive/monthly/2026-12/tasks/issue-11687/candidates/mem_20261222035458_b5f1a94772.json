@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Clarification required\n\nClarification required before planning. The decided Q2:A branch can't be reached from this issue as it is written.\n\n**Planning ref:** `main` at `febb4f7658ba843acb90a3b49fd898228cb45899`. The `Integration branch mismatch:` line says `unknown`, and the integration branch metadata is empty.\n\n**What I checked in the repository:**\n- **The row is missing the sentence.** `README.md` line 3830 is the `OPERATOR_STEP_DAILY_TICK_ENABLED` row. It has `main`'s newer wording (the `human_steps` release-step clause, auto-merge steps that stay open, and how a file path is told apart from a repository name). It does not have the #10717 gate-entry sentence (\"Gate entries (`approve-<n>`, `merge-<n>`, #10717) are judged only by rule `item_resolved` \u2026\").\n- **The code isn't on `main`.** No file under `scripts/`, `tests/` or `README.md` contains `item_resolved`. This confirms the answer's premise.\n- **Implement would pick `main`.** Implement chooses its base branch in `scripts/resolve_integration_ref.sh`, in the \"Integration branch:\" lookup that runs from `.github/workflows/implement.yml` (around lines 914\u2013946). It uses `orchestrator/project-10453` only when one of these is true:\n  - the issue body has an `Integration branch:` line or a `Target branch:` line naming it, read by `extract_integration_branch()`;\n  - the body has a `Tracking issue: #N` line, and that tracking issue declares the branch;\n  - the issue is a CI-triage issue.\n\n  This issue body has none of these. It is a standalone drift-audit issue that isn't orchestrator-managed. So implement would check out `main` and open the pull request against `main`. Implement only writes files and opens one pull request, so it can't change its own base branch.\n\n**Conflict:** Q2:A says the sentence goes on `orchestrator/project-10453`, the head of PR #10511. If I plan the edit as Q2:A says, implement would land it on `main` instead. `main` would then document gate-entry behaviour it doesn't have, which is the outcome Q2:A was chosen to avoid. A plan can't satisfy both the decided answer and how routing works today.\n\n> **Q3: How should the restored #10717 gate-entry sentence reach the branch that carries the `item_resolved` code, given that this issue currently routes implement to `main`?**\n>\n> Choices:\n> - **A** \u2014 Wait for PR #10511 to merge, then add the sentence to `main`'s current `OPERATOR_STEP_DAILY_TICK_ENABLED` row. The re-plan emits `WAITING: pr=shubhodeep1/coding-workflows#10511` and resumes on its own after the merge, so no one has to step in. The cost is a short gap after the merge where `main` has the code but not the sentence. (RECOMMENDED)\n> - **B** \u2014 An operator adds the line `Integration branch: orchestrator/project-10453` to this issue body and re-posts `/answer`. Planning and implement then run on the integration branch and the pull request targets it, as Q2:A intended. If #10511 merges before that happens, choose A instead.\n> - **C** \u2014 Land the sentence on `main` now, before the `item_resolved` code is there. Not recommended: `main` would document behaviour it doesn't have.\n>\n> Reply: `Q3: A`\n\n**The edit itself, whichever route is chosen:** one change to `README.md`. In the `OPERATOR_STEP_DAILY_TICK_ENABLED` row, add the #10717 sentence right after \"`false` restores today's behaviour (no daily tick, no API call).\" and before the row's closing ` |`. Keep every existing clause as it is. Before writing it, check the gate-label list and the 10-item read cap against the constants in `scripts/operator_step_issue.py` on the target branch. Add a fragment at `changelog.d/11687-operator-step-gate-docs.md`. Leave `scripts/verify_integration_fingerprints.py`, its tests and the quarantined fingerprint record alone.\n\n**Assumptions:** I read the decided Q1:A / Q2:A as binding. I didn't read the integration branch's copy of `README.md` or `scripts/operator_step_issue.py`, because they aren't on this ref.\n\n**Missing context:** whether `orchestrator/project-10453` already has the sentence in its current row. If it does, routes A and B both end with no change.\n\nPLAN_SELF_CHECK: BLOCKER: the issue body has no Integration branch line, so implement would target main, not orchestrator/project-10453 as decided Q2:A requires\nSTATUS: NOT_CLEAR\nReply with:\n/answer",
+  "fingerprint": "8a1fb7df08e7c6eb21c63cc23a51f35ceaf96e21ef7b82f8263cef65b59071b9",
+  "lineage": {
+    "issue_number": 11687,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50964718968",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50964718968",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11687"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261222035458_b5f1a94772",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11687,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50964718968"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Plan requested re-clarification for issue #11687",
+  "timestamps": {
+    "created_at": "2026-12-22T03:54:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

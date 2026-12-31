@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:990,1210,2221,2471 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Part 3 of the heal tests runs nowhere in a held delta run whose delta_owner_jobs names orchestrate-poll but not tests-heal-plan-and-validation, because the heal job is skipped and poll group 0 no longer carries part 3.\n  WHY: Severity is the highest across reviewers: MAJOR from sonnet, luna and glm, rated NIT by anthropic_claude-opus-5_5 (see the NIT entry for the comment and anthropic_claude-opus-5_5's disagreement); coverage in that delta shape silently drops and the docs still claim otherwise.\n- .github/workflows/ci.yml:2464-2466 (also 1040-1046, 979-980, 2451-2456, 2462-2463) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Step-placement comments still say part 3 runs in poll group 0 and that an orchestrate-poll-only held delta run \"still runs these parts\", which is now false.\n  WHY: These comments are contract documentation; opus-5_5 rated it NIT and said the coverage loss is an accepted side effect, not a defect (luna called the 2464-2466 claim incorrect inside its MAJOR finding).\n- tests/test_ci_poll_test_sharding.py:6590-6591 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  PROBLEM: HEAL_11763_MOVED_PARTS now holds only part 2, so the group-uniqueness assertion is always true and the comment about \"two moved parts\" is wrong.\n  WHY: The test passes without checking the invariant it describes, which gives false assurance.\n- .github/workflows/ci.yml:1209-1210 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The \"(moved part 3)\" step has an implicit success() guard, so it is skipped when part 1 fails in the same job.\n  WHY: A second heal regression is reported only after the first is fixed; this is a small signal loss, and a `!cancelled() &&` guard would restore independence.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:2464-2466, 1040-1046, 979-980 | severity=NIT | confidence=4\n  PROBLEM: Comments still say part 3 runs in orchestrate-poll group 0 and that an orchestrate-poll-only held delta run \"still runs these parts\"; only part 2 does now.\n  WHY: Nothing breaks at runtime; the heal tests were never selected in that delta shape, so the opus reviewer disagrees with the pass-1 MAJOR/high rating.\n- tests/test_ci_poll_test_sharding.py:6590-6591 | severity=NIT | confidence=4\n  PROBLEM: HEAL_11763_MOVED_PARTS holds only part 2, so the assertion is always true and the comment describes two moved parts that no longer exist.\n  WHY: The test no longer checks the group-separation invariant it describes.\n- .github/workflows/ci.yml:1209-1210 | severity=NIT | confidence=3\n  PROBLEM: The implicit success() on the part 3 step skips it when part 1 fails in the same job.\n  WHY: A second separate heal regression is shown only after re-running CI; the signal loss is small.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:990, 2221, 1210 | severity=MAJOR | confidence=4\n  PROBLEM: Part 3 of the heal tests runs in a held delta run only when the heal job is a delta owner, so a delta run naming orchestrate-poll but not the heal job runs part 3 nowhere.\n  WHY: Held-delta coverage changed versus before the PR (group 0 ran part 3), and neither the changelog nor the comments say so.\n- .github/workflows/ci.yml:2464-2466, 1040-1046, 2451-2456 | severity=NIT | confidence=4\n  PROBLEM: Comments still describe part 3 as running in group 0, and the 2464-2466 claim is false for part 3.\n  WHY: Maintainers will assume part 3 still runs when only orchestrate-poll is a delta owner.\n- tests/test_ci_poll_test_sharding.py:6590 | severity=NIT | confidence=4\n  PROBLEM: HEAL_11763_MOVED_PARTS now holds only part 2, so the assertion is always true and the comment still says \"two moved parts\".\n  WHY: The test passes without checking anything.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:990, 1210, 2221, 2471 | severity=MAJOR | confidence=5\n  PROBLEM: Part 3 is skipped in a held delta run when delta_owner_jobs contains orchestrate-poll but not tests-heal-plan-and-validation, because the heal job's condition at line 990 excludes the run and the poll job now holds only part 2.\n  WHY: The step guard at 1210 would allow it, but the containing job is skipped, so part 3 runs nowhere; the comment at 2464-2466 wrongly says the poll job still runs \"these parts\".\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:1205-1213, 990, 2221 | severity=MAJOR | confidence=5\n  PROBLEM: In a held delta run naming orchestrate-poll but not the heal job, the poll job runs while the heal job is skipped, so the \"(moved part 3)\" step runs nowhere.\n  WHY: Part 3 was covered in poll group 0 before this PR, so roughly one third of the heal contract tests are silently dropped; the comment at 2464-2466 and changelog.d/12288-heal-part-three-to-heal-job.md line 6 now state a guarantee that no longer holds.\n- .github/workflows/ci.yml:2451-2466 | severity=NIT | confidence=4\n  PROBLEM: The poll-job comment block still says in the present tense that group 0 runs part 3, followed by the #12288 correction.\n  WHY: Documentation only; a maintainer rebalancing from it would look for a part 3 step no longer in this job.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "20efaa006ac19dfb146cb8b9d106f423434a94a7ef9dc688ec0ac9ec9f1595ba",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12308,
+    "run_id": "52191976450",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52191976450",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228002252_3861ec43b9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12308,
+    "run_id": "52191976450"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T00:22:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11281,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11281\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11283\",\"pr_number\":11283,\"branch\":\"ai/issue-11281\",\"run_id\":\"49274301556\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/49274301556\",\"changed_files\":[\"agents.d/11281-auto-merge-optional-failing-check.md\",\"changelog.d/11281-auto-merge-optional-failing-check.md\",\"scripts/pr_checks_lib.sh\",\"scripts/review_enable_auto_merge.sh\",\"tests/test_pr_checks_lib_optional_failing_check.py\"]}",
+  "fingerprint": "d2b916e5414567f5738c634a6817208bf7d15b8452ff6d35c1a755262684810e",
+  "lineage": {
+    "issue_number": 11281,
+    "parent_ids": [],
+    "pr_number": 11283,
+    "run_id": "49274301556",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49274301556",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11283"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261214115930_aa165785d9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11281,
+    "level": "run",
+    "pr_number": 11283,
+    "run_id": "49274301556"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11281: https://github.com/shubhodeep1/coding-workflows/pull/11283",
+  "timestamps": {
+    "created_at": "2026-12-14T11:59:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

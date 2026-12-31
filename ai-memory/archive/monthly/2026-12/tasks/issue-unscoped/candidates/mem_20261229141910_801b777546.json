@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/droplet-git-stall-watchdog.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The claim \"the watch never ends a fetch the low-speed limit lets run\" was true at 16 passes but is false at 8 passes, because a fetch with a silent phase of 8 to 15 minutes is ended by the watch although curl's low-speed limit would allow it.\n  WHY: The 8-pass limit (about 480 to 540 s) fires before the 900 s `http.lowSpeedTime`, so the absolute guarantee in the fragment is stale. All three reviewers rated it NIT.\n- tools/runner_scaler/bootstrap/runner-boot.sh:352-355 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `configure_git_transport` comment still says 900 s is kept above the longest silent gap of a normal fetch, but on droplets the watch now ends a silent fetch after 8 passes.\n  WHY: The comment is stale and names the wrong limit for someone tuning `http.lowSpeedTime` or diagnosing a `git_stall_ended` report. Behaviour is unchanged. All three reviewers rated it NIT.\n- tools/runner_scaler/bootstrap/runner-boot.sh:352-354,489,508 | severity=high | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: A normal fetch whose server-side pack phase runs 8 to 15 minutes is SIGTERM'd by the 8-pass watch, and the retry meets the same silent phase and is ended again.\n  WHY: `http.lowSpeedTime=900` was sized to tolerate such gaps, and the watch now fires inside that window. The reviewer rated it MAJOR. The other reviewers describe the same behaviour as an accepted tradeoff and rated it NIT, so the severities disagree.\n- tools/runner_scaler/bootstrap/runner-boot.sh:468,472,508,518 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The 8-pass limit can terminate a fetch that is still receiving data. At 200 B/s the helper passes 96,000 bytes in 8 minutes, below the 100,000-byte threshold, so the watch sends SIGTERM.\n  WHY: A slow but active fetch can be interrupted before the 900 s `http.lowSpeedTime`, using up the step's retry time. Two other reviewers explicitly disputed this, saying the idle test is cumulative over the idle streak. The reviewer rated it MAJOR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/droplet-git-stall-watchdog.md:2 | severity=NIT | confidence=4\n  PROBLEM: The claim \"never ends a fetch the low-speed limit lets run\" was true at 16 passes but is false at 8 passes. A fetch with a silent server-side phase of 8 to 15 minutes gets SIGTERM from the watch.\n  WHY: `stalled_git_fetches` (runner-boot.sh:468) lists the helper at idle >= 8 (runner-boot.sh:472, called with 8 at runner-boot.sh:508), which is about 480 to 540 s, before curl's 900 s limit. The PR states this tradeoff itself, in agents.d/droplet-git-silent-download.md:2.\n- tools/runner_scaler/bootstrap/runner-boot.sh:352-354 | severity=NIT | confidence=4\n  PROBLEM: The comment \"Keep 900 s above the longest silent gap...\" is unchanged and misstates which limit bounds a silent gap on droplets. The old watch comment tying the two limits together was removed at lines 491-494.\n  WHY: Behaviour does not change, but someone tuning `http.lowSpeedTime` or diagnosing a `git_stall_ended` report is told the wrong limit applies.\n- Not adopted: openai_gpt-6-luna's MAJOR finding, because the idle test is cumulative over the idle streak (runner-boot.sh:468, 471).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:352-355 | severity=NIT | confidence=4\n  PROBLEM: The comment says 900 s is kept above the longest silent gap of a normal fetch, but the 8-pass watch (about 480 s) is now below it.\n  WHY: This is a comment-only mismatch. Operators reading it would expect a silent fetch of 8 to 15 minutes to be allowed.\n- agents.d/droplet-git-stall-watchdog.md:2 | severity=NIT | confidence=4\n  PROBLEM: The sentence \"...the watch never ends a fetch the low-speed limit lets run\" was true at 16 passes. At 8 passes it holds only for a fetch that keeps moving data.\n  WHY: This is documentation drift, and the behaviour change is intended. The fragment overstates what the watch guarantees.\n- Not adopted: the pass-1 MAJOR finding that downloads meeting `http.lowSpeedLimit` count as idle, because the idle test is cumulative.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:468,472,508,518 | severity=MAJOR | confidence=4\n  PROBLEM: The reduced 8-pass limit can terminate a fetch that is still receiving data. For example, at 200 B/s the helper passes 96,000 bytes over 8 minutes, below the 100,000-byte threshold, so with low CPU use the idle count reaches 8 and the watch sends SIGTERM.\n  WHY: A slow but active fetch can be interrupted before `http.lowSpeedTime` reaches 900 s, using up the step's retry time and possibly causing checkout to fail. This contradicts the PR description.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/droplet-git-stall-watchdog.md:2 | severity=NIT | confidence=4\n  PROBLEM: The clause \"the watch never ends a fetch the low-speed limit lets run\" is false at 8 passes. The watch now fires first for any fetch under 100 kB per pass with under 1 s of git CPU. The same stale reasoning remains in the comment at runner-boot.sh:393.\n  WHY: At 16 passes curl always aborted first. Now the watch ends such fetches about 7 minutes earlier than the low-speed abort, and the fragment overstates the guarantee.\n- tools/runner_scaler/bootstrap/runner-boot.sh:352-354,489,508 | severity=MAJOR | confidence=3\n  PROBLEM: During a server-side packing phase the idle condition at line 468 is met every pass. The watch ends the helper at 8 passes, inside the window that `http.lowSpeedTime=900` was sized to tolerate. A fetch whose pack phase runs 8 to 15 minutes is SIGTERM'd, and `actions/checkout` retries into the same delay.\n  WHY: A legitimate slow-pack fetch is killed mid-flight on every attempt. Previously curl's 900 s abort was the binding limit.\n- tools/runner_scaler/bootstrap/runner-boot.sh:352-354 | severity=NIT | confidence=4\n  PROBLEM: The comment still presents 900 s as the limit bounding the longest silent gap, but on droplets the effective bound is now the watch's 8 passes (about 8 minutes).\n  WHY: There is no runtime failure, but the comment misleads operators about which limit ends a slow fetch first.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2bf5c19e88a18f8fac4ba4b90f03a5132ed2d306d68cff3ba21ef0b51ecd1fbb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12512,
+    "run_id": "52534520120",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52534520120",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229141910_801b777546",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12512,
+    "run_id": "52534520120"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T14:19:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

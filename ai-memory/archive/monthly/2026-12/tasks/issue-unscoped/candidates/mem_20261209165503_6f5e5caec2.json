@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"List every PR the item's trusted comments or timeline cross-reference.\"\n  expected_change_site: `scripts/unblock_judge.sh` `UNBLOCK_OWN_PR_GRAPHQL_QUERY` / `unblock_resolve_cross_ref_prs()` and `scripts/unblock_actions.py` `cross_referenced_prs()`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The query includes only `CROSS_REFERENCED_EVENT` timeline entries and limits them to the last 50 events; the parser does not inspect trusted comments and stops after 20 PRs. Comment-only references and PRs beyond those caps therefore do not reach the judge context. The linked issue does not defer this requirement. (anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash did not flag this gap. Both say the ledger records it as an accepted residual (iss_5697a27691529e30 / iss_cfc1f6e11bab5a65) that the review-blocked judge decided as merge_with_followup, and that the last run diff does not change that evidence.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"List every PR the item's trusted comments or timeline cross-reference.\"\n  Expected change site: `scripts/unblock_judge.sh` `UNBLOCK_OWN_PR_GRAPHQL_QUERY` / `unblock_resolve_cross_ref_prs()` and `scripts/unblock_actions.py` `cross_referenced_prs()`.\n  Evidence of absence: The query includes only `CROSS_REFERENCED_EVENT` timeline entries and limits them to the last 50 events; the parser does not inspect trusted comments and stops after 20 PRs. Comment-only references and PRs beyond those caps therefore do not reach the judge context. The linked issue does not defer this requirement.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fbadeaa880eac58ee37202dd70be908eb6349e7a4b79fbc104b1fe09ba2cb68e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10885,
+    "run_id": "48342593402",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48342593402",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209165503_6f5e5caec2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10885,
+    "run_id": "48342593402"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T16:55:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

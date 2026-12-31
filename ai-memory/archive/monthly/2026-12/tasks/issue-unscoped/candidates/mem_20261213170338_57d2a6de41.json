@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_poll_test_sharding.py:7245-7248 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The MovedPollGroupZero10375StepsContractTest docstring still says the self-test step moved \"on to leg 4\" and that MovedSystemPythonLegFourteen11156StepsContractTest pins its live leg. The live leg is now 6, pinned by MovedSystemPythonLegSix11156RepairStepsContractTest.\n  WHY: No test fails, but the stale history note points readers to the wrong leg and class. Both reviewers rated it NIT.\n- tests/test_ci_poll_test_sharding.py:9659-9661 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above PROMOTE_10894_MAX_GUARDED_STEPS_PER_LEG says leg 4 runs the self-test step. Leg 6 runs it now, and leg 4 carries four guarded steps (three swapped steps plus the #11196 fast-fail step).\n  WHY: No test fails, but the comment records which legs are taken. The stale text could steer the next step move onto the wrong leg and repeat the leg-collision error. Both reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_ci_poll_test_sharding.py:7245-7248 | severity=NIT | confidence=4\n  PROBLEM: The MovedPollGroupZero10375StepsContractTest docstring still says leg 4 is the live leg and points to the wrong class. The fix is to append \"and the #11156 repair on to leg 6;\" and name MovedSystemPythonLegSix11156RepairStepsContractTest as the class that pins the live leg.\n  WHY: No test fails. The text only sends the reader to the wrong class.\n- tests/test_ci_poll_test_sharding.py:9659-9661 | severity=NIT | confidence=4\n  PROBLEM: The comment above PROMOTE_10894_MAX_GUARDED_STEPS_PER_LEG = 3 still says leg 4 runs the self-test step. Leg 6 runs it, and leg 4 carries four guarded steps.\n  WHY: No test fails today. A later reader placing the next moved step would treat leg 4 as unavailable and leg 6 as free.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_poll_test_sharding.py:7245-7248 | severity=NIT | confidence=4\n  PROBLEM: The MovedPollGroupZero10375StepsContractTest docstring still says the self-test step moved \"on to leg 4\" and that MovedSystemPythonLegFourteen11156StepsContractTest pins its live leg. The live leg is 6, pinned by MovedSystemPythonLegSix11156RepairStepsContractTest (lines 8108-8117).\n  WHY: No test fails, but a reader would treat leg 4 as occupied and leg 6 as free, which is the reverse of the current layout.\n- tests/test_ci_poll_test_sharding.py:9659-9661 | severity=NIT | confidence=4\n  PROBLEM: The comment says \"since #11156 leg 4 runs it [the self-test], and leg 14 runs three moved steps\". Leg 6 runs the self-test now, and leg 4 runs the three swapped steps plus the #11196 fast-fail step. Leg 14 is unchanged.\n  WHY: The stale text could steer the next step move onto leg 4 (already at the cap) and repeat the leg-collision error behind run 49118218994.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "213eae0684e03f428adc55d5dad8687f4e775e5c5566ce8feffa312a27c85098",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11236,
+    "run_id": "49136700320",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49136700320",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213170338_57d2a6de41",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11236,
+    "run_id": "49136700320"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T17:03:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

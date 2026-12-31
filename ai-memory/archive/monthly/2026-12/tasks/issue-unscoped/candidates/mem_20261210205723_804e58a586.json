@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal_intake.sh:5162\u20135164, 5191\u20135204 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The search asks for only 10 results and then drops those that mention the run ID only in comments, so comment-only hits can fill the page before an issue whose title or body names the run ID is returned.\n  WHY: If 10 comment-only matches come before the relevant issue, the intake discards all of them and leaves that issue out of `existing_issues`, so the dedup gate can miss the duplicate and allow another heal issue to be filed. The source severity was MAJOR, mapped here to high; anthropic_claude-opus-5_5 rejected this as a defect and listed it only as optional hardening because issue #10928 sets the query and cap, and z-ai_glm-5_3-flash did not re-flag it because it was \"previously adjudicated\".\n- tests/test_heal_isolated_editor.py:1187 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: Three CI check-runs fail on head 1e07f0a4 with `assert 482042 < 480000`: `tests-system-python (2)`, `tests-heal-plan-and-validation`, and `lint`, which only rolls up the other two. CI measures the implement workflow expanded from the merge with main (base f130a20ee97d33de52b8e054011521eb9db707fa).\n  WHY: This PR changes neither `.github/workflows/implement.yml`, any `scripts/implement_step_*.sh`, nor this test, and all of them are outside its files_touched grant, so the gate stays red until main moves inline `run:` bodies out of implement.yml. The source severity was NIT, mapped here to low; the reviewer says the editor should not change anything.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:line 1187, `assert len(workflow.encode()) < 480_000` in test_implement_workflow_maps_exit_43_to_repro_not_fixed | severity=NIT | confidence=4\n  PROBLEM: Three CI check-runs fail on head 1e07f0a4 with `assert 482042 < 480000`: `tests-system-python (2)`, `tests-heal-plan-and-validation`, and `lint`, which only rolls up the other two. CI measures the implement workflow expanded from the merge with main (base f130a20ee97d33de52b8e054011521eb9db707fa). This PR changes neither `.github/workflows/implement.yml`, any `scripts/implement_step_*.sh`, nor this test, and all of them are outside its files_touched grant.\n  WHY: The CI gate stays red on this head until main moves inline `run:` bodies out of implement.yml and this PR is re-run against the new base. \u00a724 forbids raising the guard. Earlier rounds accepted this as out of scope, and it is listed only because the CI-failure rule requires every failed check to be reported. The editor should not change anything here.\n- HARDENING (not a defect): scripts/workflow_failure_heal_intake.sh:`_heal_dedup_gate_run_id_matches`, the `gh_retry gh api --method GET search/issues -f q=\"repo:${rid_repo} is:issue is:open \\\"${rid_id}\\\"\"` call (about line 5162) | HARDENING_RISK_SCORE: 1\n  PROBLEM: The search also matches comments, and the 10-result page is cut before the title/body filter runs, so issues that mention the run id only in comments can use up result slots.\n  WHY: Suggested fix: add the qualifier `in:title,body` to the query and update `_run_id_query` in tests/test_heal_intake_dedup_gate.py and the stub's `' is:open \"'` match in tests/test_workflow_failure_heal.py (about 3 lines). This departs slightly from the query text in issue #10928, so apply it only if the owner agrees. The pass-1 gpt-6-luna finding (scripts/workflow_failure_heal_intake.sh:5162-5164 and 5201-5204) was not adopted as a defect.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/workflow_failure_heal_intake.sh:5162\u20135164, 5191\u20135204 | severity=MAJOR | confidence=4\n  PROBLEM: The search requests only 10 results, then filters out results that mention the run ID only in comments. Because the search also returns comment matches, those results can fill the page before an issue whose title or body names the run ID is returned.\n  WHY: When 10 comment-only matches precede the relevant issue in search results, the intake discards all 10 and omits the relevant issue from `existing_issues`. The dedup gate can then miss the duplicate and allow another heal issue to be filed.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e3cdbed72cf4e6ba76e832219ee1f2a97b44535b9b21e58fd74ecd37886d2a4b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10936,
+    "run_id": "48641709615",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48641709615",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210205723_804e58a586",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10936,
+    "run_id": "48641709615"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T20:57:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

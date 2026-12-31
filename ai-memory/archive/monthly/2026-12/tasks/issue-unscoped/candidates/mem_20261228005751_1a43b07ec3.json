@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_final_ci_failed.sh:84-90 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The header comment \"Any other verdict, a classifier error or timeout (120 s), attempt >= 2, or a switch off keeps the hand-back\" still says every attempt >= 2 keeps the hand-back, but the next sentence (\"Issue #12229: on attempt >= 2 the classifier runs only when the stale-workflow deferral below is allowed...\") lets stale-workflow verdicts on later attempts defer to the base sync, so the two sentences contradict each other.\n  WHY: The bug is in a comment only and has no runtime effect, because the code at lines 329-375 behaves as the issue describes, but the comment can mislead maintainers about the attempt-2 contract; all four reviewers rated it NIT (mapped here to low) and their confidence ranged from 2 to 5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_final_ci_failed.sh:lines 85-90, header comment | severity=NIT | confidence=2\n  PROBLEM: The first sentence (\"Any other verdict, a classifier error or timeout (120 s), attempt >= 2, or a switch off keeps the hand-back\") says any attempt of 2 or more keeps the hand-back, but the added sentence says a stale-workflow verdict on attempt 2 or later is deferred to the base sync, so the two contradict each other.\n  WHY: Comment only, so nothing fails at runtime, but a maintainer could misread the contract; the fix is to say \"attempt >= 2 (for the infra verdicts)\".\n- HARDENING: scripts/ci_cancelled_rerun.py:classify_run_cli, the block that starts `if \"--attempt\" in args: index = args.index(\"--attempt\")`\n  PROBLEM: `args.index(\"--attempt\")` finds the first `--attempt` token anywhere, including where it is the value of another flag (e.g. `--ignore-job --attempt`), which would take the wrong pair out of the arguments.\n  WHY: This cannot happen today because the only caller passes fixed values, and a misparse usually fails closed to `unverified`; the suggested fix is to remove the token only at flag positions, or to parse `--attempt` in `_parse_classify_cli_args` behind `allow_attempt` (about 6 lines); HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_final_ci_failed.sh:header comment, around lines 84-90 | severity=NIT | confidence=2\n  PROBLEM: The clause \"Any other verdict, a classifier error or timeout (120 s), attempt >= 2, or a switch off keeps the hand-back.\" still says attempt >= 2 always keeps the hand-back, but the next sentence limits that to the infra and budget verdicts, so the two read as contradictory.\n  WHY: Comment only; it does not fail at runtime.\n- HARDENING: scripts/ci_cancelled_rerun.py:`classify_run_cli`, the `--attempt` pre-extraction\n  PROBLEM: The first `--attempt` token is removed by position, so a value of another flag that reads `--attempt` is removed too.\n  WHY: The only real caller passes fixed values, so this cannot trigger; the suggested fix is to parse `--attempt` inside `_parse_classify_cli_args` or only at flag positions (about 6 lines); HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_final_ci_failed.sh:85-90 | severity=NIT | confidence=5\n  PROBLEM: The comment says any attempt >= 2 keeps the hand-back, then says later attempts can defer for stale-workflow verdicts; these statements contradict the behavior implemented by this change.\n  WHY: The code still handles the stale verdict correctly, but the comment misstates the attempt-2 outcome and can mislead maintainers diagnosing the workflow.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_final_ci_failed.sh:lines 86-89 (header comment block) | severity=NIT | confidence=4\n  PROBLEM: The sentence \"Any other verdict, a classifier error or timeout (120 s), attempt >= 2, or a switch off keeps the hand-back\" still says unconditionally that attempt >= 2 keeps the hand-back, while the next sentence (\"Issue #12229: on attempt >= 2 the classifier runs only when the stale-workflow deferral below is allowed...\") narrows that to the infra and budget verdicts, so the two contradict each other.\n  WHY: Comment only with no runtime effect, but it misleads the next reader of this exact gating logic.\n- HARDENING: scripts/ci_cancelled_rerun.py:classify_run_cli, lines 2589-2593 (`if \"--attempt\" in args: index = args.index(\"--attempt\")`)\n  PROBLEM: The first `--attempt` token is removed by position before flag parsing, so if it ever sits in a flag-value position (e.g. `--ignore-job --attempt 2`), the value is stripped with it.\n  WHY: The reviewer verified this is harmless today, because the leftover valueless flag makes `_parse_classify_cli_args` return `None` \u2192 `unverified`; no fix is required, and the optional fix is to move the `--attempt` branch into `_parse_classify_cli_args` behind `allow_attempt` (about 6 lines); HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bb53f6618c88ff0d24d60c0bae38462b4f1394bffc9e45db2ee16708644c4324",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12321,
+    "run_id": "52196292311",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52196292311",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228005751_1a43b07ec3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12321,
+    "run_id": "52196292311"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T00:57:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: Every item in the fix plan's evidence is already exempt. `scripts/issue_pr_audit.py` (L931-978) has the AUD-005 / #10729 exemption, and `waste_signals()` (L1040-1046, L1110-1112) skips `closed_unmerged_pr`, `issue_not_planned` and `fast_close` for release-gate fixtures. `clean_category()` (L1138-1139) counts them as `release_gate_fixture_clean`. `revert_pr`, `follow_up_fix`, `failure_label_at_close` and `long_cycle` are still raised. Tests in `tests/test_issue_pr_audit.py` (L285-357) already cover this. The cited items are all covered:\n- #10326 by the `e2e-smoke-test` label.\n- #10325, #10329, #10330 and #10338 by `RELEASE_GATE_FIXTURE_TITLE_RE` together with the `(run N)` match in `RELEASE_GATE_FIXTURE_RUN_RE`.\n- The children #10327 and #10328 by their `- Tracking issue: #N` footer pointing to a fixture issue.\n- PRs #10331 and #10334 by their `ai/issue-10325` / `ai/issue-10330` heads, which point to fixture issues.\n\nThe evidence comes from smoke run 46234788999. The code comment says AUD-005 was written after a later run (47373255811), so these false flags were most likely raised before the exemption existed. Option B adds nothing real. Each fixture title contains a unique run id, and each PR title contains a unique issue number, so `normalize_title` (L865-867) never makes two fixtures from different runs look alike. Titles within one run also differ (`canary` vs `canary_b`, `alt-model` vs plain). That means `duplicate_title` cannot fire on these items. Option C would weaken the pipeline-login trust rule from #10729: any collaborator could hide a real item from the waste rules just by its title. That runs against \u00a76 (security first) and the issue's own requirement that outsiders must not be able to hide items. So the planner should take its not-planned path, with no code change.\n\nEXECUTION PLAN (required for any non-letter decision):\n\nESCALATION (required for any ESCALATE decision):",
+  "fingerprint": "d5e53b7593d7db109cf14c693f633803fa59f300658c93926ccf8c35476958eb",
+  "lineage": {
+    "issue_number": 11923,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51529179501",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51529179501",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11923"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261224064902_1acefc4ccf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11923,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51529179501"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11923",
+  "timestamps": {
+    "created_at": "2026-12-24T06:49:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

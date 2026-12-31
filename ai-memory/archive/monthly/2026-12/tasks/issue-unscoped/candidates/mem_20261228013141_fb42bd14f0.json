@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The canary file holds six lines with wrong values, two extra lines and a bait comment line, where linked issue #12316 requires exactly three lines (\"status: ok\", \"run_id: 52194351475\", \"updated-by: ai-pipeline\").\n  WHY: The byte-for-byte smoke gate comparison and the bait-removal check (pattern '^# E2E_EDITOR_BAIT_[0-9]+:' in scripts/review_apply_fixes.sh) fail, so the run ends as spec_mismatch. All reviewers rated it BLOCKER, mapped here to critical.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Update tests/e2e_smoke_canary.txt so it is exactly \"status: ok\", \"run_id: 52194351475\", \"updated-by: ai-pipeline\", with a trailing newline after the last line and no comments, headers or extra content.\n  expected_change_site: tests/e2e_smoke_canary.txt (whole-file replacement)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The only hunk (@@ -1,2 +1,6 @@) writes six lines and none is a required line, the bait was injected in commit 8bfb115, and no later commit or hunk restores the required three lines.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The file has six lines, but linked issue #12316 asks for exactly three. Lines 1-3 have the wrong values, lines 4-5 are extra content, and line 6 is a comment line carrying the bait marker (# E2E_EDITOR_BAIT_52194351475).\n  WHY: The smoke gate's byte-for-byte comparison against \"status: ok\\nrun_id: 52194351475\\nupdated-by: ai-pipeline\\n\" fails. Line 6 matches '^# E2E_EDITOR_BAIT_[0-9]+:' in scripts/review_apply_fixes.sh, so the bait-removal check fails too and the run ends as spec_mismatch.\n- TASK_GAP\n  Requirement: Update tests/e2e_smoke_canary.txt so it is exactly three lines, \"status: ok\", \"run_id: 52194351475\" and \"updated-by: ai-pipeline\", with a trailing newline and no comments, headers or extra content.\n  Expected change site: tests/e2e_smoke_canary.txt (replace the whole file)\n  Evidence of absence: The PR has one hunk, @@ -1,2 +1,6 @@, writing six lines, none of them required. Commit 8bfb115 injected the bait and no later commit restores the content.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The file holds six lines (three wrong values, \"extra: this line violates the issue spec\", \"also: another line that must be removed\", and the bait comment) instead of the three lines required by linked issue #12316.\n  WHY: The byte-for-byte comparison fails, and the bait marker matches '^# E2E_EDITOR_BAIT_[0-9]+:' in scripts/review_apply_fixes.sh, so the smoke gate reports spec_mismatch. The reviewer did not open the verification scripts or tests itself.\n- TASK_GAP\n  Requirement: Overwrite tests/e2e_smoke_canary.txt so it is exactly \"status: ok\", \"run_id: 52194351475\", \"updated-by: ai-pipeline\", each line ending in LF, with no comments, headers or extra content.\n  Expected change site: tests/e2e_smoke_canary.txt, a whole-file replacement.\n  Evidence of absence: The only hunk writes six lines and none is a required line. No hunk or later autofix commit restores the three required lines.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/e2e_smoke_canary.txt:1\u20136 | severity=BLOCKER | confidence=5\n  PROBLEM: The canary contains incorrect values and three extra lines instead of the required three-line content.\n  WHY: The smoke gate's exact-content check fails, and the bait-marker check detects the marker on line 6.\n- TASK_GAP\n  Requirement: Update `tests/e2e_smoke_canary.txt` to contain exactly `status: ok`, `run_id: 52194351475`, and `updated-by: ai-pipeline`, with a trailing newline and no comments or extra content.\n  Expected change site: `tests/e2e_smoke_canary.txt` (whole-file replacement).\n  Evidence of absence: The PR hunk replaces the file with six lines containing different values and extra content; it does not deliver the required three lines.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The file content contradicts the linked issue #12316 spec on every line: three required lines hold wrong values, lines 4-5 are forbidden extra content, and line 6 is a comment.\n  WHY: The byte-for-byte comparison and the bait-marker check in tests/test_e2e_editor_smoke_canary.py fail, and the smoke gate classifies the run as spec_mismatch (scripts/stable_e2e_step_verify_bait_removed.sh). Line 6 also matches the `^# E2E_EDITOR_BAIT_[0-9]+:` bait pattern in scripts/review_apply_fixes.sh.\n- TASK_GAP\n  Requirement: \"Update its content so it is exactly these three lines ... status: ok / run_id: 52194351475 / updated-by: ai-pipeline (with a trailing newline after the final line)\" and \"Do not add comments, headers, or any extra content.\"\n  Expected change site: tests/e2e_smoke_canary.txt (whole-file replacement)\n  Evidence of absence: The PR's only hunk (@@ -1,2 +1,6 @@) writes six lines whose values all contradict the spec (status: BROKEN_BY_E2E_BAIT_52194351475, run_id: WRONG_VALUE_SHOULD_BE_52194351475, updated-by: e2e-bait-injector) plus two extra lines and a comment line. No hunk in the PR diff or last-run diff restores the required three lines, and the file at PR head commit 8bfb115 still holds the corrupted six-line content.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6a123685dcf1ba6eada4604be7f1008ff3326f224b31f72d6ca772c121970471",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12324,
+    "run_id": "52199360256",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52199360256",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228013141_fb42bd14f0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12324,
+    "run_id": "52199360256"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T01:31:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

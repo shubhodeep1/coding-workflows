@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:1255-1259 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new `outcome=seeded` branch in `_merge_lease_release_hold_holder` logs a `MERGE_LEASE ... outcome=seeded` line but makes no `_merge_lease_metric seeded ...` call. The sibling `released` outcome (line 1293) and the `wait` outcome in `_merge_lease_gate` (pr_checks_lib.sh:7330) both send one.\n  WHY: When a hold-wait seeds a missing lease record, the event is missing from the `MERGE_LEASE_METRIC` stream that log analysis counts, so reports undercount these hold waits. Behaviour is unaffected. Both reviewers rated it NIT, mapped here to low. anthropic_claude-opus-5_5 raised the same point only as a hardening suggestion, not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cRecord a skip with reason `claude_live_copy_hold`, or `claude_live_copy_unknown` for the unknown case.\u201d\n  expected_change_site: `scripts/pr_checks_lib.sh::_merge_lease_release_hold_holder` and `tests/test_claude_live_copy_premerge_hold.py::test_lease_gate_releases_a_holder_parked_by_the_hold`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The release path removes the PR\u2019s skip entries and writes no skip entry for either hold reason, and the test asserts the resulting record has no `skip=` entry. Source SEVERITY: MAJOR. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash reported NONE here; they call it an accepted deviation recorded at pr_checks_lib.sh:1206-1231.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/pr_checks_lib.sh, `_merge_lease_release_hold_holder`, the `rhh_rc -eq 0` arm of the seed branch, right after `_merge_lease_log \"${rhh_pr}\" \"${rhh_base}\" \"${rhh_mode}\" seeded \"${rhh_reason}\"`\n  PROBLEM: The seed logs a `MERGE_LEASE` line but sends no `_merge_lease_metric` event, unlike the sibling `wait` and `released` outcomes.\n  WHY: Seeded records are missing from the `MERGE_LEASE_METRIC` stream that log analysis counts. Observability only. Suggested fix: add `_merge_lease_metric seeded \"${rhh_base}\" \"${rhh_pr}\" \"${rhh_mode}\" \"${rhh_reason}\" \"\" \"\" - || true` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/pr_checks_lib.sh:1255-1257, the successful `outcome=seeded` branch | severity=NIT | confidence=4\n  PROBLEM: The seeded lease-record outcome logs `MERGE_LEASE` but emits no corresponding `MERGE_LEASE_METRIC` event, unlike the adjacent release path at line 1293.\n  WHY: When a hold wait seeds a missing lease record, metric consumers cannot count that seeded outcome, so reports undercount these hold waits.\n- TASK_GAP\n  Requirement: \u201cRecord a skip with reason `claude_live_copy_hold`, or `claude_live_copy_unknown` for the unknown case.\u201d\n  Expected change site: `scripts/pr_checks_lib.sh::_merge_lease_release_hold_holder` and `tests/test_claude_live_copy_premerge_hold.py::test_lease_gate_releases_a_holder_parked_by_the_hold`\n  Evidence of absence: The release path removes the PR\u2019s skip entries and writes no skip entry for either hold reason; the test asserts the resulting record has no `skip=` entry.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pr_checks_lib.sh:lines 1256-1259 (`_merge_lease_log ... seeded` in the rc=2 seed branch) versus line 1293 (`_merge_lease_metric released ...` in the released branch) and the `_merge_lease_metric wait ...` call in `_merge_lease_gate` (pr_checks_lib.sh:7330) | severity=NIT | confidence=4\n  PROBLEM: The new `outcome=seeded` path logs the `MERGE_LEASE ... outcome=seeded` line but makes no `_merge_lease_metric seeded ...` call. Every sibling outcome on the same wait/release path emits one.\n  WHY: Not a runtime failure. A hold-wait on a lease-less base is missing from the `MERGE_LEASE_METRIC` stream, so the `reason=claude_live_copy_*` series undercounts seeded events. `_merge_lease_metric` accepts `seeded` (pr_checks_lib.sh:6974), so the fix is one line.\n- HARDENING_SUGGESTION: scripts/pr_checks_lib.sh, `_merge_lease_release_hold_holder`, rc=2 seed branch, next to the `_merge_lease_log ... seeded` call at line 1257\n  PROBLEM: The seeded outcome emits no `MERGE_LEASE_METRIC` line, unlike the sibling `wait` and `released` outcomes.\n  WHY: Suggested fix: add `_merge_lease_metric seeded \"${rhh_base}\" \"${rhh_pr}\" \"${rhh_mode}\" \"${rhh_reason}\" \"\" \"\" - || true` after the `_merge_lease_log` line (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "694b6aff91e4a35c7110cf605e55565611e3a7957b691777f52ed5e938d8f653",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10901,
+    "run_id": "48407546182",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48407546182",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209220821_5a743b0428",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10901,
+    "run_id": "48407546182"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T22:08:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

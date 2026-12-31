@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cThe review edit stays on disk and is pushed. The round reports a gate failure and never `editor_changes_lost`.\u201d\n  expected_change_site: `scripts/review_autofix_step_prepush_test_gate.sh`, the restore-failure path and its handoff to review finalization.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: If restoring the untracked-file backup fails, `review_prepush_test_gate_revert` only logs a warning (`scripts/review_autofix_step_prepush_test_gate.sh:846-848`), the new guard marks rollback incomplete, then returns as reverted without preventing the later no-commit path (`scripts/review_autofix_step_prepush_test_gate.sh:1182-1196, 1538-1539`), the existing editor check sets `EDITOR_CHANGES_LOST` when the editor claimed changes but no commit was produced (`scripts/review_autofix_step_editor_uncommitted_changes.sh:206-215`), finalization maps that flag to `editor_changes_lost` (`scripts/review_autofix_step_iteration_summary.sh:726-732`), and the PR contains no change to this handoff for an incomplete restore. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash re-checked this gap and did not report it: they say the edit is really gone from the worktree, so `editor_changes_lost` is correct; the acceptance criterion allows \"or reported as a gate failure\"; and earlier rounds validated it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cThe review edit stays on disk and is pushed. The round reports a gate failure and never `editor_changes_lost`.\u201d\n  Expected change site: `scripts/review_autofix_step_prepush_test_gate.sh`, the restore-failure path and its handoff to review finalization.\n  Evidence of absence: If restoring the untracked-file backup fails, `review_prepush_test_gate_revert` only logs a warning (`scripts/review_autofix_step_prepush_test_gate.sh:846-848`). The new guard marks rollback incomplete, then returns as reverted without preventing the later no-commit path (`scripts/review_autofix_step_prepush_test_gate.sh:1182-1196, 1538-1539`). The existing editor check sets `EDITOR_CHANGES_LOST` when the editor claimed changes but no commit was produced (`scripts/review_autofix_step_editor_uncommitted_changes.sh:206-215`), and finalization maps that flag to `editor_changes_lost` (`scripts/review_autofix_step_iteration_summary.sh:726-732`). The PR contains no change to this handoff for an incomplete restore.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "aa7cc09c8c9ee0ee26fe9de84abb6a211602e5d172092cd9bbfd29fbd0a6ada3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10985,
+    "run_id": "48642015623",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48642015623",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210205311_88735318e0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10985,
+    "run_id": "48642015623"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T20:53:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

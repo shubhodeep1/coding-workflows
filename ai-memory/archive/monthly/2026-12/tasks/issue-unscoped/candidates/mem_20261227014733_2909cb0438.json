@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cLimit it to `tests/**/test_*.py` and the test directories already named in `custom_tests`.\u201d\n  expected_change_site: `scripts/validate_process.sh`, `validation_early_tests_compute`; the candidate path filter should enforce the `tests/` path boundary.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: At lines 413 and 425-436, the path pattern permits any relative `.py` path, and the filter checks only whether the basename starts with `test_`. The harness planner then accepts files covered by any parsed `custom_tests` path argument. For example, a `pytest -q app` entry can include `app/test_component.py` in the early check; no `tests/` prefix constraint excludes it. (reviewer severity: NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cLimit it to `tests/**/test_*.py` and the test directories already named in `custom_tests`.\u201d\n  Expected change site: `scripts/validate_process.sh`, `validation_early_tests_compute`; the candidate path filter should enforce the `tests/` path boundary.\n  Evidence of absence: At lines 413 and 425-436, the path pattern permits any relative `.py` path, and the filter checks only whether the basename starts with `test_`. The harness planner then accepts files covered by any parsed `custom_tests` path argument. For example, a `pytest -q app` entry can include `app/test_component.py` in the early check; no `tests/` prefix constraint excludes it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "51adcf77e58325726355b3b3d56b72a3dc6f74ac709a1e85f461a4080bac807f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12146,
+    "run_id": "52038387106",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52038387106",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227014733_2909cb0438",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12146,
+    "run_id": "52038387106"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T01:47:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

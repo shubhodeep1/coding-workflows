@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12092,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12092\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12127\",\"pr_number\":12127,\"branch\":\"ai/issue-12092\",\"run_id\":\"51913103419\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51913103419\",\"changed_files\":[\"agents.d/unreachable-follow-up-ended-pr.md\",\"changelog.d/unreachable-follow-up-ended-pr.md\",\"scripts/orchestrate_poll_process.sh\",\"scripts/orphan_fixup_close.py\",\"tests/test_orphan_fixup_close.py\"]}",
+  "fingerprint": "95f7ebc9f6b6c2885aee66f58921151aefafafcf1e225313c941c4df75b37510",
+  "lineage": {
+    "issue_number": 12092,
+    "parent_ids": [],
+    "pr_number": 12127,
+    "run_id": "51913103419",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51913103419",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12127"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226075115_d7d492b2ec",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12092,
+    "level": "run",
+    "pr_number": 12127,
+    "run_id": "51913103419"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12092: https://github.com/shubhodeep1/coding-workflows/pull/12127",
+  "timestamps": {
+    "created_at": "2026-12-26T07:51:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

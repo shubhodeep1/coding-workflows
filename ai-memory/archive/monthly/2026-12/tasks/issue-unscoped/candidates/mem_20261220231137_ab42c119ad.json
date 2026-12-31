@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/promote-cycle-p4-forward-merge-fast-path.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment names a test class `ForwardMergeFastPathWiring`, but no such class exists; the class this PR adds is `ForwardMergeFastPath` (tests/test_pr_base_freshness_gate.py:1216).\n  WHY: Nothing breaks at runtime, but the fragment is folded into agents.md and anyone searching for that class name will not find it. Both reviewers rated it NIT, mapped here to low. anthropic_claude-opus-5_5 also noted it as a non-blocking naming NIT from earlier rounds but did not re-report it.\n- scripts/review_head_gate.sh:797 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: `fm_log final_ci_failed_on_head` runs after the snapshot checks but before `fm_started=\"${SECONDS}\"` (:803), so it logs no trailing `secs=` field, which contradicts the fragment's \"Helper lines evaluated after the snapshot checks end with `secs=<elapsed>`\".\n  WHY: There is no functional failure (the PR still fails closed and gets full review), but the line breaks the documented log-prefix contract. The source rated it NIT, mapped here to low. openai_gpt-6-luna raised the same point only as a hardening suggestion. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 explicitly declined it, treating the marker check as a snapshot check, so they read the line as consistent with the fragment.\n- (not mappable to the PR diff):CI check-run `lint` on head d9d2b50879b50bce7683181c1c283fb2fa23c4b7 (run 50678967677, job 156406582094) | severity=low | confidence=2\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `lint` job failed with \"CI jobs that did not succeed: tests-hooks-and-orchestrator, tests-heal-plan-and-validation, orchestrate-poll, tests-system-python\". All four jobs were `cancelled`, not failed, and no test or lint failure maps to a PR hunk.\n  WHY: The PR head shows a red check with no code defect behind it, and newer run 50688391742 was still queued or in progress, so the editor should confirm a fresh CI run clears it rather than edit code. The source rated it NIT, mapped here to low. anthropic_claude-opus-5_5's notes give the same read (a cancelled, superseded run) without reporting it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/promote-cycle-p4-forward-merge-fast-path.md:line 2, the closing sentence \"Tests: ... `tests/test_pr_base_freshness_gate.py` (`ForwardMergeFastPathWiring`)\" | severity=NIT | confidence=5\n  PROBLEM: The fragment names a test class `ForwardMergeFastPathWiring`, but the PR adds `class ForwardMergeFastPath(unittest.TestCase)` and no class with the longer name exists.\n  WHY: Nothing breaks; the fragment is folded into `agents.md`, and anyone searching for that class name will not find it.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_head_gate.sh:line 797, `fm_log final_ci_failed_on_head` | HARDENING_SUGGESTION | HARDENING_RISK_SCORE=1\n  PROBLEM: This post-snapshot rejection log omits `secs=`, unlike the later helper outcomes, while the agents fragment documents that helper lines after the snapshot checks include elapsed time.\n  WHY: Suggested minimal fix: include elapsed time on this log line by starting the timer before the marker check (estimated 2 lines changed).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/promote-cycle-p4-forward-merge-fast-path.md:line 2, final sentence (\"Tests: ... tests/test_pr_base_freshness_gate.py (`ForwardMergeFastPathWiring`)\") | severity=NIT | confidence=5\n  PROBLEM: The fragment names a nonexistent test class `ForwardMergeFastPathWiring`; the class this PR adds is `ForwardMergeFastPath` (tests/test_pr_base_freshness_gate.py:1216). This repeats a prior-round NIT that was left unfixed.\n  WHY: No runtime failure, but the cross-reference is factually wrong and misleads maintainers who use the agents file as the log/contract registry.\n- scripts/review_head_gate.sh::797 (`fm_log final_ci_failed_on_head`) versus :803 (`fm_started=\"${SECONDS}\"`), :879, :884 | severity=NIT | confidence=4\n  PROBLEM: `final_ci_failed_on_head` runs after all snapshot checks but before `fm_started` is set, so it logs with no trailing `secs=` field, contrary to the fragment's \"Helper lines evaluated after the snapshot checks end with `secs=<elapsed>`\". The last run fixed :879 but left this line.\n  WHY: No functional failure (the PR still fails closed), but the emitted line violates the registered log-prefix contract that log parsers and readers expect.\n- (not mappable to the PR diff):CI check-run `lint` on head d9d2b50879b50bce7683181c1c283fb2fa23c4b7 (run 50678967677, job 156406582094) | severity=NIT | confidence=2\n  PROBLEM: `lint` failed because four dependent jobs ended `cancelled`. No assertion or lint failure maps to this PR's diff, and newer run 50688391742 was still queued or in progress.\n  WHY: A red check with no code defect behind it; the editor should confirm a fresh CI run clears it rather than edit PR code.\n- scripts/review_head_gate.sh::803 (move up) and :797 | HARDENING_SUGGESTION | HARDENING_RISK_SCORE=1\n  PROBLEM: `fm_started` is set after the marker check, so `final_ci_failed_on_head` cannot carry `secs=`.\n  WHY: Suggested minimal fix: move `fm_started=\"${SECONDS}\"` to just before the trusted-marker jq check and append `\"secs=$(( SECONDS - fm_started ))\"` to that `fm_log` call (estimated 2 lines changed).\n- agents.d/promote-cycle-p4-forward-merge-fast-path.md:line 2, \"Tests:\" sentence | HARDENING_SUGGESTION | HARDENING_RISK_SCORE=1\n  PROBLEM: The fragment documents a nonexistent test class name.\n  WHY: Suggested minimal fix: replace `ForwardMergeFastPathWiring` with `ForwardMergeFastPath` (estimated 1 line changed).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2befd6219c87e70863ce53b46ff3896218f1b23497dee168b716b9f9dedb2eef",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11605,
+    "run_id": "50691044301",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50691044301",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220231137_ab42c119ad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11605,
+    "run_id": "50691044301"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T23:11:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

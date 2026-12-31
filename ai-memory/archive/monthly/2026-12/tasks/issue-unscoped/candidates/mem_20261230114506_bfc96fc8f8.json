@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cOn any error, keep today\u2019s hold and operator step.\u201d\n  expected_change_site: `.github/workflows/plan.yml`, \u201cRe-file out-of-scope heal plan\u201d step, post-close label and explanation-comment failure handling.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: When the issue close succeeds but the `ai:closed` label update fails (lines 5652\u20135662) or the explanation comment fails (lines 5694\u20135699), the step only logs a warning. It then reaches the operator-step completion at lines 5702\u20135711 and reports `outcome=closed` at line 5712. These error paths therefore do not preserve the existing hold and operator step as required.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cOn any error, keep today\u2019s hold and operator step.\u201d\n  Expected change site: `.github/workflows/plan.yml`, \u201cRe-file out-of-scope heal plan\u201d step, post-close label and explanation-comment failure handling.\n  Evidence of absence: When the issue close succeeds but the `ai:closed` label update fails (lines 5652\u20135662) or the explanation comment fails (lines 5694\u20135699), the step only logs a warning. It then reaches the operator-step completion at lines 5702\u20135711 and reports `outcome=closed` at line 5712. These error paths therefore do not preserve the existing hold and operator step as required.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3c2e84109116d11f409be348adf7ca96f084ea4d68e5a9cd012d90a17c46a6c4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12612,
+    "run_id": "52740536302",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52740536302",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230114506_bfc96fc8f8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12612,
+    "run_id": "52740536302"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-30T11:45:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

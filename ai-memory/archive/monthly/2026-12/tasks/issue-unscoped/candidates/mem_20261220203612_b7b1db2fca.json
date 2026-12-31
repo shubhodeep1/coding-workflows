@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_head_gate.sh:879 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: In `review_head_gate_forward_merge_clean`, the fallback line `fm_log fetch_failed \"stage=unknown\"` has no `secs=` field. The agents fragment (agents.d/promote-cycle-p4-forward-merge-fast-path.md line 3) says \"Helper lines evaluated after the snapshot checks end with `secs=<elapsed>`\", so the code does not match the fragment.\n  WHY: This fallback fires when the fetch subshell printed nothing, for example when it was killed, hung or timed out, which is when elapsed time matters most. Eligibility is unchanged because the function still returns 1, so this is a log-contract mismatch only. Both reviewers rated it NIT, mapped here to low. anthropic_claude-opus-5_5 raised the same line only as a non-blocking hardening suggestion, not as a finding.\n- agents.d/promote-cycle-p4-forward-merge-fast-path.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment names the test class `ForwardMergeFastPathWiring`, which does not exist. The class this PR adds is `ForwardMergeFastPath` (tests/test_pr_base_freshness_gate.py:1216).\n  WHY: This is a documentation-only mismatch: a reader following the contract line cannot find the named test class. Both reviewers rated it NIT, mapped here to low. anthropic_claude-opus-5_5 noted the same issue but explicitly did not raise it again, because round 1 had recorded it as non-blocking.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (non-finding): scripts/review_head_gate.sh | location: review_head_gate_forward_merge_clean, line 879 `fm_log fetch_failed \"stage=unknown\"`\n  PROBLEM: The fallback outcome after the fetch subshell has no `secs=` field, although the agents fragment says every helper line evaluated after the snapshot checks ends with `secs=<elapsed>`.\n  WHY: This case, where the subshell printed nothing, is when the timing data helps most. Suggested fix: `fm_log fetch_failed \"stage=unknown secs=$(( SECONDS - fm_started ))\"` (1 line). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_head_gate.sh:`review_head_gate_forward_merge_clean`, fallback branch `fm_log fetch_failed \"stage=unknown\"` (about line 879) | severity=NIT | confidence=4\n  PROBLEM: The last run added `secs=<elapsed>` only to the final outcome line. The fallback line runs after the same fetch subshell but has no `secs=`, so the agents fragment's claim is not true for this line.\n  WHY: When the fetch subshell prints nothing (for example, it is killed), the log has no elapsed time. Eligibility is unchanged because the function still returns 1, so this is a log-contract mismatch only. Fix: append `secs=$(( SECONDS - fm_started ))` (1 line).\n- agents.d/promote-cycle-p4-forward-merge-fast-path.md:line 2, \"Tests: ... `tests/test_pr_base_freshness_gate.py` (`ForwardMergeFastPathWiring`)\" | severity=NIT | confidence=4\n  PROBLEM: The test class this PR adds is `ForwardMergeFastPath`. No class named `ForwardMergeFastPathWiring` exists.\n  WHY: This is a documentation-only mismatch: a reader who follows the contract line will not find the named class.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/promote-cycle-p4-forward-merge-fast-path.md:line 3 (\"Helper lines evaluated after the snapshot checks end with `secs=<elapsed>`\") vs scripts/review_head_gate.sh:879 | severity=NIT | confidence=4\n  PROBLEM: The fallback `fm_log fetch_failed \"stage=unknown\"` at scripts/review_head_gate.sh:879 emits no `secs=` field, which breaks the new doc contract that every helper line evaluated after the snapshot checks ends with `secs=<elapsed>`.\n  WHY: There is no runtime failure, but a log consumer keying on `secs=` misses the slowest failure path: a hung or timed-out subshell.\n- agents.d/promote-cycle-p4-forward-merge-fast-path.md:line 2 (\"Tests: ... `tests/test_pr_base_freshness_gate.py` (`ForwardMergeFastPathWiring`)\") vs tests/test_pr_base_freshness_gate.py:1216 | severity=NIT | confidence=4\n  PROBLEM: The fragment names test class `ForwardMergeFastPathWiring`, which does not exist. The class this PR adds is `ForwardMergeFastPath`. The last run edited this file but left the wrong name.\n  WHY: This is a documentation-only mismatch: a reader cannot find the named test class.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0d9d3ed6cad0d72bc76fc1e349381de89ef127cd56dfaaf28dbf275ec1810f90",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11605,
+    "run_id": "50674505855",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50674505855",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220203612_b7b1db2fca",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11605,
+    "run_id": "50674505855"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T20:36:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should the remaining item be handled, given that the failing CI job on `fdf006b9` is still not known?\nChoices:\nA) Close the remaining item without a code change. Since PR #11408 merged, the gate names the failed CI jobs (`failed_jobs=`) on every later release attempt. If a later release on `stable` fails the gate again, the next heal starts with the job name. Until then, the release is left to later `stable` commits and the generation-cap human escalation. (RECOMMENDED)\nB) Fix the failing CI job here. Reply with the failing job name, its first `##[error]` line and any failing pytest node ids from the `ci.yml` run that owns check-run 153396644005. Choosing this means answering Q2 as well.\nC) Close it as already fixed. Choose this only if you have checked that CI's `lint` check-run is `success` on the current `stable` tip. Name the commit you believe fixed it (for example `43f3a7d4c29f` or `5392d8956d09`).\nQ2: If Q1 is B and the fix belongs outside the heal scope, may the issue widen its scope?\nChoices:\nA) Not applicable: Q1 is A or C. (RECOMMENDED)\nB) Yes. Allow edits under `tools/runner_scaler/**` and `docs/INVENTORY.md` (and `.github/workflows/runner-env-gap-check.yml` if the failing job is there), plus a regression test under `tests/` that fails on `fdf006b9` and passes with the fix.\nC) No. Fix it only through files already in scope (`tests/**`, `changelog.d/*.md`). File any change needed under `tools/runner_scaler/**` as a separate issue.\n**Note:** Q2:B and Q2:C apply only with Q1:B. If you pair either with Q1:A or Q1:C, clarification will restart.",
+  "fingerprint": "88793034de360cd7e76bf6e6b0dcc4c38449400848a7efc90d1780037a861ced",
+  "lineage": {
+    "issue_number": 11405,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49888484214",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49888484214",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261216195222_3b38d59567",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11405,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49888484214"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11405 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-16T19:52:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

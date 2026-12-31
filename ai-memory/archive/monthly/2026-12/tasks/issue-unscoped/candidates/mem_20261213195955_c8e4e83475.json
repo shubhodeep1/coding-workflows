@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_judge.sh:623-624 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The workflow-runs query filters on `created >= hold time`, but the hold is met by `run_started_at > hold time`, so a run queued before the hold that started and completed after it is never returned.\n  WHY: The judge keeps the hold `unmet` until a later run or UNBLOCK_JUDGE_WAIT_MAX_DAYS, contrary to the posted resume hint. Both reviewers rated it MAJOR; the reviewer-stated MAJOR is mapped to high.\n- scripts/unblock_judge.sh:32-34,497 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The header comment (lines 32-34), `unblock_hold_resume_hint` (line 497), the changelog, and related texts still describe the old contract (\"started after the hold\", one cached read per file and branch). The code now filters on `created>=<hold time>` and caches per (file, branch, hold time).\n  WHY: The documented contract no longer matches the code, which misleads operators debugging a hold that never resumes. Severity is NIT from both reviewers. The glm reviewer also cites scripts/unblock_actions.py:2157, scripts/unblock_ledger.py:73,229 and changelog.d/ipa-2026-12-12-unblock-workflow-run-wait.md:2.\n- scripts/unblock_judge.sh:623,2430 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: No test pins the new `created=` query field (line 623) or the widened `^(issue|project|pr)$` operator-handoff page kind (line 2430). The test assertions in tests/test_unblock_judge.py (test_workflow_run_hold_resolves_only_after_marker, around lines 9929 and 4125) check only branch, status and per_page, and the fake gh ignores query fields.\n  WHY: A regression that drops the `created=` field or narrows the kind check would pass CI. Severity is NIT from both reviewers.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/unblock_judge.sh:623 (unblock_workflow_run_condition) | severity=MAJOR | confidence=4\n  PROBLEM: The `created >= hold time` filter is on the only runs read, but the condition tests the run's start time. A run queued before the hold that started and completed after it is never returned. The prompt, resume hint (line 497) and changelog promise such a run counts.\n  WHY: Under runner saturation a scheduled run queued before the hold can start after it, so the hold stays `unmet` until the next run or UNBLOCK_JUDGE_WAIT_MAX_DAYS. Suggested fix: bound `created>=` below by the hold time minus a queue allowance, or update the prompt, hint and changelog.\n- scripts/unblock_judge.sh:2430 and 623 (tests/test_unblock_judge.py, test_workflow_run_hold_resolves_only_after_marker) | severity=NIT | confidence=4\n  PROBLEM: Neither the `created=` query field nor the widened operator-handoff page kind check is covered by a test.\n  WHY: Dropping `project` or `pr` from the kind check, or dropping `created`, would pass CI silently.\n- scripts/unblock_judge.sh:32-34 (also changelog.d/ipa-2026-12-12-unblock-workflow-run-wait.md) | severity=NIT | confidence=4\n  PROBLEM: The header comment and changelog still describe an unfiltered read cached per (file, branch). The code now filters by `created>=<hold time>` and caches per (file, branch, hold time) (wr_key at line 607).\n  WHY: The documented contract no longer matches the code.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_judge.sh:623-624 (start-time check at line 654) | severity=MAJOR | confidence=5\n  PROBLEM: The workflow-runs request filters on `created >= hold time`, but the hold is met based on `run_started_at > hold time`.\n  WHY: A run queued before the hold and started after it satisfies the start-time condition but is excluded by the API filter, so the hold stays open.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_judge.sh:32-34,497 (with scripts/unblock_actions.py:2157, scripts/unblock_ledger.py:73 and :229, changelog.d/ipa-2026-12-12-unblock-workflow-run-wait.md:2) | severity=NIT | confidence=5\n  PROBLEM: The last run changed the met condition to \"created after the hold\" (line 623) and the cache key to per (file, branch, hold time) (line 607). Only the agents fragment was updated. The other shipped texts still promise resumption \"once a run that started after this hold has completed\".\n  WHY: A run queued before the hold that starts and completes after it is excluded, so the promised resume never fires and the item waits to UNBLOCK_JUDGE_WAIT_MAX_DAYS. The release note and the code disagree.\n- tests/test_unblock_judge.py:9929,1863,4125 | severity=NIT | confidence=4\n  PROBLEM: The `created=` field added at scripts/unblock_judge.sh:623 is not asserted anywhere, and the fake gh ignores `-f` fields. The widened handoff kind check at scripts/unblock_judge.sh:2430 is exercised only for an issue item.\n  WHY: A regression that drops `created=` or narrows the handoff kind back to `issue` would pass CI.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "41dae7f6b18dee0c66e6897eb0c8e963f706d6ded6425d8e2aba7dfa3065d3c3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11220,
+    "run_id": "49155271141",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49155271141",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213195955_c8e4e83475",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11220,
+    "run_id": "49155271141"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T19:59:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1743-1752 | severity=critical | confidence=5\n  flagged_by: [openai_gpt-6_2-astra]\n  PROBLEM: The detect_pushes fallback discards a quoted heredoc body when the parser does not recognize its reader (for example a shell selected through SHELL), so _hook_findings returns before checking the stamp and a push the heredoc runs goes unchecked. The same applies to .claude/hooks/prepush_affected_tests.py. The earlier raw-text fallback caught this case.\n  WHY: An unrecognized reader is not necessarily a data consumer, so the stamp check is skipped for executable heredoc bodies. Severity is given as BLOCKER by this reviewer; \"critical\" is the nearest scale value. The other two reviewers re-verified the regression as real, but did not re-raise it because it is an accepted residual tracked in #10832 and recorded in the changelog's \"Known limits\".\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py and .claude/hooks/prepush_affected_tests.py:detect_pushes lines 1743-1752; _hook_findings lines 1808-1810 | severity=BLOCKER | confidence=5\n  PROBLEM: The fallback discards a quoted heredoc body when the parser does not recognize its reader. An unrecognized reader is not necessarily a data consumer: a shell selected through SHELL still executes the body.\n  WHY: Both the primary parser and the fallback discard the push text, so detect_pushes returns no pushes and _hook_findings returns before checking the stamp. The previous raw-text fallback caught this case. Keep the raw-text check when the reader is unresolved and strip only bodies known to be data.\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ca39ff709a0d4ee56c6a56a04457adc8f5b7bb7fafa7cd6b9ad1cdefe5312407",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10814,
+    "run_id": "47796264245",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47796264245",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207105338_6e7f5a4fcd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10814,
+    "run_id": "47796264245"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-07T10:53:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

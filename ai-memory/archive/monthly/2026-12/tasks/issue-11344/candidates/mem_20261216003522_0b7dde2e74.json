@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A+C\n\nRATIONALE:\nQ1: Pick A. In `scripts/pr_checks_lib.sh` (L5960-6005, 6250-6255), `_claude_live_copy_premerge_hold` only holds a PR when the live copy differs from its template, so a mirror commit would clear it and a review-written live hook change could merge without a person. Option B does not cover the motivating case: `PIPELINE_HEAD_RE = ^(ai|orchestrator|auto)/` in `scripts/sync_claude_live_copies.py` L120 does not match #10814's `claude/...` head, so a mirror there would merge unheld. Binding detail: the hold fires when any commit between base and head carries the review mirror trailer naming a `.claude/<rel>` path that the PR's diff against base still changes. Each trailer path must pass the existing path rule, `_CLAUDE_LIVE_COPY_HOLD_PATH_RE`. If the commit history cannot be read, the result is `unknown` (rc 2, fail closed), and a forged or extra trailer can only add a hold. The apply path stays the same: latch comment naming the mirrored paths, `ai:needs-human`, auto-merge withdrawn, operator step. The latch comment text should say \"approve or release this head\", not \"copy the files\".\nQ2: Pick A+C: either release counts, and each is valid only for the exact held head SHA. A new push re-arms the hold. Release A is an approving review whose `commit_id` equals the held head, from an OWNER/MEMBER/COLLABORATOR user (type `User`, login not ending in `[bot]`). Release C is a comment whose first non-whitespace token is `/release-claude-live <held head SHA>` (the full SHA, or the 12-character prefix the latch prints), from the same kind of author. A C comment does not count if it is a pipeline-signed comment (`scripts/comment_signature.py`) or carries pipeline markers. C is needed because GitHub does not let a PR's author approve their own PR. Pipeline PRs are opened with `GH_PAT`, and interactive ones like #10814 by the owner, so review approval alone could leave every owner-authored PR permanently parked, which is the failure this issue fixes. Option B is rejected: the poller (`release_head_bound_needs_human_latches`) removes labels itself with the same `GH_PAT` identity, so a label removal cannot be told apart from a person's.",
+  "fingerprint": "bacef03c3ddd99f0d3cc3223f715f6f8d825d8e1d10da52742aebaa73fbd1437",
+  "lineage": {
+    "issue_number": 11344,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49683943150",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49683943150",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11344"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261216003522_0b7dde2e74",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11344,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49683943150"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11344",
+  "timestamps": {
+    "created_at": "2026-12-16T00:35:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

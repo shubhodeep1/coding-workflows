@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/activation_verify.sh:1285-1293 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: In activation_record_fix_merge_gaps, the jq `instructions` string puts an unbounded gap-title list before the \"Verdict: <link>\" line and the closing \"tick this step\" line, and scripts/operator_step_issue.py `_clean` (MAX_FIELD = 2000, line 345; applied at line 498) silently cuts the field at 2,000 characters, which can drop both lines.\n  WHY: A verdict can hold up to 20 gaps (line 390) and each title can be up to 200 characters (line 396), so about 9 long titles pass the limit; the entry then loses the verdict link the issue requires and may end mid-title, while the run still logs `outcome=entry_recorded` and exits 0. All three reviewers rated this MAJOR (mapped to high); confidence was 3 from opus and 4 from sonnet and luna. Suggested fix: put the verdict link and closing line before the titles, or cap the joined titles at about 1,400\u20131,500 characters.\n- scripts/activation_verify.sh:808-821, 1044-1050, 2057-2060 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: When a verdict-comment POST reports failure but the comment did land, activation_post_comment_reconciled / activation_find_posted_verdict_comment marks the verdict as posted without saving the comment ID, so the fix-gaps entry links the issue URL instead of the verdict comment.\n  WHY: Both reviewers rated this NIT (mapped to low). Sonnet called it a deliberate, documented, rare, low-impact fallback. anthropic_claude-opus-5_5 checked the same path and explicitly declined to report it as a defect, because the helper comment and the agents.d fragment document the fallback to the issue URL and the link still leads to the issue that holds the verdict.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/activation_verify.sh:1285-1293 (activation_record_fix_merge_gaps) | severity=MAJOR | confidence=3\n  PROBLEM: The verdict link and the closing instruction come after a gap-title list with no length limit, and the writer silently cuts instructions at 2,000 characters (scripts/operator_step_issue.py render_entry line 498 \u2192 `_clean` line 385, MAX_FIELD = 2000 line 345). The lead-in is about 230 characters, and each title line can be up to 202 characters (up to 20 gaps, line 390; titles capped at 200, line 396).\n  WHY: On a DORMANT activation-fix merge with many or long untracked code gaps, the entry is posted without the verdict-comment link and may lose \"tick this step\", while it still logs `outcome=entry_recorded` and exits 0. Fix: emit \"Verdict: \" + $link before the titles, or apply `| .[0:1500]` to the joined titles (HARDENING_RISK_SCORE: 2, about 3 lines). Confidence was lowered to 3 because typical titles are shorter.\n- Note: the comment-ID fallback (lines 2057-2060) was explicitly not reported as a defect because it is documented behaviour. The reviewer checked these items and found no finding: early return at line 2041, the LIVE/DORMANT guard (line 380), trigger parity (lines 1789-1794, 2077), key regexes (lines 1130, 1517, 340), upsert exit codes (lines 212-215), the unchanged sixth-argument default, and the test assertion changes (7 related items).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/activation_verify.sh:`activation_record_fix_merge_gaps` jq steps-file program | severity=MAJOR | confidence=4\n  PROBLEM: The \"Verdict: <link>\" line and the closing instruction follow an unbounded gap-title list. `_clean` in scripts/operator_step_issue.py cuts the field to `MAX_FIELD = 2000` (line 345), applied at line 498. Titles can be up to 200 characters (line 396), and the lead-in is about 250 characters.\n  WHY: With more than about 8 long titles, the link and the \"tick this step\" line are silently dropped, while it still logs `op=fix_merge_code_gaps ... outcome=entry_recorded`. Fix: put the link and closing line first, or use `[0:1400]` on the joined titles (HARDENING_RISK_SCORE: 2, about 3 lines).\n- scripts/activation_verify.sh:`activation_post_comment_reconciled` \u2192 `activation_find_posted_verdict_comment` (line 1044) | severity=NIT | confidence=3\n  PROBLEM: When reconciliation finds a POST that reported failure but landed, the ID file stays empty, so the entry links the issue URL rather than the verdict comment.\n  WHY: The link still leads to the right issue. This is a deliberate, documented fallback, and it is rare and low impact.\n- Task completeness: NONE. The reviewer confirmed the upsert, the keys, no `--source-sha`, the WARNING, the logs, the tests and the agents.d / changelog.d fragments are all present.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/activation_verify.sh:1288-1292; scripts/operator_step_issue.py:345, 379-385, 497-499 | severity=MAJOR | confidence=4\n  PROBLEM: The generated instructions put the gap titles before the verdict link and closing action, and the renderer silently truncates instructions to 2,000 characters.\n  WHY: The normalizer allows 20 gaps with titles up to 200 characters, so the entry can omit gap details and the verdict link while still reporting entry_recorded.\n- scripts/activation_verify.sh:808-821, 1047-1050, 2057-2060 | severity=NIT | confidence=5\n  PROBLEM: The reconciliation lookup returns only whether a matching comment exists and does not save its ID, so the fix-gaps entry falls back to the issue URL.\n  WHY: When a POST lands despite a reported failure, the verdict is marked posted with an empty comment-ID file, so the instructions do not link directly to the verdict comment.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f0abe193b8d80aa3c9daa46d99a977c31eea2d713d9836b5158625b57fcb822e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12566,
+    "run_id": "52653220911",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52653220911",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230013803_c520331c23",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12566,
+    "run_id": "52653220911"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T01:38:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

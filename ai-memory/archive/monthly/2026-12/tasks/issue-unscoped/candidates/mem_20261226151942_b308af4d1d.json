@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11952-ci-yml-step-scripts-3.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog says \"`ci.yml` drops from 399,714 to 375,565 bytes\", but the last autofix run changed ci.yml comments (lines 3088-3090 and 3143-3145), so the figure is stale. The editor summary reports 375,740 bytes.\n  WHY: The wrong byte count would be folded into CHANGELOG.md at release. All four reviewers rated it NIT. Confidence ranged from 3 to 4, and the highest is used.\n- tests/test_ci_yml_step_scripts.py:249 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: `test_shard_judge_accepts_counts_the_callers_accept` only checks that the validation error text is absent. It does not assert `result.returncode == 0`, so it passes even if the judge crashes after validation, for example at `scripts/ci_poll_shard_judge.sh:28`.\n  WHY: A later regression could leave the test green while the CI step fails. The sibling fail-closed test at lines 231-233 does assert the return code. The other three reviewers raised the same point as a hardening suggestion, not a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/11952-ci-yml-step-scripts-3.md:2 | severity=NIT | confidence=3\n  PROBLEM: The changelog's \"375,565 bytes\" figure is stale. The last autofix run added 6 comment lines and removed 4 in ci.yml (lines 3088-3090 and 3143-3145), and the editor reports 375,740.\n  WHY: The wrong byte count would be folded into CHANGELOG.md at release.\n- HARDENING: tests/test_ci_yml_step_scripts.py, `test_shard_judge_accepts_counts_the_callers_accept`, final assertion. The test would pass even if the judge crashed at scripts/ci_poll_shard_judge.sh:28. Suggested fix: assert `result.returncode == 0`, guarded by `not Path(\"/tmp/poll_shard_0.txt\").exists()` (2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/11952-ci-yml-step-scripts-3.md:2 | severity=NIT | confidence=3\n  PROBLEM: The byte count is stale. The last autofix run replaced 4 comment lines in ci.yml with 6 longer ones, and the editor summary reports 375,740, not 375,565.\n  WHY: The wrong figure would be folded into CHANGELOG.md at release.\n- HARDENING: tests/test_ci_yml_step_scripts.py, `test_shard_judge_accepts_counts_the_callers_accept`, final assertion. The test only checks that the validation error text is absent. Suggested fix: assert `result.returncode == 0` when /tmp/poll_shard_0.txt does not exist (3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/11952-ci-yml-step-scripts-3.md:2 | severity=NIT | confidence=4\n  PROBLEM: The changelog reports 375,565 bytes as the resulting ci.yml size, but the last-run changes expanded comments in ci.yml at lines 3088-3090 and 3143-3145, so the figure is stale.\n  WHY: Readers of the assembled changelog will see an inaccurate size for the shipped workflow.\n- HARDENING: tests/test_ci_yml_step_scripts.py:249, `test_shard_judge_accepts_counts_the_callers_accept`. A nonzero exit after validation would still pass. Suggested fix: assert `result.returncode == 0` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11952-ci-yml-step-scripts-3.md:2 | severity=NIT | confidence=3\n  PROBLEM: The entry states \"`ci.yml` drops from 399,714 to 375,565 bytes\", but the last autofix run added 2 net lines to ci.yml (comment rewording at ci.yml:3087-3090 and ci.yml:3142-3146), and the editor summary reports 375,740 bytes.\n  WHY: It is not a runtime failure. The stale figure would be folded verbatim into CHANGELOG.md at release (\u00a720).\n- tests/test_ci_yml_step_scripts.py:249 | severity=NIT | confidence=4\n  PROBLEM: The last assertion of `test_shard_judge_accepts_counts_the_callers_accept` only checks that `::error::CI_POLL_SHARD_JUDGE_SHARDS=` is absent from stdout. It never checks `result.returncode == 0`, so it passes if the judge crashes after validation, for example at `scripts/ci_poll_shard_judge.sh:28`.\n  WHY: A future regression could leave the test green while the CI step fails. The sibling fail-closed test at lines 231-233 does assert the return code.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a484bd4e9373fc28ac4d5201d46877f927e50770b96f2a88b17fad1db1633240",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12167,
+    "run_id": "51962685934",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51962685934",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226151942_b308af4d1d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12167,
+    "run_id": "51962685934"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T15:19:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

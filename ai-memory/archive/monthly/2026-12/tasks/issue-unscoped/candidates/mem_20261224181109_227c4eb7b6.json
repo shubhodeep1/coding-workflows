@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:35011-35016 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The new `source_pr_closed_unmerged_run_unverifiable` hold in `_close_sweep_check_triage_gate` checks only `STALL_ACTIVE_SET_UNVERIFIABLE=true` or `_ACTIONS_RUNS_BLOB_SOURCE=fallback`. The gate never runs `_ensure_actions_runs_blob_has_self_run`, unlike the sibling `_close_sweep_reissued_ai_closed` (lines 35128-35133). So a confirmed live list with zero rows (live_empty) is never marked unverifiable, and the close goes ahead.\n  WHY: GitHub's in-progress run list can lag. On ticks where nothing ran the self-check first (for example, the standalone-recovery-sweep-only path at line 43933), an `ai:check-triage` issue can be closed as not planned while the run list cannot be trusted. The source rated this NIT, mapped here to low. anthropic_claude-opus-5_5 raised the same gap only as a hardening suggestion, not as a finding.\n- tests/test_zombie_queued_guard_contract.py:test_check_triage_clarify_hold_ignores_only_the_wedged_queued_run | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: No test runs the new `source_pr_closed_unmerged_run_unverifiable` hold. The contract test pulls out the gate block with the default env (unverifiable=false, source unset) and covers only the wedged-queued filter.\n  WHY: A later refactor that moves or inverts the hold block would not be caught by any test. The source rated this NIT, mapped here to low. anthropic_claude-opus-5_5 raised the same coverage gap only as a hardening suggestion, aimed at tests/test_orchestrate_poll_process.py.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"List in the pull request body which actions will now be held while a run is active, and confirm each hold ends when the run completes or passes its stale cutoff.\"\n  expected_change_site: Pull request description\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description does not list these actions or say when each hold ends. The changelog fragment has this information, but no diff hunk supplies the PR-body deliverable. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 explicitly did not flag this: changelog.d/poller-active-run-list-empty.md covers the list, and a run cannot edit the PR description.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION 1: scripts/orchestrate_poll_process.sh `_close_sweep_check_triage_gate`, the new hold at lines 35011-35016\n  PROBLEM: Unlike `_close_sweep_reissued_ai_closed` (lines 35128-35133), the gate does not run `_ensure_actions_runs_blob_has_self_run` before reading `STALL_ACTIVE_SET_UNVERIFIABLE`. If nothing earlier in the tick ran the self-check, a confirmed live list with zero rows never sets the flag, and the gate goes on to close.\n  WHY: The self-check normally runs earlier, through `run_pipeline_watchdog` (line 37424) and `run_standalone_stall_recovery` (line 39408). Both can be skipped: the watchdog has early returns, and `ENABLE_STANDALONE_STALL_RECOVERY=false` turns off the other. Suggested fix: add the guarded `_ACTIONS_RUNS_SELF_CHECK_DONE` prime before the hold (about 3 lines, no extra API call).\n- HARDENING_SUGGESTION 2: tests/test_orchestrate_poll_process.py, next to the clarify-active cases in the `_close_sweep_gate_harness` tests (around lines 25170-25180)\n  PROBLEM: No test covers `reason=source_pr_closed_unmerged_run_unverifiable`. The harness stub at line 24976 sets neither variable.\n  WHY: Suggested fix: two harness calls, one with `STALL_ACTIVE_SET_UNVERIFIABLE=true` and one with `_ACTIONS_RUNS_BLOB_SOURCE=fallback`. Each asserts rc == 1, the reason token in the output, and no `issue close` or `issue edit` call (about 8 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"List in the pull request body which actions will now be held while a run is active, and confirm each hold ends when the run completes or passes its stale cutoff.\"\n  Expected change site: Pull request description.\n  Evidence of absence: The PR description does not list those actions or say when each hold ends. The changelog fragment has that information, but the PR-body deliverable is missing from the PR description and no diff hunk supplies it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:_close_sweep_check_triage_gate lines 35011-35016 (new unverifiable hold) vs _close_sweep_reissued_ai_closed lines 35128-35133 | severity=NIT | confidence=4\n  PROBLEM: The hold fires only on `STALL_ACTIVE_SET_UNVERIFIABLE=true` or `_ACTIONS_RUNS_BLOB_SOURCE=fallback`. Only `_ensure_actions_runs_blob_has_self_run` (lines 24828-24831, 24849-24855) marks a live zero-row list unverifiable, and this gate never runs it. On ticks where the close sweep runs before any self-check (line 43933 path), the close goes ahead on a list that cannot be trusted.\n  WHY: GitHub's in-progress run list can lag (line 24860), so an `ai:check-triage` issue can be closed as not planned while the run list cannot be trusted. The suggested fix appears again as a hardening suggestion: replicate the sibling's guarded `_ACTIONS_RUNS_SELF_CHECK_DONE` prime before the hold (3 lines) (2 related items).\n- tests/test_zombie_queued_guard_contract.py:test_check_triage_clarify_hold_ignores_only_the_wedged_queued_run | severity=NIT | confidence=4\n  PROBLEM: No test runs the `source_pr_closed_unmerged_run_unverifiable` hold. The env never sets STALL_ACTIVE_SET_UNVERIFIABLE or a fallback source, so only the wedged-queued filter is covered.\n  WHY: A later refactor of the hold block, such as moving it or inverting the condition, would not be caught by any test.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f798326b20042f5e69a206b63607cbf8e5f50eedc5b63314f14e4322b31423fd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11953,
+    "run_id": "51638138134",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51638138134",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224181109_227c4eb7b6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11953,
+    "run_id": "51638138134"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-24T18:11:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

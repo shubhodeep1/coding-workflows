@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Each must fail on 9315b2056e58 and pass with the fix. Record in the PR that you ran it both ways.\" (linked issue #12311, Fix constraints / Suggested fix item 4)\n  expected_change_site: PR description acceptance table (regression tests in tests/test_review_conflict_resolve_sandbox_only.py, e.g. test_resolver_gate_scopes_selection_to_conflicted_paths, test_resolver_gate_scoped_rerun_covers_repair_edits)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  EVIDENCE: The PR acceptance table still marks the listed tests \"not run\", and the PR diff does not record runs against base SHA 9315b2056e58 and the fixed head. Severity NIT. Earlier rounds accepted it as residual (ledger iss_d26cb0153352fdf3 / iss_fee69b8b38ed531c), and no repository file change can satisfy it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\nTASK_GAP:\n- Requirement: \"Each must fail on 9315b2056e58 and pass with the fix. Record in the PR that you ran it both ways.\" (linked issue #12311, Fix constraints / Suggested fix item 4)\n  Expected change site: the PR description's acceptance table (tests/test_review_conflict_resolve_sandbox_only.py::test_resolver_gate_scopes_selection_to_conflicted_paths, ::test_resolver_gate_scoped_rerun_covers_repair_edits and the related scope tests)\n  Evidence of absence: The tests are in the PR diff, but the acceptance table still says \"not run\" for every entry. The editor comments describe runs against this PR's own earlier script, not against base 9315b2056e58. Earlier rounds and the review-blocked judge accepted this as residual (ledger iss_d26cb0153352fdf3 / iss_fee69b8b38ed531c). No change to a repository file can satisfy it. It is repeated here only for the record.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \"Each must fail on 9315b2056e58 and pass with the fix. Record in the PR that you ran it both ways.\"\n  Expected change site: Regression-test verification and the PR acceptance table.\n  Evidence of absence: The PR acceptance table still marks the listed tests \"not run.\" The PR diff adds regression tests but does not record runs against base SHA 9315b2056e58 and the fixed head.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f2839eaa572df7931d7ccadacc1eb4b83330f7b4e1a941aa3a7d50d51b2006cc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12313,
+    "run_id": "52288832622",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52288832622",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228121222_e67aaf3216",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12313,
+    "run_id": "52288832622"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T12:12:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_actions.py:1152-1175 | severity=high | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: _descope_followup_ops assumes verdict.get(\"reason\") is a string and passes it to _one_line and _strip_descope_auto_close without a type check.\n  WHY: A non-string reason (list or object) in verdict.json would likely raise TypeError and crash the plan step. The reviewer labelled this SEVERITY: MAJOR, which maps to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/unblock_actions.py:1152-1175 | severity=MAJOR | confidence=4\n  PROBLEM: _descope_followup_ops assumes verdict.get(\"reason\") is a string and passes it to _one_line and _strip_descope_auto_close without a type check.\n  WHY: A non-string reason (list or object) in verdict.json would likely raise TypeError and crash the plan step.\n- TASK_GAP entries: none. The reviewer listed four requirements (dropped_scope_missing logging, changelog fragment, agents fragment, fail-open logging) and judged each met. It ended with \"TASK COMPLETENESS: ALL MET\".\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c8121a7c7d5ac118e4535f26ffa1baa5f7193f08b02cfe31304245eb36303184",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10778,
+    "run_id": "47666732123",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47666732123",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206155107_ee984923ba",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10778,
+    "run_id": "47666732123"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-06T15:51:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

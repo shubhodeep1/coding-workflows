@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-24.md\",\"issues\":[{\"id\":\"wfopt1224-s1-slowest-step\",\"title\":\"Collector: record slowest_step for runs whose jobs payload is already fetched (wfopt 2026-12-24 S1)\",\"priority\":2},{\"id\":\"wfopt1224-r4-poll-failing-test-case\",\"title\":\"Collector: parse orchestrate-poll shard summary into failure_point.failing_test_case (wfopt 2026-12-24 R4)\",\"priority\":3},{\"id\":\"wfopt1224-r2-force-tick-reason\",\"title\":\"Memory helpers: fixed reason token on force-tick fail-open telemetry, plus collector breakdown (wfopt 2026-12-24 R2)\",\"priority\":4},{\"id\":\"wfopt1224-p1-semble-fallback-targets\",\"title\":\"Cost audit + run view: bounded per-run semble_fallback_targets map (wfopt 2026-12-24 P1)\",\"priority\":4},{\"id\":\"wfopt1224-c1-provenance-retry-line\",\"title\":\"Conflict resolver: emit RESOLVER_PROVENANCE_RETRY outcome line after a provenance retry (wfopt 2026-12-24 C1)\",\"priority\":3},{\"id\":\"wfopt1224-r1-stable-lag\",\"title\":\"Promote cycle: PROMOTE_CYCLE_STABLE_LAG line and age warning from the existing compare payload (wfopt 2026-12-24 R1)\",\"priority\":2},{\"id\":\"wfopt1224-r3-unblock-support-reason\",\"title\":\"Unblock judge: UNBLOCK_SUPPORT_RESOLVE reason line in the support-commit resolve step (wfopt 2026-12-24 R3)\",\"priority\":3},{\"id\":\"wfopt1224-final-report\",\"title\":\"Finalize workflow-optimization-2026-12-24.md: delete source doc and append verdict table to the processing report\",\"priority\":6}],\"dependency_edges\":[{\"from\":\"wfopt1224-s1-slowest-step\",\"to\":\"wfopt1224-r4-poll-failing-test-case\"},{\"from\":\"wfopt1224-r4-poll-failing-test-case\",\"to\":\"wfopt1224-r2-force-tick-reason\"},{\"from\":\"wfopt1224-r4-poll-failing-test-case\",\"to\":\"wfopt1224-p1-semble-fallback-targets\"},{\"from\":\"wfopt1224-s1-slowest-step\",\"to\":\"wfopt1224-final-report\"},{\"from\":\"wfopt1224-r4-poll-failing-test-case\",\"to\":\"wfopt1224-final-report\"},{\"from\":\"wfopt1224-r2-force-tick-reason\",\"to\":\"wfopt1224-final-report\"},{\"from\":\"wfopt1224-p1-semble-fallback-targets\",\"to\":\"wfopt1224-final-report\"},{\"from\":\"wfopt1224-c1-provenance-retry-line\",\"to\":\"wfopt1224-final-report\"},{\"from\":\"wfopt1224-r1-stable-lag\",\"to\":\"wfopt1224-final-report\"},{\"from\":\"wfopt1224-r3-unblock-support-reason\",\"to\":\"wfopt1224-final-report\"},{\"from\":\"wfopt1224-p1-semble-fallback-targets\",\"to\":\"wfopt1224-r2-force-tick-reason\"}]}",
+  "fingerprint": "fbdd6df3b912673f522484c683a0b40a7d1f55bd396b457916a9299d14dca586",
+  "lineage": {
+    "issue_number": 11904,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51499632892",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51499632892",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261224033250_829bbf5ca5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11904,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51499632892"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-24.md' into 8 issues (tracking #11904)",
+  "timestamps": {
+    "created_at": "2026-12-24T03:32:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

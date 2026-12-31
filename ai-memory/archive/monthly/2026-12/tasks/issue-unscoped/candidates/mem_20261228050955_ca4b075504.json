@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11754-base-delivered-handover.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The #11754 changelog fragment still says \"no workflow maps them from repository variables yet, so they run with their defaults until a follow-up wires them\", but this PR is that follow-up and adds the mappings. The new fragment changelog.d/12253-handover-switch-vars.md says the opposite.\n  WHY: The release assembler folds both fragments, so the published notes contradict each other about whether the repository variables work. All four reviewers rated it NIT, so there is no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/11754-base-delivered-handover.md:line 2 | severity=NIT | confidence=5\n  PROBLEM: The final sentence (\"no workflow maps them from repository variables yet, so they run with their defaults until a follow-up wires them\") is stale. This PR maps all four switches from repository variables: review_autofix.yml:4101, the \"Review-blocked judge decision\" step (step at line 4518, entry about line 4581), and unblock_judge.yml \"Judge the blocked item\". It updates agents.d/11754-base-delivered-handover.md and adds changelog.d/12253-handover-switch-vars.md, but leaves the #11754 changelog fragment unfolded and unchanged.\n  WHY: Nothing breaks at runtime. The published changelog would carry both \"no workflow maps them ... yet\" and \"can now be set as repository variables\". An operator could conclude that setting the variable has no effect. Minimal fix: say that review_autofix.yml and unblock_judge.yml forward the variables with the same names and defaults (#12253).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/11754-base-delivered-handover.md:line 2 | severity=NIT | confidence=5\n  PROBLEM: The existing #11754 fragment still says the switches are not wired from repository variables. This PR is that follow-up and adds a new fragment, changelog.d/12253-handover-switch-vars.md, saying the opposite.\n  WHY: Nothing breaks at runtime. When the release assembler folds both fragments, the published notes contradict each other. The agents.d fragment was updated for the same fact, but this changelog line was missed.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/11754-base-delivered-handover.md:Line 2 | severity=NIT | confidence=5\n  PROBLEM: The fragment says no workflow maps the four switches from repository variables. This PR adds those mappings, and changelog.d/12253-handover-switch-vars.md says they can now be set as repository variables.\n  WHY: scripts/assemble_changelog.py folds both fragments into the release changelog, so it publishes contradictory configuration guidance.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11754-base-delivered-handover.md:line 2 | severity=NIT | confidence=5\n  PROBLEM: This PR adds the repository-variable mappings (review_autofix.yml:4101, :4581 and unblock_judge.yml:204-205) and announces them in changelog.d/12253-handover-switch-vars.md. The older pending #11754 fragment still says no workflow maps the switches and that a follow-up is needed.\n  WHY: This is not a code failure. The CHANGELOG.md assembled at the next @stable release will tell operators that repository-variable configuration is not yet wired, while it is. That is stale guidance contradicting the shipped behavior.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f957b51e3a3b0c0db40da64f26bfaed128dc06f13a3c3d55e3242d13d6a004fe",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12329,
+    "run_id": "52225950031",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52225950031",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228050955_ca4b075504",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12329,
+    "run_id": "52225950031"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T05:09:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

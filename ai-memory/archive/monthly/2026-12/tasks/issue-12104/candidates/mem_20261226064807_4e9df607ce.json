@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: The repository already covers most of the fix plan. `supersede_older_fallback_prs` (`.github/workflows/forward-merge-stable-to-main.yml` lines 552-618) closes an older PR whose head is an ancestor of `STABLE_TIP`. `scripts/forward_merge_main_sweep.sh` (#11526) closes PRs whose stable side is already on `main`. One gap is left. The `push_rejected` path (workflow lines 400-408 and 715-719) pushes a merge of `main` and an older `stable`, and supersede keeps that head with `reason=merge_head` (lines 591-597). That PR stays open and keeps running review and final CI until the newer PR merges and the main sweep closes it. Option A closes only that merge commit when it is exactly what the step itself pushed. Option B's no-merges rev-list would also close a PR where a person resolved conflicts in a merge commit. Option C leaves the gap that #10810/#10836 showed.\nQ2: Both existing closers keep the branch (line 565, and line 33 of `forward_merge_main_sweep.sh`) so that a PR closed by mistake can be reopened. The new closing should work the same way.\nQ3: The extension belongs to the existing supersede function, which has no switch. It only adds one narrowly checked case to the \"superseded\" result, so the smallest safe change is to add no new variable. Rolling back means reverting the change.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - .github/workflows/forward-merge-stable-to-main.yml: `supersede_older_fallback_prs` (lines 566-618), the `merge_head` branch (lines 591-597), the commit message `MSG` (lines 372-377: first line `chore: forward-merge stable into main`, body line `Source SHA: <stable sha>`), and the push_rejected push (lines 715-719)\n    - tests/test_forward_merge_fallback_dedupe.py: existing `test_older_merge_head_pr_is_kept_with_its_own_reason` (line 297) and `test_ancestor_open_pr_is_closed_as_superseded` (line 242)\n  steps:\n    - In the existing `merge_head` branch of `supersede_older_fallback_prs`, check whether the older head is this step's own clean merge before keeping it. All of these must hold:\n      - (a) `old_head` has exactly two parents, `^1` is an ancestor of `origin/main` and `^2` is an ancestor of `STABLE_TIP`. These are the checks that already exist.\n      - (b) The commit message's first line is `chore: forward-merge stable into main`, and its body has a `Source SHA:` line equal to `old_head^2`.\n      - (c) The head's tree equals the tree from `git merge-tree --write-tree old_head^1 old_head^2`, run cleanly with exit code 0, so the commit has no conflict-resolution content and no fragment-carry edits.\n      - (d) `git rev-list refs/remotes/origin/<old_ref> ^origin/main ^STABLE_TIP` lists only `old_head`, so no person added a commit on top.\n    - When every check passes, close the PR through the same `gh pr close` call and comment, and log the existing `FORWARD_MERGE_FALLBACK outcome=superseded old_pr= new_pr= stable=`. Add `kind=merge_head` to the line, or log it separately, so this case can be told apart in the logs.\n    - When any check fails, keep today's `outcome=supersede_skipped reason=merge_head`. A merge-tree that is unavailable or fails, or any git error, keeps the PR and logs `reason=read_failed`, as the function does now.\n    - Use no new API calls. Keep reusing `EXISTING_FALLBACK_PRS`. Supersede still runs only after the new PR number is known, so a failed PR create closes nothing.\n    - Run `wc -c` on the workflow file. If the step grows, the \u00a724 rule on moving the body into `scripts/` applies.\n    - Add a `changelog.d/` fragment.\n    - Extend `tests/test_forward_merge_fallback_dedupe.py` with these cases:\n      - a clean step-made merge head of an older stable is closed when a newer tip opens a PR;\n      - a merge head with an extra commit on top is kept;\n      - a merge head whose tree differs from the clean merge-tree result (a resolution or a fragment carry) is kept;\n      - a merge head with a different message or `Source SHA` is kept;\n      - no new PR number means nothing is closed;\n      - reusing a PR that already carries the tip, and the existing ancestor case, are unchanged.\n      - Update `test_older_merge_head_pr_is_kept_with_its_own_reason` so it builds a merge that does not meet the new criteria, for example one with a non-pipeline message. Do not delete it.\n  replaces_acceptance_criterion: The fix plan's \"close when `git rev-list --no-merges <old> ^origin/main ^STABLE_TIP` is empty\" rule.\n  equivalence_argument: A clean merge of `main` and an older `stable` with nothing on top is fully contained in the newer PR, whose newer `stable` already includes the older one. Closing it loses no work, which is the plan's goal. The tree and message checks also protect merge commits that a person resolved, and the no-merges rule would not.\n  reversibility: The branch is kept, so the closed PR can be reopened. Reverting the change restores today's `reason=merge_head` behaviour.\nQ2:\n  strategy: derive_from_repo\n  inputs:\n    - .github/workflows/forward-merge-stable-to-main.yml line 565 (\"The branch is kept\")\n  steps:\n    - Do not delete the branch of a PR closed this way.\n  replaces_acceptance_criterion: The fix plan's \"delete its branch\".\n  equivalence_argument: Closing the PR is what stops the duplicate review and CI runs. Deleting the branch would only make a wrong close permanent.\n  reversibility: Branch cleanup can be added later.\nQ3:\n  strategy: derive_from_repo\n  inputs:\n    - `supersede_older_fallback_prs`, which has no switch today\n  steps:\n    - Do not add `FORWARD_MERGE_SUPERSEDE_ENABLED`.\n  replaces_acceptance_criterion: The fix plan's switch, and its test \"the switch `false` keeps today's behaviour\".\n  equivalence_argument: Today's behaviour can still be restored by reverting the change, and the new case is guarded by four independent checks.\n  reversibility: A switch can be added in a later PR if one is needed.",
+  "fingerprint": "5264e6ff51dce6f812c2e4224b92a174e486c5bea4b7e76d8c4f33df4b98bea5",
+  "lineage": {
+    "issue_number": 12104,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51910679034",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51910679034",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12104"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261226064807_4e9df607ce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12104,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51910679034"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12104",
+  "timestamps": {
+    "created_at": "2026-12-26T06:48:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

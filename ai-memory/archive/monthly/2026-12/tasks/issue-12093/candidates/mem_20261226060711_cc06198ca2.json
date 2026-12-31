@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B+C\nQ2: B\n\nRATIONALE:\nQ1: The code shows the failure was handled wrongly, not just that the broker was briefly unavailable.\n- **Why the 429 was refused instead of waited on.** `scripts/claude_pool_token.sh` (lines 297-333) retries a broker 429 three times. It then writes `broker_unavailable_429` to the pool reason file. `ai_engine_no_account_reason` in `scripts/ai_engine.sh` (lines 299-321) maps every token except `all_gated` to `no_credential`. `ai_engine_fallback` (lines 339-371) treats `no_credential` as non-capacity, so it refuses with exit 76 instead of waiting with exit 80. A rate limit is a capacity condition, and `scripts/provider_outage.py` `capacity_resume(pool_available=...)` already resumes waiting items once the pool is available again. So waiting is the right outcome, and it is bounded by the pool coming back.\n- **Why the message was wrong.** The implement retry loop in `scripts/implement_step_run_codex_implementation.sh` handles exit 80 specially (lines 1105-1113) but not exit 76. It spent a second attempt and then reported \"agent loop is stuck in exploration\" (line 1461). `scripts/review_conflict_resolve.sh` (lines 6106-6115) and `scripts/security_audit.sh` (lines 1898, 2034) already stop at once on exit 76 with an accurate message, so C copies an existing pattern.\n- **Why not A.** Option A would leave the same misclassification to fail the next time the broker rate-limits.\n\nQ2: Every fix in Q1 lives in `scripts/` files that the heal scope marker leaves out. The wider scope is limited to the named files plus their contract tests and a changelog fragment. Keeping the old scope would only allow Q1:A.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/claude_pool_token.sh lines 297-335 (broker retry loop; `finish false \"broker_unavailable_${broker_code}\"`; reason file written by `finish`, lines 135-158)\n    - scripts/ai_engine.sh lines 22-59 (contract header), 299-321 (`ai_engine_no_account_reason`), 339-377 (`ai_engine_fallback`), plus `ai_engine_fallback_class`\n    - scripts/implement_step_run_codex_implementation.sh lines 1105-1113 (exit-80 handling) and the empty-output streak abort near lines 555 and 1461\n    - scripts/review_conflict_resolve.sh lines 6106-6115 (existing exit-76 terminal pattern to copy)\n    - scripts/claude_pool_daily_usage.sh line 180 and scripts/review_sweep_round_cap.sh line 335 (existing readers of the reason tokens; their regexes must keep matching)\n  steps:\n    - B: In `scripts/ai_engine.sh`, treat a pool reason file holding exactly `broker_unavailable_429` (core or tier file) as a capacity reason, so `ai_engine_fallback` returns exit 80 (wait) while `CLAUDE_POOL_CAPACITY_WAIT_ENABLED` is on, and exit 75 under the existing capacity rules when it is off. Do this by adding one new, unique capacity reason token for the 429 case. Return it from `ai_engine_no_account_reason` and classify it as `capacity` in `ai_engine_fallback_class`. Keep `all_gated`, `all_usage_limit` and `no_credential` exactly as they are. `broker_refused_*` (403), `broker_unavailable_000`, `broker_unavailable_5xx` and every other token still map to `no_credential`, which is refused with exit 76. Update the header contract comment to match.\n    - B: Do not change `scripts/claude_pool_token.sh` output tokens (`broker_unavailable_${code}`, `CLAUDE_POOL broker_unavailable` log line), because `claude_pool_daily_usage.sh` line 180 depends on them. Check that `review_sweep_round_cap.sh` line 335, which matches only `no_credential|all_gated`, still behaves safely with the new token. That match decides when a refusal is terminal, and a 429 that now waits never emits `AI_ENGINE_FALLBACK_REFUSED`, so nothing should change there. Note the check in the PR.\n    - C: In `scripts/implement_step_run_codex_implementation.sh`, add an exit-76 branch next to the existing exit-80 branch, before the empty-output streak logic. It logs `::error::` naming the Claude engine refusal and the `AI_ENGINE_LAST_FALLBACK_REASON` / refused reason, does not retry, and exits non-zero so the run still fails through the existing failure handling. The \"agent loop is stuck in exploration\" message must stay unchanged for real empty-output streaks.\n    - Tests: extend the existing contract tests in `tests/` for ai_engine.sh and the implement step. Cover: a reason file with `broker_unavailable_429` gives exit 80 with wait on and a `capacity` record; `broker_unavailable_503`, `broker_unavailable_000` and `broker_refused_x` still give exit 76; a non-`all_gated` token still gives `no_credential`; and implement exit 76 stops after attempt 1 with the new message, with no second attempt.\n    - Add a `changelog.d/*.md` fragment. If agents.md needs documentation, write it as an `agents.d/` fragment, never as a direct edit.\n  replaces_acceptance_criterion: none\n  equivalence_argument: A broker that is still returning 429 after its retries is out of capacity, like `all_gated`. Waiting reuses the existing exit-80 path and the `capacity_resume` path (`provider_outage.py`), which resumes when the pool is available. No guard is weakened: 403 and other codes are still refused, codex is never run on a wait, and a refusal still fails the run, now after one attempt with an accurate message.\n  reversibility: Setting `CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false` turns the wait into exit 75 under the existing rules. Reverting the one-token classification in `ai_engine.sh` restores exit 76 for 429. The C branch only changes the retry count and message on a path that already fails.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\n\nDATA-PROVISION GUARD OVERRIDES:\n  Q2: overrode A -> B (option requires external data the auto-responder cannot provide)",
+  "fingerprint": "e0146bad5eb6b4b511461d5f33522d3e5c5e85bd3f11e3acdb37814b8ecda7db",
+  "lineage": {
+    "issue_number": 12093,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51906224223",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51906224223",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12093"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261226060711_cc06198ca2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12093,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51906224223"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12093",
+  "timestamps": {
+    "created_at": "2026-12-26T06:07:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

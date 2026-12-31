@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Plan D2 item 3 and the issue context say that verify_integration_fingerprints.py \"skips superseded issues\", and that for superseded sub-issues \"the verifier must not flag them\".\n  expected_change_site: scripts/orchestrate_poll_process.sh, the wave-dispatch gate's verifier call (lines 56084-56092)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  EVIDENCE: Line 56086 builds _gate_fp_file from all of .merged_issue_fingerprints, and the verifier call at 56088-56092 does not pass INTEGRATION_SUPERSEDED_ISSUES_FILE, so a failing fingerprint of a superseded sub-issue still sets WAVE_GATE_BLOCKED=true at lines 56096-56097 and prevents wave issue creation. The PR does not change orchestrate_poll_process.sh. The reviewers disagree on severity: anthropic_claude-opus-5_5 says NIT and calls it a deferred poller follow-up outside the files_touched grant, already documented in the agents.d fragment; openai_gpt-6-luna says MAJOR. anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash agree the gap is real but chose not to flag it, because the site is outside the plan's files_touched grant and the deferral is documented.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Plan D2 item 3 and the issue context say that verify_integration_fingerprints.py \"skips superseded issues\", and that for superseded sub-issues \"the verifier must not flag them\".\n  Expected change site: the wave-dispatch gate in scripts/orchestrate_poll_process.sh, lines 56084-56092. Line 56086 builds _gate_fp_file from all of .merged_issue_fingerprints, and the verifier call at 56088-56092 does not pass INTEGRATION_SUPERSEDED_ISSUES_FILE.\n  Evidence of absence: The PR does not change orchestrate_poll_process.sh. The verifier skips issues only when INTEGRATION_SUPERSEDED_ISSUES_FILE is set (_load_superseded_issues returns {} when it is unset), so a failing fingerprint of a superseded sub-issue still sets WAVE_GATE_BLOCKED=true at line 56097. The site is not in the issue's change list or in the files_touched grant. It was deferred in two earlier editor rounds, is documented in the agents.d fragment, and should go to a separate poller follow-up issue.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- tests/test_integration_conflict_park.py:after test_superseded_field_absent_or_malformed_keeps_fingerprints | HARDENING\n  PROBLEM: no test reaches the new else branch at scripts/review_conflict_prepare.sh:2536-2539, where a failed filter supersedes nothing. Every fixture sets merged_issue_fingerprints to a dict.\n  WHY: Suggested fix: add a case with state[\"merged_issue_fingerprints\"] = \"x\" and superseded {\"10\": {\"by\": \"#55\"}}. Assert the fingerprints file holds \"x\", the superseded output is {}, the list is empty, and the \"excluded\" line is absent. About 8 lines; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_integration_conflict_park.py:after `test_superseded_field_absent_or_malformed_keeps_fingerprints` | HARDENING\n  PROBLEM: the new `else` branch (fingerprint filter failure) has no test. Its only trigger is a non-object `merged_issue_fingerprints`.\n  WHY: Suggested fix: add a case with `merged_issue_fingerprints` set to `\"x\"` that asserts the superseded output is `{}` and no \"excluded\" log line appears. About 8 lines; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"The verifier must not flag\" sub-issues whose intent was replaced by an approved supersede verdict.\n  Expected change site: `scripts/orchestrate_poll_process.sh`, wave-dispatch verifier call.\n  Evidence of absence: At lines 56086-56092, the poller writes all `.merged_issue_fingerprints` to `_gate_fp_file` and invokes `verify_integration_fingerprints.py` without `INTEGRATION_SUPERSEDED_ISSUES_FILE`. That invocation therefore does not apply the new superseded-issue filter; a failing fingerprint can set `WAVE_GATE_BLOCKED=true` at lines 56096-56097 and prevent wave issue creation.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_integration_conflict_park.py:after test_superseded_field_absent_or_malformed_keeps_fingerprints, around line 830 | HARDENING\n  PROBLEM: the new else branch at scripts/review_conflict_prepare.sh:2536-2538 (filter failure supersedes nothing) has no test; its trigger is merged_issue_fingerprints holding a non-object value, which no existing fixture produces (all set a dict).\n  WHY: Coverage only, no runtime defect. Suggested fix: add a parametrized case with \"merged_issue_fingerprints\": \"x\" that asserts the fingerprints file keeps all entries, the superseded output is {}, and no \"excluded\" line is printed. About 8 lines; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1b6e307e42b365e64c5354957ad21d46f3578544c1ab448db9e873fdb9f1fc5e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12458,
+    "run_id": "52469374919",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52469374919",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229072911_7ee7e9cf2f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12458,
+    "run_id": "52469374919"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T07:29:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

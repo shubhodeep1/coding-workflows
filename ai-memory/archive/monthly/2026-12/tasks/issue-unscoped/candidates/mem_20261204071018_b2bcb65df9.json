@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orphan_fixup_close.py:471-482 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The `closed_rows` loop in `sweep_select` (the `workflow_branch_merged_fix` / `heal_superseded` path) does not apply the `heal_marked()` heal-header marker rule to the newer closed heal, and the closed-heals GraphQL query at scripts/orchestrate_poll_process.sh:30951-30956 (projection at line 30959) does not fetch `body`, so the check cannot be applied there.\n  WHY: An older waiting heal can be closed as a duplicate of a newer closed issue that has no `<!-- workflow-failure-heal:` header, which goes against the docstring at lines 104-105, the README row and agents.d/10629-issue-orphan-sweep.md; severity disagreement: three reviewers said NIT (mapped to low) and google_gemini-3_1-flash-lite gave no severity; impact is limited because the issue must be pipeline-authored, labelled, closed by a merged PR and have a matching title.\n- scripts/orchestrate_poll_process.sh:31240-31259 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: `issue_orphan_sweep_apply` posts the duplicate-heal comment before either close attempt, so if the comment succeeds but both the duplicate PATCH and the fallback close fail, the issue stays open and the next poll posts the same comment again.\n  WHY: The timeline check does not detect an existing sweep comment, so a transient close failure leads to duplicate comments on later ticks, which breaks the task's \"one comment each\" requirement (source severity NIT, mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/orphan_fixup_close.py:471-482 (sweep_select, `closed_rows` loop; source query scripts/orchestrate_poll_process.sh:30953-30954, jq projection line 30959) | severity=NIT | confidence=3\n  PROBLEM: The `heal_marked()` rule documented at lines 104-105 is applied only to open heals. The closed heal that `match=workflow_branch_merged_fix` treats as the newer heal is never checked, and the closed-heals query does not fetch `body`.\n  WHY: A pipeline-authored `ai:workflow-heal` issue whose body has no heal header, closed by a merged PR and with a matching title, can cause an older waiting heal with no linked PR to be closed as its duplicate. The blast radius is small.\n- HARDENING (location: `ch:` node selection line 30954, jq projection line 30959, `closed_rows` loop lines 473-482): add `body` to the `ch:` nodes, project `body: ((.body // \"\") | .[0:400])`, and add `if not heal_marked(row.get(\"body\")): continue`, or narrow the docstring/README/agents.d wording to cover open heals only; estimated 3-4 lines; HARDENING_RISK_SCORE: 1\n- Notes (2 related items): did not confirm the pass-1 openai_gpt-6-luna MAJOR claim that the `refs_prs` capture at scripts/orchestrate_poll_process.sh:30856 throws on lines that do not match (`capture` is built on `match`, which emits nothing on a non-match); checked the producers (scripts/review_apply_fixes.sh lines 1237 and 1265, scripts/workflow_failure_heal.py) and found the cap change, comment-first close and label undo consistent.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/orphan_fixup_close.py:471-482 (sweep_select) | confidence=4\n  PROBLEM: The newer closed heal used as a duplicate candidate for the heal_superseded rule (Rule 3) is not checked for the required pipeline heal-header marker (heal_marked()).\n  WHY: An older waiting heal could be wrongly closed as a duplicate of a non-pipeline issue or of a heal without the `<!-- workflow-failure-heal:` header, which violates agents.d/10629-issue-orphan-sweep.md and the heal_marked() contract.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/orphan_fixup_close.py:~471-482 (`closed_rows` loop in `sweep_select`; docstring ~104-105; closed-heals GraphQL query scripts/orchestrate_poll_process.sh:30954) | severity=NIT | confidence=3\n  PROBLEM: `heal_marked()` is applied to open heals but not in the `closed_rows` loop, and the closed-heals query does not fetch `body`.\n  WHY: An older waiting heal can be closed as a duplicate (`heal_superseded`, `match=workflow_branch_merged_fix`) of a closed issue filed by other automation without the heal header, which contradicts the docstring, the README `ISSUE_ORPHAN_SWEEP_ENABLED` row and the agents.d fragment.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:31240-31259 (issue_orphan_sweep_apply) | severity=NIT | confidence=5\n  PROBLEM: The duplicate-heal comment is posted before either close attempt. If the comment succeeds but both the duplicate PATCH and the fallback close fail, the issue stays open and the next poll posts the same comment again. The timeline check does not detect an existing sweep comment.\n  WHY: A transient close failure causes duplicate comments on later ticks, which violates the task's \"one comment each\" requirement.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orphan_fixup_close.py:471-482 (`closed_rows` loop; docstring rule lines 104-105; closed-heals GraphQL query scripts/orchestrate_poll_process.sh:30951-30956) | severity=NIT | confidence=3\n  PROBLEM: The `workflow_branch_merged_fix` path never applies `heal_marked()` to closed-heal candidates, and the GraphQL query never fetches `body`. Both open-heal paths (lines 468 and 488) enforce the rule.\n  WHY: An older waiting heal can be closed as a duplicate citing a newer closed issue that is not a pipeline heal. Impact is low because the author must be the trusted login, the close can be reopened and the comment names the match.\n- Notes (2 related items): the pass-1 consensus MAJOR at scripts/orchestrate_poll_process.sh:30856 (jq `capture` raising on non-matching lines) was not reproduced, and `list_failed` fails closed in any case; the last-run cap semantics, comment-first duplicate close and label-undo retry match their tests and the README/agents.d updates.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "36bbe31a8d4afb2c8bb7601c9fca1463820ed9f0dd22b1aeef4d354dbf31b1d5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10638,
+    "run_id": "47283050826",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47283050826",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204071018_b2bcb65df9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10638,
+    "run_id": "47283050826"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T07:10:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

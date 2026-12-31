@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- tests/test_tg_group_pool.py:test_unreadable_alert_sends_once_per_day, the \"route_failed\" case (around lines 851-865) | HARDENING (non-blocking) | HARDENING_RISK_SCORE: 1\n  PROBLEM: The case passes whether or not `tg_alert_unreadable` exports `ALERT_INBOX_CAPTURE_OPT_OUT=true`. Without the export, `alert_inbox_capture` fails on the empty `GH_TOKEN`, then the fallback `_tg_send_now` curl stub also fails, so the result is still `not_delivered`.\n  WHY: Deleting the export would not fail the test. This was already recorded as a non-blocking ledger item in round 3. Suggested fix (4-6 lines): add a \"route_ok\" case with the route-mode `SUPPORT_ROOT_DIR` and the succeeding curl stub (ok_body), and assert `outcome=sent`, one curl call, and `day.txt` present. To catch a missing opt-out, also set a dummy `GH_TOKEN` and have the curl stub answer the capture dispatch with HTTP 204.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- `tests/test_tg_group_pool.py`:the `route_failed` case in `test_unreadable_alert_sends_once_per_day` | HARDENING (non-blocking) | HARDENING_RISK_SCORE: 1\n  PROBLEM: The case still expects `not_delivered` if the `ALERT_INBOX_CAPTURE_OPT_OUT` export is removed, because with an empty `GH_TOKEN` the capture fails, the fallback curl stub also fails, and the result is the same.\n  WHY: The case does not guard the export. This is a non-blocking test-strength nit. Suggested fix (about 5 lines): give the case a working curl stub and assert `sent` with the opt-out in place.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- tests/test_tg_group_pool.py:the `route_failed` case of `test_unreadable_alert_sends_once_per_day` (line 852) | HARDENING (non-blocking) | HARDENING_RISK_SCORE: 1\n  PROBLEM: The case asserts `outcome=not_delivered` with the `ALERT_INBOX_CAPTURE_OPT_OUT=true` export in place, but it would pass without the export too. Without it, `alert_inbox_capture` fails on the empty `GH_TOKEN` (no_token, scripts/alert_inbox_capture.sh:216) and falls back to `_tg_send_now`, whose curl stub also fails, giving the same `not_delivered`.\n  WHY: The test does not guard against a regression that removes the export. This is the round-3 ledger item, which is non-blocking. Suggested fix (~5 lines): make the curl stub succeed (`ok_body`) under the route-mode config and assert `TG_GROUP_POOL_ALERT outcome=sent`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5b44e0b8ef9f97270cb0d181afa692b9057055a5b8622e504764de2e650b5a78",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12247,
+    "run_id": "52085941467",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52085941467",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227092730_bf51884d07",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12247,
+    "run_id": "52085941467"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T09:27:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

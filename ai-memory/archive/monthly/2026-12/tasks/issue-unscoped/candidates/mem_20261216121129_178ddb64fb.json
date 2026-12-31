@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-180 | severity=nit | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: A failed `doctl compute snapshot list` at the head of the prune pipeline is still fatal under `set -euo pipefail`, even though per-snapshot delete failures are now non-fatal.\n  WHY: The listing runs after the new image is deployed, so a transient API error fails the step. The Telegram alert then wrongly says the scaler stays on its current image. Fix: `done || log \"outcome=prune_failed reason=snapshot_list_failed\"`.\n- tools/runner_scaler/bootstrap/rebake.sh:170-180 | severity=major | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The prune skips only the newly deployed snapshot (line 173) and does not protect the previous `current_image`. It keeps the newest REBAKE_KEEP_SNAPSHOTS snapshots by CreatedAt.\n  WHY: An orphaned newer snapshot can push the previous image out of the keep window, so it gets deleted. That breaks the documented rollback promise. Severity disagreement: openai_gpt-6-luna said MAJOR, z-ai_glm-5_3-flash said NIT, and anthropic_claude-opus-5_5 raised it only as a hardening suggestion with no severity. The highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-180 | severity=NIT | confidence=4\n  PROBLEM: A failed `doctl compute snapshot list` at the head of the prune pipeline is still fatal under `set -euo pipefail`, after the new image is deployed.\n  WHY: The failed step triggers the Telegram \"rebake failed; the scaler stays on its current image\" alert, which is wrong because the scaler has already switched images. Fix: `done || log \"outcome=prune_failed reason=snapshot_list_failed\"`.\n- tools/runner_scaler/bootstrap/rebake.sh:173 (hardening suggestion, no severity stated)\n  PROBLEM: The prune does not always keep `current_image` (read at line 109). The `|| true` on the verify-failure delete (line 159) and a failed `doctl apps update` (line 167) can leave extra snapshots.\n  WHY: A leftover snapshot can take the second keep slot, so the previous image is deleted. That breaks the \"previous one stays, for rollback\" promise. Fix: `{ [ \"${id}\" = \"${snapshot}\" ] || [ \"${id}\" = \"${current_image}\" ]; } && continue`.\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-180 | severity=MAJOR | confidence=4\n  PROBLEM: Snapshot pruning keeps the newest REBAKE_KEEP_SNAPSHOTS snapshots by creation time but excludes only the newly deployed snapshot at line 173, not the previously deployed current_image.\n  WHY: An orphaned newer snapshot, such as one left by a failed app update, can cause pruning to delete the older current_image snapshot. That removes the rollback image despite the documented promise.\n- tools/runner_scaler/bootstrap/rebake.sh:170-180 | severity=NIT | confidence=5\n  PROBLEM: Per-snapshot delete failures are handled, but a failed `doctl compute snapshot list` still fails the pipeline under `set -euo pipefail`.\n  WHY: The listing runs after the app update succeeds at line 167. A failure makes the workflow report failure and its Telegram alert says the scaler stayed on its current image, although the new image is already deployed.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/rebake.sh:170 | severity=NIT | confidence=4\n  PROBLEM: A failure of the pipeline head `doctl compute snapshot list` (line 170) is still fatal under `set -euo pipefail`, because no `|| log` guard covers the pipeline as a whole.\n  WHY: A transient DigitalOcean API error fails the step after `outcome=deployed` was logged. The `if: failure()` Telegram step then sends the false message \"the scaler stays on its current image\". Fix: append `|| log \"outcome=prune_failed reason=snapshot_list_failed\"` after `done` on line 180.\n- tools/runner_scaler/bootstrap/rebake.sh:173 | severity=NIT | confidence=3\n  PROBLEM: The prune skips only the newly deployed snapshot id and never protects `current_image` (read at line 109), the snapshot the scaler was running before this deploy.\n  WHY: If the previous snapshot is older than the newest two, for example after a failed verify-delete at lines 159-160 or a failed `doctl apps update`, the loop deletes it. That destroys the rollback target promised in the script header (lines 13-14) and README.md (line 5965). Fix: `[ \"${id}\" = \"${snapshot}\" ] || [ \"${id}\" = \"${current_image}\" ] && continue`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b57e12c4ecc6deddaf87b2b218069ad033d8fa9b91dfee098ac089816975387a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11379,
+    "run_id": "49782236758",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49782236758",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216121129_178ddb64fb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11379,
+    "run_id": "49782236758"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T12:11:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

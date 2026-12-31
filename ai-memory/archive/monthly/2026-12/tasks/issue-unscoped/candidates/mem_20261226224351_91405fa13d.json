@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Add a changelog fragment (`fixed`).\"\n  expected_change_site: `changelog.d/11886-stall-guard-signal-snapshot-ascii-codec.md`, first line.\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The fragment starts with `<!-- changelog: changed -->`, not `<!-- changelog: fixed -->`. The editor chose this on purpose: #11940 already shipped the code fix, and its fragment `changelog.d/11940-heartbeat-signal-snapshot.md` carries `fixed`. A second `fixed` fragment would count the same fix twice in the pending-fixes counts. Earlier rounds accepted this as residual, and the last run did not change it.\n- requirement: \"In the inline Python of `scripts/codex_stall_guard.sh`, add `import encodings.ascii` with the other imports at the top, before the signal handlers are installed.\"\n  expected_change_site: `scripts/codex_stall_guard.sh`\n  confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The PR does not touch the script, so the literal import is missing. The behavior is already on base: `codecs.lookup(\"ascii\")` at line 274 runs before the first `signal.signal(` call at line 507. The PR's ordering test accepts either form. Adding the import would change nothing at runtime, so the reviewer says this is not a real gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"Add a changelog fragment (`fixed`).\"\n  Expected change site: `changelog.d/11886-stall-guard-signal-snapshot-ascii-codec.md`, first line.\n  Evidence of absence: The fragment starts with `<!-- changelog: changed -->`, not `<!-- changelog: fixed -->`. The editor chose this on purpose: #11940 already shipped the code fix, and `changelog.d/11940-heartbeat-signal-snapshot.md` carries `fixed`. A second `fixed` would count the fix twice in the pending-fixes counts. Already accepted as residual, and unchanged by the last run.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \"In the inline Python of `scripts/codex_stall_guard.sh`, add `import encodings.ascii` with the other imports at the top, before the signal handlers are installed.\"\n  Expected change site: `scripts/codex_stall_guard.sh`\n  Evidence of absence: The PR does not touch the script, so the literal import is missing. `codecs.lookup(\"ascii\")` at line 274 already runs before the first `signal.signal(` call at line 507, and the ordering test accepts either form. The import would change nothing at runtime, so this is not a real gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "14c93106d2b1b5546de0f25db038764af65872972e0010dcc7fb03f2449d32cf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12149,
+    "run_id": "52018522377",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52018522377",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226224351_91405fa13d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12149,
+    "run_id": "52018522377"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T22:43:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

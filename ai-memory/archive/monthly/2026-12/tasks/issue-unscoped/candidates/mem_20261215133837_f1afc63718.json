@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/runner-scaler-health-probe.yml:38, 53-54, 71 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: A manual dispatch on a non-default branch checks out the default branch's probe script, but the Actions cache remains scoped to the dispatch ref, so the restore prefix can pick up stale state from that branch instead of the default-branch state.\n  WHY: The probe compares the current health result against that stale state and can send a false outage or recovery alert, or miss a transition (source severity NIT). The scheduled default-branch runs do not share state saved by that dispatch.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/runner-scaler-health-probe.yml:38, 53-54, 71 | severity=low | confidence=4\n  PROBLEM: A manual dispatch on a non-default branch checks out the default branch's probe script, but the Actions cache remains scoped to the dispatch ref, so the restore prefix can pick up stale state from that branch instead of the default-branch state.\n  WHY: The probe compares the current health result against that stale state and can send a false outage or recovery alert, or miss a transition (source severity NIT). The scheduled default-branch runs do not share state saved by that dispatch.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "80ffc5d7f97ef88ba6e2e2719f5eeeab16b230865b6a97c586771ffe69c4934e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11317,
+    "run_id": "49550396921",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49550396921",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215133837_f1afc63718",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11317,
+    "run_id": "49550396921"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-15T13:38:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

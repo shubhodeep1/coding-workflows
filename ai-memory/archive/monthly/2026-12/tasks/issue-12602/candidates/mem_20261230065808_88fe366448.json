@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: B\n\nRATIONALE:\nQ1: The open-pulls read in `_pipeline_wip_cap_load_in_flight` (`scripts/plan_base_ci_gate.sh` lines 820-855, `repos/<repo>/pulls?state=open&per_page=100`) already returns `labels` and `updated_at` for each PR. Option A therefore needs no new GitHub call (\u00a714), and a PR counts as idle only when it carries a label the pipeline itself sets on stuck PRs (`ai:review-blocked` is set by `scripts/review_autofix_step_mark_review_blocked_*.sh` and `scripts/review_rb_judge.sh`), so a PR that is still running is never excluded by mistake. Option B would not work, because bot comments in lease and acceptance loops keep refreshing `updated_at`. Option C adds a new batched GraphQL read per process, which costs more and adds a new way to fail. Option D drops the main way to free slots.\nQ2: The existing FIFO queue (contract lines 384-390) already hands a free slot to the oldest held issue. Option A would therefore add almost nothing: in the audit window, priority-exempt items kept in-flight at 8 to 35 against a cap of 5, so a hold that never goes past the cap never drains. Option B gives aging a real way to drain the queue while keeping runner load bounded (\u00a726): at most one aged release per tick, and only while in-flight is below `PIPELINE_WIP_CAP + PIPELINE_WIP_AGED_OVERFLOW`. Setting `PIPELINE_WIP_AGED_OVERFLOW=0` gives exactly option A's behaviour. Option C ignores the cap, which defeats the cap's purpose.\nNote on part (c): `scripts/plan_base_ci_gate.sh` lines 342-357 (#12469, reason `followup_of_in_flight_pr`) already exempt an `ai:check-triage` issue whose `<!-- check-failure-triage:pr=N -->` names an open same-repository PR. The planner must not add a second, competing exemption. It should only check that this path covers the audit's case, and add a test if one is missing.\n\nEXECUTION PLAN (required for any non-letter decision):\n(Both decisions are lettered options. These are the binding details the planner must follow.)\nQ1 (A):\n  - In `_pipeline_wip_cap_load_in_flight`, extend the same single jq pass:\n    - An `ai/issue-<N>` PR is idle when both of these hold:\n      - it carries a label from a new idle-label list (default `ai:review-blocked,ai:blocked,ai:needs-human`, overridable through the new `PIPELINE_WIP_IDLE_PR_LABELS`);\n      - its `updated_at` is at least `PIPELINE_WIP_IDLE_PR_HOURS` hours old (default 24).\n    - Leave idle PRs out of `in_flight`, but keep them in `open_prs`, so the security and in-flight follow-up exemptions still recognise them.\n    - Count them as `idle_excluded`.\n  - The off switch is `PIPELINE_WIP_IDLE_PR_HOURS=0`, which restores today's counting. An invalid value falls back to 24 and prints one `::warning::`.\n  - Fail mode: a missing or unparseable `updated_at` means the PR is not idle, so it keeps counting and the gate fails safe toward today's behaviour.\n  - Add `idle_excluded=<n>` to the `PIPELINE_WIP_CAP` log line. The existing fields stay unchanged (\u00a710).\n  - Update the contract comment block (lines 309-452).\n  - Add the new log field and variables in a fragment `agents.d/<issue>-wip-cap-starvation.md`. Do not edit `agents.md` directly (\u00a725).\nQ2 (B):\n  - A held issue is aged when its current trusted `<!-- ai:pipeline-wip-cap-hold:v1 -->` marker (the `held_at` time already in the queue cache) is at least `PIPELINE_WIP_MAX_HOLD_HOURS` old (default 72; 0 turns aging off).\n  - An aged hold that is the oldest entry in the FIFO queue passes with a new reason token, `aged_release`, only while in-flight is below `PIPELINE_WIP_CAP + PIPELINE_WIP_AGED_OVERFLOW` (default 2; 0 means free slots only).\n  - Allow at most one aged release per process (one poller tick), tracked by a new process-local variable. Add the released issue to `PIPELINE_WIP_IN_FLIGHT_CACHE`, as the existing approval path does.\n  - Priority-exempt issues keep counting toward in-flight.\n  - Invalid values for either variable fall back to their defaults and print one `::warning::`.\n  - Tests in `tests/test_plan_base_ci_gate.py`:\n    - an idle-labelled PR older than the threshold is excluded, and a recent or unlabelled PR is not;\n    - an aged head-of-queue hold is released with `aged_release` below cap+overflow, and still held at or above it;\n    - only one aged release happens per process;\n    - with the switches off (`PIPELINE_WIP_IDLE_PR_HOURS=0`, `PIPELINE_WIP_MAX_HOLD_HOURS=0`) the output is byte-for-byte today's;\n    - the existing `followup_of_in_flight_pr` check-triage case still passes.\n  - Reversibility: each part has its own off switch, and when a switch is off that part's behaviour matches the current code exactly.",
+  "fingerprint": "21891e9122664b96d0f6baf095dafdcb43d96a52e8da45d207be65e35f6aeb36",
+  "lineage": {
+    "issue_number": 12602,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52697401605",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52697401605",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12602"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261230065808_88fe366448",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12602,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52697401605"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12602",
+  "timestamps": {
+    "created_at": "2026-12-30T06:58:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

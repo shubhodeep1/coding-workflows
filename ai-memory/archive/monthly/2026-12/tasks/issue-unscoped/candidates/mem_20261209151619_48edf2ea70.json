@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:1187 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: CI checks on head 76f3af4d fail in runs 48242000532 and 48219018536. tests-system-python (28) and tests-heal-plan-and-validation (heal shard 1) fail on `assert 482042 < 480000`, and the aggregate lint job fails as a result.\n  WHY: The expanded .github/workflows/implement.yml is 482,042 bytes, over the 480,000-byte guard (\u00a724). The oversized file comes from base branch orchestrator/project-10895 (base SHA 80e13836), not from this PR's files, so the fix is a separate \u00a724 change on that branch. Earlier rounds accepted this as a residual issue. The source severity is NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:1187 | severity=NIT | confidence=5\n  PROBLEM: Head 76f3af4d has failing CI checks in runs 48242000532 and 48219018536. In both runs, tests-system-python (28) and tests-heal-plan-and-validation (heal shard 1) fail on `assert 482042 < 480000`, and the aggregate lint job fails as a result.\n  WHY: The test measures the expanded .github/workflows/implement.yml, which is 482,042 bytes and over the 480,000-byte guard (\u00a724). The oversized file comes from base branch orchestrator/project-10895 (base SHA 80e13836), and this PR's files do not feed into implement.yml. The fix is a separate \u00a724 change on that branch. Earlier rounds accepted it as a residual issue, and the reviewer lists it again only so the failed checks are accounted for.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "da86f815bb162ffb3c8aecce38b9896242ec76a1b3844a6eecdebed440009cbe",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10953,
+    "run_id": "48323823600",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48323823600",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209151619_48edf2ea70",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10953,
+    "run_id": "48323823600"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T15:16:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which area of the repository should this issue change?\nChoices:\nA) The issue \u2192 PR pipeline phases (clarify, plan, implement, review/autofix workflows and their prompts)\nB) The orchestrator (`orchestrate_poll.yml`, the poller scripts, merge lease, stall recovery)\nC) Documentation (`README.md`, `docs/how-it-works.md`, `agents.d/` fragments)\nD) Something else. Name the file, workflow or script in your `/answer` (RECOMMENDED)\nQ2: What problem are you seeing that \"better\" should fix?\nChoices:\nA) A specific failure or bug. Give the run URL, issue/PR number or error text in your `/answer` (RECOMMENDED)\nB) It is too slow or uses too many Actions runners or GitHub API calls\nC) The output is poor (for example clarify questions, plans or review findings). Give an example in your `/answer`\nD) Docs or operator experience are hard to follow\nQ3: What should be true when this issue is done?\nChoices:\nA) A concrete success check you state in your `/answer`, for example \"run X no longer fails with Y\" or \"step Z takes under N minutes\" (RECOMMENDED)\nB) Keep the change small: fix only the single problem named in Q2, with tests to match\nC) Close this issue as too vague to act on, and open a new issue with a specific description",
+  "fingerprint": "72484ac7c3719c7b085ce87a47bab966f01b7fae5279bf3440b8d7b2a092aacb",
+  "lineage": {
+    "issue_number": 10545,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46885055030",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46885055030",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261202125610_b584e23b35",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10545,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46885055030"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10545 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-02T12:56:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

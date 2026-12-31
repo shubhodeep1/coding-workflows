@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_runner_scaler_bootstrap.py:756-841 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The GIT_CONFIG_FAILS=1 case in test_every_boot_sets_git_to_http1_and_goes_on_when_that_fails runs without errexit and with a silent console stub, so it passes even if the `|| console \"outcome=git_transport_default\"` guard at runner-boot.sh:346 is removed.\n  WHY: Production runs under `set -euo pipefail`, so losing the guard would abort the boot with no fail_boot, boot_report or shutdown, and the test would not catch it. Severity disagreement: three reviewers rated it NIT and one rated it MAJOR, so the highest is used (MAJOR, mapped to high).\n- tools/runner_scaler/bootstrap/runner-boot.sh:346 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The new RUNNER_BOOT outcome `git_transport_default` is not registered through an agents.d fragment. Earlier boot outcomes are registered that way (agents.md:7067, 7194, 7211).\n  WHY: Log-analysis tooling and on-call readers have no documented meaning for the outcome. Another reviewer examined this and dropped it, because it is a new value under the existing RUNNER_BOOT prefix and not a new prefix.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The same change goes to `hotfix/runner-scaler-live`, which the launcher runs from.\"\n  expected_change_site: tools/runner_scaler/bootstrap/runner-boot.sh copy on hotfix/runner-scaler-live\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR changes only the main-checkout copy of runner-boot.sh, and docs/deploy-activation/pr-9725.md:8 says the live scaler app still deploys from hotfix/runner-scaler-live. The other three reviewers declined to count this as a gap, because a separate branch cannot appear in this PR's diff.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_runner_scaler_bootstrap.py:test_every_boot_sets_git_to_http1_and_goes_on_when_that_fails (GIT_CONFIG_FAILS=\"1\" loop; harness _boot_main_script / _run_boot_main) | severity=NIT | confidence=4\n  PROBLEM: The failure case cannot catch removal of the `|| console \"outcome=git_transport_default\"` guard at runner-boot.sh line 346. The harness runs under plain `bash -c` with no errexit, and console is a silent stub.\n  WHY: Production runs under `set -euo pipefail`, so removing the guard would end the boot. The test would not notice.\n- HARDENING: tests/test_runner_scaler_bootstrap.py, in the same test: add `assert 'git config --system http.version HTTP/1.1 || console \"outcome=git_transport_default\"' in TEXT`.\n- HARDENING: tests/test_runner_scaler_bootstrap.py, comment \"(R26)\" on the git() stub: it is not defined anywhere else, so replace it with a reason.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_runner_scaler_bootstrap.py:829-841 (test_every_boot_sets_git_to_http1_and_goes_on_when_that_fails, GIT_CONFIG_FAILS=1) | severity=NIT | confidence=3\n  PROBLEM: The failure case never runs under errexit. If the guard at runner-boot.sh:346 were removed, the test would still pass.\n  WHY: Without the guard, a failed `git config --system` would end the boot with no fail_boot, no boot_report and no shutdown. The test cannot detect that.\n- HARDENING: tests/test_runner_scaler_bootstrap.py, in the same test: add one static assertion on the configure_git_transport text.\n- HARDENING: tests/test_runner_scaler_bootstrap.py:780, comment \"(R26)\" is opaque, so replace it with a plain statement.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_runner_scaler_bootstrap.py:804-841 (_run_boot_main at lines 804-805; failure case asserted at lines 833-841) | severity=NIT | confidence=5\n  PROBLEM: The test does not verify that a failed `git config` is tolerated under the boot script's production `set -euo pipefail` mode.\n  WHY: Without `|| console` in configure_git_transport, production boot exits when `git config` fails. The harness has no errexit, so the test passes even if the guard is removed.\n- TASK_GAP:\n  Requirement: \"The same change goes to `hotfix/runner-scaler-live`, which the launcher runs from.\"\n  Expected change site: The `tools/runner_scaler/bootstrap/runner-boot.sh` copy on `hotfix/runner-scaler-live`.\n  Evidence of absence: The PR changes only the main-checkout copy of `runner-boot.sh`. `docs/deploy-activation/pr-9725.md:8` states that the live scaler app still deploys from `hotfix/runner-scaler-live`, so live droplets will continue using the old boot script.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_runner_scaler_bootstrap.py:829-841 (harness _boot_main_script lines 756-796) | severity=MAJOR | confidence=4\n  PROBLEM: The GIT_CONFIG_FAILS=1 case cannot detect loss of the `|| console \"outcome=git_transport_default\"` guard at runner-boot.sh:346. The harness is built from function-body slices only, so it has no `set -euo pipefail`, and console is stubbed to a silent `return 0`.\n  WHY: In production a failing bare `git config` would abort main with no fail_boot, boot_report or shutdown. In the harness, all three assertions still pass without the guard.\n- tools/runner_scaler/bootstrap/runner-boot.sh:346 | severity=NIT | confidence=4\n  PROBLEM: The new RUNNER_BOOT outcome `git_transport_default` is not registered in the contractual log-prefix registry. This PR adds no agents.d fragment, while earlier outcomes are registered that way (agents.md:7067, 7194, 7211).\n  WHY: No runtime failure, but the outcome has no documented meaning for log-analysis tooling and on-call readers.\n- HARDENING: tests/test_runner_scaler_bootstrap.py, after line 841: add the static assertion on the guarded line.\n- HARDENING: tests/test_runner_scaler_bootstrap.py:780, the \"(R26)\" comment dangles. State the reason directly.\n- HARDENING: tools/runner_scaler/bootstrap/runner-boot.sh:337-347, configure_git_transport: the success path logs nothing. Suggested change: log `outcome=git_transport_http11` on success and register both outcomes.\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f5f8fce0cf4be2d84a1abf3d1a0744accdcc09e7973e2be9052c2c7bd458164d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12042,
+    "run_id": "51869898614",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51869898614",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226003718_166f82804c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12042,
+    "run_id": "51869898614"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T00:37:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

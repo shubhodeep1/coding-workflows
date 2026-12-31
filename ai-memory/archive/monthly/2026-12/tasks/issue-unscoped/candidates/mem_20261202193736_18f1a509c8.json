@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (linked issue #10510, \"Fix constraints\")\n  expected_change_site: tests/test_review_prepush_test_gate.py::test_acceptance_fetch_ignores_an_inherited_rate_limit_breaker (and its setup)\n  confidence=[3]\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: Pre-PR state b1ed034 already had _setup pin GH_RATE_LIMIT_BREAKER_FILE and _with_fake_gh pin it later, so the test passes at b1ed034 and does not reproduce the reported failure mechanism (a tripped breaker line in the default /tmp/.gh_rate_limit_circuit_breaker inherited via the session-scoped conftest fixture's path); no PR evidence records the test being run on the reported head and failing there. Source severity: MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP:\n  Requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (linked issue #10510, \"Fix constraints\")\n  Expected change site: tests/test_review_prepush_test_gate.py::test_acceptance_fetch_ignores_an_inherited_rate_limit_breaker (and its setup)\n  Evidence of absence: Pre-PR state b1ed034 already had _setup pin GH_RATE_LIMIT_BREAKER_FILE and _with_fake_gh pin it later, so the test passes at b1ed034 and does not reproduce the reported failure mechanism (a tripped breaker line in the default /tmp/.gh_rate_limit_circuit_breaker inherited via the session-scoped conftest fixture's path); no PR evidence records the test being run on the reported head and failing there.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM minimax_minimax-m3 ===",
+  "fingerprint": "b54be6a3c37f71482a4e9bd69f6e1d21ec89d263b0ba7cdc71726f31f2665e75",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10512,
+    "run_id": "46945565411",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46945565411",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202193736_18f1a509c8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10512,
+    "run_id": "46945565411"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T19:37:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

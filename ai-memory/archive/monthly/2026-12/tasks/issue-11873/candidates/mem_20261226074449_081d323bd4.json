@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11873,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11873\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12123\",\"pr_number\":12123,\"branch\":\"ai/issue-11873\",\"run_id\":\"51913531021\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51913531021\",\"changed_files\":[\".github/workflows/ci.yml\",\"changelog.d/security-pass-fixup-project-lines.md\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_security_pass_shared_fix.py\"]}",
+  "fingerprint": "45818eafac6eb67228f11692b1fdb3849dd3e3b44001ee80e8b6a41cdfa1d5df",
+  "lineage": {
+    "issue_number": 11873,
+    "parent_ids": [],
+    "pr_number": 12123,
+    "run_id": "51913531021",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51913531021",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12123"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226074449_081d323bd4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11873,
+    "level": "run",
+    "pr_number": 12123,
+    "run_id": "51913531021"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11873: https://github.com/shubhodeep1/coding-workflows/pull/12123",
+  "timestamps": {
+    "created_at": "2026-12-26T07:44:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

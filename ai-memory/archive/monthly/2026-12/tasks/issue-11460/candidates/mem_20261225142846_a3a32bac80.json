@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11460,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11460\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12019\",\"pr_number\":12019,\"branch\":\"ai/issue-11460\",\"run_id\":\"51789911177\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51789911177\",\"changed_files\":[\".github/workflows/review_autofix.yml\",\"agents.d/11460-review-autofix-det-skip-merge-step-script.md\",\"changelog.d/11460-review-autofix-det-skip-merge-step-script.md\",\"docs/INVENTORY.md\",\"scripts/review_autofix_step_deterministic_skip_merge.sh\",\"scripts/stage_workflow_support.sh\",\"tests/review_autofix_step_scripts.py\",\"tests/test_merge_lease_inline_sync.py\",\"tests/test_pr_base_freshness_gate.py\",\"tests/test_pr_merge_state_guard.py\",\"tests/test_review_autofix_review_pipeline_contract.py\",\"tests/test_review_freshness_ci_failed.py\"]}",
+  "fingerprint": "b2c27f9f3b7e981c6e1913ab14b04712165b39feeb1765fef1438b40911da25c",
+  "lineage": {
+    "issue_number": 11460,
+    "parent_ids": [],
+    "pr_number": 12019,
+    "run_id": "51789911177",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51789911177",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12019"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261225142846_a3a32bac80",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11460,
+    "level": "run",
+    "pr_number": 12019,
+    "run_id": "51789911177"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11460: https://github.com/shubhodeep1/coding-workflows/pull/12019",
+  "timestamps": {
+    "created_at": "2026-12-25T14:28:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

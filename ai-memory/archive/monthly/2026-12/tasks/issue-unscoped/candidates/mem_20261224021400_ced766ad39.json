@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/runner-scaler-move-stuck-ci-runs.md:2 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The runbook fragment's \"Never moved\" list omits the new veto in `ci_move_oldest_wait` (reconcile.py:345): a run whose first-stage job (`CI_FIRST_STAGE_JOBS`) failed or was cancelled is not moved.\n  WHY: Documentation drift only, not a runtime failure. An operator reading the runbook finds no `ci_moved`/`ci_move_skipped` log line explaining why such a run was not moved. Reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/runner-scaler-move-stuck-ci-runs.md:2 | severity=low (source: NIT) | confidence=3\n  PROBLEM: The \"Never moved\" list omits the new veto where a run whose first-stage job did not succeed is not moved (reconcile.py:345).\n  WHY: Documentation drift. `ci_move_oldest_wait` returns 0 and logs nothing, so an operator cannot find the reason.\n- Hardening suggestion (not a finding): `ci_move_oldest_wait` line 354 and `ci_move_newest_created` line 374 repeat the same movable-queued-job test. Extract a shared helper such as `_ci_move_queued_created(job)`, about 8 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/runner-scaler-move-stuck-ci-runs.md:2 | severity=low (source: NIT) | confidence=3\n  PROBLEM: The runbook fragment does not mention the new veto in `ci_move_oldest_wait`. A run where `tests-main-delta` or `static-checks` failed or was cancelled is never moved.\n  WHY: Not a runtime failure. An operator would expect such a run to move and find no `ci_moved` or `ci_move_skipped` log line.\n- Hardening suggestion (not a finding): `ci_move_oldest_wait` and `ci_move_newest_created` duplicate the movable-queued-job predicate. Move it into one helper, about 8 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/runner-scaler-move-stuck-ci-runs.md:2 | severity=low (source: NIT) | confidence=3\n  PROBLEM: The fragment omits the failed-first-stage veto implemented at tools/runner_scaler/runner_scaler/reconcile.py:345-346. The README row documents it, but the fragment does not.\n  WHY: Not a runtime failure. An operator reading the runbook would expect such a run to move and find no log line accounting for it.\n- Hardening suggestion (not a finding): `ci_move_oldest_wait` line 354 and `ci_move_newest_created` line 374 duplicate the movable-queued-job predicate. Extract `_ci_move_queued_created(job) -> float | None`, about 8 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f0e5a60474da7eec1bd78e6b30a3ed7f7d9d805ce9e8f7bcf1b075b7772f3a9c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11888,
+    "run_id": "51485546547",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51485546547",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224021400_ced766ad39",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11888,
+    "run_id": "51485546547"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T02:14:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

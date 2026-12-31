@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical: in _load_stamp, change 'if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():' to 'if hasattr(os, \"getuid\") and info.st_uid != os.getuid():'\"\n  expected_change_site: .claude/hooks/prepush_affected_tests.py, function _load_stamp (owner check)\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  EVIDENCE: No hunk in the PR diff or the last run diff touches .claude/hooks/prepush_affected_tests.py, the live copy at .claude/hooks/prepush_affected_tests.py:1277 still carries the old `index and` guard, the template copy has the ungated check at workflow-templates/.claude/hooks/prepush_affected_tests.py:1284, the deferral to follow-up #10590 appears only in pipeline comments and not in the linked issue, the post-merge sync is documented as copying the template over the live file. Severity disagreement: NIT (anthropic_claude-sonnet-5_5) vs MAJOR (google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash); highest used = MAJOR.\n- requirement: in _load_stamp, change the fstat owner clause 'if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():' to drop \"index and\" (as explicitly requested)\n  expected_change_site: workflow-templates/.claude/hooks/prepush_affected_tests.py, _load_stamp fstat owner clause (about lines 1288-1289)\n  confidence=[4]\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The fstat-check owner clause was not changed as requested, and an earlier lstat owner check was added instead. Behavior-neutral per the other reviewers, but it deviates from the explicit edit. Severity MAJOR per source.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\n- Requirement: Make the same `_load_stamp` owner-check change in `.claude/hooks/prepush_affected_tests.py` as in the template copy, so the two stay byte-identical. The linked issue names both files.\n  Expected change site: `.claude/hooks/prepush_affected_tests.py`, function `_load_stamp`.\n  Evidence of absence: No hunk in the PR diff or the last run diff touches `.claude/hooks/prepush_affected_tests.py`. `.claude/hooks/` in this checkout holds only `gh_api_write_guard.py`, and a grep for the owner check finds it only in the template. The editor summaries in the PR comments say this path is outside what the autofix editor may change and is tracked in follow-up #10590. The linked issue itself does not defer it. The remaining gap is a limit of the pipeline's editor scope, not a defect in the diff. The post-merge sync is documented as copying the template over the live file, which would close it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\n- Requirement: \"In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical: in _load_stamp, change 'if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():' to 'if hasattr(os, \"getuid\") and info.st_uid != os.getuid():'\"\n  Expected change site: .claude/hooks/prepush_affected_tests.py (live copy) and the fstat-check line within function _load_stamp in both files.\n  Evidence of absence: The PR changed files only in workflow-templates/.claude/hooks/prepush_affected_tests.py. The live copy .claude/hooks/prepush_affected_tests.py was not modified. Furthermore, in workflow-templates/.claude/hooks/prepush_affected_tests.py, the fstat-check owner clause (about lines 1288-1289) was not changed as explicitly requested, but instead an earlier lstat owner check was added.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- HARDENING: workflow-templates/.claude/hooks/prepush_affected_tests.py, _load_stamp fstat owner clause (lines 1288-1289): the lstat owner check at line 1283 now covers stamp_path, but the fstat owner check still exempts index 0, creating a discrepancy. Functionally neutral but misleading. Suggested fix: drop \"index and \" from the clause. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\n- Requirement: \"In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical: in _load_stamp, change 'if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():' to 'if hasattr(os, \"getuid\") and info.st_uid != os.getuid():', so every candidate path, including stamp_path, must be a regular file owned by the current uid.\"\n  Expected change site: .claude/hooks/prepush_affected_tests.py, function _load_stamp, the lstat owner check.\n  Evidence of absence: The live copy still carries the old guard at .claude/hooks/prepush_affected_tests.py:1277, while the template copy now has the ungated check at workflow-templates/.claude/hooks/prepush_affected_tests.py:1284; no PR hunk and no last-run hunk touches the live file. The linked issue contains no deferral for this requirement; the deferral to follow-up #10590 appears only in pipeline ledger/PR comments. Until the post-merge sync copies the template over it, the live gate still accepts a foreign-owned stamp planted at the primary stamp_path.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- Not re-reported (accepted residual): the fstat owner clause at workflow-templates/.claude/hooks/prepush_affected_tests.py:1293 still exempts candidate index 0 (`index and`); behavior-neutral because the lstat owner check at line 1284 covers stamp_path.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "34cdbf658e14a62cc7c26f8fe0d2bcec4951f6d31526849c2ac700cfdacf1894",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10575,
+    "run_id": "47108689960",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47108689960",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203130000_a0ad442f52",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10575,
+    "run_id": "47108689960"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T13:00:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

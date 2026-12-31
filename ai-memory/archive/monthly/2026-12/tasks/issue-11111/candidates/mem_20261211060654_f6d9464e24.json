@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which case should report the new `reason=scope_block_without_paths` (and so trigger the one planner retry)?\nChoices:\nA) Only the case that a prose-only block reaches in the current script. The block has no `SCOPE_MISSING:` lines (today `no_scope_lines`) and its `BLOCKED` reason matches `files_touched` / `outside` / `scope`. `no_scope_block` keeps its meaning (\"no readable `files_touched` list in the issue body\"), and a non-scope block such as \"a private credential is required\" still reports `no_scope_lines`. (RECOMMENDED)\nB) As A. In addition, when the retry returns paths but the issue body has no readable `files_touched` list (`no_scope_block`), the `ai:blocked` comment also says the issue has no `files_touched` list. That case may be what happened in #6391.\nC) Match the issue text literally: change only the `no_scope_block` path. **Note:** with the current script this never fires for a prose-only block, because `no_scope_lines` is returned first, so the incident in #6391 would not be fixed.",
+  "fingerprint": "c64d6e061e329c3b5a3f46e1e37ebf0683660eb2d1c68b825c2c501e2f47cd2b",
+  "lineage": {
+    "issue_number": 11111,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48723913998",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48723913998",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261211060654_f6d9464e24",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11111,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48723913998"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11111 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-11T06:06:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

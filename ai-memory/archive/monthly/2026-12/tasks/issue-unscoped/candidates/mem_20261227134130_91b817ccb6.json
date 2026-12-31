@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_sync_quick.py:564-569,703-709 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The no-PyYAML fallback loader (`_subset_scalar` and `_SubsetYamlLoader._value`) raises ValueError on values starting with `&` or `*`. ci.yml now uses `run: &heal_contract_driver_run |` (ci.yml:1221) and `run: *heal_contract_driver_run` (ci.yml:2750, 2756), so every `_ci()`-based test raises instead of checking the workflow when PyYAML is absent.\n  WHY: This defeats the fallback's documented purpose (comment at lines 520-525). Reviewers rated it NIT because CI jobs and the sandbox images install pyyaml, so no pipeline run is affected today. All three reviewers gave the same severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_ci_sync_quick.py:564-569 (`_subset_scalar`), 705-709 (`_SubsetYamlLoader._value`), 762-769 (`_load_workflow` / `_ci`) | severity=NIT | confidence=4\n  PROBLEM: The change adds the first YAML anchor and aliases to ci.yml (`run: &heal_contract_driver_run |` at ci.yml:1221, `run: *heal_contract_driver_run` at ci.yml:2750 and 2756). The fallback loader rejects values starting with `&` or `*`, so `_ci()` raises ValueError when PyYAML is missing.\n  WHY: All ci.yml contract tests then error instead of passing or skipping. No pipeline run is affected today, because every ci.yml job and both sandbox Dockerfiles install pyyaml.\n- HARDENING_SUGGESTION: tests/test_ci_sync_quick.py, `_SubsetYamlLoader.__init__` and `_value` (lines 703-709). Add `self._anchors = {}`, record `&name` values, resolve `*name` from that dict and raise ValueError for an unknown name, then update the comment at lines 520-525 (about 8-10 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_ci_sync_quick.py:568-569 (`_subset_scalar`), 703-709 (`_SubsetYamlLoader._value`), 762-765 (`_load_workflow`) | severity=NIT | confidence=4\n  PROBLEM: This PR adds the first YAML anchor and aliases to any workflow (ci.yml:1221, 2750, 2756). The no-PyYAML fallback loader does not support them (comment at lines 524-525) and raises ValueError.\n  WHY: In a container without PyYAML, every `_ci()`-based test in the module raises ValueError. GitHub CI installs pyyaml (for example `tests-sync-quick`, lines 6128-6131), so only sandboxes without PyYAML are affected.\n- HARDENING_SUGGESTION: tests/test_ci_sync_quick.py, `_subset_scalar` (lines 564-569) and `_SubsetYamlLoader._value` (lines 703-709). Parse a leading `&name` and store the value in `self._anchors`, resolve `*name`, and use the same path for block scalars. This is about 8-10 lines. The alternative is to update the comment at lines 520-525 and accept that these tests need PyYAML.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_sync_quick.py:564-569 (`_subset_scalar`), 762-765 (`_load_workflow`), against .github/workflows/ci.yml:1221, 2750, 2756 | severity=NIT | confidence=5\n  PROBLEM: The change deduplicated the three heal step bodies into one anchor and two aliases, the first in ci.yml. The no-PyYAML fallback loader raises ValueError on any scalar starting with `&` or `*`, so `_ci()`-based checks raise instead of asserting when PyYAML is absent.\n  WHY: This defeats the fallback's documented purpose (lines 520-525). CI installs pyyaml and both gate sandbox images ship it, so it is not a CI failure today. The loader fails loudly rather than silently. The reviewer noted two pass-1 reviewers had flagged it independently.\n- HARDENING_SUGGESTION: tests/test_ci_sync_quick.py, `_subset_scalar` (lines 564-569) and `_SubsetYamlLoader._value` (lines 703-709). Record anchors in `_value` when `rest` starts with `&`, resolve `*` aliases from that store, and raise only for unknown alias names (about 10 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c32578269b8c08744268ab68ad9ae47f93bc98b0b4716b0f0852f084afe8453e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12147,
+    "run_id": "52115283440",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52115283440",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227134130_91b817ccb6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12147,
+    "run_id": "52115283440"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T13:41:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

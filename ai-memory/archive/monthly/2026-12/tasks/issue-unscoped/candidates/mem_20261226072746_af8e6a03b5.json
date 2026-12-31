@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: File: scripts/ci_budget_watch.py. Location: `main()`, `_budget_closed_listing()`, the warning at line 1257.\n  PROBLEM: When a workflow-size finding triggers the first listing read and that read fails, the warning says \"re-file cooldown not applied\". Size findings are outside the cooldown, so the log names the wrong skipped check.\n  WHY: An operator reading the log is told the wrong check was skipped. Suggested fix: change the text to \"re-file cooldown and stale-measurement check not applied\". Estimated lines changed: 1.\n- HARDENING_SUGGESTION: File: scripts/ci_budget_watch.py. Location: the first line of the `closed_after_measurement` docstring, line 846.\n  PROBLEM: The docstring still says \"Newest in-cooldown issue for this marker and job ... after the measured run was created\". Size findings now match on the marker alone and are dated by commit time.\n  WHY: The docstring is out of date. Suggested fix: change it to \"for this marker (and job, for job-duration findings) ... after the measurement (run creation, or HEAD commit time for workflow-size findings)\". Estimated lines changed: 1.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION: file: scripts/ci_budget_watch.py. location: line 1257, _budget_closed_listing() failure warning.\n  PROBLEM: When a workflow-size finding triggers the failed closed-issue listing, the warning says \"re-file cooldown not applied\", but this path also skips the stale-measurement check.\n  WHY: Suggested fix: clarify that the closed-issue-based checks were not applied. Estimated lines changed: 1.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION: file: scripts/ci_budget_watch.py. location: main(), _budget_closed_listing() failure warning at line 1257.\n  PROBLEM: The first listing read can be triggered by a workflow-size finding (line 1279). If that read fails, the warning says \"re-file cooldown not applied\", but size findings are outside the cooldown (#10166) and the check actually skipped is the stale-measurement check.\n  WHY: The log text misleads operators triaging a re-filed size issue. Suggested fix: reword the warning to cover both consumers, e.g. \"; re-file cooldown and stale-measurement check not applied.\" (single string literal). Estimated lines changed: 1.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7bda8fb75c05b3d999c61cf42fe765137c3605394e20074cd2a71e8e332af23d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12111,
+    "run_id": "51913357875",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51913357875",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226072746_af8e6a03b5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12111,
+    "run_id": "51913357875"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T07:27:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:1187 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Final CI fails with `assert 482042 < 480000` because the expanded `.github/workflows/implement.yml` is over the 480,000-byte guard. This fails `tests-heal-plan-and-validation`, `tests-system-python (28)` and the aggregate `lint` checks (runs 48242000532 and 48219018536, head 76f3af4d).\n  WHY: The oversize comes from base branch `orchestrator/project-10895`, and the PR changes no workflow file, so no edit in this PR can fix it; the fix is to move `run:` bodies out of implement.yml into `scripts/` on the base branch (\u00a724). Both reviewers rated it NIT, mapped here to low. z-ai_glm-5_3-flash notes the CI failure itself is a BLOCKER for the pipeline but cannot be fixed here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"a malformed token: not captured (`bad_token`)\" \u2014 issue #10943, Implementation Steps step 4, and gate step 1a \"(else `reason=bad_token`)\". A malformed token must fail the capture gate with reason `bad_token`.\n  expected_change_site: `tools/alert-relay/src/index.ts`, either the unmatched-route branch in `handle()` (lines 630-634) or the gate-a branch in `capture()` (lines 503-508), plus the malformed-token assertion in `tools/alert-relay/test/relay.test.ts` (\"returns 404 for a malformed token and neither forwards nor captures\")\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: `ROUTE_RE` (index.ts:110) accepts only tokens that also pass `TOKEN_RE`, and it returns 404 at lines 630-634 with no log line before `capture()` runs, so the `skip(\"bad_token\")` branch at lines 503-508 can never be reached for a malformed token. The malformed-token test checks the 404 and that nothing is appended, but never checks for `reason=bad_token`. z-ai_glm-5_3-flash suggests a log-only fix: emit `ALERT_RELAY capture outcome=skipped reason=bad_token` at the 404 branch, which leaves forwarding and the sender's response unchanged. anthropic_claude-opus-5_5 explicitly rejects this gap: the issue's non-goals rule out any \"change to forwarding, the response returned to senders\", and the actual requirement (\"not captured\") holds and is tested. Source severity was NIT from both flagging reviewers.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:1187 | severity=NIT | confidence=5\n  PROBLEM: `assert len(workflow.encode()) < 480_000` in test_implement_workflow_maps_exit_43_to_repro_not_fixed fails with `assert 482042 < 480000` on the expanded `.github/workflows/implement.yml`. This fails \"tests-heal-plan-and-validation\" (heal shard 1), \"tests-system-python (28)\" and the aggregate \"lint\" (runs 48242000532 and 48219018536, head 76f3af4d).\n  WHY: The file is already over the limit on base branch orchestrator/project-10895 (CI_FINAL_PR_BASE_SHA 80e13836), and the PR changes only README.md, the agents.d and changelog.d fragments, and tools/alert-relay/ files. The checks stay red until the base branch moves `run:` bodies into scripts/ (\u00a724). The editor's earlier \"out of scope\" decision is correct.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: A malformed token must fail the capture gate with reason `bad_token`.\n  Expected change site: `tools/alert-relay/src/index.ts` route handling and the malformed-token case in `tools/alert-relay/test/relay.test.ts`.\n  Evidence of absence: `ROUTE_RE` accepts only tokens that also pass `TOKEN_RE`. Requests that fail `ROUTE_RE` return 404 at lines 630-633 before `capture()` runs, so the `skip(\"bad_token\")` branch at lines 505-508 cannot be reached. The malformed-token test checks the 404 and that nothing is captured, but does not check for the required reason log.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP | severity=NIT | confidence=3\n  Requirement: \"a malformed token: not captured (`bad_token`)\" \u2014 issue #10943, Implementation Steps step 4, and gate step 1a \"(else `reason=bad_token`)\".\n  Expected change site: `tools/alert-relay/src/index.ts`, the unmatched-route branch in `handle()` (lines 630-634) or the gate-a branch in `capture()` (lines 503-508), plus the assertion in `tools/alert-relay/test/relay.test.ts` (\"returns 404 for a malformed token and neither forwards nor captures\").\n  Evidence of absence: `ROUTE_RE` (index.ts:110) returns 404 at lines 631-634 with no log line, before `capture()` runs, so the `bad_token` branch (lines 503-508) cannot be reached. The test never checks for `reason=bad_token`. Suggested minimal log-only fix: emit `ALERT_RELAY capture outcome=skipped reason=bad_token` at the 404 branch. Sending malformed tokens on into `capture()` is ruled out by the non-goal.\n- tests/test_heal_isolated_editor.py:1187 | severity=NIT (as an input to this PR's review; the CI failure itself is BLOCKER for the pipeline but unfixable here) | confidence=5\n  PROBLEM: Final CI (runs 48242000532, 48219018536) fails with `assert 482042 < 480000` on the expanded `.github/workflows/implement.yml`. This fails `tests-system-python (28)`, `tests-heal-plan-and-validation` and the aggregate `lint` on head 76f3af4d.\n  WHY: The oversize comes from base branch `orchestrator/project-10895`, and the PR's changed files contain no workflow file. Per \u00a724 the fix is to move `run:` bodies of `implement.yml` into `scripts/` on the base branch; raising the guard is forbidden.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ef5c09e694f1ee97d6868ae2e4eec233474f967c0f89cd73a176cb0b6fe5e398",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10953,
+    "run_id": "48272524869",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "48272524869",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209111519_16766927cc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10953,
+    "run_id": "48272524869"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T11:15:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

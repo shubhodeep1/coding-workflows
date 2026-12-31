@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"When the initial gate run fails with failures=0 (no parsable failing test), log the first 40 lines of the failing shard's output under PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL.\"\n  expected_change_site: scripts/review_autofix_step_prepush_test_gate.sh, review_prepush_test_gate_main and review_prepush_test_gate_initial_fail_detail.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: review_prepush_test_gate_main calls the detail logger only inside the `initial=fail && pr_caused>0` branch (lines 1516-1525), so an initial failure with zero parsed failures skips the log, also the detail helper reads its output tail only from `failures[]` entries (lines 324-347), leaving no tail to report when that list is empty (reviewer severity: NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"When the initial gate run fails with failures=0 (no parsable failing test), log the first 40 lines of the failing shard's output under PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL.\"\n  Expected change site: scripts/review_autofix_step_prepush_test_gate.sh, review_prepush_test_gate_main and review_prepush_test_gate_initial_fail_detail.\n  Evidence of absence: review_prepush_test_gate_main calls the detail logger only inside the `initial=fail && pr_caused>0` branch (lines 1516-1525), so an initial failure with zero parsed failures skips the log. Also, the detail helper reads its output tail only from `failures[]` entries (lines 324-347), leaving no tail to report when that list is empty.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e88b7e313eb14a0ab08f1beec218ebcb312046afd19406746f4c440b8b0a3995",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10985,
+    "run_id": "48526491715",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48526491715",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210105941_f2807351da",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10985,
+    "run_id": "48526491715"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T10:59:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

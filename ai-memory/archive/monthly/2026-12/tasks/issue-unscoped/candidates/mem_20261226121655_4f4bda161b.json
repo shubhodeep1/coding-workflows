@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"For #11207, first establish from the code and the run history why neither kind 5 nor stall recovery acted, and cover that cause too.\"\n  expected_change_site: a written root cause in the PR description, `changelog.d/11780-watchdog-approval-recovery.md` or `agents.d/11780-watchdog-approval-recovery.md`; plus a code/test change in `scripts/pipeline_watchdog.py` (e.g. `_failed_run_entry`, lines 997-1027) if the cause is not the state kind 9 already covers\n  confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: no hunk touches kind 5 (`_failed_run_entry`) or stall recovery, no fragment, test or PR body names the cause, both fragments only say kind 9 covers #11207's end state, `test_kind9_unused_trusted_approval_is_retried` models only the final `ai:awaiting-approval` state, a likely cause (`_failed_run_entry` returns early unless the newest implement run's `conclusion` is in `FAILED_CONCLUSIONS` (`failure`, `cancelled`, `timed_out`; line 1002), so a run that gave up with no output but ended `success` never reaches kind 5) is plausible but not confirmed because the run history for run 49022060553 is not available in the sandbox, the previous editor round deferred it as a one-reviewer advisory (ISSUE 007), and all three reviewers rate it SEVERITY: NIT because kind 9 handles the end state\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"For #11207, first establish from the code and the run history why neither kind 5 nor stall recovery acted, and cover that cause too.\"\n  Expected change site: a written root cause in the PR description, `changelog.d/11780-watchdog-approval-recovery.md` or `agents.d/11780-watchdog-approval-recovery.md`. If the cause is something kind 9 does not already cover, also a code or test change in `scripts/pipeline_watchdog.py` (kind 5, `_failed_run_entry`).\n  Evidence of absence: no hunk touches kind 5 or stall recovery, and no fragment, test or PR text names the cause. The fragments only say that kind 9 covers #11207. `test_kind9_unused_trusted_approval_is_retried` models only the final `ai:awaiting-approval` state. The previous editor round deferred it as a one-reviewer advisory (ISSUE 007), but the issue itself did not defer it. Kind 9 does cover the end state, so it stays a NIT.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- HARDENING (no severity stated): .github/workflows/plan.yml, \"Auto-approve clear plan\", the repair block's `gh_retry gh api -X DELETE \"repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/labels/ai%3Aplanning\" >/dev/null 2>&1 || true`\n  PROBLEM: hides every DELETE failure without a warning, unlike the matching call in \"Post implementation plan\".\n  WHY: if the DELETE keeps failing, the issue carries both phase labels and nothing reports it. Kind 9's leftover-`ai:planning` rule still covers that state. Fix: emit `::warning::` for non-404 errors, using the same `case` pattern as `plan_planning_err` (about 5 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"For #11207, first establish from the code and the run history why neither kind 5 nor stall recovery acted, and cover that cause too.\"\n  Expected change site: A written root cause in the PR description or in `agents.d/11780-watchdog-approval-recovery.md` / `changelog.d/11780-watchdog-approval-recovery.md`. If the cause is not the final state that kind 9 already covers, a change in `scripts/pipeline_watchdog.py` (`_failed_run_entry`, line 997).\n  Evidence of absence: No hunk, fragment or test names the cause. `_failed_run_entry` returns early unless the newest implement run's `conclusion` is in `FAILED_CONCLUSIONS` (`failure`, `cancelled`, `timed_out`; line 1002), so a run that gave up with no output but ended `success` never reaches kind 5. Kind 9 covers the resulting `ai:awaiting-approval` state, and `test_kind9_unused_trusted_approval_is_retried` models it. The run history for run 49022060553 is not available in the sandbox. The previous editor round deferred it as a one-reviewer advisory (ISSUE 007).\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- HARDENING (no severity stated): `.github/workflows/plan.yml`, the repair block in \"Auto-approve clear plan\". The `ai:planning` DELETE ends in `>/dev/null 2>&1 || true`.\n  PROBLEM: unlike the matching block in \"Post implementation plan\", it hides every failure.\n  WHY: the kind-9 leftover-`ai:planning` rule tolerates a failed delete. Fix: capture the error and emit `::warning::` for non-404 failures (about 5 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"For #11207, first establish from the code and the run history why neither kind 5 nor stall recovery acted, and cover that cause too.\" (issue #11780, Plan item 3)\n  Expected change site: a written root cause in `changelog.d/11780-watchdog-approval-recovery.md`, `agents.d/11780-watchdog-approval-recovery.md`, or the PR description; plus a code/test change in `scripts/pipeline_watchdog.py` (e.g. `_failed_run_entry`, lines 997-1027) if the cause is not the state kind 9 already covers.\n  Evidence of absence: No hunk in the PR diff or last-run diff touches `_failed_run_entry` or stall recovery. Neither fragment nor the PR body states why implement run 49022060553 was missed by kind 5 and stall recovery; both fragments only say kind 9 covers #11207's end state. `test_kind9_unused_trusted_approval_is_retried` models only the final `ai:awaiting-approval` state. A likely cause (kind 5 returns early unless the conclusion is in `FAILED_CONCLUSIONS`) is plausible but never confirmed. The editor round deferred it as a non-blocking advisory.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- HARDENING (no severity stated): .github/workflows/plan.yml, \"Auto-approve clear plan\" step, the repair block (`gh_retry gh api -X DELETE \"repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/labels/ai%3Aplanning\" >/dev/null 2>&1 || true`)\n  PROBLEM: unlike the sibling site in \"Post implementation plan\" (`case \"${plan_planning_err}\"`), it silently swallows every DELETE failure.\n  WHY: a repeated non-404 failure leaves both `ai:planning` and `ai:awaiting-approval` with no operator signal. The kind-9 rule tolerates it, so this is signal-only. Fix: emit one `::warning::` for non-404 failures (about 5 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "add8da0b784fec1b0bda02df76fcfa895c8ec8c1be94bff3d9231af62daef934",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12178,
+    "run_id": "51936708261",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51936708261",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226121655_4f4bda161b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12178,
+    "run_id": "51936708261"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T12:16:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

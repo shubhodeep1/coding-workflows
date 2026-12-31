@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/rebake.sh:62 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The EXIT cleanup sweep `doctl compute droplet delete --tag-name runner-bake --force` deletes every droplet carrying the runner-bake tag account-wide, not only the droplets this invocation created.\n  WHY: An overlapping standalone run's in-flight bake or verify droplet gets deleted, so that run times out or fails spuriously. The workflow concurrency group does not serialize direct invocations. All three reviewers rated it NIT.\n- tools/runner_scaler/bootstrap/rebake.sh:173-178 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: The prune loop exempts only the new snapshot, not `current_image`. After a rollback to an older runner-bake snapshot and a rebake, the in-use rollback image can be pruned.\n  WHY: The README and header promise that the previous image stays for rollback, and the app spec could then name a deleted snapshot. Opus raised it only as a hardening suggestion; GLM rated it NIT.\n- tools/runner_scaler/bootstrap/rebake.sh:170-178 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-opus-5_5]\n  PROBLEM: The prune pipeline is the last command of main under `set -euo pipefail`. A prune failure after the successful `doctl apps update` fails the job.\n  WHY: The failure() Telegram step then falsely says \"the scaler stays on its current image\" although the scaler already switched. Opus raised it only as a hardening suggestion; GLM rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/rebake.sh:62 | severity=NIT | confidence=3\n  PROBLEM: The cleanup() sweep deletes every droplet with the shared runner-bake tag, not just droplets this run created. Those droplets are already deleted by the CREATED_DROPLETS loop on lines 57-59.\n  WHY: An overlapping run's cleanup deletes another run's droplet, so that run waits out the full 1800-second BAKE_TIMEOUT_SECONDS and fails with a false Telegram alert. No data is lost.\n- HARDENING_SUGGESTIONS (3 related items):\n  - rebake.sh cleanup() line 62 and create_droplet() lines 87-88: use a per-run RUN_TAG as a second tag, and sweep only that tag (about 4 lines).\n  - rebake.sh prune loop lines 173-178 (pre-existing): also skip `current_image`, so the rollback image is not pruned (1 line).\n  - rebake.sh lines 170-178 (pre-existing): add `|| log \"outcome=prune_failed\"` or `|| true` after the prune pipeline, so a prune failure after deploy does not fail the job (1 line).\n  - HARDENING_RISK_SCORE: 2.\n- Other sections: NONE. TASK COMPLETENESS / INTENT GAPS: NONE.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/rebake.sh:62 | severity=NIT | confidence=4\n  PROBLEM: The EXIT cleanup deletes every droplet with the `runner-bake` tag, not just droplets created by this invocation.\n  WHY: If two direct invocations overlap, one's cleanup deletes the other's active droplet and the other run then fails while waiting. The workflow concurrency group does not serialize direct script invocations.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/rebake.sh:62 | severity=NIT | confidence=4\n  PROBLEM: The EXIT-cleanup sweep deletes every droplet carrying the runner-bake tag account-wide, not only the ids in CREATED_DROPLETS. The header (lines 5-6) documents standalone use, and the workflow concurrency group (.github/workflows/runner-image-rebake.yml:29-31) serializes only workflow-triggered runs.\n  WHY: Another invocation's `wait_powered_off` (lines 76-81) gets empty status, times out and fails spuriously. The sweep also deletes strays on the \"fresh\" early return (line 140), where this run created nothing.\n- tools/runner_scaler/bootstrap/rebake.sh:173-178 | severity=NIT | confidence=3\n  PROBLEM: The prune loop skips only the just-created snapshot (line 176), not `current_image`. After a rollback to an older snapshot and a rebake, the rolled-back image is deleted.\n  WHY: The app spec then names a deleted snapshot, scaler droplet creation fails, and the fleet stays on GitHub-hosted runners until the next successful rebake.\n- tools/runner_scaler/bootstrap/rebake.sh:173-178 (with .github/workflows/runner-image-rebake.yml:86-93) | severity=NIT | confidence=3\n  PROBLEM: The prune pipeline is the last command of main under `set -euo pipefail`. A failed `doctl compute snapshot delete` makes the script exit 1 even though `doctl apps update` (line 170) already succeeded.\n  WHY: The failure() Telegram step falsely alerts \"the scaler stays on its current image\", so an operator may roll back a deployment that succeeded.\n- HARDENING_SUGGESTIONS (2 related items):\n  - rebake.sh cleanup() lines 54-64: restrict the tag sweep to droplets from this run (older than process start, or matching this invocation's name prefix) (8 lines or fewer; risk 3).\n  - rebake.sh prune loop lines 173-178: skip `current_image` using if/elif, and wrap the loop so a prune failure logs outcome=prune_failed without failing the exit (6 lines or fewer; risk 2).\n- Other sections: NONE. TASK COMPLETENESS / INTENT GAPS: NONE. It notes that docs/INVENTORY.md:103 lists runner-image-rebake.yml.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f424c5a6590152013768d23aed5b0b917f3c059930e25d245c8d853c40118df5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11375,
+    "run_id": "49763253307",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49763253307",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216094449_a1b0111b92",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11375,
+    "run_id": "49763253307"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T09:44:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/orchestrate_poll.yml:3709-3720 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The always() step \"Clean up read-only GitHub App token\" only prints a `::notice::` in its else branch (3716-3718) when `${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/gh_app_read_token.sh` is missing. This happens when a step fails after \"Checkout repository\" (line 831), for example \"Fetch branch history without the memory branch\" (line 842), and before \"Checkout workflow support source\" (line 1052). In that case `${RUNNER_TEMP}/gh-app-read/token` is left on disk.\n  WHY: The problem only appears when `GH_APP_READ_ENABLED=true` and a token was granted, and the notice hides that a token was left behind. The impact is limited: the token is read-only, expires in under an hour, and RUNNER_TEMP is cleared at job end. All three reviewers rated it SEVERITY: NIT. The format has no NIT, so it is shown here as low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; the reviewer reclassified the pass-1 consensus finding as hardening, not a defect) | HARDENING_RISK_SCORE: 1\n  file: .github/workflows/orchestrate_poll.yml\n  location: step \"Clean up read-only GitHub App token\", else branch (lines 3717-3718)\n  issue: When `.codex-workflow-src` is missing because the job failed between \"Checkout repository\" (line 831) and \"Checkout workflow support source\" (line 1052), the step only prints a notice. The token folder `${GH_APP_READ_TOKEN_DIR:-${RUNNER_TEMP}/gh-app-read}` then stays until the runner purges RUNNER_TEMP.\n  suggested minimal fix: In the else branch, remove the folder directly, but only when its path is under RUNNER_TEMP, with a symlink check. Add a matching assertion to test_step_body_helper_absent.\n  estimated lines changed: 4 in the workflow, about 4 in tests/test_gh_app_read_workflow_poller.py\n- Out-of-scope note: mid-job token refresh does nothing in this job and reports no error, because `scripts/gh_app_read_token.sh` is not staged next to `scripts/gh_helpers.sh`. `_gh_read_app_refresh_if_due` uses `${_GH_READ_APP_HELPER_DIR:-scripts}/gh_app_read_token.sh` (gh_helpers.sh line 2018) and returns 0 when the file is missing (line 2028). Reads fall back to the PAT. The already-merged plan.yml and clarify.yml steps behave the same way.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/orchestrate_poll.yml:lines 3709-3720, step \"Clean up read-only GitHub App token\" | severity=NIT | confidence=3\n  PROBLEM: The cleanup step's `else` branch only prints `::notice::... nothing to clean up.` when the helper is missing from `.codex-workflow-src`. That copy is removed by \"Checkout repository\" (line 831) and only restored at \"Checkout workflow support source\" (line 1052). The reviewer took the deletion from the pass-1 report and did not read the checkout step's options.\n  WHY: With `GH_APP_READ_ENABLED=true` and a granted token, `${RUNNER_TEMP}/gh-app-read/token` stays on disk and the notice hides that. The exposure is small: the token is read-only, lasts under an hour, and RUNNER_TEMP is cleared after the job.\n- HARDENING_SUGGESTION | HARDENING_RISK_SCORE: 1\n  location: the `else` branch of the cleanup step (lines 3717-3718)\n  suggested minimal fix: Remove `${GH_APP_READ_TOKEN_DIR:-${RUNNER_TEMP}/gh-app-read}` directly, only when the path is under RUNNER_TEMP and is not a symlink, with `|| true`. Add a matching assertion to `test_step_body_helper_absent`. Estimated change is about 4 lines, plus about 4 in the test.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/orchestrate_poll.yml:`Checkout repository` at line 831; `Fetch branch history without the memory branch` at line 842; cleanup at lines 3709-3718 | severity=NIT | confidence=4\n  PROBLEM: The cleanup step skips token removal when the support checkout is absent. The default-path repository checkout removes the staged `.codex-workflow-src`. If a later step fails before `Checkout workflow support source` at line 1052 restores it, cleanup cannot invoke the helper.\n  WHY: With `GH_APP_READ_ENABLED=true` and a token fetched, a failure in that window still runs the `always()` cleanup step, which prints a notice but leaves the token directory under `RUNNER_TEMP`.\n- HARDENING_SUGGESTION | HARDENING_RISK_SCORE: 1\n  location: Cleanup step, lines 3714-3718\n  suggested minimal fix: In the helper-missing branch, safely remove the known `${RUNNER_TEMP}/gh-app-read` directory, with a symlink check. Estimated change is 3 lines.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/orchestrate_poll.yml:3709-3720, step \"Clean up read-only GitHub App token\", else branch at 3716-3718 | severity=NIT | confidence=3\n  PROBLEM: When `gh_app_read_token.sh` is absent from `.codex-workflow-src` at cleanup time, the step only prints a `::notice::` and removes nothing. The token directory (`${RUNNER_TEMP}/gh-app-read`, written by the fetch step at 404-418 via the helper's GITHUB_ENV write in scripts/gh_app_read_token.sh:356) survives. \"Checkout repository\" at line 831 deletes `.codex-workflow-src`, which is only restored at \"Checkout workflow support source\" (1052). A failure in between, such as at 842, means the issue's cleanup guarantee quietly does nothing.\n  WHY: With the switch on and a granted token, a mid-job failure in that window leaves `${RUNNER_TEMP}/gh-app-read/token` on disk, and the notice hides it. The impact is bounded (read-only token, sub-hour expiry, RUNNER_TEMP cleared with the runner), so this is a gap in the cleanup guarantee, not an exposure.\n- HARDENING_SUGGESTION | HARDENING_RISK_SCORE: 1\n  location: 3716-3718 (cleanup step else branch)\n  suggested minimal fix: Remove the default `${RUNNER_TEMP}/gh-app-read` folder directly in that branch, guarded by the RUNNER_TEMP prefix and a symlink check. Extend `test_step_body_helper_absent` in tests/test_gh_app_read_workflow_poller.py. Estimated change is 4 lines, plus 4 in the test.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dae9a9ad006cf17cd615189990f35f1779266333ba78b8584f31870705285b0f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12559,
+    "run_id": "52636186967",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52636186967",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229234414_24e53b354d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12559,
+    "run_id": "52636186967"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T23:44:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What does the job timeline of cancel run #49764774750 show was still open at 09:34:24Z? (From `GET repos/shubhodeep1/coding-workflows/actions/runs/49764774750/jobs`.)\nChoices:\n- A: `cancel / cancel-active-runs` finished with `success` before 09:34:24Z, and `heal-pr-reconcile` kept the run open (running or waiting for a runner). Fix: Phase 7 checks the cancel job's result instead of the whole run, and `heal-pr-reconcile` gets an explicit `timeout-minutes`.\n- B: `cancel-active-runs` was still queued (no `runner_name`) at 09:34:24Z. Fix: time a job spends queued counts against `PHASE7_QUEUE_WAIT_CAP_MINUTES`, and the step reports `queued_timeout` when that cap runs out.\n- C: `cancel-active-runs` had started but was still running, or was held by its `cancel-on-pr-close-<repo>-pr-11376` concurrency group, past the budget. Phase 7 failed correctly; the fix belongs in `cancel_on_pr_close.yml`, not in the gate.\n- D: The timeline can't be read now. Implement the job-level check anyway: pass only when the cancel job ended with `success`; otherwise keep failing with `timeout` or `queued_timeout`, unchanged. Also add `timeout-minutes` to `heal-pr-reconcile`. This covers A and B and does not loosen the check for C. (RECOMMENDED)\n  **Note:** A, B, C and D all require code changes outside this issue's heal scope. Pairing any of them with Q2:B will need re-clarification.\nQ2: The fix is outside this heal issue's verified scope (`test-and-mark-stable.yml`, `tests/**`, `changelog.d/*.md`), and the implement preflight refuses a heal issue whose body has been edited. How should we proceed?\nChoices:\n- A: Close this heal issue as superseded and open a regular (non-heal) issue. Its scope is `scripts/stable_e2e_step_verify_cancel_on_close.sh`, `.github/workflows/internal-cancel-on-pr-close.yml`, `tests/test_test_and_mark_stable_phase7_timeout_status.py` / `tests/test_test_and_mark_stable_phase7_queue_wait.py` and `changelog.d/*.md`, and it carries the Q1 decision. (RECOMMENDED)\n- B: Stay inside the heal scope: treat the failure as a one-off (transient) event, change no files (the plan's Files section says \"None\"), and rely on the next stable gate run. Only valid if Q1 shows Phase 7 failed for a transient reason.\n- C: Stay inside the heal scope and add only regression tests under `tests/**` that pin the current run-level behaviour. The gate itself stays unchanged, so this does not fix the failure.",
+  "fingerprint": "e47dc2218ebdbf6a869a1d4e630d3467ecbe949ebd99a6035c6f11467bf4a45f",
+  "lineage": {
+    "issue_number": 11380,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49772494997",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49772494997",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261216102123_d6f044a5b3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11380,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49772494997"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11380 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-16T10:21:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

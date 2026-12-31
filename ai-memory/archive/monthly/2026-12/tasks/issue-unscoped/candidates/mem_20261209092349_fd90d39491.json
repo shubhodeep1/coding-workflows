@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_actions.py:1564-1575 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `_self_hosted_runtime_fixup`, the markdown-emphasis normalisation `bare = token.strip(\"*\")` strips only `*`, so the underscore bold form `__/judge_resume__` (or `__shubhodeep1/coding-workflows#10453__`) does not match `SELF_HOSTED_RESUME_COMMANDS` or the same-repo skip, and the slash-token rejection at line 1574 returns False.\n  WHY: A runtime-only verdict that writes the resume command in underscore bold falls back to today's routing. A tracking-issue fix-up gets the project-wave `ai:unblock-fixup-request:v1` comment and a final PR is parked as `fixup_head_unroutable`, which contradicts README.md:5022-5023 and agents.d (\"also when wrapped in markdown bold\"); the change fails safe, and the fix is `bare = token.strip(\"*_\")` plus a `__` test case or a README wording change. The reviewers disagree on severity: anthropic_claude-opus-5_5=NIT, openai_gpt-6-luna=MAJOR, z-ai_glm-5_3-flash=MAJOR, so the highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/unblock_actions.py:_self_hosted_runtime_fixup, lines 1564-1575 (bare = token.strip(\"*\"); if bare in SELF_HOSTED_RESUME_COMMANDS: continue; ... if \"/\" in token and ... token not in tokens: return False) | severity=NIT | confidence=4\n  PROBLEM: The emphasis normalisation strips only `*`, so `__/judge_resume__` (or `__shubhodeep1/coding-workflows#10453__`) stays unnormalised, is not in SELF_HOSTED_RESUME_COMMANDS and misses the same-repo skip, so line 1574 returns False. `_has_unclassified_slash_token` (line 1445) also returns True for it, because HARNESS_SLASH_TOKEN_RE allows a leading `_`.\n  WHY: The verdict is not routed to main: a tracking issue gets the project-wave request comment and a final PR is parked as `fixup_head_unroutable`. This fails safe and underscore bold is rare in judge output, but README.md (\"also when wrapped in markdown bold\") claims more than the code and agents.d/10973-self-hosted-runtime-fixup-main.md does (\"inside markdown `*` emphasis\"). Fix: say \"`**` bold\" in README.md, or use bare = token.strip(\"*_\").\n- HARDENING: scripts/unblock_actions.py _self_hosted_runtime_fixup, line 1566. Change bare = token.strip(\"*\") to bare = token.strip(\"*_\") and add a `__/judge_resume__` case to test_slash_command_and_same_repo_reference_keep_main_route (estimated 2 lines; HARDENING_RISK_SCORE: 1).\n- TASK COMPLETENESS: NONE. All deliverables are present. The acceptance run of tests/test_unblock_judge.py was not recorded because of the sandbox; the reviewer calls this a gap in the record, not missing code.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_actions.py:1564-1569, `bare = token.strip(\"*\")` and the `SELF_HOSTED_RESUME_COMMANDS` membership check | severity=MAJOR | confidence=5\n  PROBLEM: The emphasis normalisation handles `**/judge_resume**` but not the valid bold form `__/judge_resume__`; the underscores remain in `bare`, so it misses the resume-command allowlist.\n  WHY: `_instruction_paths` excludes the token, and the slash-token loop then rejects it at line 1574. A tracking-issue fix-up follows project-wave routing instead of `main`, and a final-PR fix-up follows the refusal and parking path. This contradicts README.md:5022-5023.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_actions.py:`_self_hosted_runtime_fixup`, lines 1564-1575 (`bare = token.strip(\"*\")` at line 1566; membership test at line 1569) | severity=MAJOR | confidence=4\n  PROBLEM: The normalisation strips surrounding `*` only, so the valid CommonMark bold `__/judge_resume__` is not in `SELF_HOSTED_RESUME_COMMANDS` (line 316). It has no `#` reference and is not in the `_instruction_paths` list, so the rejection at line 1574 returns False. The tests cover only the `bold_command` and `bold_same_repo_reference` ids (the `**` forms), never `__`. `HARNESS_PATH_TOKEN_RE` (line 302) admits `_`.\n  WHY: A verdict citing `__/judge_resume__` alongside runtime-only paths falls back to today's routing: the project-wave `ai:unblock-fixup-request:v1` comment instead of a standalone issue against `main`, and the final PR parked as `fixup_head_unroutable`. This fails safe but contradicts README.md and agents.d (\"also when wrapped in markdown bold\").\n- TASK COMPLETENESS: NONE. All deliverables are present, including the four routing test scenarios in `tests/test_unblock_actions.py`. HARDENING: NONE, because the `strip(\"*_\")` fix is the correctness finding above (HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5980cc5ce968a70e6aa93ac04c9667b44ee1df37eab788f1267384f9dee602c8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10982,
+    "run_id": "48257669090",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48257669090",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209092349_fd90d39491",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10982,
+    "run_id": "48257669090"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T09:23:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

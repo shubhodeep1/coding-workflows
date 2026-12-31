@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Plan for issue #11403: rename the install-codex pin test and add a docstring\n\nPlanning ref: `main` at `8de5a3df6d3a0c88a9bdb21177b0e983a635e6a3`. The integration branch mismatch line reads `unknown`, not `true`, so the plan proceeds. This is a follow-up to PR #11359 (Refs #11350). It changes only one test function's name and adds a docstring and a changelog fragment.\n\n## Files likely to change\n- `tests/test_implement_npm_prefix_guard.py`\n- `changelog.d/11403-implement-install-codex-pin-test-name.md` (new)\n\n## Acceptance\n\nACCEPTANCE: test tests/test_implement_npm_prefix_guard.py::test_install_dependencies_uses_immutable_install_codex_pin\nACCEPTANCE: test tests/test_implement_npm_prefix_guard.py\nACCEPTANCE: test tests/test_workflow_file_size_limit.py\nACCEPTANCE: post-merge none: test-only rename and docstring with no workflow or runtime behaviour change\n\n## Functions or modules to implement\n1. In `tests/test_implement_npm_prefix_guard.py`, line 70:\n   - Rename `test_install_dependencies_pin_is_unchanged` to `test_install_dependencies_uses_immutable_install_codex_pin`.\n   - Add a one-line docstring as the first statement of the function, indented with a tab like the rest of the file. Suggested text: `\"\"\"Install dependencies uses install-codex pinned to a full 40-char commit SHA (not a branch, tag or short SHA) under if env.SKIP_IMPLEMENT != 'true'.\"\"\"`\n   - Leave the function body exactly as it is: the `_implement_steps()` / `_step_index(...)` lookup, `assert INSTALL_CODEX_PIN_RE.fullmatch(str(install_step.get(\"uses\") or \"\"))` and `assert install_step.get(\"if\") == SKIP_IMPLEMENT_IF`.\n   - Leave the module-level `INSTALL_CODEX_PIN_RE` (lines 28-32, including its comment) and `SKIP_IMPLEMENT_IF` (line 33) byte-for-byte unchanged.\n2. Add a new fragment, `changelog.d/11403-implement-install-codex-pin-test-name.md`:\n   - The first line is `<!-- changelog: changed -->`.\n   - Then one bullet that opens with **Internal (test-only):**, says the test was renamed and given a docstring, and includes `Refs #11350` and `Refs #11359`.\n   - Last, a \"What this means for consumer repos: nothing to do; test-only change.\" line, matching the style of `changelog.d/11350-implement-npm-prefix-guard.md`.\n\n## Data structures affected\nNone.\n\n## API or interface changes\nNone. A grep of the repo finds the old test name only at its definition, line 70 of the test file. No test registry, doc or other test refers to it.\n\n## Decisions\n\n### D1 \u2014 Changelog category for an internal or test change\n- Chosen: use `<!-- changelog: changed -->` and label the bullet **Internal (test-only):** in its text.\n- Alternatives considered: an `<!-- changelog: internal -->` marker; leaving the marker out.\n- Why: `scripts/assemble_changelog.py` only accepts the categories Added, Changed, Deprecated, Removed, Fixed and Security (lines 120-124). Any other marker, or no marker, silently becomes `Added` (`DEFAULT_CATEGORY`), which would mislabel the entry. `changed` is the closest accurate category, and the bullet text carries the \"internal\" label the issue asks for.\n\n### D2 \u2014 Rename in place, with no alias\n- Chosen: rename the test function directly.\n- Alternatives considered: keep the old name as an alias.\n- Why: the issue asks for the rename explicitly. Test function names are not a public interface, and nothing else refers to this one, so the \u00a710 rule against renames does not apply.\n\n## Security considerations\n- No trust boundary, endpoint, secret or external input is touched.\n- `.github/workflows/implement.yml` is not edited, as the issue requires. The test's security point stays intact: it still requires an immutable 40-hex commit pin, which guards against a supply-chain swap through a branch or tag.\n- No money handling is involved.\n\n## Potential risks or edge cases\n- Open PR #11414 (forward-merge stable into main) also touches this test file. A textual conflict is possible but small: one function definition line plus one added docstring line. If #11414 merges first and changes these lines, the implementer should apply the same rename on top of it.\n- The docstring must not change any assertion. A reviewer should confirm the diff touches only the `def` line and the new docstring line in this file.\n- If the sandbox mounts `/tmp` noexec, the `bash`-dependent tests in this file can fail. Run pytest with `--basetemp` pointing at a directory under the worktree, then delete that directory.\n\n## Testing considerations\n- Command: `PYTHONDONTWRITEBYTECODE=1 python -m pytest tests/test_implement_npm_prefix_guard.py tests/test_workflow_file_size_limit.py -q`. If `/tmp` is noexec, add `--basetemp=.pytest-tmp-11403`, then `rm -rf .pytest-tmp-11403`. Deleting it is safe because it is a scratch directory created by that same run.\n- `pytest --collect-only` should list `test_install_dependencies_uses_immutable_install_codex_pin` and no longer list `test_install_dependencies_pin_is_unchanged`.\n- Optional: `python -m pytest tests/test_assemble_changelog.py -q` to confirm the new fragment parses.\n\nScope-mode: Hold Scope\nReuse-audit: extends test_install_dependencies_pin_is_unchanged\nScope-mode justification: The issue fully specifies a test-only rename, a one-line docstring and an internal changelog fragment. It explicitly forbids touching `.github/workflows/implement.yml`, `INSTALL_CODEX_PIN_RE` or the assertions. The plan edits the existing test function and follows the existing fragment pattern, so nothing broader is in scope. Under \u00a76 (Security > Correctness & safety > Backward compatibility > Operational clarity > Performance > Speed), keeping the pin assertions byte-identical keeps the security check exactly as it is.\n\n## Pre-execution self-check\n- Every requirement in the issue is covered: the rename, the docstring content, the unchanged regex and assertions, no edit to the workflow, the changelog fragment, and the pytest check with the `--basetemp` note.\n- The files named exist on the planning ref, apart from the new fragment, and the changelog path is always in scope.\n- No blockers.\n\nSTATUS: CLEAR\nPLAN_SELF_CHECK: PASS\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"test-only rename and docstring with no workflow or runtime behaviour change\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"test_install_dependencies_uses_immutable_install_codex_pin\",\"path\":\"tests/test_implement_npm_prefix_guard.py\",\"red_on_base\":false},{\"name\":\"\",\"path\":\"tests/test_implement_npm_prefix_guard.py\",\"red_on_base\":false},{\"name\":\"\",\"path\":\"tests/test_workflow_file_size_limit.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "06da4a726fd8f4b63e9ae43a94ca6f8f9c7e23954db4c7d34f8a66010cdaa5a8",
+  "lineage": {
+    "issue_number": 11403,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49983152643",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49983152643",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11403"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261217053058_f9776d7b75",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11403,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49983152643"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11403",
+  "timestamps": {
+    "created_at": "2026-12-17T05:30:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

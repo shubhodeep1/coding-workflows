@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which area of the repository should this issue change?\nChoices:\nA) The issue \u2192 PR pipeline phases (clarify, plan, implement workflows and their prompts) (RECOMMENDED)\nB) Review/autofix (`review_autofix.yml` and its reviewer, aggregator and editor steps)\nC) Orchestrator (`orchestrate_poll.yml`, `scripts/orchestrate_poll_process.sh`, waves, stall recovery)\nD) Release and consumer sync (promote-to-stable, `update_workflows.yml`, consumer templates)\nE) Documentation only (README.md, `docs/`, agents.d fragments)\nQ2: What does \"better\" mean for the chosen area?\nChoices:\nA) Fix a specific bug or failure (please paste the run URL, log line or PR/issue number) (RECOMMENDED)\nB) Use fewer resources (fewer GitHub API calls, fewer runner jobs, lower model token cost)\nC) Run faster (shorter wall-clock time from issue to PR)\nD) Be more reliable (fewer stalls or flaky failures, better self-heal)\nE) Be clearer for operators (logs, Telegram alerts, docs)\nQ3: How should we know the work is finished?\nChoices:\nA) A named failure or symptom stops happening, and a contract test proves it (RECOMMENDED)\nB) A metric you name moves past a threshold you give (for example, API calls per tick)\nC) A docs or UX change you describe in a reply\nQ4: How big a change is acceptable?\nChoices:\nA) Surgical: the smallest fix to one component, no new jobs, workflows or env-var switches (RECOMMENDED)\nB) Moderate: changes across several related scripts or workflows, with tests and docs updated\nC) Broad: a redesign of the chosen area; this will be split into an orchestrator project with sub-issues",
+  "fingerprint": "f8a71505f33449e1eea7d8c67bcec11aa4708c710ca2ce1b05bb43fe8e0507f6",
+  "lineage": {
+    "issue_number": 11730,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51105880899",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51105880899",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261222162358_4600899436",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11730,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51105880899"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11730 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-22T16:23:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

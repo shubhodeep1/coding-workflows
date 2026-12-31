@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12275,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12275\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12336\",\"pr_number\":12336,\"branch\":\"ai/issue-12275\",\"run_id\":\"52206467594\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52206467594\",\"changed_files\":[\"agents.d/12275-final-ci-rule-gaps.md\",\"changelog.d/12275-final-ci-rule-gaps.md\",\"scripts/pr_checks_lib.sh\",\"scripts/review_final_ci_sweep.sh\",\"scripts/review_merge_train.sh\",\"tests/test_review_final_ci.py\"]}",
+  "fingerprint": "6ee5a8a5fdb2c136357c81bce9d06323f48995719e29ed3a8cb91c182fbe9ab5",
+  "lineage": {
+    "issue_number": 12275,
+    "parent_ids": [],
+    "pr_number": 12336,
+    "run_id": "52206467594",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52206467594",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12336"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261228032552_7d8fc12a1b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12275,
+    "level": "run",
+    "pr_number": 12336,
+    "run_id": "52206467594"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12275: https://github.com/shubhodeep1/coding-workflows/pull/12336",
+  "timestamps": {
+    "created_at": "2026-12-28T03:25:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

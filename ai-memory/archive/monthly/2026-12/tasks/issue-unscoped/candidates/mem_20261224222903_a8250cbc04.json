@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:3806 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The variables-table row for `HEAL_STALE_TARGET_QUIET_HOURS` still reads \"red-main and release-blocker heals, `ai:implementing` issues and issues with an open `ai/issue-<N>` PR are kept.\" It leaves out the three exclusions the last autofix run added to `retire_stale_target_candidates`: heal port issues, validation-harness heals and the report's own issue.\n  WHY: Nothing breaks at runtime, but an operator using the variables table gets an incomplete list that disagrees with the README heal section and the agents.d fragment. All four reviewers rated this NIT, mapped here to low, so they did not disagree on severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:The variables-table row for HEAL_STALE_TARGET_QUIET_HOURS, around line 3806 | severity=NIT | confidence=4\n  PROBLEM: The last autofix run added three exclusions to retire_stale_target_candidates in scripts/workflow_failure_heal.py:\n    - heal port issues (STALE_TARGET_RETIRE_PORT_TITLE_PREFIX/STALE_TARGET_RETIRE_PORT_BODY_LINE);\n    - validation-harness heals (STALE_TARGET_RETIRE_VALIDATION_TITLE_PREFIX/STALE_TARGET_RETIRE_VALIDATION_BODY_LINE);\n    - the report's own issue (exclude_issue / --exclude-issue).\n  It updated the README heal-section paragraph (around line 3116) and agents.d/11369-heal-stale-target-retire.md, but not this row. The README now gives two different lists of kept issues.\n  WHY: Nothing breaks at runtime, but an operator who uses the variables table gets an incomplete list. Suggested fix: add \"heal port issues, validation-harness heals and the report's own issue\" to the row.\n- HARDENING_SUGGESTION: scripts/workflow_failure_heal_intake.sh | _heal_retire_stale_targets, the direct `gh api graphql -F query=@\"${st_query}\" > \"${st_resp}\" 2>/dev/null || true` call | HARDENING_RISK_SCORE=1\n  PROBLEM: Dropping gh_api_json_to_file also dropped the retry, so one transient 5xx or network error skips the sweep. The #11285 budget_exhausted pattern can come back until a later intake runs.\n  WHY: Suggested fix (about 4 lines): if the jq `length == 1 and (.[0].data | type == \"object\")` check fails, sleep 2 seconds and repeat the same call once before logging reason=graphql_failed.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:variables table row for `HEAL_STALE_TARGET_QUIET_HOURS` (about line 3806) | severity=NIT | confidence=4\n  PROBLEM: The row still reads \"red-main and release-blocker heals, `ai:implementing` issues and issues with an open `ai/issue-<N>` PR are kept.\" The previous autofix run added three more exclusions in `retire_stale_target_candidates` (heal port issues, validation-harness heals and the report's own issue) and updated the README heal section and the agents.d fragment, but not this row.\n  WHY: Nothing breaks at runtime, but an operator who reads the variables table to find out why an old port or validation heal was never retired gets an incomplete answer.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:3806, `HEAL_STALE_TARGET_QUIET_HOURS` variable-table row | severity=NIT | confidence=4\n  PROBLEM: The variable reference leaves out three exclusions the sweep implements: heal port issues, validation-harness heals and the report's own issue. The adjacent Workflow Failure Heal section lists them.\n  WHY: No runtime failure, but an operator consulting the variable table gets an incomplete explanation of why an otherwise stale issue was kept.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:line 3806 (variables-table row for `HEAL_STALE_TARGET_QUIET_HOURS`) | severity=NIT | confidence=4\n  PROBLEM: The row still reads \"red-main and release-blocker heals, `ai:implementing` issues and issues with an open `ai/issue-<N>` PR are kept.\" The last autofix run added three more never-retire rules in `retire_stale_target_candidates` (scripts/workflow_failure_heal.py:7216-7226):\n    - port issues via `STALE_TARGET_RETIRE_PORT_TITLE_PREFIX`/`STALE_TARGET_RETIRE_PORT_BODY_LINE`;\n    - validation-harness heals via `STALE_TARGET_RETIRE_VALIDATION_*`;\n    - the report's own issue via `exclude_issue`.\n  It updated the README heal section (lines 3110-3119) and the agents.d fragment, but not this row.\n  WHY: Nothing breaks, but an operator reading the variables table gets an incomplete answer that is inconsistent with the heal section in the same file.\n- HARDENING_SUGGESTION: scripts/workflow_failure_heal_intake.sh | `_heal_retire_stale_targets`, the direct `gh api graphql -F query=@\"${st_query}\" > \"${st_resp}\" 2>/dev/null || true` call (around line 2977) | HARDENING_RISK_SCORE=1\n  PROBLEM: The last run replaced `GH_RETRY_IDEMPOTENT=true gh_api_json_to_file` with a single direct call. One transient 5xx now logs `reason=graphql_failed` and skips the sweep until the next intake, so in the #11285 budget-exhausted incident shape the report stays skipped for one more cycle.\n  WHY: Suggested fix (about 4 lines): if the first response fails the existing `.data | type == \"object\"` jq check, `sleep 2` and repeat the call once before logging `reason=graphql_failed`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ff18d61e90eecfff235c6868aa7d9403630fd637a6da898df2cd598c4c557a18",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11961,
+    "run_id": "51676172863",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51676172863",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224222903_a8250cbc04",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11961,
+    "run_id": "51676172863"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T22:29:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

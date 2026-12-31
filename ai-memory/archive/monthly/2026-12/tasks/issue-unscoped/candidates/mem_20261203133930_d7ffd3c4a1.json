@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:3369 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The failed check-run \"review / codex-agent\" (run 47100646872, job 144241477984, head 300a592bddd95ff309b5ab4d7697671902ed5b5d) ended at step \"Run reviewer models\" with \"##[error]Process completed with exit code 143.\" and a runner shutdown signal at about budget_elapsed_secs=550, and no RUNNER_RESOURCE_SNAPSHOT lines appeared after the CODEX_HEARTBEAT lines.\n  WHY: The reviewer rated this NIT, mapped here to low. The reviewer says the failure is not in this PR's code: it is the GitHub-hosted runner loss that issue #10495 is meant to diagnose, and the snapshot lines are missing because review_autofix runs helpers from the pinned support ref rather than the PR head. The reviewer listed it only so the editor can mark it as an environment failure, and says a re-run fixes it with no repository edit.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/review_autofix.yml:line 3369, step \"Run reviewer models\" (failed check-run \"review / codex-agent\", run 47100646872, job 144241477984, head 300a592bddd95ff309b5ab4d7697671902ed5b5d) | severity=NIT | confidence=2\n  PROBLEM: This is the only failed check on the head. Its log ends with \"##[error]Process completed with exit code 143.\" and then \"##[error]The runner has received a shutdown signal...\" at about budget_elapsed_secs=550, and no RUNNER_RESOURCE_SNAPSHOT lines follow the CODEX_HEARTBEAT lines.\n  WHY: The failure is not in this PR's code. It is the GitHub-hosted runner loss that issue #10495 is meant to diagnose, and the snapshots are missing because review_autofix runs helper scripts from the pinned support ref. Nothing in scripts/codex_heartbeat.sh or scripts/codex_stall_guard.sh fails. Mark it as an environment failure; a re-run fixes it and no repository edit is needed.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d0db98328d4f74d149109e18693abad75e27fd82be8143958070a1eb8e14a3a9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10498,
+    "run_id": "47114280532",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47114280532",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203133930_d7ffd3c4a1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10498,
+    "run_id": "47114280532"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-03T13:39:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

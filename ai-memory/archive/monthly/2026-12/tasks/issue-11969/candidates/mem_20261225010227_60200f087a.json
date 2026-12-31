@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: Option A is the only choice that turns the open question (\"did the boot script never run, or did it have no network?\") into evidence produced by code. It also gives the per-image failure rate that the issue's second to-do needs, without anyone reading logs by hand. In `tools/runner_scaler/runner_scaler/reconcile.py`, the `register_timeout` branch (lines ~892\u2013904) calls `_boot_outcome(name, False, \"register_timeout\")` and `_destroy(...)` back to back. `_boot_outcome` (lines ~996\u20131010) logs only `result`, `reason`, `droplet`, `reported` and `exit_code`. It logs no droplet status, no reachability and no image, so the gap is real and local to one file. Option B is left out for three reasons:\n- DigitalOcean's API returns no console output, so a kept droplet still needs a person to open the console (\u00a720.A).\n- A kept droplet holds a live runner registration, which is a security risk.\n- B changes the scaler's capacity accounting.\n\nIt can be filed later if A's evidence comes back inconclusive. Option C depends on Q2. Option D would leave the problem with no automated evidence.\nQ2: The re-bake result after 25 December is not in the issue, the repository or any GitHub facts provided. Option C would need someone to supply those counts, which the data-provision guard forbids. Option B adds cost and time to every re-bake while giving little protection at a 1\u20132% failure rate. Q1:A puts the image on every boot-outcome line, so a later issue can decide on a multi-droplet verify check from logged data rather than a guess.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. Both answers are lettered options. Notes for the planner on scoping Q1:A:\n- Where to change it: `tools/runner_scaler/runner_scaler/reconcile.py`, in the `register_timeout` branch of the reconcile loop and in `_boot_outcome`. Add new log fields there. Do not rename or reorder the existing fields `result`, `reason`, `droplet`, `reported` and `exit_code` (\u00a710), because existing log readers depend on them.\n- Droplet status and image: take both from the droplet object the reconcile pass already holds from its DigitalOcean listing (DigitalOcean's droplet object carries `status`, `image`, and the `networks.v4` public address). Add no extra DigitalOcean API call per droplet. Where the listing does not give the image, fall back to `self.config.image` (`config.py` line 56/286, `RUNNER_SCALER_IMAGE`). Add the image field to every boot outcome, both `result=ok` and `result=failed`, so a per-image failure rate can be computed from the `outcome=boot` lines alone.\n- Network check: run it only on a failed `register_timeout` boot with `reported=none`, before the droplet is destroyed. Make one short TCP connect to the droplet's public address. An accept or a refusal means the network is up; a timeout means it is not. Bound it by a timeout from a new config value with a default (for example 3 seconds). Gate it behind a new on-by-default `_ENABLED` switch so it can be turned off; the switch must have a default in `config.py` (\u00a78). A failed check must never delay or block the destroy (fail open). Log the result as a fixed token, for example `reachable=yes|no|refused|skipped|error`.\n- Tests: pair the change with contract tests in `tests/test_runner_scaler_reconcile.py`, which already covers `register_timeout`. Cover:\n  - the new fields on both ok and failed outcomes;\n  - the check running only on a `reported=none` timeout;\n  - a timeout or exception in the check still destroying the droplet;\n  - the switch turned off.\n- Docs: if the new log fields count as a contractual log prefix or field set, document them in an `agents.d/` fragment, never in `agents.md` directly (\u00a725).\n- Out of scope: keeping droplets for console inspection, and any change to the re-bake verify step (`tools/runner_scaler/bootstrap/rebake.sh` and `tools/runner_scaler/bootstrap/rebake_render.py`).\n\nAssumptions and missing context (for the planner):\n- I assumed runner droplets accept TCP connections on port 22 (stock Ubuntu image; the bake/verify path in `rebake_render.py` uses SSH). If a cloud firewall drops all inbound traffic, the check can only report `no`. The planner should state this limitation in a code comment rather than read `no` as proof that the network is down.\n- I did not confirm which fields the DigitalOcean droplet listing call in `tools/runner_scaler/runner_scaler/do_client.py` returns. The planner must check that `image` and `networks` reach the reconcile loop before relying on them, and otherwise use the `self.config.image` fallback described above.\n- The re-bake failure rate after 25 December is unknown. Q2:A puts that decision off until the per-image boot lines are available.",
+  "fingerprint": "4e591cbc99cd2939d7864b6a1ac4922e4d2ebbafa2c3a2fbc25248ad0630403c",
+  "lineage": {
+    "issue_number": 11969,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51697549722",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51697549722",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11969"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261225010227_60200f087a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11969,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51697549722"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11969",
+  "timestamps": {
+    "created_at": "2026-12-25T01:02:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

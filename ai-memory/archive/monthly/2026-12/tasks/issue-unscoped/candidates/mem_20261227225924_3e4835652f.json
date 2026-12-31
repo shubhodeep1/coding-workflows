@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:52396-52397 | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The outer `timeout 300` added by the last run is shorter than the helper's worst-case runtime, and `collect()` writes its results only once at the end (scripts/review_workflow_pin_facts.py:472-492 and 509), so a timeout (exit 124) sets off `|| rm -f \"${_judge_pin_facts}\"` and throws away every pin result, including pins already checked.\n  WHY: When the API is degraded and several pins are involved (each gh call has a 60 s limit at scripts/activation_cross_repo.py:117, and a pin can take up to 3 calls), the judge runs with no WORKFLOW PIN FACTS block and can repeat the \"only a person can verify the pin\" failure this PR is meant to stop. The source severity MAJOR is mapped to high. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 looked at the same Pass 1 finding and chose not to report it, calling it a fail-open trade-off already recorded as non-blocking in earlier rounds.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- scripts/review_workflow_pin_facts.py:472-492 | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: collect() writes the facts only after the whole pin loop finishes, so an outer timeout loses the results for pins already checked.\n  WHY: Suggested fix: stop the loop at an internal deadline of about 240 s (time.monotonic), record each pin not yet checked as unknown with reason helper_error, then write the file as usual; the outer `timeout 300` stays as a backstop (about 6 lines).\n  NOTE: The reviewer declined to re-report the Pass 1 all-or-nothing timeout finding, because it was already recorded as non-blocking in rounds 3 and 4 (PR comments entry[4] and entry[5]) and the evidence has not changed.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- NOTE: The reviewer declined to report the Pass 1 finding on scripts/orchestrate_poll_process.sh:52396-52397 (the 300 s timeout discarding all pin results). Its reasons: the trigger is the same as before the change, the result fails open, earlier rounds recorded it as non-blocking, and the timeout now bounds a poller tick that previously had no limit. HARDENING_SUGGESTIONS: None. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:52396-52397 (with scripts/review_workflow_pin_facts.py:472-492 and 509, and scripts/activation_cross_repo.py:117) | severity=MAJOR | confidence=4\n  PROBLEM: The outer `timeout 300` introduced by the last run is smaller than the helper's worst-case runtime (60 s per gh call, up to 3 calls per fetched pin). `collect()` keeps records only in memory, and `cmd_collect` writes the facts file exactly once, through `_write_atomic` (line 509), after the whole loop. With 5 or more pins each hanging one 60 s call, the timeout kills the helper before that write, and exit 124 triggers `|| rm -f \"${_judge_pin_facts}\"`.\n  WHY: When the API is degraded, the judge silently runs with no pin facts and can repeat the \"only a person can verify the pin\" failure. Before this change, the call had no limit and still wrote per-pin `unknown` facts, so the last run turned a degraded-but-working path into an all-or-nothing loss. Earlier rounds recorded this as a non-blocking advisory; it is reported again because the timeout itself is the last run's change.\n- scripts/review_workflow_pin_facts.py:495-512 (cmd_collect) | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 3\n  PROBLEM: All collected pin facts are lost when the outer timeout fires mid-loop.\n  WHY: Suggested fix: after each fetched pin's `records.append(...)`, write the current document with `_write_atomic` (status `partial`), and change the shell `|| rm -f` to keep the file on exit 124 when it exists and is valid JSON (about 4 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "79d35f95cf2c8c0ad51d90641d0441c01ad2aaac549d08d526e1df9b4d90f6b5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12293,
+    "run_id": "52182618187",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52182618187",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227225924_3e4835652f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12293,
+    "run_id": "52182618187"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T22:59:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

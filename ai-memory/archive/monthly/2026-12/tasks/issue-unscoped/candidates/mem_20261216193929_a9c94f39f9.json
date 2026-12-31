@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11342 plan step 3: \"Report holder=- when the record's holder is released or its PR is closed or merged. The verdict-wait alert then names the real blocker, or says 'queue' when there is no holder.\"\n  expected_change_site: scripts/review_sweep_head_gate.sh, review_sweep_verdict_wait_alert, the lease case at lines 739-763\n  confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: the alert reads only the primary holder MERGE_LEASE_PR with one GET of repos/<repo>/pulls/${MERGE_LEASE_PR} (lines 758-759) and sets vwa_blocker=\"merge lease queue (no holder)\" when that PR is not open (lines 760-761), never inspecting MERGE_LEASE_HOLDER_ROWS / MERGE_LEASE_HOLDER_COUNT exposed by _merge_lease_read (scripts/pr_checks_lib.sh lines 5527-5546), while _merge_lease_is_held (scripts/pr_checks_lib.sh:5609-5614) stays true for any live holder row, the gate path _merge_lease_gate_multi has an open-holder fallback (scripts/pr_checks_lib.sh:8403-8413, test test_multi_holder_queued_behind_names_an_open_second_holder) that the alert lacks, the result is cached in REVIEW_SWEEP_VERDICT_WAIT_LEASE_HOLDER (line 767), and tests/test_review_sweep_verdict_wait.py has no multi-holder case; severity disagreement: NIT (anthropic_claude-opus-5_5) vs MAJOR (openai_gpt-6-luna, z-ai_glm-5_3-flash)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Issue #11342, plan step 3: \"Report holder=- when the record's holder is released or its PR is closed or merged. The verdict-wait alert then names the real blocker, or says 'queue' when there is no holder.\"\n  Expected change site: scripts/review_sweep_head_gate.sh, review_sweep_verdict_wait_alert, the lease case at lines 739-763.\n  Evidence of absence: After _merge_lease_read, the alert reads only the primary holder MERGE_LEASE_PR with one GET of repos/<repo>/pulls/${MERGE_LEASE_PR} (lines 758-759). If that PR is not open it sets vwa_blocker=\"merge lease queue (no holder)\" (lines 760-761) and never checks other live holders. _merge_lease_read (scripts/pr_checks_lib.sh, lines 5527-5546) stores every live holder in MERGE_LEASE_HOLDER_ROWS/MERGE_LEASE_HOLDER_COUNT, and a merged primary whose row has not expired stays the primary. _merge_lease_gate_multi has an open-holder fallback (test_multi_holder_queued_behind_names_an_open_second_holder), but the alert has none. With MERGE_LEASE_MAX_HOLDERS=2 (the default in review_autofix.yml), the Telegram alert says \"no holder\" while an open second holder is blocking, and this result is cached in REVIEW_SWEEP_VERDICT_WAIT_LEASE_HOLDER (line 767). tests/test_review_sweep_verdict_wait.py has no multi-holder case. Suggested fix: when the primary is not open and MERGE_LEASE_HOLDER_COUNT > 1, check the next live row with at most one more GET per base per run. The impact is limited to the alert text, and no gate decision changes.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Note: the rollback sentence in changelog.d/11342-merge-lease-hold-queue-skip.md was checked and is accurate. MERGE_LEASE_REVOKE_ENABLED=false skips both _merge_lease_skips_effective and the hold-skip argument (around line 8633; lines 8371-8375 and gm_hold_skip). MERGE_LEASE_HOLD_LABELS=none empties only the hold list.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"The verdict-wait alert then names the real blocker, or says 'queue' when there is no holder.\"\n  Expected change site: `scripts/review_sweep_head_gate.sh`, `review_sweep_verdict_wait_alert`.\n  Evidence of absence: At lines 739\u2013762, the alert checks only `MERGE_LEASE_PR`; when that PR is closed, it reports `merge lease queue (no holder)`. It does not inspect `MERGE_LEASE_HOLDER_ROWS`, which `_merge_lease_read` exposes for live multi-holder leases in `scripts/pr_checks_lib.sh` lines 5545\u20135546. If the primary holder has merged while another holder remains open, the alert reports no holder instead of naming the open holder.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: Issue #11342 plan step 3 \u2014 \"Report `holder=-` when the record's holder is released or its PR is closed or merged. The verdict-wait alert then names the real blocker, or says 'queue' when there is no holder.\"\n  Expected change site: `scripts/review_sweep_head_gate.sh`, `review_sweep_verdict_wait_alert` (lease branch, lines 732-768)\n  Evidence of absence: The alert checks only the primary `MERGE_LEASE_PR` (lines 739-763). `_merge_lease_read` exposes the other live holders in `MERGE_LEASE_HOLDER_ROWS` / `MERGE_LEASE_HOLDER_COUNT` (`scripts/pr_checks_lib.sh:5545-5546`). `_merge_lease_is_held` (scripts/pr_checks_lib.sh:5609-5614) stays true while any holder row is live, and `_merge_lease_parse_holders` keeps a still-live merged primary as `MERGE_LEASE_PR` (`scripts/pr_checks_lib.sh:5528-5545`). So when the primary has merged but another holder is open, the alert reports `merge lease queue (no holder)`. The gate path has an open-holder fallback (`_merge_lease_gate_multi`, scripts/pr_checks_lib.sh:8403-8413, test `test_multi_holder_queued_behind_names_an_open_second_holder`), but the alert has none, and `tests/test_review_sweep_verdict_wait.py` covers only single-holder `RELEASED_RECORD` variants.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- Note: the last-run changelog wording fix was verified as accurate against `scripts/pr_checks_lib.sh` (`_merge_lease_hold_labels` returns empty on `none`; `MERGE_LEASE_REVOKE_ENABLED=false` gates `_merge_lease_skips_effective`, the hold-skip argument in `_merge_lease_gate`, and `gm_hold_skip` in `_merge_lease_gate_multi`). No defect in the last run itself.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e9b2668e8069aee1b6d2e054b7b5956ee528342469bb990f9277c07e62f9127a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11396,
+    "run_id": "49877695205",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49877695205",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216193929_a9c94f39f9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11396,
+    "run_id": "49877695205"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T19:39:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_web_egress_allowlist_review.py:743-757 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The assertion at line 757 (`assert telegram[\"run\"].strip() == \"python3 -B scripts/web_egress_allowlist_review.py telegram\"`) duplicates the identical assertion at line 743 on the same step.\n  WHY: It does not fail at runtime but adds no coverage, and the same expectation must be maintained in two places (all reviewers rated it NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Add 'GH_TOKEN: ${{ secrets.GH_PAT }}' to the env of the OpenRouter spend run step (openrouter_spend_alert.py run) in orchestrate_poll.yml (AD-1 answer C also names \"the two orchestrate_poll.yml steps\").\n  expected_change_site: env block of step openrouter_spend_run in .github/workflows/orchestrate_poll.yml (around lines 1941-1951)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: The step has no GH_TOKEN and sets ALERT_INBOX_CAPTURE_OPT_OUT: \"true\" instead, a security override accepted in earlier rounds (the report names OpenRouter keys with dollar spend and ai/alert-inbox is public and append-only), documented in agents.md, changelog.d/11951-report-steps-gh-token.md and asserted in tests/test_openrouter_spend_alert.py::test_orchestrate_poll_wiring. No code change recommended; only the PR description and AD-1 text are out of date. (Reviewers rated it NIT. openai_gpt-6-luna reported no gaps.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_web_egress_allowlist_review.py:757 | severity=low | confidence=5\n  PROBLEM: The new assertion repeats the run-line assertion at line 743 for the same step.\n  WHY: It does not fail, but the duplicate protects nothing new and has to be maintained twice. Fix: delete line 757 or line 743.\n- TASK_GAP: Requirement: GH_TOKEN on the OpenRouter spend run step in orchestrate_poll.yml\n  Expected change site: env block of step openrouter_spend_run in .github/workflows/orchestrate_poll.yml (around lines 1941-1951)\n  Evidence of absence: The step has no GH_TOKEN and uses ALERT_INBOX_CAPTURE_OPT_OUT: \"true\" instead, an accepted security override. No code change is recommended; only the PR description and AD-1 are wrong.\n  severity=low | ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTIONS: tests/test_web_egress_allowlist_review.py line 757, delete one of the two identical assertions (1 line). HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_web_egress_allowlist_review.py:757 | severity=low | confidence=5\n  PROBLEM: The last autofix run added an assertion that repeats the earlier one at about line 743 in `test_workflow_wires_the_review_into_collect_logs`.\n  WHY: It does not fail and adds no coverage; the same check is maintained in two places.\n- TASK_GAP (no new gaps): the GH_TOKEN request for the OpenRouter spend step is intentionally not implemented. The step uses the capture opt-out instead, which is documented and tested and was accepted in earlier rounds as a security override. The three \"red-on-base\" acceptance rows are a PR-description matter. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_web_egress_allowlist_review.py:743,757 | severity=low | confidence=5\n  PROBLEM: The last-run change duplicates the existing assertion that the Telegram step runs `python3 -B scripts/web_egress_allowlist_review.py telegram`.\n  WHY: It causes no runtime failure but adds no coverage and must be maintained twice.\n  HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_web_egress_allowlist_review.py:757 | severity=low | confidence=5\n  PROBLEM: The assertion duplicates the identical one at line 743; `telegram` and `steps[\"Send web egress review Telegram alert\"]` are the same step dict (line 753).\n  WHY: The assertion passes against .github/workflows/workflow-log-analysis.yml:839, so the defect is redundant test surface only.\n- TASK_GAP (none reported): the candidate gap on `GH_TOKEN` for `openrouter_spend_run` in .github/workflows/orchestrate_poll.yml is a deliberate documented security override (agents.md:3748, changelog.d/11951-report-steps-gh-token.md, tests/test_openrouter_spend_alert.py::test_orchestrate_poll_wiring), accepted in prior rounds. The three \"red-on-base\" acceptance rows are PR-body metadata.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7feab5b38973fa04f31f1797f607c7a62ef47a9ce2005e77496d17808670462c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12163,
+    "run_id": "52049955058",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52049955058",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227034118_12215f7805",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12163,
+    "run_id": "52049955058"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T03:41:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

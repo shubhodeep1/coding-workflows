@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:6036-6076 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In the sync-to-main \"Dispatch forward-merge-stable-to-main\" comparison loop, `s2m_ahead=\"${s2m_cmp_out}\"` (line 6037) is followed by `continue` (line 6046), and the failure or null branches (lines 6048-6062) never reset `s2m_ahead`, so a count above 0 from an earlier read survives a later failed or null read and the final classification (lines 6070-6073) treats it as current.\n  WHY: With reads \"2\", then \"HTTP 502\", then \"HTTP 502\", the step logs `::error::main is 2 commit(s) behind stable` and `SYNC_TO_MAIN_DISPATCH outcome=failed ... ahead=2` instead of the documented `ahead=unknown`. That breaks the contractual log prefix and the agents.d fragment (\"decides on the last count\"), and it misleads triage. The job still fails closed, so this is misreporting, not a safety defect. All four reviewers rated it NIT, mapped here to low, with no disagreement. Suggested fix: add `s2m_ahead=\"\"` before `cat \"${s2m_err}\" >&2` at line 6048 (openai_gpt-6-luna suggests clearing it before each read at lines 6032-6035), plus a test where a read of \"2\" is followed by \"HTTP 502\" and the test expects `ahead=unknown`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/test-and-mark-stable.yml:job sync-to-main, step \"Dispatch forward-merge-stable-to-main\". Line 6037 sets s2m_ahead=\"${s2m_cmp_out}\" and line 6046 runs `continue`. The failure branches at lines 6048-6062 (the null-count `break` at 6053, the `other` break at 6058, and the transient retry that runs out of attempts) never clear s2m_ahead. The final checks at lines 6070-6073 then use whatever s2m_ahead holds. | severity=NIT | confidence=4\n  PROBLEM: The last autofix run added this re-read path. After a read returns a count above 0, the loop reads again. If a later read fails, the earlier count stays in s2m_ahead and decides the outcome. With reads \"2\", \"HTTP 502\", \"HTTP 502\", the step prints \"::error::main is 2 commit(s) behind stable ...\" and \"SYNC_TO_MAIN_DISPATCH outcome=failed attempts=3 reason=rate_limited ahead=2\" instead of \"ahead=unknown\" (lines 6075-6076).\n  WHY: The job still fails closed. However, the contractual SYNC_TO_MAIN_DISPATCH line reports an old count as current, which drifts from the agents.d fragment (\"decides on the last count\"; an unreadable count gives ahead=unknown) and misleads triage. Fix: reset s2m_ahead=\"\" before `cat \"${s2m_err}\" >&2` at line 6048. Hardening: add a test in tests/test_test_and_mark_stable_sync_to_main_dispatch.py after test_behind_then_caught_up_succeeds with graphql=[[0,\"2\\n\",\"\"],[1,\"\",\"HTTP 502\\n\"]] that asserts returncode 1 and \"ahead=unknown\". HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/test-and-mark-stable.yml:job sync-to-main, step \"Dispatch forward-merge-stable-to-main\", comparison loop. `s2m_ahead=\"${s2m_cmp_out}\"` is at line 6037 and is followed by `continue`. The failure and null branches below it never reset `s2m_ahead`. `s2m_ahead` is only assigned at lines 6030 and 6037. | severity=NIT | confidence=4\n  PROBLEM: A read that returns a count above 0 stores it and loops again. If a later read fails (for example HTTP 502) or returns null, the stored count stays in `s2m_ahead`, and the final classification treats it as the current count.\n  WHY: The reads \"2\", \"HTTP 502\", \"HTTP 502\" log `SYNC_TO_MAIN_DISPATCH outcome=failed ... ahead=2` and `::error::main is 2 commit(s) behind stable` instead of `ahead=unknown`. The job fails closed, so this only misreports, but on a contractual log prefix, and it may suggest main is behind when it has caught up. Fix: `s2m_ahead=\"\"` before `cat \"${s2m_err}\" >&2`, with an optional test (\"2\" then \"HTTP 502\" expects `ahead=unknown`). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/test-and-mark-stable.yml:6036-6048, 6070-6076 | severity=NIT | confidence=4\n  PROBLEM: The comparison loop keeps a previous positive `s2m_ahead` count when a later comparison read fails or returns no count.\n  WHY: If a read returns `2` and a later read fails with HTTP 502 or returns `null`, the job fails but reports `ahead=2` and says main is 2 commits behind, instead of reporting the comparison as unreadable. The failure log then contradicts the latest result. Hardening: clear `s2m_ahead` before each comparison read (lines 6032-6035), and add a test for a positive count followed by an unreadable result. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:lines 6037 and 6046 (`s2m_ahead=\"${s2m_cmp_out}\"` followed by `continue`); the transient-error path at lines 6048-6062 and the null-comparison path at lines 6049-6054 never reset `s2m_ahead`; final classification at lines 6070-6073 | severity=NIT | confidence=5\n  PROBLEM: The re-read behavior from the last run keeps a previously read count in `s2m_ahead` on `continue`. If a later read fails (transient error or null), the stale count is never cleared, so the final classification reports it as current. Reads \"2\", \"HTTP 502\", \"HTTP 502\" log `::error::main is 2 commit(s) behind stable` and `SYNC_TO_MAIN_DISPATCH outcome=failed ... ahead=2` instead of `ahead=unknown`, which contradicts the agents fragment (\"decides on the last count\").\n  WHY: On a rate-limited dispatch, triage reads \"main behind stable\" when the actual last state is \"comparison unreadable\". The job fails closed, so this is misreporting, not a safety defect. Hardening: add `s2m_ahead=\"\"` at the top of the failure branch (line 6048, after line 6047's `fi`), and optionally extend tests/test_test_and_mark_stable_sync_to_main_dispatch.py with \"2\" then \"HTTP 502\" twice, asserting `ahead=unknown`. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f75c46c9aa3b6a5ca35daaa4f91d0d59a36048a81dac1453e7fce6e37a5635c0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12152,
+    "run_id": "51933533702",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51933533702",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226105355_f1cc7841ff",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12152,
+    "run_id": "51933533702"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T10:53:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

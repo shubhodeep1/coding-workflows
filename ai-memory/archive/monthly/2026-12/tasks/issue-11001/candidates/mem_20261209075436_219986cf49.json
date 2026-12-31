@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11001,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11001\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11004\",\"pr_number\":11004,\"branch\":\"ai/issue-11001\",\"run_id\":\"48251623837\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48251623837\",\"changed_files\":[\".github/workflows/plan.yml\",\"agents.d/11001-plan-ci-evidence.md\",\"changelog.d/11001-plan-ci-evidence.md\",\"docs/INVENTORY.md\",\"scripts/plan_ci_evidence.sh\",\"scripts/run_plan_codex.sh\",\"scripts/stage_support_for_phase.sh\",\"tests/test_plan_ci_evidence.py\"]}",
+  "fingerprint": "e029f61638b485ea93860d1ae8fb21bfa2b12ebae182740359ae061f1389a9a3",
+  "lineage": {
+    "issue_number": 11001,
+    "parent_ids": [],
+    "pr_number": 11004,
+    "run_id": "48251623837",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48251623837",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11004"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261209075436_219986cf49",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11001,
+    "level": "run",
+    "pr_number": 11004,
+    "run_id": "48251623837"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11001: https://github.com/shubhodeep1/coding-workflows/pull/11004",
+  "timestamps": {
+    "created_at": "2026-12-09T07:54:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

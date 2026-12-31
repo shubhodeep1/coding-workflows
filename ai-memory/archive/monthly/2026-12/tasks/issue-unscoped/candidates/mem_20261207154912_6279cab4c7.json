@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/10453-issue-pr-audit-act.md:3 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6_2-sol]\n  PROBLEM: The latest autofix copies the registry key `LOG_PREFIX.name=ISSUE_PR_AUDIT_REPO` unchanged from the deleted #10153 fragment, which the linked issue says main already folded into agents.md.\n  WHY: After the main-to-integration sync, the assembler (scripts/assemble_agents.py:299-308, apply_block()) appends the key to the existing registry without deduplicating it, so the rendered agents.md lists the same key twice even though the fragment check passes; the source severity was NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move only its lines that are not already in isolated-base agents.md into agents.d/10453-issue-pr-audit-act.md\". The isolated-base agents.md is main's copy, which already folded the deleted agents.d/10153-issue-pr-audit.md fragment, including the `ISSUE_PR_AUDIT_REPO` registry bullet and its `LOG_PREFIX.name=` line.\n  expected_change_site: agents.d/10453-issue-pr-audit-act.md (should hold no lines, or should not have been created; the last-run hunk adds `LOG_PREFIX.name=ISSUE_PR_AUDIT_REPO` at line 3)\n  confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: The PR diff deletes agents.d/10153-issue-pr-audit.md, whose `ISSUE_PR_AUDIT_REPO` bullet and `LOG_PREFIX.name=` line the linked issue says isolated-base agents.md already carries. The last-run diff adds that bullet and its `LOG_PREFIX.name=` line again in agents.d/10453-issue-pr-audit-act.md, and no hunk shows the line is missing from isolated-base agents.md. At the next main-to-branch sync this adds a second `ISSUE_PR_AUDIT_REPO` registry entry and brings back the conflict the fix-up was meant to clear. The editors checked the branch's own agents.md, where no fold has run, instead of isolated-base.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Verification notes (no findings): line 3 of agents.d/10453-issue-pr-audit-act.md (`LOG_PREFIX.name=ISSUE_PR_AUDIT_REPO`) follows the same pattern as agents.d/10602-issue-pr-audit-file-fix-issues.md:6, agents.d/10515-issue-pr-audit-actions-contract.md:6, agents.d/10613-issue-pr-audit-holds-resume.md:6 and agents.d/10730-issue-pr-audit-private-pass.md:6.\n- On this branch, no other fragment and not agents.md contains this name line. The only other mention is a prose bullet in agents.d/10454-issue-pr-audit-tracker-labels.md:2.\n- The folding tests in tests/test_assemble_agents.py (lines 107-115 and 281-297) expect a bullet followed by its name line. No test or assembler check rejects a repeated LOG_PREFIX.name line.\n- Not verified: the reviewer could not resolve isolated-base, so it could not confirm whether isolated-base agents.md already holds this line. Not reported because there was no evidence either way.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- agents.d/10453-issue-pr-audit-act.md:Line 3, LOG_PREFIX.name=ISSUE_PR_AUDIT_REPO; scripts/assemble_agents.py:299-308, apply_block() | severity=NIT | confidence=4\n  PROBLEM: The latest autofix copies the registry key verbatim from the deleted #10153 fragment, which the linked issue says main already folded into agents.md. Only the tracker-specific description differs; the registry key does not.\n  WHY: After the main-to-integration sync, the assembler appends the replacement fragment's key to the existing registry without deduplicating it, so the rendered agents.md contains the same key twice even though the fragment check passes. Keep the tracker-specific detail without registering the prefix again.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP:\n  Requirement: \"Move only its lines that are not already in isolated-base agents.md into agents.d/10453-issue-pr-audit-act.md\". The isolated-base agents.md is main's copy, which already folded the deleted agents.d/10153-issue-pr-audit.md fragment (\"main deleted the fragment after folding it into agents.md, which now has 12 issue_pr_audit/10153 mentions\"), including the `ISSUE_PR_AUDIT_REPO` registry bullet and its `LOG_PREFIX.name=` line.\n  Expected change site: agents.d/10453-issue-pr-audit-act.md (should hold no lines, or the file should not have been created; the last-run hunk adds the `LOG_PREFIX.name=ISSUE_PR_AUDIT_REPO` line at line 3)\n  Evidence of absence: The PR diff deletes agents.d/10153-issue-pr-audit.md, which has 12 blocks including the `ISSUE_PR_AUDIT_REPO` bullet (`trackers=`, followed by `LOG_PREFIX.name=ISSUE_PR_AUDIT_REPO`). The issue says isolated-base agents.md already has that content, yet the last-run diff adds it again and no hunk shows it is absent from isolated-base. The next main-to-branch sync would append a second `ISSUE_PR_AUDIT_REPO` registry entry and recreate the add/add conflict. The editors checked the branch agents.md, which has no local `ISSUE_PR_AUDIT` prefix lines because no fold has run on the branch, not isolated-base.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "de220724192fdbc242b4759e94695e73b7358d8c92f85f413a4f3cb73e59ec42",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10852,
+    "run_id": "47851425799",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47851425799",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207154912_6279cab4c7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10852,
+    "run_id": "47851425799"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-07T15:49:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

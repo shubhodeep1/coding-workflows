@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_plan_late_comment_guard.py:157-173 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In test_post_step_renders_marker, the snippet extraction `snippet = run[start:run.index(\"{\\n\", start)]` now runs to the echo-block brace at .github/workflows/plan.yml:3618, so the cut takes in the whole #10944 plan-drift stamp block (plan.yml lines 3588-3617).\n  WHY: In the test environment ISSUE_COMMENTS_FILE is unset, so the grep at plan.yml:3598 misses and the else branch (plan.yml:3614-3616) echoes \"PLAN_SYNC_STAMP issue= outcome=none\" to stdout; both exact-stdout assertions (lines 168 and 173) then fail on every run at merge head e576d6a. This file is the PR's red-on-base acceptance target. All reviewers rated it MAJOR; the workflow behaviour itself is correct and only the test's cut boundary is stale.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_plan_late_comment_guard.py:test_post_step_renders_marker (interacts with .github/workflows/plan.yml, \"Post implementation plan\", lines 3578-3618) | severity=MAJOR | confidence=5\n  PROBLEM: The merge resolution put the #10944 plan-drift stamp block (plan.yml lines 3588-3617) between the #11016 marker block (lines 3578-3587) and the comment-assembly `{` at line 3618. That block has no \"{\\n\", and the jq `{t: $t, sha: .sha}` at line 3608 is not followed by a newline, so `snippet = run[start:run.index(\"{\\n\", start)]` takes in the whole drift block. With ISSUE_COMMENTS_FILE unset, the grep at line 3598 reads /dev/null and the else branch at lines 3614-3616 runs `echo \"PLAN_SYNC_STAMP issue=${ISSUE_NUMBER} outcome=none\"`.\n  WHY: stdout becomes \"PLAN_SYNC_STAMP issue= outcome=none\\n<!-- ai:plan-context-at:v1 ... -->\", so both exact-equality assertions fail on every run at merge head e576d6a. tests/test_plan_late_comment_guard.py is the PR's red-on-base acceptance target. Workflow behaviour is correct; only the test boundary is stale. Minimal fix: `run[start:run.index(\"# Plan drift re-plan stamp\", start)]`.\n- HARDENING: tests/test_plan_late_comment_guard.py, test_post_step_renders_marker snippet extraction line. Because the cut ends at the first \"{\\n\", any code inserted between the marker block and the comment assembly ends up in the snippet. Fix: end the cut at a fixed anchor (\"# Plan drift re-plan stamp\" or the marker block's own closing `fi\\n`). Estimated lines changed: 1-2. HARDENING_RISK_SCORE: 1.\n- Verification notes (no findings): plan.yml merge resolution is otherwise sound. Conflict markers are gone, the marker emit order is preserved (lines 3636-3639), and the \"Auto-approve clear plan\" env keeps PLAN_LATE_COMMENT_GUARD_ENABLED / PLAN_LATE_COMMENT_MAX_REPLANS and PLAN_DRIFT_WATCH_ENABLED (line 3771). The plan-drift recheck at lines 4551-4581 only fires for ai:orchestrator-managed issues.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_plan_late_comment_guard.py:157 (slice includes `.github/workflows/plan.yml` lines 3588-3616) | severity=MAJOR | confidence=5\n  PROBLEM: The extracted snippet (`snippet = run[start:run.index(\"{\\n\", start)]`) now includes the plan-drift stamp block, which prints `PLAN_SYNC_STAMP issue= outcome=none` when no drift marker is present.\n  WHY: The exact stdout assertions at lines 168 and 173 expect only the marker or an empty string, so the extra log line makes both fail.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_plan_late_comment_guard.py:157 (assertions at lines 168 and 173; interacting with .github/workflows/plan.yml lines 3578\u20133617) | severity=MAJOR | confidence=5\n  PROBLEM: The snippet's end boundary is the first \"{\\n\" after the \"# Issue #11016\" comment, which is the echo-block brace at plan.yml:3618, so the cut takes in the whole #10944 plan-drift stamp block (plan.yml:3588\u20133617). With ISSUE_COMMENTS_FILE unset, the grep at plan.yml:3598 reads /dev/null, and plan.yml:3616 echoes \"PLAN_SYNC_STAMP issue= outcome=none\" before the marker printf.\n  WHY: On merge head e576d6a, stdout is \"PLAN_SYNC_STAMP issue= outcome=none\\n<!-- ai:plan-context-at:v1 at=2026-12-09T22:55:00Z newest=2026-12-09T22:51:00Z -->\", so both assertions fail (line 168 and line 173). The PR's Acceptance table gates on this test (\"test (red-on-base) tests/test_plan_late_comment_guard.py\"). Minimal fix: anchor the cut at \"# Plan drift re-plan stamp\", or compare only the marker-bearing tail of stdout.\n- HARDENING: tests/test_plan_late_comment_guard.py line 157, test_post_step_renders_marker. The end boundary `run.index(\"{\\n\", start)` is incidental, so inserted code silently widens the cut. Fix: `run[start:run.index(\"# Plan drift re-plan stamp\", start)]`. Estimated lines changed: 1-2. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c017a83016513eb415688baf625a3e7cafd82f9cf8f86858c49d56b9d4c946f5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11022,
+    "run_id": "49317004586",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49317004586",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214152807_5d4cf3f6e2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11022,
+    "run_id": "49317004586"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T15:28:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

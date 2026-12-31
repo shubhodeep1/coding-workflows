@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_final_ci.py:4101 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In test_overflow_helper_staged_next_to_pr_checks_lib_on_every_load_path, `assert (with_helper / \"scripts\" / \"pr_checks_lib.sh\").parent == staged.parent` compares two paths that both resolve to `with_helper / \"scripts\"`, so it always passes and never checks that pr_checks_lib.sh was staged in the helper-present case.\n  WHY: A regression that dropped pr_checks_lib.sh from the staging loops (orchestrate_poll.yml:328, cancel_on_pr_close.yml:164) while keeping final_ci_overflow.sh would still pass; the suggested fix is `assert (with_helper / \"scripts\" / \"pr_checks_lib.sh\").is_file(), name`. All four reviewers rated it NIT, which is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_review_final_ci.py:4101 | severity=NIT | confidence=5\n  PROBLEM: The assertion `assert (with_helper / \"scripts\" / \"pr_checks_lib.sh\").parent == staged.parent` in test_overflow_helper_staged_next_to_pr_checks_lib_on_every_load_path can never fail, because both sides are the same string-joined path. Only the without-helper case (line 4106) checks `.is_file()`.\n  WHY: A change that dropped pr_checks_lib.sh from the first staging loop in orchestrate_poll.yml (line 328) or cancel_on_pr_close.yml (line 164) would still pass. The fix is `assert (with_helper / \"scripts\" / \"pr_checks_lib.sh\").is_file(), name`.\n- HARDENING_SUGGESTIONS: tests/test_review_final_ci.py line 4101, replace the assertion with the `.is_file()` check (1 line). HARDENING_RISK_SCORE: 1.\n- TASK COMPLETENESS: none. The staging gap is already met on main, the CI_OVERFLOW_MINUTES forwarding is delivered, and the runner-scaler /ci-overflow port is deferred to PR #11583 (AD-1).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_review_final_ci.py (line of `assert (with_helper / \"scripts\" / \"pr_checks_lib.sh\").parent == staged.parent` in test_overflow_helper_staged_next_to_pr_checks_lib_on_every_load_path) | severity=NIT | confidence=5\n  PROBLEM: Both sides of the assertion evaluate to `with_helper / \"scripts\"`, so it is always true and never checks that pr_checks_lib.sh was staged in the helper-present case.\n  WHY: If the staging loop stopped installing pr_checks_lib.sh but kept final_ci_overflow.sh, the test would still pass. The without-helper branch does check it. The fix is `assert (with_helper / \"scripts\" / \"pr_checks_lib.sh\").is_file(), name`.\n- HARDENING_SUGGESTIONS: replace the tautological check with the `.is_file()` assertion (1 line). HARDENING_RISK_SCORE: 1.\n- TASK COMPLETENESS: none. Gap 1 is satisfied on base, gap 3 is covered at every named site, and gap 2 (/ci-overflow handler) is deferred to PR #11583.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_review_final_ci.py:4101 | severity=NIT | confidence=5\n  PROBLEM: The assertion compares the parents of two paths that are both built under `with_helper/scripts`, so it does not verify that pr_checks_lib.sh was staged in the with_helper case.\n  WHY: A staging regression that leaves final_ci_overflow.sh present but omits pr_checks_lib.sh would not be caught. The reviewer suggests asserting that the file exists.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_review_final_ci.py:4101 | severity=NIT | confidence=5\n  PROBLEM: The assertion `assert (with_helper / \"scripts\" / \"pr_checks_lib.sh\").parent == staged.parent` is a tautology, because both operands are the same path expression. In the with-helper case it never verifies that pr_checks_lib.sh was staged.\n  WHY: A regression that dropped pr_checks_lib.sh from the staging loops (orchestrate_poll.yml:328, cancel_on_pr_close.yml:164) while keeping final_ci_overflow.sh would pass, so the test protects less than its name says. The fix is `assert (with_helper / \"scripts\" / \"pr_checks_lib.sh\").is_file(), name`.\n- TASK COMPLETENESS: none. The scaler /ci-overflow port is deferred to PR #11583, the staging end-state already exists, and CI_OVERFLOW_MINUTES forwarding is delivered at all six named sites plus README and changelog fragments.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "321546b07641fb9a23c0042ff7042e91c499addd0776474c3f81b9ff9dc761df",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12091,
+    "run_id": "51900837615",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51900837615",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226052920_239eecb08a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12091,
+    "run_id": "51900837615"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T05:29:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

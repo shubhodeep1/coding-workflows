@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11135,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11135\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11139\",\"pr_number\":11139,\"branch\":\"ai/issue-11135\",\"run_id\":\"48822940606\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48822940606\",\"changed_files\":[\"agents.d/11135-judge-skip-not-planned.md\",\"changelog.d/11135-judge-skip-not-planned.md\",\"prompts/_templates/mode-judge.txt\",\"prompts/_templates/mode-orchestrate-poll-judge.txt\",\"prompts/_templates/mode-orchestrate.txt\",\"prompts/mode-judge.txt\",\"prompts/mode-orchestrate-poll-judge.txt\",\"prompts/mode-orchestrate.txt\",\"scripts/orchestrate_lib.py\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_orchestrate_lib.py\",\"tests/test_orchestrate_poll_process.py\"]}",
+  "fingerprint": "ea10db5c236917914df4ab3f5f2cbc474106e359ced31fe154e46bf125a5775e",
+  "lineage": {
+    "issue_number": 11135,
+    "parent_ids": [],
+    "pr_number": 11139,
+    "run_id": "48822940606",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48822940606",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11139"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261211170643_7ee0b7b017",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11135,
+    "level": "run",
+    "pr_number": 11139,
+    "run_id": "48822940606"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11135: https://github.com/shubhodeep1/coding-workflows/pull/11139",
+  "timestamps": {
+    "created_at": "2026-12-11T17:06:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

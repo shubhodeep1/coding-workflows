@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The issue's plan step 1 asks for a literal `import encodings.ascii` among the imports at the top of the inline Python in `scripts/codex_stall_guard.sh`.\n  expected_change_site: `scripts/codex_stall_guard.sh`, inline Python imports.\n  confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The PR does not touch the script; base already preloads the codec with `codecs.lookup(\"ascii\")` at line 274, which runs before the first `signal.signal(` at line 507 (added by #11940); the new ordering test accepts either form; earlier review rounds accepted this as residual (SEVERITY: NIT)\n- requirement: The issue's plan step 3 asks for a changelog fragment of category `fixed`.\n  expected_change_site: `changelog.d/11886-stall-guard-signal-snapshot-ascii-codec.md`, first line.\n  confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The fragment starts with `<!-- changelog: changed -->`; this is deliberate, the fragment text says #11940 made the fix, a second `fixed` fragment would count the same fix twice; earlier rounds accepted this deviation (SEVERITY: NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: The issue's plan step 1 asks for a literal `import encodings.ascii` among the imports at the top of the inline Python in `scripts/codex_stall_guard.sh`.\n  Expected change site: `scripts/codex_stall_guard.sh`, inline Python imports.\n  Evidence of absence: The PR does not touch the script. Base already preloads the codec with `codecs.lookup(\"ascii\")` at line 274, which runs before the first `signal.signal(` at line 507. #11940 added that preload. The new ordering test accepts either form. The behaviour the issue asked for is already on base, and earlier review rounds accepted this as residual.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n- TASK_GAP\n  Requirement: The issue's plan step 3 asks for a changelog fragment of category `fixed`.\n  Expected change site: `changelog.d/11886-stall-guard-signal-snapshot-ascii-codec.md`, first line.\n  Evidence of absence: The fragment starts with `<!-- changelog: changed -->`. This is a deliberate choice, and the fragment text says #11940 made the fix. A second `fixed` fragment would count the same fix twice. Earlier rounds accepted this deviation.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "eb7639d7d52c117157b25b744b8ee767c9abb81462e313787080c5b2c8aadbde",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12149,
+    "run_id": "52041544606",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52041544606",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227021935_c8656e55d8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12149,
+    "run_id": "52041544606"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T02:19:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

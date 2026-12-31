@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should a full budget of held heal issues be unblocked?\nChoices:\n- A: Option 1. The `max_open_issues` count leaves out heal issues whose newest trusted WIP-cap hold marker or counterfactual hold marker is older than N hours (default 24, set by a new variable). This also covers issues held by the counterfactual gate, such as #11454 and #11459. (RECOMMENDED)\n- B: Option 2. Heal issues get one reserved WIP slot, so at most one heal PR is in flight beyond the cap. Issues held by the counterfactual gate still count against the budget.\n- C: Both A and B. The budget leaves out stale held issues, and held heal issues also drain through a reserved slot.\nQ2: Under option 1, should there still be a hard limit on all open heal issues, held ones included, so that a long pipeline backlog cannot pile up unlimited heal issues?\nChoices:\n- A: Yes. Add a second, higher limit on all open heal issues regardless of state (a new variable, default 2 \u00d7 `max_open_issues`). When it is reached, the intake still refuses with a distinct reason token. (RECOMMENDED)\n- B: No. Held issues past N hours never count, and only the per-day limit (`max_issues_per_day`) still bounds how many are filed.\n- C: Not applicable. I chose Q1:B.\n**Note:** C only fits Q1:B. If you chose Q1:A or Q1:C, pick A or B.\nQ3: When a report is dropped, which existing heal issue gets the comment with the dropped run? (The Proposed change section names \"an existing heal issue for the same workflow\", and the \"Either way\" line names \"the oldest held heal issue\".)\nChoices:\n- A: An open heal issue for the same source workflow first. If there is none, the oldest held heal issue. If no issue is held, the oldest open heal issue. (RECOMMENDED)\n- B: Always the oldest held heal issue, as in the \"Either way\" line. If none is held, the oldest open heal issue.\n- C: Always the oldest open heal issue, whatever its state.\nQ4: Which refusals should leave the dropped-run comment on GitHub?\nChoices:\n- A: Both budget refusals: `max_open_issues` and `max_issues_per_day`. (RECOMMENDED)\n- B: Only `max_open_issues`, the case in this incident.",
+  "fingerprint": "f14195d01dac473edff92fc0191a8e978a33bd8f71bea6fc994c218fcd8f8707",
+  "lineage": {
+    "issue_number": 11463,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50187331082",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50187331082",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261217235847_f96636a6e5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11463,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50187331082"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11463 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-17T23:58:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

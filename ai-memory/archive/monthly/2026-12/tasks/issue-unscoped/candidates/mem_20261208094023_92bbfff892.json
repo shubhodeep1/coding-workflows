@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_merge_train.sh:3680-3687 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The disabled-CI handoff before the new `PR_CHECKS_LAST_CI_STATE=disabled` branch at 3696 is bypassed when the zero-budget required-check wait finds an in-progress check, because `_pr_wait_for_required_checks` returns nonzero and the caller continues (see also scripts/pr_checks_lib.sh:2089-2105).\n  WHY: A PR with `ci_state=disabled` and a still-pending check keeps the `ai:final-ci-merge-pending` label and is not handed back to review. Severity was given as MAJOR, mapped to high. Other reviewers (anthropic_claude-opus-5_5, z-ai_glm-5_3-flash) reported no finding here. The z-ai reviewer noted the residual pending-check path as a non-blocking pre-existing condition.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_merge_train.sh:3680-3687 (before the new `PR_CHECKS_LAST_CI_STATE=disabled` branch at 3696); scripts/pr_checks_lib.sh:2089-2105 | severity=MAJOR | confidence=4\n  PROBLEM: The disabled-CI handoff is bypassed when the zero-budget required-check wait finds an in-progress check. `_pr_wait_for_required_checks` returns nonzero for pending checks, and the caller continues before reaching the new branch.\n  WHY: A PR with `ci_state=disabled` and a still-pending check remains labelled `ai:final-ci-merge-pending` and is logged as waiting. The sweep treats that label as a verdict wait, so the PR is not handed back to review while the check remains pending.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e29b3aa3908fc010f034a9c514222ea8b3cfd8e9b57120efb153ed5a9d5680d7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10932,
+    "run_id": "48025759185",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48025759185",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208094023_92bbfff892",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10932,
+    "run_id": "48025759185"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T09:40:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

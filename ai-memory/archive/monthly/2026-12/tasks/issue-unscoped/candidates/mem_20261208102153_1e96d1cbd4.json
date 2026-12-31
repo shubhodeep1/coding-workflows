@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/stage_workflow_support.sh:961-965 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The disabled branch of stage_consumer_validation_renderer_entry logs `VALIDATE_CONSUMER_RENDERER source=local reason=disabled` before stage_optional_preserve_entry runs, and that function may copy the renderer from the support ref when the consumer has none, so the log reports the wrong source.\n  WHY: Readers of the contractual log line get wrong renderer provenance. Reviewers rated it a hardening note or NIT (low), and the helper-level switch is not forwarded by validate.yml, so the impact is small.\n- agents.d/10878-consumer-renderer-follows-templates.md:2 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The agents fragment (line 2) and changelog.d/10878-consumer-renderer-follows-templates.md (line 4) say the consumer copy is kept when the support ref lacks a renderer, but the helper (scripts/stage_workflow_support.sh lines 968-975 and 621-626) falls back to SUPPORT_MAIN_ROOT before preserving the consumer copy.\n  WHY: When main has the renderer and the support ref does not, the consumer copy is replaced, so the documentation gives conflicting expectations. Rated NIT (low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/stage_workflow_support.sh: stage_consumer_validation_renderer_entry disabled branch (echo of \"VALIDATE_CONSUMER_RENDERER source=local reason=disabled\", before the stage_optional_preserve_entry call) | severity=low (hardening suggestion, risk score 1)\n  PROBLEM: When the switch is off and the consumer has no committed renderer, stage_optional_preserve_entry (lines 761-769) copies the renderer from the support ref, but the contract line still says source=local.\n  WHY: Log readers get the wrong source. Impact is low because the switch is helper-level only. The suggested fix is to print the reason=disabled line only when [ -f \"${repo_path}\" ]. Otherwise print \"VALIDATE_CONSUMER_RENDERER source=support_ref reason=disabled path=${repo_path} ref=${ORIGINAL_SCRIPT_REF}\" after the preserve call, which is about 4 lines changed.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/stage_workflow_support.sh:961-962 (and stage_optional_preserve_entry at 753-779) | severity=NIT | confidence=5\n  PROBLEM: The disabled branch logs `source=local` before calling stage_optional_preserve_entry. If the consumer has no renderer, that function copies one from the support roots, so the log reports the wrong source.\n  WHY: A direct helper invocation with the switch disabled and no consumer renderer stages the support renderer, but the log says it came from the local checkout. This misleads diagnostics.\n- agents.d/10878-consumer-renderer-follows-templates.md (line 2); changelog.d/10878-consumer-renderer-follows-templates.md (line 4); scripts/stage_workflow_support.sh (lines 968-975 and 621-626) | severity=NIT | confidence=5\n  PROBLEM: Both fragments say the consumer copy is kept when the support ref lacks a renderer, but the helper falls back to SUPPORT_MAIN_ROOT before preserving the consumer copy.\n  WHY: When the support ref lacks the renderer and the main fallback has it, the consumer copy is replaced with the main renderer. The documentation gives conflicting expectations about which renderer will run.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/stage_workflow_support.sh:961-965 (interacting with stage_optional_preserve_entry lines 753-769) | severity=NIT | confidence=4\n  PROBLEM: With VALIDATE_CONSUMER_RENDERER_FROM_SUPPORT_REF_ENABLED not \"true\" and no committed consumer renderer, the branch prints `source=local reason=disabled` and then delegates to stage_optional_preserve_entry, which copies the renderer from the support ref via copy_from_ref_or_local (lines 761-769). The log attributes a support-ref file to source=local, contradicting the format documented in agents.d/10878-consumer-renderer-follows-templates.md.\n  WHY: Anyone parsing the contractual log line to find renderer provenance records the wrong source. It is reachable only where the helper is invoked directly with the switch off, because validate.yml does not forward the switch. The suggested fix is to print the line only when [ -f \"${repo_path}\" ]. Otherwise let the preserve call run and follow it with a `VALIDATE_CONSUMER_RENDERER source=support_ref ... fallback=main` line, which is about 4 lines changed.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8df70d4bef2c556d36a9822a970cd0f34d46a5bd0cefde510f1e5fc6c1676fe5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10883,
+    "run_id": "48031952600",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48031952600",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208102153_1e96d1cbd4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10883,
+    "run_id": "48031952600"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T10:21:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

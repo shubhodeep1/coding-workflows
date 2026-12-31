@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The fix has to edit `scripts/stable_e2e_step_verify_bait_removed.sh`, which is outside this heal issue's locked scope. How should this go ahead?\nChoices:\nA) Close this heal issue and file a regular issue, with the same root cause and suggested fix, whose scope covers `scripts/stable_e2e_step_verify_bait_removed.sh` and `tests/test_test_and_mark_stable_gh_rate_limit_routing.py`. The pipeline then fixes it there. (RECOMMENDED)\nB) Stay inside the current scope: add only the regression tests under `tests/**`, marked as expected failures that document the gap. The script is not fixed, and the release gate can fail the same way again.\nC) Treat the failure as transient (a secondary rate limit; core quota was at 3413), close this issue with no code change, and rely on the next release run.",
+  "fingerprint": "24c8f19a8b89b661dcb319d6dd90d3d1771517555139084b11f9eb79a3541d79",
+  "lineage": {
+    "issue_number": 11363,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49723453268",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49723453268",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261216051206_adebfb7d0a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11363,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49723453268"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11363 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-16T05:12:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

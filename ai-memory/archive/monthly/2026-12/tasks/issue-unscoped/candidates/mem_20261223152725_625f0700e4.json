@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/runner-boot-cpu-steal.md:2 (same text at changelog.d/runner-boot-cpu-steal.md:6) | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The guidance says to subtract `steal_pct` (a percent of all CPU time) directly from `cpu_avg_cores` and `cpu_p95_cores` (core counts), which mixes units.\n  WHY: With nproc=4, cpu_avg_cores=3.50 and steal_pct=25.0, the documented subtraction gives -21.5. The correct value is 3.50 - 25.0/100*4 = 2.50 cores, so the text should say to subtract `steal_pct / 100 * nproc`. Reviewers rated this NIT, which maps to low, and none disagreed.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/runner-boot-cpu-steal.md:2 (same text at changelog.d/runner-boot-cpu-steal.md:6) | severity=NIT | confidence=5\n  PROBLEM: `cpu_avg_cores` and `cpu_p95_cores` are core counts (tools/runner_scaler/bootstrap/runner-boot.sh line 624), but `steal_pct` is a percent of all CPU time, so the documented \"subtract `steal_pct`\" mixes units.\n  WHY: With nproc=4, cpu_avg_cores=3.50 and steal_pct=25.0, the subtraction gives -21.5 instead of 2.50. The wording in both files should be \"subtract `steal_pct / 100 * nproc` cores\".\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/runner-boot-cpu-steal.md:2 (same text in changelog.d/runner-boot-cpu-steal.md:6) | severity=NIT | confidence=5\n  PROBLEM: `cpu_avg_cores` and `cpu_p95_cores` are core counts and `steal_pct` is a percentage, so subtracting one from the other mixes units. The shell and awk code is correct and only the guidance is wrong.\n  WHY: With nproc=4, cpu_avg_cores=3.50 and steal_pct=25.0, the subtraction gives -21.5 instead of 2.50. The fix is to write `cpu_avg_cores - steal_pct / 100 * nproc`.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/runner-boot-cpu-steal.md:2 (same guidance at changelog.d/runner-boot-cpu-steal.md:6) | severity=NIT | confidence=5\n  PROBLEM: The guidance says to subtract the percentage `steal_pct` directly from CPU usage measured in cores.\n  WHY: The units differ, so readers calculate wrong CPU usage. The percentage should be converted to cores first by subtracting `steal_pct / 100 * nproc` from `cpu_avg_cores` or `cpu_p95_cores`.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/runner-boot-cpu-steal.md:2 (same text in changelog.d/runner-boot-cpu-steal.md:6) | severity=NIT | confidence=5\n  PROBLEM: The guidance \"subtract steal_pct to see the job's own use\" mixes units. `cpu_avg_cores` is a core count and `steal_pct` is a percent of all CPU time, as verified in tools/runner_scaler/bootstrap/runner-boot.sh:620-624.\n  WHY: On a 4-core droplet with cpu_avg_cores=3.50 and steal_pct=25.0, the formula gives -21.5 instead of 2.50 cores. This defeats the purpose of telling a slow host from slow tests.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1e2852d8f5256c586841f7e3cd8bb29cf977b966062e99eef0fca46968490f64",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11820,
+    "run_id": "51365988384",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51365988384",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223152725_625f0700e4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11820,
+    "run_id": "51365988384"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T15:27:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

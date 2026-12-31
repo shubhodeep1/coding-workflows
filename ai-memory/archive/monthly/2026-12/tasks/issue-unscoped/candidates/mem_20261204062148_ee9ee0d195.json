@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cBefore each optional poll step, read `rate_limit`\u201d and defer the state snapshot branch publish when core remaining is below the floor.\n  expected_change_site: `.github/workflows/orchestrate_poll.yml`, \u201cPublish state snapshot branch\u201d; `scripts/gh_helpers.sh`, `gh_poll_optional_step_gate`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The publish step calls the gate at `.github/workflows/orchestrate_poll.yml:2616-2618`, but neither its step environment nor the job-level environment provides `GH_TOKEN` (`.github/workflows/orchestrate_poll.yml:140-151`). The helper\u2019s rate-limit read therefore cannot measure the shared `GH_PAT` budget; when that read fails, `scripts/gh_helpers.sh:1441-1443` explicitly fails open and runs the step. The publish step is not deferred below the configured floor. (Reviewer severity: NIT. anthropic_claude-sonnet-5_5, minimax_minimax-m3 and z-ai_glm-5_3-flash each explicitly did not raise this gap: they say it is a deliberate trade-off, documented in README.md and agents.d/10567-poll-pat-budget.md and accepted in earlier rounds.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cBefore each optional poll step, read `rate_limit`\u201d and defer the state snapshot branch publish when core remaining is below the floor.\n  Expected change site: `.github/workflows/orchestrate_poll.yml`, \u201cPublish state snapshot branch\u201d; `scripts/gh_helpers.sh`, `gh_poll_optional_step_gate`.\n  Evidence of absence: The publish step calls the gate at `.github/workflows/orchestrate_poll.yml:2616-2618`, but neither its step environment nor the job-level environment provides `GH_TOKEN` (`.github/workflows/orchestrate_poll.yml:140-151`). The helper\u2019s rate-limit read therefore cannot measure the shared `GH_PAT` budget; when that read fails, `scripts/gh_helpers.sh:1441-1443` explicitly fails open and runs the step. The publish step is not deferred below the configured floor.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "95cd1e23ec03d64135ae49723083650d535f0fa8ee73871453304a92841c2e4d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10572,
+    "run_id": "47276813596",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47276813596",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204062148_ee9ee0d195",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10572,
+    "run_id": "47276813596"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-04T06:21:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11111,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11111\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11116\",\"pr_number\":11116,\"branch\":\"ai/issue-11111\",\"run_id\":\"48744751674\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48744751674\",\"changed_files\":[\".github/workflows/plan.yml\",\"README.md\",\"agents.d/11111-plan-scope-paths-retry.md\",\"changelog.d/11111-plan-scope-paths-retry.md\",\"scripts/plan_scope_block_route.sh\",\"scripts/run_plan_codex.sh\",\"tests/test_evidence_broker.py\",\"tests/test_plan_clarify_blocked_output.py\",\"tests/test_plan_scope_block_route.py\"]}",
+  "fingerprint": "39146ac690317d03ad2d692207071825fd221c240fd0202ec23a9130b13b65f2",
+  "lineage": {
+    "issue_number": 11111,
+    "parent_ids": [],
+    "pr_number": 11116,
+    "run_id": "48744751674",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48744751674",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11116"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261211091154_90dd7ec3b9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11111,
+    "level": "run",
+    "pr_number": 11116,
+    "run_id": "48744751674"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11111: https://github.com/shubhodeep1/coding-workflows/pull/11116",
+  "timestamps": {
+    "created_at": "2026-12-11T09:11:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

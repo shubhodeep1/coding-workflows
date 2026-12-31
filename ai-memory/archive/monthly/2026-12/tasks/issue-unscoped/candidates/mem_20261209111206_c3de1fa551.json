@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_rb_judge.sh:2969-2976 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In rb_judge_red_check_base_sync, the update-branch PUT can succeed and the marker comment POST can then fail. The code only sets `marker=\"failed\"`, still sets `RB_MERGE_STATUS=\"base_synced\"` and returns 0. The per-PR cap (`base_sync_pr`) is counted only from trusted marker comments in rb_judge_red_check_scan (lines 2701-2704 / 2861-2866), so this sync is not counted.\n  WHY: Both reviewers rated this MAJOR, recorded here as high. A transient comment-POST failure leaves no marker, and the branch has moved to a new head, so the per-head cap cannot catch the repeat either. The \"at most 2 base syncs per PR\" limit from issue #11000 can then be exceeded. anthropic_claude-opus-5_5 disagrees and treats it as a hardening item only. Its reasons: the per-head cap cannot be bypassed; the failure chain is unlikely; the code logs a `::warning::` and `marker=failed`; and returning 1 would wrongly hand a PR whose branch was already updated over to a human.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- scripts/review_rb_judge.sh:rb_judge_red_check_base_sync, the `rb_judge_post_issue_comment -f body=\"${body}\"` failure branch | HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1)\n  PROBLEM: When the marker post fails after an accepted update, the sync is left out of the per-PR cap. Today this is only a warning.\n  WHY: The reviewer explicitly declines to raise pass 1's MAJOR finding. A successful head-bound PUT always creates a new head, so the per-head cap holds. Going over the per-PR cap needs an unlikely chain: a PUT that succeeds, then a POST that fails, repeated on a later head. Returning 1 would be worse. Suggested minimal fix: retry the marker post once before setting marker=failed, keeping today's base_synced outcome (about 3 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_rb_judge.sh:rb_judge_red_check_base_sync, lines 2969-2974; marker counting in rb_judge_red_check_scan, lines 2701-2704 | severity=MAJOR | confidence=4\n  PROBLEM: A failed marker-comment post does not prevent the accepted sync from being recorded as successful.\n  WHY: After the branch update succeeds, a comment-post failure only sets `marker=\"failed\"`. The function still sets `RB_MERGE_STATUS=\"base_synced\"` and returns success. Later runs count the per-PR cap from trusted marker comments, so this sync is missing from the count and the two-sync limit can be exceeded.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_rb_judge.sh:rb_judge_red_check_base_sync, marker post handling (the `if ! rb_judge_post_issue_comment -f body=\"${body}\"` block, near lines 2969-2976) and the cap gate reading `base_sync_head` / `base_sync_pr` from `rb_judge_red_check_scan` (lines 2861-2866) | severity=MAJOR | confidence=4\n  PROBLEM: The update-branch PUT can succeed and the marker comment POST can then fail. The code logs `marker=failed`, warns, sets `RB_MERGE_STATUS=base_synced` and returns 0. `base_sync_pr` is counted only from trusted marker comments, so the sync is invisible to the cap and the PR can get 3 branch updates instead of the 2 allowed.\n  WHY: A transient comment-POST failure (rate limit, network) leaves no trusted marker, and the per-head cap cannot catch the repeat on the new head. When the base advances again and the overlap recurs, another sync runs, which pushes the PR past the issue #11000 budget of 2 syncs and restarts CI and review more often than allowed.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2ae40467b6f5c86bd3ab2db59dcb3ac8843ff4738de6f74fe4632c4b053ef3ae",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11005,
+    "run_id": "48274521945",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48274521945",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209111206_c3de1fa551",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11005,
+    "run_id": "48274521945"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T11:12:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

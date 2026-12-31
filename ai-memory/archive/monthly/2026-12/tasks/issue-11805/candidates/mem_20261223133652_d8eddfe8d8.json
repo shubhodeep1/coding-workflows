@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nI've planned this one-file change. The planning ref is `main` at `9e390e82ef87b5cc67305358bef1901fcdff02c3`; the integration-branch mismatch line reads `unknown`, not `true`.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: the change only rewrites a test-data file, so no workflow has to pass after merge\n\n## Functions or modules to implement\n- No code changes. Replace the whole content of `tests/e2e_smoke_canary.txt`, which today reads `status: ok` / `decompose-run: 41445772297`, with exactly these three lines:\n  ```\n  status: ok\n  run_id: alt-51341789738\n  updated-by: ai-pipeline\n  ```\n  Use LF line endings and end the last line with a single newline, the same as the current file. Add nothing else.\n\n## Data structures affected\n- Only the canary text file.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Trailing newline\n- Chosen: end the file with one trailing LF.\n- Alternatives considered: no trailing newline.\n- Why: the existing file ends each line with a newline, so this keeps the same format and gives a clean diff.\n\n## Security considerations\n- This is a static test-data file. It crosses no trust boundary, adds no endpoint and holds no secrets.\n\n## Potential risks or edge cases\n- `tests/test_e2e_editor_smoke_canary.py` skips when the canary environment variables are not set. When it does run, it compares against a canary fetched by the workflow and the separate spec file `tests/e2e_smoke_canary_spec.txt`, not against this file directly. So this edit does not affect the test either way.\n- Several other tests mention the canary path, but only as a fixture path for the smoke editor. None of them check this file's content.\n\n## Testing considerations\n- Run `cat -A tests/e2e_smoke_canary.txt` and confirm it prints exactly the three lines, each ending in `$`.\n- Run `git diff --stat` and confirm only this one file changed.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: the issue gives the exact content and allows only this one file to change. No helper or pattern applies, so the plan reuses the existing file and changes nothing else.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-23T13:30:47Z newest=2026-12-23T13:30:19Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"the change only rewrites a test-data file, so no workflow has to pass after merge\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "cddef901d646acd9a044d80eed5075becbbe48654e6b560e4052c37b427a5fc1",
+  "lineage": {
+    "issue_number": 11805,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51344270423",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51344270423",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11805"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261223133652_d8eddfe8d8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11805,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51344270423"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11805",
+  "timestamps": {
+    "created_at": "2026-12-23T13:36:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

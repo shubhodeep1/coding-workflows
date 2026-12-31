@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The failing CI job isn't known, and the heal scope (`.github/workflows/test-and-mark-stable.yml`, `scripts/release_ci_gate.sh`, `tests/**`, `changelog.d/*.md`) doesn't include the runner-scaler sources. What should this issue deliver?\nChoices:\nA) Only the gate observability change: on `reason=conclusion_*`, `scripts/release_ci_gate.sh` logs the failed job names, with a regression test that fails before the change and passes after it. Treat the red `lint` on `fdf006b9` as handled by the later runner-scaler commits and the open forward-merge PRs, or by the human escalation at generation cap 3. (RECOMMENDED)\nB) A plus a fix for the actual failing CI job. If you choose this, reply with the failing job name and its first `##[error]` line or the failing pytest node ids from the `ci.yml` run that owns check-run 153396644005, and allow edits under `tools/runner_scaler/**` and `docs/INVENTORY.md`.\nC) Close as already fixed with no code change, if you have confirmed that `lint` is green on the current `stable` tip.\nQ2: How should the gate find the failed job names when it fails? The issue says to reuse the existing check-run lookup and not add a new API path.\nChoices:\nA) Only on the `conclusion_*` failure path, call the same `commits/<sha>/check-runs` endpoint once more without `check_name` (paginated, `filter=latest`). Keep only check-runs that belong to the qualifying CI check suite and whose conclusion is `failure`, `timed_out` or `cancelled`, and log their sanitized names. A passing or waiting poll costs no extra API call, and the gate's decision and exit codes stay the same. (RECOMMENDED)\nB) Drop the `check_name=lint` filter from the per-poll check-runs call and filter by name in Python. This adds no extra call, but every poll pages through all CI check-runs for the whole wait of up to 30 minutes.\nC) On failure, call `actions/runs/<run_id>/jobs` for the owning `ci.yml` run. This gives exact job data, but it is a new API path, which the issue rules out unless you approve it here.",
+  "fingerprint": "bb7829da776d4047a7e6a0492e110579833e66baa257f13f79852d20a46276cb",
+  "lineage": {
+    "issue_number": 11405,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49826506844",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49826506844",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261216150634_c2cec800fa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11405,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49826506844"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11405 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-16T15:06:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

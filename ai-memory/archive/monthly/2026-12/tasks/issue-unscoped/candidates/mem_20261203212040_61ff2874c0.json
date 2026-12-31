@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #10374: \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312)\"; unblock judges also ask for `Refs #10374` with no auto-close keyword (reviewers note the wording should be \"synced to the template, not dropped\")\n  expected_change_site: PR description (body); not a repository file\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3]\n  EVIDENCE: PR description contains only \"Automated implementation. Closes .../issues/10374\", with no note about the live/template hook sync and no Refs #10249 / Refs #10312, acceptance table still shows parity row \"unmet\" and lint/hooks rows \"not run\"; head CI shows 21 check runs with 0 failed and 0 incomplete, so code deliverables are met; severity NIT in all three reviewers; Closes #10374 is allowed under \u00a721 per two reviewers since #10374 is a fix-up sub-issue\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP\nRequirement: Issue #10374 says \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312)\"; unblock-judge comments also ask for `Refs #10374` with no auto-close keyword. Round 2 moves the correct wording (\"the live hook was synced to the template, not dropped\") to a follow-up on `ai/issue-10249`.\nExpected change site: the PR description. It is not a repository file.\nEvidence of absence: PR description says only \"Automated implementation. Closes .../issues/10374\"; no note about the live hook and no `Refs #10249` or `Refs #10312`. Acceptance table still shows parity row \"unmet\" and lint and hooks rows \"not run\". Code deliverables are in the diff and match the issue. Head CI 21 check runs, 0 failed, 0 incomplete. Round-2 judge's reasoning supports `Closes #10374` as allowed under \u00a721.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n(No other findings; the last run's one-line change in `tests/test_prepush_affected_tests.py` raising the \"killed\" case budget from 1.5 s to 3.0 s was judged correct.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP\nRequirement: Record in the PR body that the live hook was synced to the template (rather than \"dropped\"), link Refs #10249, Refs #10312, and Refs #10374, and remove any auto-close keywords pointing to tracking issues.\nExpected change site: PR description (body).\nEvidence of absence: The PR description remains unchanged with \"Closes https://github.com/shubhodeep1/coding-workflows/issues/10374\", and no note explaining the sync outcome is present.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\nTASK_GAP\nRequirement: Issue #10374 says \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312)\"; the round-1 and round-2 unblock judges also ask for `Refs` instead of auto-close keywords for #10374.\nExpected change site: PR description (body); not a repository file.\nEvidence of absence: PR description contains only \"Automated implementation. Closes https://github.com/shubhodeep1/coding-workflows/issues/10374\", with no note about the live/template hook sync, no Refs #10249 / Refs #10312, and acceptance table still shows the parity-test row as \"unmet\" and lint / tests-hooks-and-orchestrator rows as \"not run\". The autofix editor cannot modify the PR description; the round-2 unblock judge moved this wording to a follow-up on `ai/issue-10249`. Head CI on commit `ad771f18` reports 0 failed, 0 incomplete across 21 check runs. Closes on #10374 is allowed by \u00a721 because #10374 is the fix-up sub-issue.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM minimax_minimax-m3 ===",
+  "fingerprint": "17607b561ec7122ec25c2dd0d833d765b29d65135f4715ae85379322634dbd09",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10376,
+    "run_id": "47203362470",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47203362470",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203212040_61ff2874c0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10376,
+    "run_id": "47203362470"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T21:20:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

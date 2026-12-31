@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal.py:4756-4776,5290-5337 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `red_main_test_node_id` prefers class-aware `nodes`, which only `_PYTEST_SUMMARY_FAILED_RE` summary lines fill. Logs with only a traceback fall back to classless `pairs`. So one class-based test can hash to `tests/test_x.py::TestA::test_y` in one run and `tests/test_x.py::test_y` in another.\n  WHY: Two runs of the same failing test can get different test keys, for example when one log is cut off before the pytest summary. The `red-main-test-group` dedupe then misses and both fall back to job keys that differ across jobs, so two competing heal issues open. Both flaggers rated it SEVERITY: NIT, mapped here to low. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 looked at this scenario and rejected it as speculative or not a defect; sonnet gave it ISSUE_CONFIDENCE 2.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/workflow_failure_heal.py:red_main_test_node_id, lines 4756-4776; extract_failing_tests, lines 5304-5337 | severity=NIT | confidence=4\n  PROBLEM: The grouping key depends on whether the log contains a pytest summary. Summary lines fill class-aware nodes, which are preferred; logs with only a traceback fill classless pairs instead.\n  WHY: For the same class-based test, a run with a summary hashes `tests/test_x.py::TestA::test_y`, while a run cut off before the summary hashes `tests/test_x.py::test_y`. Those keys differ, so failures from different CI jobs do not deduplicate.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/workflow_failure_heal.py:red_main_test_node_id lines 4767-4776, with extract_failing_tests lines 5290-5294 and 5330-5337 | severity=NIT | confidence=4\n  PROBLEM: Node-id selection is now nodes-first. `nodes` is filled only by `_PYTEST_SUMMARY_FAILED_RE` (line 5334), while `pairs` is also filled by the traceback-frame and unittest shapes (lines 5294-5295). A class-based test therefore gets a class-aware key when the log has the pytest summary and a classless key when it has only traceback output. As a result, `tests-main-delta` and a `tests-system-python (N)` shard can produce different test keys. The docstring (lines 4758-4762) does not document this divergence.\n  WHY: Two push runs of the same failing test, one with a truncated log that has no summary, open two competing heal issues instead of recording occurrences on one. That is the exact duplicate-heal outcome issue #11925 targets.\n- HARDENING (risk score 1): scripts/workflow_failure_heal.py red_main_test_node_id, lines 4767-4776. Suggested fix: when the class-stripped projection of the chosen `nodes` candidates equals the valid `pairs` set, key on the classless pair (~6 lines). Alternative: extend the docstring/README residual note (~2 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "57b44c6e3c634cb6b5c8acc1a6917582bb09a9e2f75b016e33f59df1da717f87",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12189,
+    "run_id": "51967119334",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51967119334",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226154545_47b60177b7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12189,
+    "run_id": "51967119334"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T15:45:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

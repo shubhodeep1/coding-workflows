@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_update_workflows_resend_branch.py:458-464 (PIPED_GREP_Q_RE, used by test_no_text_is_piped_into_grep_q_in_update_workflows) | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The regex `r\"(printf|echo)[^|]*\\|\\s*grep\\b[^|]*\\s(-[A-Za-z]*q|--quiet|--silent)\\b\"` matches a short-option group only when q is its last letter, because `\\b` cannot match between q and a letter after it; it misses q-first and mid-group forms such as `grep -qF`, `-qiE`, `-qE`, `-qx` and `-Eqx`, and the repository already uses these forms (e.g. `.github/workflows/orchestrate_clarify_respond.yml:181`, `.github/workflows/plan.yml:1133`).\n  WHY: All four reviewers rated this MAJOR, so there is no severity disagreement. A future edit to update_workflows.yml such as `printf '%s\\n' \"${VAR}\" | grep -qiE '...'` would pass the guard test, and the #11834 SIGPIPE/pipefail false \"no match\" would come back unnoticed. Suggested fix: `(-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)\\b`. The widened regex would not fail this PR, because the only remaining piped-grep text is the comment at line 1880, which the test skips.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Add a test that fails when a multi-line variable is piped into grep -q in update_workflows.yml again.\"\n  expected_change_site: tests/test_update_workflows_resend_branch.py::test_no_text_is_piped_into_grep_q_in_update_workflows\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The test scans each workflow line on its own (lines 493\u2013495 / 488-496), and the regex needs the producer, the pipe and the grep on the same line, so a pipeline split after `|` with grep on the next line (e.g. `printf '%s\\n' \"${VAR}\" |` then `grep -Eqi '...'`) is not detected. Severity NIT from all reviewers: the two fixed call sites are already pinned by `assert ... in text`, so the gap only affects future reintroductions written in split-line form.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_update_workflows_resend_branch.py:PIPED_GREP_Q_RE (test_no_text_is_piped_into_grep_q_in_update_workflows) | severity=MAJOR | confidence=5\n  PROBLEM: `-[A-Za-z]*q\\b` matches only option groups that end in q, so -qF, -qiE, -qE and -Eqx are not flagged. The repo has 41 uses of \"| grep -q<letters>\" across 11 workflow files.\n  WHY: A later `printf '%s\\n' \"${UPDATER_REFRESH_PUSH_ERR}\" | grep -qiE '...'` or `| grep -qFx \"...\"` would pass the test and bring back #11834. Fix: `(-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)\\b` (1 line). It would not fail this PR, since the only hit is the comment at line 1880, which the test skips.\n- TASK_GAP\n  Requirement: \"Add a test that fails when a multi-line variable is piped into grep -q in update_workflows.yml again.\"\n  Expected change site: tests/test_update_workflows_resend_branch.py::test_no_text_is_piped_into_grep_q_in_update_workflows\n  Evidence of absence: The test checks one line at a time, so a pipeline split after the pipe is not caught.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- Hardening suggestion: change the PIPED_GREP_Q_RE option group to `(-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)\\b`; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_update_workflows_resend_branch.py:`PIPED_GREP_Q_RE` (test_no_text_is_piped_into_grep_q_in_update_workflows) | severity=MAJOR | confidence=5\n  PROBLEM: `-[A-Za-z]*q` followed by `\\b` matches only when q is the last letter, so `grep -qF`, `-qE` and `-qiE` are not detected. Examples in the repo: `orchestrate_clarify_respond.yml` and `plan.yml`.\n  WHY: Adding `printf '%s\\n' \"${UPDATER_REFRESH_PUSH_ERR}\" | grep -qiE '...'` would pass the guard and bring back #11834. Fix: `(-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)\\b`.\n- TASK_GAP\n  Requirement: \"Add a test that fails when a multi-line variable is piped into `grep -q` in `update_workflows.yml` again.\"\n  Expected change site: `tests/test_update_workflows_resend_branch.py::test_no_text_is_piped_into_grep_q_in_update_workflows`\n  Evidence of absence: The per-line scan misses `printf ... |` with `grep -q ...` on the next line. The core delivery is otherwise complete.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Hardening suggestion: widen the regex and optionally join `|`-terminated lines before scanning (`re.sub(r\"\\|\\s*\\\\?\\n\\s*\", \"| \", text)`), an estimated 3-6 lines; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_update_workflows_resend_branch.py:458 | severity=MAJOR | confidence=5\n  PROBLEM: PIPED_GREP_Q_RE matches only short-option groups where q is the final letter, so it misses grep -qF, grep -qiE and grep -qE.\n  WHY: A multi-line variable later piped into one of those forms in update_workflows.yml would pass the test, so the SIGPIPE/pipefail false \"no match\" could recur.\n- TASK_GAP\n  Requirement: \"Add a test that fails when a multi-line variable is piped into grep -q in update_workflows.yml again.\"\n  Expected change site: tests/test_update_workflows_resend_branch.py::test_no_text_is_piped_into_grep_q_in_update_workflows\n  Evidence of absence: The test scans each workflow line separately at lines 493\u2013495, so a pipeline split across lines is not detected.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_update_workflows_resend_branch.py:PIPED_GREP_Q_RE (line ~464), test lines 488-496 | severity=MAJOR | confidence=4\n  PROBLEM: The regex matches only option groups that end in q and misses `grep -qF`, `-qiE`, `-qx` and `-qE`. Live examples: `.github/workflows/orchestrate_clarify_respond.yml:181`, `.github/workflows/plan.yml:1133`.\n  WHY: A future `printf '%s\\n' \"${VAR}\" | grep -qiE '...'` would pass the guard and bring back #11834. Fix: `(-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)\\b`. This is safe because the only piped text left is the comment at line 1880, which the test skips.\n- TASK_GAP\n  Requirement: \"Add a test that fails when a multi-line variable is piped into `grep -q` in `update_workflows.yml` again\"\n  Expected change site: tests/test_update_workflows_resend_branch.py::test_no_text_is_piped_into_grep_q_in_update_workflows\n  Evidence of absence: The check (lines 488-496) scans each line on its own, so `printf '%s\\n' \"${VAR}\" |` with `grep -Eqi '...'` on the next line gets past it. The fixed call sites are pinned by `assert ... in text`.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7f49e1ab3e0ca1da8a708fef4cdaa3d76a7a3cae4f3cc5d654fafa2779b330b8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11845,
+    "run_id": "51406725439",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51406725439",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223184634_39d5586bc2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11845,
+    "run_id": "51406725439"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T18:46:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

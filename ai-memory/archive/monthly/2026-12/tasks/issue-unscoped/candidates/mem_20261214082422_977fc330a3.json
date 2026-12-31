@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/ai/web_egress_probation.json:4-29 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The probation entry admits the parent host github.com while the denylist only blocks subdomains and siblings (gist.github.com, githubusercontent.com, github.io). The matcher at scripts/web_egress_config.py:106-109 matches only an entry itself or its subdomains, so github.com passes the denylist gate.\n  WHY: The web-broker accepts CONNECT github.com:443 for every WebFetch-enabled role, so agents can fetch attacker-authored issue, discussion, wiki and blob pages that the denylist is meant to exclude. Reviewers labelled this BLOCKER, which is mapped here to critical. z-ai_glm-5_3-flash also raised it as MAJOR under the trust-boundary lens (scripts/web_egress_config.py:301-338, scripts/dependency_registry_proxy.py:454). The highest severity is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/ai/web_egress_probation.json:4-29 (and scripts/web_egress_config.py:106-109) | severity=BLOCKER | confidence=4\n  PROBLEM: The probation entry for github.com is not caught by the denylist. The denylist blocks gist.github.com, gist.githubusercontent.com, githubusercontent.com and github.io (tests/test_web_egress_config.py lines 42-43 and 50), but web_egress_host_denied only matches an entry itself or its subdomains, never the parent.\n  WHY: After merge, the broker accepts CONNECT github.com:443 for every WebFetch-enabled role. Agents can then reach user-authored github.com pages, the same content class the denylist excludes. The finding predates the last run and is unfixed at head 78405ed. It is tracked in #11268.\n- Other sections (correctness, concurrency, error paths, performance, index/DB, naming, trust-boundary, task completeness): NONE. The reviewer checked the last run's fixture edits and found them correct.\n- HARDENING_SUGGESTIONS: tests/test_web_egress_config.py, test_seed_and_denylist_contents (lines 80-91). Add a check that no denylist host or suffix is a subdomain of a probation host (about 5 lines). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/ai/web_egress_probation.json:4-29 (and scripts/web_egress_config.py:106-109) | severity=BLOCKER | confidence=5\n  PROBLEM: The probation entry allows github.com, but the denylist only blocks specific GitHub subdomains. The matcher checks exact hosts and subdomains, so github.com does not match gist.github.com, githubusercontent.com or github.io.\n  WHY: The broker accepts github.com in the probation tier, so WebFetch-enabled agents can retrieve user-authored GitHub pages despite those content-hosting domains being denylisted.\n- Other sections: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/ai/web_egress_probation.json:4-29 (entry at line 5; matcher scripts/web_egress_config.py:106-109; denylist .github/ai/web_egress_denylist.json:25-28) | severity=BLOCKER | confidence=5\n  PROBLEM: The probation tier admits the parent host github.com, giving WebFetch reach to attacker-authored user content. web_egress_host_denied matches denylist hosts exactly and suffixes only for the entry itself or its subdomains, so gist.github.com and githubusercontent.com do not block github.com. The only gates are demand thresholds (4 runs, 1 repo, 3 subjects, 1 day), with no content-class gate.\n  WHY: A prompt-injected agent can fetch attacker-controlled github.com pages through the broker within probation quotas. This is real at head 78405ed, but the fix is a policy decision tracked in #11268 / iss_4af670eaea098822. It should keep the security hold on this PR until #11268 lands. The reviewer found the last run's test fixture changes correct.\n- .github/ai/web_egress_probation.json:4-29 (effect at scripts/web_egress_config.py:301-338 and scripts/dependency_registry_proxy.py:454) | severity=MAJOR | confidence=5\n  PROBLEM: The diff widens the broker's effective capability scope without a matching denylist update. The parent host github.com becomes CONNECT-admissible while gist.github.com and githubusercontent.com stay denied. This is the same defect as above, raised under the trust-boundary lens.\n  WHY: After merge, every WebFetch-enabled agent run can reach github.com user pages under the probation quotas, and the proxy's denylist check passes the parent host.\n- Other sections: NONE. Task completeness: no linked issue, and the PR deliverables are present.\n- HARDENING_SUGGESTIONS: (1) tests/test_web_egress_config.py, test_seed_and_denylist_contents (lines 81-92) or a new test beside test_no_seed_host_matches_the_denylist (lines 94-98). Add a cross-list guard that no denylist entry is under a probation parent (about 6 lines). HARDENING_RISK_SCORE: 3. (2) `_copy_root` (lines 63-72): no change required. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a5cc081568ef01a42f063c5348bf3c0cb8cd3f487fb5cdbd3d8f6d876954b614",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11267,
+    "run_id": "49240294214",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49240294214",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214082422_977fc330a3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11267,
+    "run_id": "49240294214"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T08:24:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

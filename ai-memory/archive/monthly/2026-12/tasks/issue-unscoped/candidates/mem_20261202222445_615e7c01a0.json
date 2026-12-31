@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/claude_pool_token.sh:36 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The header comment attributes the serial probe (\"1 is the serial probe of #9393 and the rollback\") to #9393, which is the operator-step release-routing change; line 11 attributes the probe to spike S8.\n  WHY: No runtime failure, but a maintainer following the reference lands on an unrelated change.\n- tests/test_claude_pool_token.py:306-317 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  PROBLEM: test_parallel_probes_keep_broker_order_when_finishing_in_reverse depends on 0.1 s sleep gaps (0.6/0.5/0.4/0.3), and the start stamps are taken after Python start-up, so scheduler jitter can reorder the end timestamps.\n  WHY: The test can flake on a loaded runner even though the script's broker-order output is correct. Severity disagreement: gemini rated it MAJOR, the others NIT.\n- scripts/claude_pool_token.sh:282 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The `CLAUDE_CODE_OAUTH_TOKEN=\"$(cat -- \"${pool_dir}/tokens/${name}\")\"` assignment in _claude_pool_probe_one does not check whether `cat` succeeded, so a failed read leaves an empty token and the probe still launches.\n  WHY: The probe ends as probe_failed anyway, and the old serial code behaved the same way, so this is a hardening nit. Suggested fix: append `|| exit 1`.\n- scripts/claude_pool_token.sh:287 | severity=low | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: `mkdir -m 0700` without `-p` is claimed to be brittle when it creates nested directories (`probe-home-${name}/.claude`) in one command.\n  WHY: This claim was refuted by minimax_minimax-m3 and z-ai_glm-5_3-flash, because mkdir creates its operands in order. It is listed only because it is a distinct reviewer finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/claude_pool_token.sh:36 | severity=low | confidence=3\n  PROBLEM: #9393 is the operator-step release routing change, not the probe loop, which the script attributes to spike S8 at line 11.\n  WHY: A maintainer following the reference would land on an unrelated change.\n- tests/test_claude_pool_token.py:test_parallel_probes_keep_broker_order_when_finishing_in_reverse | severity=low | confidence=2\n  PROBLEM: The sleeps are only 0.1 s apart and the `started` stamp is taken after Python start-up, so jitter can reorder the `end` timestamps.\n  WHY: The assertion can fail on test timing alone.\n- scripts/claude_pool_token.sh:_claude_pool_probe_one (token read) | severity=low\n  PROBLEM: Hardening note: a failed `cat` of the token file leaves an empty CLAUDE_CODE_OAUTH_TOKEN and the probe still runs. Suggested fix: append `|| exit 1` (HARDENING_RISK_SCORE: 1).\n  WHY: This is not a regression, because the old serial code behaved the same way.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_claude_pool_token.py:306-317 | severity=high | confidence=4\n  PROBLEM: The test relies on timing-dependent assertions (sleeps 0.6/0.5/0.4/0.3), and start stamps taken after interpreter start-up make the assertion at line 317 unreliable.\n  WHY: The test may fail on loaded CI runners even when the implementation is correct. The source rated this MAJOR.\n- scripts/claude_pool_token.sh:36 | severity=low | confidence=3\n  PROBLEM: The header attributes the serial probe to #9393, while line 11 identifies it as \"spike S8\".\n  WHY: No runtime failure, but it misleads maintainers.\n- scripts/claude_pool_token.sh:287 | severity=low | confidence=2\n  PROBLEM: `mkdir -m 0700` without `-p` is brittle when it creates the nested `probe-home-${name}/.claude` directories in one command.\n  WHY: The claim is that the probe could fail to launch and be marked probe_failed unnecessarily.\n- scripts/claude_pool_token.sh:282 | severity=low | confidence=3\n  PROBLEM: The token read does not check whether `cat` succeeded, so a missing or unreadable file gives an empty token.\n  WHY: The probe may run with an empty or invalid token instead of failing fast.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/claude_pool_token.sh:35-36 | severity=low | confidence=4\n  PROBLEM: The header attributes the serial probe to \"#9393\", which covers release and consumer-sync operator-step routing and is unrelated.\n  WHY: No runtime failure, but a maintainer lands on an unrelated change.\n- scripts/claude_pool_token.sh:282 | severity=low | confidence=3\n  PROBLEM: A failed `cat` of the token file still succeeds with an empty CLAUDE_CODE_OAUTH_TOKEN, and the probe is recorded as probe_failed without marking the cause as an unreadable token. The unset list at line 281 does not list `CLAUDE_CODE_OAUTH_TOKEN`.\n  WHY: This is a hardening nit, not a runtime correctness bug. Suggested fix: append `|| exit 1` (HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/claude_pool_token.sh:36 | severity=low | confidence=4\n  PROBLEM: The header comment \"1 is the serial probe of #9393 and the rollback\" attributes the serial probe to #9393, the operator-step release-routing and hung-gh-call work (see changelog.d/9393-operator-step-release-routing.md and tests/test_operator_step_issue.py:1061), while the script attributes it to spike S8 at line 11.\n  WHY: No runtime failure, but the reference is misleading.\n- tests/test_claude_pool_token.py:306-317 | severity=low | confidence=2\n  PROBLEM: The assertion that the first wave's fake probes end in reversed broker order relies on 0.1 s sleep gaps surviving scheduler jitter.\n  WHY: It causes an intermittent test flake only. The script's broker-order output is unaffected.\n- scripts/claude_pool_token.sh:282 | severity=low\n  PROBLEM: Hardening: the token read does not check the `cat` exit status. Suggested fix: append `|| exit 1` (HARDENING_RISK_SCORE: 1).\n  WHY: The current behavior already degrades safely, because the CLI fails and the record is probe_failed.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fcbe07a7689195e24ff5d3485ef0632d05a077020fe863484fdad121d92e9a82",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10565,
+    "run_id": "46980306629",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46980306629",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202222445_615e7c01a0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10565,
+    "run_id": "46980306629"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T22:24:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

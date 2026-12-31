@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11775,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11775\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11782\",\"pr_number\":11782,\"branch\":\"ai/issue-11775\",\"run_id\":\"51264730337\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51264730337\",\"changed_files\":[\"agents.d/11775-judge-static-context-support-mount.md\",\"changelog.d/11775-judge-static-context-support-mount.md\",\"scripts/build_static_context.sh\",\"scripts/orchestrate_poll_process.sh\",\"scripts/review_untrusted_sandbox.sh\",\"tests/test_orchestrate_poll_process.py\",\"tests/test_review_static_context_agents_index.py\",\"tests/test_static_context_agents_index_self_assembled.py\"]}",
+  "fingerprint": "886100f49e99ff91d5829da04f9b18bbaa9713557701fdc9f2076069f308a54c",
+  "lineage": {
+    "issue_number": 11775,
+    "parent_ids": [],
+    "pr_number": 11782,
+    "run_id": "51264730337",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51264730337",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11782"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261223070015_0a345278df",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11775,
+    "level": "run",
+    "pr_number": 11782,
+    "run_id": "51264730337"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11775: https://github.com/shubhodeep1/coding-workflows/pull/11782",
+  "timestamps": {
+    "created_at": "2026-12-23T07:00:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

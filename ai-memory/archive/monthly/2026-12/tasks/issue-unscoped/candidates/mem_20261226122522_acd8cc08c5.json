@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Both hook copies and both copies of `s21-merged-pr-commit-guard.md` stay byte-identical (`test_template_copies_are_identical`, `tests/test_claude_template_live_parity.py`).\"\n  expected_change_site: `.claude/hooks/pr_merge_status_guard.py` and `.claude/docs/s21-merged-pr-commit-guard.md` (live copies, alongside the `workflow-templates/.claude/` copies)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR changes only the `workflow-templates/.claude/` copies, the tests and the changelog fragment, and the live hook is unchanged. The live hook still treats an empty `merge_base()` result as clear (`merged_history_verdict`, lines 2000-2002) and lacks `_merged_head_fetch_budget`, `_is_shallow_repository` and `_merged_head_merge_base`. The live doc does not describe the new checks. The test change at `tests/test_pr_merge_status_guard.py` lines 2498-2503 skips the doc parity assertion while the template is pending. Severity disagreement: openai_gpt-6-luna rated MAJOR and the other reviewers rated NIT, so MAJOR is used. The other reviewers treat this as a known, deferred residual that the post-merge `scripts/sync_claude_live_copies.py` sync closes (`tests/claude_template_drift.py:63-74`).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"Both hook copies and both copies of `s21-merged-pr-commit-guard.md` stay byte-identical (`test_template_copies_are_identical`, `tests/test_claude_template_live_parity.py`)\". The plan grant's `files_touched` also lists `.claude/hooks/pr_merge_status_guard.py` and `.claude/docs/s21-merged-pr-commit-guard.md`.\n- Expected change site: `.claude/hooks/pr_merge_status_guard.py` (`ensure_merged_heads_present`, `merged_history_verdict`, `_unverified_merged_reason`, `evaluate`) and `.claude/docs/s21-merged-pr-commit-guard.md`.\n- Evidence of absence: The PR changes only the `workflow-templates/.claude/` copies, the tests and the changelog fragment. The live hook is unchanged. Its `_unverified_merged_reason` still reads \"could not be fetched (or origin's default branch could not be read)\", and it has no `_merged_head_fetch_budget`. The live non-ancestor path still reads an empty `merge_base()` (git exit 124 or 128) as \"no common ancestor\". `test_claude_md_documents_the_guard` skips the doc parity assertion when `claude_template_drift.pending_template_paths` lists the doc (`tests/claude_template_drift.py:63-74`). This is a known deferral. The PR's Acceptance table marks both parity tests \"unmet\".\n- SEVERITY: NIT\n- ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"Both hook copies and both copies of `s21-merged-pr-commit-guard.md` stay byte-identical (`test_template_copies_are_identical`, `tests/test_claude_template_live_parity.py`).\" The `files_touched` grant also lists the live `.claude/` paths.\n- Expected change site: `.claude/hooks/pr_merge_status_guard.py` and `.claude/docs/s21-merged-pr-commit-guard.md` (the live copies).\n- Evidence of absence: The PR diff touches only the `workflow-templates/.claude/` copies, the tests and the changelog fragment. The live hook still has the per-branch fetch limit and still reads an empty `merge_base()` result as clear. The gap was raised in the previous round and deferred, because pipeline editors cannot write `.claude/**`. `tests/claude_template_drift.py:63` has `pending_template_paths`, and the post-merge live-copy sync is meant to copy the templates over.\n- SEVERITY: NIT\n- ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"Both hook copies and both copies of `s21-merged-pr-commit-guard.md` stay byte-identical.\"\n- Expected change site: `.claude/hooks/pr_merge_status_guard.py` and `.claude/docs/s21-merged-pr-commit-guard.md`, alongside their `workflow-templates/.claude/` copies.\n- Evidence of absence: The PR changes the template copies but not the live copies. The live hook still treats an empty `merge_base()` result as clear at `merged_history_verdict` (lines 2000-2002), and the live documentation does not describe the new checks. The test change at `tests/test_pr_merge_status_guard.py` lines 2498-2503 skips the documentation parity assertion while the template is pending, rather than verifying the required parity. Live sessions therefore retain the old guard behavior after this PR's changes.\n- SEVERITY: MAJOR\n- ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"Both hook copies and both copies of `s21-merged-pr-commit-guard.md` stay byte-identical (`test_template_copies_are_identical`, `tests/test_claude_template_live_parity.py`).\"\n- Expected change site: `.claude/hooks/pr_merge_status_guard.py` and `.claude/docs/s21-merged-pr-commit-guard.md` (live copies, alongside the changed `workflow-templates/.claude/` twins).\n- Evidence of absence: The live hook still defines only the legacy `merge_base()` (line 1823) and contains none of `_is_shallow_repository`, `_merged_head_merge_base` or `_MERGED_HEAD_FETCH_BUDGET`. The live doc contains no \"12027\" or \"git history check failed\" text. Until the sync lands, the live hook still treats a merge-base exit 124/128 as \"no common ancestor\" and allows the push. This is the known, already-accepted residual (ledger iss_17fbbcb852db59a4, \"live copies not byte-identical \u2014 deferred\"). Pipeline editors cannot write `.claude/**`, `tests/claude_template_drift.py:1-16` documents PR-only tolerance that stays strict on main pushes and both release gates, and `scripts/sync_claude_live_copies.py` carries the copy post-merge. The last-run docstring change does not alter this evidence.\n- SEVERITY: NIT\n- ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "262e723695f0443cbcfe933cb62818a9d3bedc0cc2534289d6e1f8be87fddb09",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12177,
+    "run_id": "51937484718",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51937484718",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226122522_acd8cc08c5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12177,
+    "run_id": "51937484718"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T12:25:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

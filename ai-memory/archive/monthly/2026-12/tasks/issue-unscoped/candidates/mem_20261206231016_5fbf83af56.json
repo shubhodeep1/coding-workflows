@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_sweep_round_cap.sh:784-794,897-904 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-astra]\n  PROBLEM: The prune in review_sweep_head_desync_idle_pass treats \"eligible for this tick\" as \"still open\", so an open PR excluded by an active review loses its history on the first excluded tick once its last check is older than 2 x IDLE_HOURS (caller at .github/workflows/review_autofix_sweep.yml:813\u2013826).\n  WHY: When that PR returns, it ranks as never checked and wins the updated_at tiebreak over a newer PR that really is unchecked, so recurring active reviews can starve the newer PR. The rotation test at tests/test_pr_head_desync.py:770\u2013786 misses this path. The source severity was MAJOR. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash re-checked this and did not adopt it, judging starvation practically unreachable.\n- scripts/review_sweep_round_cap.sh:747-764,899-910 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-astra]\n  PROBLEM: The writer keeps every listed PR's entry regardless of age, but the reader discards the whole state file above 65,536 bytes, so the helper can reject a valid file it wrote on the previous tick (paginated PR listing at .github/workflows/review_autofix_sweep.yml:354\u2013374).\n  WHY: With about 1,000 unchanged eligible heads and cap 10, the state passes 64 KiB before every head is checked. Each tick then logs state_unreadable and restarts with the oldest PRs, so the newest PRs never get a ref read. The source severity was MAJOR. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash judged it unreachable at current PR volume and fail-open. Opus filed it only as advisory hardening.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a defect): scripts/review_sweep_round_cap.sh, review_sweep_head_desync_idle_pass, before the state-file write (around lines 899-905) | HARDENING_RISK_SCORE: 1\n  PROBLEM: The writer can produce a state file the reader later rejects (more than 65,536 bytes at line 750). History then resets every tick with only a `state_unreadable` warning that does not say why.\n  WHY: Suggested fix: check `${#hip_new_state}`. If it exceeds 65536, emit `::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=state_oversize trigger=idle` and drop the oldest non-`desync` entries, or just emit the warning (4-8 lines). The reviewer rejected both pass-1 astra findings (lines 794 and 897-901; lines 750 and 899-901) as unreachable or fail-safe.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- scripts/review_sweep_round_cap.sh:review_sweep_head_desync_idle_pass, lines 784\u2013794 and 897\u2013904; caller at .github/workflows/review_autofix_sweep.yml:813\u2013826. | severity=MAJOR | confidence=5\n  PROBLEM: The prune treats \"eligible for this tick\" as \"still open\". An open PR last checked two idle windows ago loses its history on the first tick an active review excludes it.\n  WHY: On return it ranks as never checked and beats a newer, unchecked PR on the updated_at tiebreak, so recurring active reviews can keep the newer PR unchecked indefinitely. The test at tests/test_pr_head_desync.py:770\u2013786 misses this. Suggested fix: use the open-PR snapshot for retention.\n- scripts/review_sweep_round_cap.sh:review_sweep_head_desync_idle_pass, lines 747\u2013764 and 899\u2013910; paginated PR listing at .github/workflows/review_autofix_sweep.yml:354\u2013374. | severity=MAJOR | confidence=5\n  PROBLEM: The writer retains every listed PR's entry regardless of age, but the reader discards the whole state file above 65,536 bytes.\n  WHY: With 1,000 unchanged eligible heads and cap 10, the state passes 64 KiB and logs state_unreadable on every tick. The newest PRs then never get a ref read, and truncating the file would lose the same history.\n=== END FINDINGS FROM openai_gpt-6_2-astra ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c392ff58b15614601008b015584f32f1c508f4d87734bc52d8f0d6fafb03a84b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10741,
+    "run_id": "47712593373",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47712593373",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206231016_5fbf83af56",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10741,
+    "run_id": "47712593373"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-06T23:10:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

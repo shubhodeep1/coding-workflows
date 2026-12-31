@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11532,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11532\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11747\",\"pr_number\":11747,\"branch\":\"ai/issue-11532\",\"run_id\":\"51143180623\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51143180623\",\"changed_files\":[\".github/workflows/issue_dedup_gate.yml\",\"agents.d/11532-dedup-gate-enrich-mode.md\",\"changelog.d/11532-dedup-gate-enrich-mode.md\",\"docs/plans/issue-dedup-gate-plan.md\",\"prompts/_templates/mode-issue-dedup-gate.txt\",\"prompts/mode-issue-dedup-gate.txt\",\"scripts/issue_dedup_gate.py\",\"tests/test_issue_dedup_gate.py\",\"tests/test_issue_dedup_gate_workflow.py\"]}",
+  "fingerprint": "ef21f99a39573fc53006270f67a6c84df2570589c9a81984bd889a6d2f0d7674",
+  "lineage": {
+    "issue_number": 11532,
+    "parent_ids": [],
+    "pr_number": 11747,
+    "run_id": "51143180623",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51143180623",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11747"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261222192506_f8cdd9910c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11532,
+    "level": "run",
+    "pr_number": 11747,
+    "run_id": "51143180623"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11532: https://github.com/shubhodeep1/coding-workflows/pull/11747",
+  "timestamps": {
+    "created_at": "2026-12-22T19:25:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

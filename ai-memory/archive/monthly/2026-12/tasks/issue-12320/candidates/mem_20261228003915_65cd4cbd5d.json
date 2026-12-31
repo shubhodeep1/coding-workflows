@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Files likely to change\n- `tests/e2e_smoke_canary_b.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_review_conflict_resolve_smoke_deterministic.py\nACCEPTANCE: post-merge none: a data-only change to a smoke canary file with no post-merge workflow behaviour\n\n## Functions or modules to implement\nNone. This is a data-only edit. Change line 2 of `tests/e2e_smoke_canary_b.txt` from `decompose-run: 41445772297` to `decompose-run: 52194351475`. Line 1 stays `status: ok`, and the file still ends with one newline. I read the file on the planning ref and it has exactly these 2 lines with LF endings.\n\n## Data structures affected\nOnly the 2-line canary text file.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Leave the advisory test file untouched\n- Chosen: edit only `tests/e2e_smoke_canary_b.txt`.\n- Alternatives considered: also edit `tests/test_review_conflict_resolve_smoke_deterministic.py`, which the decomposition listed as an expected file.\n- Why: that test mentions `tests/e2e_smoke_canary_b.txt` only in a comment (line 80) and does not check its contents. The issue also requires `git diff --stat` to show only the canary file.\n\n## Security considerations\nNo trust boundaries, endpoints, secrets or external input are involved. The only risk is touching the sibling's file `tests/e2e_smoke_canary.txt`, which is forbidden.\n\n## Potential risks or edge cases\n- The file could pick up a third line or lose its trailing newline. Check with `wc -l`, which must print 2.\n- Conflict between the issue and the decomposition: the advisory expected-files list names the test file, but the issue's acceptance criteria allow only the canary file to change. The plan follows the issue.\n\n## Testing considerations\n- `head -n 1` prints `status: ok`.\n- `sed -n 2p` prints `decompose-run: 52194351475`.\n- `wc -l` prints 2.\n- `git diff --stat` shows one file.\n- The existing deterministic smoke test still passes.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary_b.txt\nScope-mode justification: The issue asks for one exact replacement of one line in a single file. Nothing needs to grow or shrink, and Hold Scope keeps the change out of the sibling issue's file.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-28T00:33:09Z newest=2026-12-28T00:32:42Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"a data-only change to a smoke canary file with no post-merge workflow behaviour\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_review_conflict_resolve_smoke_deterministic.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "d9f0cdced689206fef4d99d019f1b917966a633f9b95853f8e07921a8fc4c1b3",
+  "lineage": {
+    "issue_number": 12320,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52195654383",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52195654383",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12320"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261228003915_65cd4cbd5d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12320,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52195654383"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #12320",
+  "timestamps": {
+    "created_at": "2026-12-28T00:39:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

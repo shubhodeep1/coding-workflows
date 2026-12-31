@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The judge only knows failing check-run names, not test files. Where should the overlap check get the failing test files from?\nChoices:\n- A: Read the failed job's log for each failing check-run, using the job ids `_pr_checks_completed` already exports as `PR_CHECKS_LAST_BLOCKING_RUN_IDS`. Use one log GET per job, at most 3, and only on the hand-over path. Pull out the `FAILED tests/<file>.py::` paths and compare them with `PR_BASE_FRESHNESS_BASE_PATHS`. This adds up to 3 API calls beyond the issue's \u00a715 budget. (RECOMMENDED)\n- B: Make no extra API calls. Map each failing check-run (job id plus matrix leg) to the test files its steps run, by parsing `.github/workflows/ci.yml` at the judged head (the \"failing job's test list\" wording). This breaks whenever tests move between legs, which happens often.\n- C: Drop the per-test match. Sync whenever the branch is behind and the base-side paths include any `tests/**` file or `.github/workflows/ci.yml`.\n  **Note:** with C, Q2 does not apply.\nQ2: Sometimes no test file can be found for any failing check, for example when only the `lint / Require every CI job to succeed` roll-up failed, the log can't be read, or the failure isn't from pytest. What should happen then?\nChoices:\n- A: Treat it as no overlap: log `outcome=base_sync_skipped reason=no_base_overlap` and hand over as today. (RECOMMENDED)\n- B: Treat it as overlap, the same way the truncated base list is treated, and base-sync whenever the branch is behind (still within the once-per-head and 2-per-PR caps).",
+  "fingerprint": "64073689fe9b3aafc617382973599dbd2684c493516babe9082e9ecd225b690d",
+  "lineage": {
+    "issue_number": 11000,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48247127010",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48247127010",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261209070114_791ac6c762",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11000,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48247127010"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11000 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-09T07:01:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11163,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11163\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11173\",\"pr_number\":11173,\"branch\":\"ai/issue-11163\",\"run_id\":\"48893999505\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48893999505\",\"changed_files\":[\"agents.d/wfopt-2026-12-11-semble-fallback-cause.md\",\"changelog.d/wfopt-2026-12-11-semble-implement-gate.md\",\"scripts/implement_diagnose_post_codex_failure.sh\",\"scripts/implement_step_post_codex_syntax_repair.sh\",\"scripts/semble_helpers.sh\",\"tests/test_implement_semble_gate.py\",\"tests/test_semble_helpers.py\"]}",
+  "fingerprint": "878aa7398f0b87f8941866ad331850249a8d0de608f6c210fd4fcbc518acbffd",
+  "lineage": {
+    "issue_number": 11163,
+    "parent_ids": [],
+    "pr_number": 11173,
+    "run_id": "48893999505",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48893999505",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11173"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261211234330_a463b53d6e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11163,
+    "level": "run",
+    "pr_number": 11173,
+    "run_id": "48893999505"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11163: https://github.com/shubhodeep1/coding-workflows/pull/11173",
+  "timestamps": {
+    "created_at": "2026-12-11T23:43:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

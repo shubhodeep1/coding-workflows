@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12216-rotate-final-ci-sweep.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The fragment says the `rotate_offset=` field of the REVIEW_FINAL_CI_SWEEP log contract is the offset of the \"non-priority known-success group\", which is only true when the priority lane is on, and its list of reasons for `0` is incomplete. With the lane off (scripts/review_final_ci_sweep.sh:624-626, `map(select(.known_gate == \"success\")) as $known_all | {offset: ($known_all | fci_rotate_offset), ...`), the offset and `n` cover all known-success heads, including priority heads. The offset can also be `0` whenever `(slot * cap) mod n == 0`.\n  WHY: Nothing fails at runtime because only the contract text is wrong. An operator or log parser on a run with PRIORITY_LANE_ENABLED=false would use the wrong group size and start position, or would wrongly conclude that a `0` offset means no rotation happened. The fix is wording only. All three reviewers rated this NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/12216-rotate-final-ci-sweep.md:line 2, \"`rotate_offset=` is the start offset of the rotated non-priority known-success group (`(slot * cap) mod n`, slot = epoch / 1800; `0` when the group fits the cap or the clock is unreadable)\" | severity=NIT | confidence=4\n  PROBLEM: The `rotate_offset=` description is right only when the lane is on (scripts/review_final_ci_sweep.sh lines 617-618, `$known_rest`, non-priority heads). With the lane off (lines 624-625, `$known_all`), the offset covers every known-success head, including `priority_lane: true` heads. A `0` also occurs when `(slot * cap) mod n == 0`.\n  WHY: Nothing breaks in the sweep. A parser running with PRIORITY_LANE_ENABLED=false would use the wrong group size and start position. Suggested fragment wording: \"the known-success group (non-priority heads only when the priority lane is on; all known-success heads when it is off) ... `0` when the group fits the cap, the clock is unreadable, or `(slot * cap) mod n` is 0\".\n- TASK COMPLETENESS / INTENT GAPS: NONE. The reviewer found that the diff covers issue #12216 steps 1-5, the tests in tests/test_review_final_ci.py, and the changelog changelog.d/12119-rotate-final-ci-sweep.md.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/12216-rotate-final-ci-sweep.md:line 2, \"`rotate_offset=` is the start offset of the rotated non-priority known-success group\" | severity=NIT | confidence=3\n  PROBLEM: This holds only when the lane is on. With `PRIORITY_LANE_ENABLED=false`, the lane-off jq branch in `scripts/review_final_ci_sweep.sh` (`map(select(.known_gate == \"success\")) as $known_all | {offset: ($known_all | fci_rotate_offset), ...}`) covers all known-success heads, priority heads included. The offset can also be `0` when `(slot*cap) mod n == 0`.\n  WHY: Nothing fails at runtime because this is log-contract documentation. Anyone using `rotate_offset=` and `n` on a lane-off run would use the wrong group. The fix is wording only. The changelog fragment needs no change.\n- IMPLICIT-EXECUTION & TRUST-BOUNDARY RISKS: NONE. The clock helper only runs `date -u +%s` and its result is validated against `^[0-9]{1,12}$`. No new environment variable or execution path is added.\n- TASK COMPLETENESS / INTENT GAPS: NONE. The reviewer found every issue deliverable and test present.\n- HARDENING_SUGGESTIONS: none. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/12216-rotate-final-ci-sweep.md:Line 2; scripts/review_final_ci_sweep.sh:624-626 | severity=NIT | confidence=5\n  PROBLEM: The fragment says `rotate_offset` is the offset of the non-priority known-success group, which is true only when the lane is enabled. When it is disabled, the offset is computed over all known-success heads. An offset of `0` can also come from the modulo calculation on other slots.\n  WHY: Readers relying on the log contract can identify the wrong group when the lane is disabled, or wrongly infer that no rotation happened when the offset is zero.\n- TASK COMPLETENESS / INTENT GAPS: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "02ffb040f0ea2514b7d22bfef67fd832c7c7ab95a2c38c8dae58cf89eebbc38b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12296,
+    "run_id": "52170676644",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52170676644",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227211914_a8bf237990",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12296,
+    "run_id": "52170676644"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T21:19:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

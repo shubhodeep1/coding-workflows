@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  expected_change_site: PR description Acceptance table / verification record for tests/test_claude_pool_token.py::test_broker_retry_recovers_after_503, ::test_broker_retry_gives_up_after_three_503, and tests/test_claude_pool_token.py\n  confidence=[5]\n  flagged_by: [minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: PR Acceptance table shows `not run` for all three rows, no run log or evidence of a both-ways run recorded; the tests themselves statically satisfy red-on-base/green-on-fix. Severity disagreement: sonnet-5_5 declined to emit this gap because the \"not run\" status is deferred to a gate.\n- requirement: \"The test expects `available=true` and the logged error token.\"\n  expected_change_site: scripts/claude_pool_token.sh broker retry loop and tests/test_claude_pool_token.py::test_broker_retry_recovers_after_503\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Retry loop logs only the HTTP code and removes broker.json before the next attempt (scripts/claude_pool_token.sh:207-217); the broker error is parsed and logged only after the loop ends with a non-200 response (scripts/claude_pool_token.sh:220-227); the recovery test checks availability and retry logging but not the `registry_unavailable` error token (tests/test_claude_pool_token.py:366-374).\n- requirement: \"A retry, backoff, re-run, or longer timeout is not an accepted fix.\"\n  expected_change_site: scripts/claude_pool_token.sh broker failure handling\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Implementation adds a retry loop (scripts/claude_pool_token.sh:200-217) despite the issue's explicit constraint; the issue also proposes retries, so its requirements conflict and the PR does not resolve it.\n- requirement: \"Change the comment in tools/claude-pool-broker/src/index.ts:32-34: since plan item 3e a 503 refuses the role under the capacity policy, so the comment no longer matches what clients do.\"\n  expected_change_site: tools/claude-pool-broker/src/index.ts, header comment block (lines 35-37)\n  confidence=[4]\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: Working tree still reads the old 503 comment at tools/claude-pool-broker/src/index.ts:35-37; no tools/ file in the PR diff; the PR declares it deferred but the issue has no such deferral. Severity NIT per the reviewer. Disagreement: sonnet-5_5 and minimax_minimax-m3 treated the deferral as acceptable and not a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\nTASK_GAP\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\nExpected change site: PR DESCRIPTION Acceptance table rows for the two regression tests and tests/test_claude_pool_token.py, plus a written record of the both-ways run against head SHA `e6384379cf71`\nEvidence of absence: Acceptance table shows `Status: not run` for all three rows; no run log or evidence file in the diff; the tests statically satisfy red-on-base/green-on-fix; the tools/claude-pool-broker/src/index.ts comment is explicitly deferred and is not a gap.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP\nRequirement: \"The test expects `available=true` and the logged error token.\"\nExpected change site: scripts/claude_pool_token.sh broker retry loop and tests/test_claude_pool_token.py::test_broker_retry_recovers_after_503\nEvidence of absence: Retry loop logs only the HTTP code, then removes `broker.json` before the next attempt (scripts/claude_pool_token.sh:207-217); error parsed and logged only after the loop ends non-200 (scripts/claude_pool_token.sh:220-227); recovery test does not check the `registry_unavailable` error token (tests/test_claude_pool_token.py:366-374).\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n\nTASK_GAP\nRequirement: \"Record in the PR that you ran it both ways.\"\nExpected change site: PR verification record for the regression tests against the reported head and the fix\nEvidence of absence: Acceptance table marks both red-on-base tests and the full tests/test_claude_pool_token.py run as `not run`.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n\nTASK_GAP\nRequirement: \"A retry, backoff, re-run, or longer timeout is not an accepted fix.\"\nExpected change site: scripts/claude_pool_token.sh broker failure handling\nEvidence of absence: Implementation adds a retry loop (scripts/claude_pool_token.sh:200-217) despite the issue's constraint; the issue also proposes retries, so requirements conflict and the PR does not resolve it.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP 1\nRequirement: \"Change the comment in tools/claude-pool-broker/src/index.ts:32-34: since plan item 3e a 503 refuses the role under the capacity policy, so the comment no longer matches what clients do.\"\nExpected change site: tools/claude-pool-broker/src/index.ts, header comment block (currently lines 35-37)\nEvidence of absence: Working tree still reads the old comment at tools/claude-pool-broker/src/index.ts:35-37; pr_changed_files.txt lists no tools/ file; PR deferral is unilateral.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n\nTASK_GAP 2\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\nExpected change site: PR description Acceptance table / verification record for tests/test_claude_pool_token.py::test_broker_retry_recovers_after_503, ::test_broker_retry_gives_up_after_three_503, and tests/test_claude_pool_token.py\nEvidence of absence: Acceptance table marks all three rows \"not run\" with no both-ways run recorded; the tests statically satisfy red-on-base.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6ce18c494565dabb1d7dfbd2fa3b9f3a970e48a6527875c5d4ffd0ca1ae5b25b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10639,
+    "run_id": "47271075954",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47271075954",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204054427_4af2e54ee0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10639,
+    "run_id": "47271075954"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T05:44:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

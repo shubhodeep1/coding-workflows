@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The current code already has every change the plan asks for (details below). Should this issue be closed, or should it be narrowed to the one gap that may remain?\nEvidence:\n- **Plan item 1 (sync without a commit):** done. `scripts/review_autofix_step_prepush_test_gate.sh` lines 85-98 say that on a round with no edit, done-check-only scoring sets `acceptance_scored=true`, \"which lets 'Sync done-check label' run without a commit\" (#12098). `review_prepush_test_gate_acceptance_label_main` (lines 1493-1525) removes the label on a `met` result.\n- **Plan item 2 (head check):** done. Lines 99-101 say no output is produced when the payload's `.head.sha` is not the scored head (`reason=pr_head_moved`).\n- **Plan item 3 (merge-lease loop):** done. `_merge_lease_not_ready_class` in `scripts/pr_checks_lib.sh` (lines 9008-9013) states \"The class acceptance_unmet is no longer produced\" (#11779). `_mt_merge_lease_not_ready_handback` in `scripts/review_merge_train.sh` (lines 1984-1986) and its callers at lines 3321 and 4362 confirm this. `scripts/merge_controller.py` line 320 says the label \"is advisory and never consulted\".\n- **What may remain:** a PR whose done-check became met through final CI, with no later review round, can still merge with a stale label. The audit's `merged_acceptance_unmet` signal (AUD-004, #12464) already reports this case, and it no longer blocks or loops.\nChoices:\nA. Build nothing; close this issue as not planned. Already delivered by #12098 (sync without a commit, with the head check) and #11779 (the label no longer drives the merge-lease hand-back). (RECOMMENDED)\nB. Narrow the scope to that remaining case only: clear a stale `ai:acceptance-unmet` on a head that is approved and has passed final CI but got no later review round. Leave the already-delivered items 1-3 alone. Planning must first show from recent PRs that this still happens after #12098 and #11779.\nC. Keep the full original scope (items 1-3 plus a per-head hand-back counter and the `MERGE_LEASE ... reason=acceptance_label_stale` log). **Note:** item 3 targets a class that is no longer produced, so it would be dead code. Not advised.",
+  "fingerprint": "8e7c544ba42ca09deffe970dd5646637124c118acb265a3d375cc0566137936a",
+  "lineage": {
+    "issue_number": 12601,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52696085335",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52696085335",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261230064605_0f2ee57bcd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12601,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52696085335"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12601 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-30T06:46:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

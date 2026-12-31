@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- tests/test_runner_scaler_bootstrap.py:643 | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: `chgrp`, which runner-boot.sh line 213 now calls through `configure_runner_env`, is not stubbed, unlike `chown` and `chmod`. `RUNNER_USER` is set from the real `id -un` before `id` is stubbed.\n  WHY: On a host with no group named after the current user, `chgrp` fails, `configure_runner_env` returns 1, and both boot tests fail with `FAIL runner_env_failed`. The failure comes from the host, not from a regression. Fix: add `chgrp` to the list of stubbed commands in the `for` loop in `_boot_main_script` (1 line).\n- TASK COMPLETENESS: NONE. The pass-1 TASK_GAP for runner-boot.sh is not confirmed. `main()` calls `create_runner_user` with no condition (line 445), and that function creates `${TOOL_CACHE_DIR}` (line 199). `configure_runner_env` runs on every boot (line 450). `self_check` stops the boot with `fail_boot tool_cache_unwritable` (line 386) or `fail_boot tool_cache_parent_unwritable` (line 387). The plan's `files_touched` leaves runner-boot.sh out on purpose. The new tests cover both boot paths (lines 665-687).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- tests/test_runner_scaler_bootstrap.py:643 | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: `configure_runner_env` calls `chgrp`, but the command stubs in `_boot_main_script` leave it unstubbed.\n  WHY: This makes the test depend on the host having a group named after the current user. Fix: add `chgrp` to the stub list (1 line).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- TASK_GAP (reviewer verdict: NOT a gap, stale pass-1 entry; dropped accordingly)\n  Requirement: \"Fix `runner-boot.sh` so that every boot path (fresh install, baked snapshot, rebake) makes `${TOOL_CACHE_DIR}` exist and be writable by the runner user before the runner registers. A droplet that fails this must fail its boot.\"\n  Expected change site: tools/runner_scaler/bootstrap/runner-boot.sh\n  Evidence of absence: none found \u2014 the fix is on this ref (lines 199, 213, 386-387, exercised by the new boot-path tests at tests/test_runner_scaler_bootstrap.py:618-687) and arrived through the merged base commit a76d557; the earlier pass-1 gap is resolved by that merge, so this is not a gap.\n  ISSUE_CONFIDENCE: 2\n- tests/test_runner_scaler_bootstrap.py:643 | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: The stub loop in `_boot_main_script` stubs `chown` and `chmod` but not `chgrp`, while `configure_runner_env` (runner-boot.sh:213) calls real `chgrp \"${RUNNER_USER}\" \"${TOOL_CACHE_DIR%/*}\"`.\n  WHY: On a host where no group is named after the current user, that call fails and the test fails with `FAIL runner_env_failed` instead of exercising the tool-cache contract. Fix: add `chgrp` to the stub name list in the `for stub in ...` line (1 line).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d0fc2b219343b0675499ff7da5f1010bf796afca0af1e6b2d0a4270e6c5ebbab",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11429,
+    "run_id": "50043747694",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50043747694",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217115558_2c03ca399b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11429,
+    "run_id": "50043747694"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-17T11:55:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

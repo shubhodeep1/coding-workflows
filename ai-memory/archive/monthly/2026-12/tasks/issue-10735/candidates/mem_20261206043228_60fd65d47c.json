@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: Choose A. `scripts/auto_decisions.py` (lines 2-14) defines the `ai:auto-decisions:v1` comment as the record of picks the pipeline made by itself: the clarify-respond worker or the RECOMMENDED fallback. `implement.yml` repeats that record in the PR body, so option B would label a human answer as an automatic decision. Option C would drop step 1 of the issue, which says the `/answer` handler writes the grant for a trusted human answer. Dropping it would shrink the agreed scope. Option A records each grant under the ID that already exists for its source: `AD-<k>` from the auto-decisions entry for clarify-respond grants, and the question ID (`Q<n>`) from the `/answer` comment, which holds the marker, for human grants.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/auto_decisions.py (`ENTRY_RE` `^- \\*\\*AD-([1-9][0-9]*)\\*\\* `, `_format_entry`, which writes the `AD-<n>` numbering)\n    - scripts/files_touched_scope_guard.py (`PIPELINE_PLAN_GRANT_MARKER`, `build_pipeline_plan_grant_body`)\n  steps:\n    - The `decision=` field in `<!-- ai:decision-scope-grant:v1 issue=<n> decision=<id> paths=<base64 JSON list> -->` accepts only `AD-[1-9][0-9]*` (clarify-respond grants) or `Q[1-9][0-9]*` (trusted human `/answer` grants). If the field has any other value, the gate ignores the grant and treats its paths as not covered.\n    - The `PLAN_DECISION_SCOPE_GRANT outcome=granted issue=<n> decision=<id> paths=<count>` log line copies the same `<id>` from the grant that covered the paths. If several grants cover the paths, it lists their IDs joined by commas.\n    - Question IDs start again at Q1 in each clarify cycle, so the gate never uses `decision=` to decide whether a grant is valid. A grant is valid when it names this issue, its author is trusted (the pipeline account, or OWNER/MEMBER/COLLABORATOR), it was written after the issue was opened, it lists at most 20 exact file paths, and it covers every outside path. The protected-path, destructive-change and heal-route stops still apply.\n    - Add gate tests: one with an `AD-<k>` grant, one with a `Q<n>` grant from a trusted `/answer` comment (both approved), and one with a malformed `decision=` value (ignored, so the plan holds).\n  replaces_acceptance_criterion: none (this only settles the format of the `decision=` field in the marker and the log line)\n  equivalence_argument: Each grant can still be traced to its source: `AD-<k>` points to an entry in the auto-decisions comment, and `Q<n>` together with the comment that holds the marker points to the human answer. The auto-decisions comment stays a record of pipeline-only picks.\n  reversibility: If a maintainer later wants every grant to cite an `AD-<k>`, the human path can be moved into the ledger and the `Q<n>` form retired. Existing `Q<n>` markers become invalid, and the affected plans hold for a person as they do today.",
+  "fingerprint": "6949035783dbda13ed41a9cd86e109d93001c3dae5c1b5cd00e0dc7c7e8653fa",
+  "lineage": {
+    "issue_number": 10735,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47608137530",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47608137530",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10735"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261206043228_60fd65d47c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10735,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47608137530"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10735",
+  "timestamps": {
+    "created_at": "2026-12-06T04:32:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/stage_workflow_support.sh:934-950 | severity=major | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra]\n  PROBLEM: stage_consumer_validation_renderer_entry calls copy_from_ref_or_local with allow_main_fallback=true, so a pinned ref without a renderer gets main's renderer. That renderer overwrites the consumer's copy, and the preserve fallback never runs.\n  WHY: The renderer then comes from main while the templates come from the pinned ref, which is the cross-release pairing the PR is meant to remove. Severity disagreement: anthropic_claude-opus-5_5 said NIT and openai_gpt-6_2-astra said MAJOR, so the highest is used.\n- scripts/stage_workflow_support.sh:936-950 | severity=major | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra]\n  PROBLEM: A failed copy of a renderer that is present in the ref (copy_from_ref_or_local returns 1) is treated as \"ref lacks renderer\" and drops to stage_optional_preserve_entry, which keeps the consumer's stale copy.\n  WHY: Validation proceeds with a stale renderer and new templates, and fails later instead of at the copy step. Severity disagreement: anthropic_claude-opus-5_5 said NIT and openai_gpt-6_2-astra said MAJOR, so the highest is used.\n- scripts/stage_workflow_support.sh:939,946 | severity=nit | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-astra]\n  PROBLEM: The VALIDATE_CONSUMER_RENDERER_OVERRIDE and VALIDATE_CONSUMER_RENDERER log lines print ref=${ORIGINAL_SCRIPT_REF} even when the renderer came from main, via the RESOLVED_SCRIPT_REF fallback or the per-file main fallback.\n  WHY: An operator tracing a renderer/template mismatch is pointed at a commit that did not supply the renderer.\n- scripts/stage_workflow_support.sh:1202-1218 | severity=major | confidence=5\n  flagged_by: [openai_gpt-6_2-astra]\n  PROBLEM: stage_validate_support checks the consumer's scripts directory for symlinks only after the required scripts have been staged into it (stage_validate_support lines 1202-1218, stage_consumer_validation_renderer_entry lines 920-928).\n  WHY: With a symlinked scripts directory, files are copied and chmod'd outside the checkout before the guard errors. The regression test omits required_scripts, so it does not cover this.\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:40-109 | severity=major | confidence=5\n  flagged_by: [openai_gpt-6_2-astra]\n  PROBLEM: The command decoder strips whitespace and the skip decoder keeps it, so identical CUSTOM_TESTS and SKIP_TESTS overrides with surrounding spaces do not match.\n  WHY: A quoted command with a trailing space runs even though it was explicitly skipped.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/stage_workflow_support.sh:934-950 | severity=NIT | confidence=4\n  PROBLEM: allow_main_fallback is \"true\" in copy_from_ref_or_local, so main's renderer overwrites the consumer's copy when the pinned ref has none. The documented \"keeps today's preserve rule\" contract is not met.\n  WHY: The renderer and templates then come from different releases. The tests cannot catch this because _run_validate_staging serves primary and main from the same source repo.\n- scripts/stage_workflow_support.sh:936-950 | severity=NIT | confidence=3\n  PROBLEM: A failed cp in copy_from_ref_or_local is treated as \"ref lacks renderer\", and stage_optional_preserve_entry keeps the stale copy.\n  WHY: Validation fails later with \"No filter named 'validate_env_literal'\" instead of at the copy step. The trigger is rare.\n- scripts/stage_workflow_support.sh:939,946 | severity=NIT | confidence=4\n  PROBLEM: The log lines print ref=<ORIGINAL_SCRIPT_REF> even when bootstrap_support_roots or the per-file fallback used main.\n  WHY: This misleads an operator tracing a mismatch. The self-repo path is unaffected.\n- HARDENING: scripts/stage_workflow_support.sh:934-937 | copy_from_ref_or_local prints a misleading \"Missing required file\" message for an optional, preserved asset. Suggested fix: only call it when the file exists in the support root.\n- HARDENING: scripts/stage_workflow_support.sh:934 | The fixed .tmp path inside the checkout is deleted with rm -f. Suggested fix: stage the temporary file under SUPPORT_STAGE_ROOT. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-astra ===\n- scripts/stage_workflow_support.sh:1202-1218 | severity=MAJOR | confidence=5\n  PROBLEM: The consumer's scripts directory is checked for symlinks only after the required scripts are staged.\n  WHY: stage_required_entry writes and chmods files outside the checkout before the guard errors. The regression test omits required_scripts.\n- scripts/stage_workflow_support.sh:934-950 | severity=MAJOR | confidence=5\n  PROBLEM: A pinned ref without a renderer does not preserve the consumer's copy when main has one, because of the per-file main fallback in copy_from_ref_or_local (lines 616-620).\n  WHY: Main's renderer replaces the consumer renderer even though the templates came from the pin. The fixture needs distinct pinned and main commits.\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:40-109 | severity=MAJOR | confidence=5\n  PROBLEM: Identical CUSTOM_TESTS and SKIP_TESTS overrides with surrounding spaces do not match (text fallbacks at lines 40-45, skip decoding at lines 72-85, command decoding at lines 105-109).\n  WHY: The command decoder strips whitespace and the skip decoder retains it, so a quoted command with a trailing space runs despite being skipped.\n- scripts/stage_workflow_support.sh:936-950 | severity=MAJOR | confidence=5\n  PROBLEM: A failed copy of an available renderer is treated as an absent renderer (copy_from_ref_or_local lines 623-631, stage_optional_preserve_entry lines 748-753).\n  WHY: The preserve helper keeps the stale renderer, so validation proceeds with the stale renderer and new templates.\n- scripts/stage_workflow_support.sh:939,946 | severity=NIT | confidence=5\n  PROBLEM: Both new renderer logs print ORIGINAL_SCRIPT_REF rather than the ref that supplied the file (bootstrap_support_roots lines 586-591).\n  WHY: An operator investigating a mismatch is directed to a commit the helper did not stage.\n- HARDENING: scripts/stage_workflow_support.sh:934-935 | Every run deletes the fixed path scripts/render_validation_templates.py.tmp. Suggested fix: stage under SUPPORT_STAGE_ROOT. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM openai_gpt-6_2-astra ===",
+  "fingerprint": "511c1ec0d0b77e0ac93bc0a25cc12716bce88aa3c97ce7b3c2c8549fa316687e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10855,
+    "run_id": "47817658108",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47817658108",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207131930_d300798777",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10855,
+    "run_id": "47817658108"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 5 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T13:19:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

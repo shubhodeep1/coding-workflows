@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/11710-validation-dispatch-integration-sync.md:5 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The \"Gate order\" bullet still describes the code from before #11711. It says \"with a tracking number the one listing asks for 30 runs\" and \"the stale re-dispatch branch's repo-wide 5-run check is not reused\". The current code uses the tick-memoized `validation_runs_listing_cached`. That listing reads 100 runs per page and records truncation in `_VALIDATION_RUNS_LISTING_TRUNCATED` / `_VALIDATION_RUNS_LISTING_TRUNCATED_OLDEST`. The one-argument stale re-dispatch check is now project-scoped and fails open.\n  WHY: Runtime is not affected. Once the fragment is folded into agents.md, operators and later agents who debug an `own_run_maybe_unlisted` hold will get the wrong page size and the wrong description of the stale check. All three reviewers rated it SEVERITY: NIT, which is mapped here to low; there is no disagreement. The fix is a one-line wording change.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/11710-validation-dispatch-integration-sync.md:line 5, the \"Gate order\" bullet | severity=NIT | confidence=4\n  PROBLEM: Two phrases are out of date: \"with a tracking number the one listing asks for 30 runs\" and \"the stale re-dispatch branch's repo-wide 5-run check is not reused\". Since #11711, has_active_validation_run reads validation_runs_listing_cached. That listing counts a read as truncated at 100 rows (`jq -r 'length >= 100'` in the PR hunk at scripts/orchestrate_poll_process.sh around line 22126) and stores the result in _VALIDATION_RUNS_LISTING_TRUNCATED and _VALIDATION_RUNS_LISTING_TRUNCATED_OLDEST. The one-argument stale check is project-scoped and fails open. The poller comment and the test comment were corrected; this fragment was not.\n  WHY: Runtime is not affected. Operators and later agents who debug an own_run_maybe_unlisted hold will look for a 30-run page and a repo-wide 5-run check that no longer exist. Fix: replace the first phrase with \"the shared tick-memoized listing (validation_runs_listing_cached) reads 100 runs per page and records truncation\". Replace the second with \"the stale re-dispatch branch's one-argument, fail-open check is not reused\". HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/11710-validation-dispatch-integration-sync.md:line 5, the Gate order bullet (\"the one listing asks for 30 runs\" and \"the stale re-dispatch branch's repo-wide 5-run check is not reused\") | severity=NIT | confidence=4\n  PROBLEM: The text describes the poller as it was before #11711. `validation_runs_listing_cached` now reads 100 runs per page and tracks truncation in `_VALIDATION_RUNS_LISTING_TRUNCATED` and `_VALIDATION_RUNS_LISTING_TRUNCATED_OLDEST`. The one-argument stale check is now project-scoped and fails open.\n  WHY: Runtime is not affected. Once folded into `agents.md`, the fragment will state the wrong page size and the wrong description of the stale check. The same advisory was raised and left unedited in earlier rounds. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/11710-validation-dispatch-integration-sync.md:line 5 (Gate order bullet) | severity=NIT | confidence=4\n  PROBLEM: The fragment still describes the code from before #11711: \"with a tracking number the one listing asks for 30 runs\" and \"the stale re-dispatch branch's repo-wide 5-run check is not reused\". The merged code reads `validation_runs_listing_cached`, which counts a read as truncated at `length >= 100` rows and records it in `_VALIDATION_RUNS_LISTING_TRUNCATED` / `_VALIDATION_RUNS_LISTING_TRUNCATED_OLDEST` (scripts/orchestrate_poll_process.sh:22112, 22126, 22153-22154). The stale check is project-scoped and fails open.\n  WHY: Runtime is not affected. Once folded into agents.md, the fragment gives the wrong page size (30 instead of 100) and the wrong description of the stale check when someone debugs an `own_run_maybe_unlisted` hold. The fix is a two-phrase wording correction.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f84b7c1727ccf1d1915330ae768377d968b41ac4fbca56075ab66015c40ad508",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12166,
+    "run_id": "52050601239",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52050601239",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227035156_f744cc810f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12166,
+    "run_id": "52050601239"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T03:51:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

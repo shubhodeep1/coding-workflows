@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12461,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12461\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12482\",\"pr_number\":12482,\"branch\":\"ai/issue-12461\",\"run_id\":\"52467383713\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52467383713\",\"changed_files\":[\"agents.d/12461-stall-claude-live-copy-hold.md\",\"changelog.d/12461-stall-claude-live-copy-hold.md\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_stall_claude_live_copy_hold.py\"]}",
+  "fingerprint": "b9aff4fb1da62bf4103d25099df8d82b8db3424f8340ba896a0bbb45723990b0",
+  "lineage": {
+    "issue_number": 12461,
+    "parent_ids": [],
+    "pr_number": 12482,
+    "run_id": "52467383713",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52467383713",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12482"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261229080008_6dcdeb6c60",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12461,
+    "level": "run",
+    "pr_number": 12482,
+    "run_id": "52467383713"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12461: https://github.com/shubhodeep1/coding-workflows/pull/12482",
+  "timestamps": {
+    "created_at": "2026-12-29T08:00:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

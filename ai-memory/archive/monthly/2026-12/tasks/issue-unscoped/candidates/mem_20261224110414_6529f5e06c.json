@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_candidate_follow.sh:890-893 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `tag_changed` branch in follow_infra_crash_check returns 0 without clearing FREEZE_AGE. The final `outcome=frozen` line (lines 1117-1119) then carries `age_secs=<old tag's age>` for a freeze whose age was never read.\n  WHY: The liveness path clears the age at line 1049 for the same `tag_changed` condition, so one reason prints two line shapes. tests/test_promote_candidate_follow.py:732 locks in the stale `age_secs=3600`. All four reviewers rated it NIT, which is mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/promote_candidate_follow.sh:890-892 | severity=NIT | confidence=4\n  PROBLEM: The `tag_changed` branch in follow_infra_crash_check returns 0 and leaves FREEZE_AGE set. The final line at 1117-1119 then emits `age_secs=` from the replaced tag. The liveness path clears it at line 1049.\n  WHY: The follower prints a freeze age it never read, and the same condition prints two line formats. tests/test_promote_candidate_follow.py test_crash_release_delete_outcomes (~732) locks in `age_secs=3600`. Fix: add `FREEZE_AGE=\"\"` before `return 0` and update the test.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/promote_candidate_follow.sh:890-893 | severity=NIT | confidence=4\n  PROBLEM: The crash-release `tag_changed` path returns with FREEZE_AGE still set. EXTEND_OUT at lines 1117-1119 then adds `age_secs=<old age>` to the final `outcome=frozen` line.\n  WHY: The liveness path prints no age for the same reason. The wrong age is only a diagnostic field and no state is affected. The test at tests/test_promote_candidate_follow.py locks in `age_secs=3600`.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_candidate_follow.sh:890-892 | severity=NIT | confidence=5\n  PROBLEM: When the tag changes during the crash-release recheck, the branch returns without clearing FREEZE_AGE. The final `outcome=frozen` emitter then includes that numeric age.\n  WHY: The line reports the age of the earlier-read tag, not the replacement freeze. The liveness recheck clears it at line 1049. The test at tests/test_promote_candidate_follow.py:732 expects the stale value.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/promote_candidate_follow.sh:890-893 | severity=NIT | confidence=4\n  PROBLEM: When the pre-delete tag recheck finds a different object, the crash path returns 0 with FREEZE_AGE still holding the old tag's age. The emit block at lines 1117-1119 then appends `age_secs=<old tag's age>` to the `outcome=frozen` line.\n  WHY: Line 1049 clears the age for the same condition on the liveness path, so the same reason prints two line shapes. tests/test_promote_candidate_follow.py:729-733 locks in `age_secs=3600`. The age shown is not the known freeze age.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ff7d85a9572f42946c51526c62a85f944cdccec3e684744cf4053826ec459a54",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11938,
+    "run_id": "51569030542",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51569030542",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224110414_6529f5e06c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11938,
+    "run_id": "51569030542"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T11:04:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

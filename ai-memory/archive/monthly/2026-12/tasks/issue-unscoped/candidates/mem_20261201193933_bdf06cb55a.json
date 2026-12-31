@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ai_engine_fallback_report.sh:396-411 | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The script detects `REPORT_IDENTITY_WORKFLOW_BY_KIND` support for `engine_fallback` by running `grep` on `HEAL_PY` (scripts/workflow_failure_heal.py), which is a fragile way to check for a feature.\n  WHY: If `HEAL_PY` is stale or lacks the `request-report-identity` function, the check can fail unexpectedly, although the script does fail open. The source severity was NIT, mapped here to low.\n- scripts/ai_engine_fallback_report.sh:337, 431 | severity=low | confidence=4\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The explicit `rm -rf -- \"${REPORT_DIR}\" 2>/dev/null || true` calls at lines 337 and 431 duplicate cleanup that the new EXIT trap at line 192 already does.\n  WHY: Nothing fails at runtime, but the redundant calls could make a future maintainer think one exit path skips the trap. The source severity was NIT, mapped here to low.\n- scripts/workflow_failure_heal.py:499-510 | severity=low | confidence=3\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: `\"implement.yml\"` is in the `REPORT_IDENTITY_WORKFLOW_BY_KIND[\"engine_fallback\"]` allowlist, but `.github/workflows/implement.yml:6584-6595` runs the reporter with `WORKFLOW_HEAL_ENABLED=false AI_ENGINE_FALLBACK_REPORT_WAITS_ONLY=true`, so it never sends an `engine_fallback` report.\n  WHY: This is a least-privilege mismatch, not a runtime defect: the allowlist accepts more workflows than can actually mint a token. The source severity was NIT, mapped here to low.\n- .github/workflows/workflow_failure_heal_non_retryable_backfill.yml:1-84 / scripts/ai_engine_fallback_report.sh:192 | severity=low | confidence=5\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The trap now deletes `${REPORT_DIR}`, including the OIDC JWT at `${REPORT_DIR}/report_identity.jwt`, on EXIT, and the new reusable workflow grants `id-token: write` for the backfill identity path.\n  WHY: Nothing fails at runtime. The trap is fail-safe and limited to the scratch dir, and the `id-token: write` grant matches `review_autofix_sweep.yml`, so the trust boundary does not grow. The source severity was NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/ai_engine_fallback_report.sh:396-411 | severity=NIT | confidence=3\n  PROBLEM: `REPORT_IDENTITY_WORKFLOW_BY_KIND` logic for `engine_fallback` is feature-detected via `grep` on `HEAL_PY` (scripts/workflow_failure_heal.py).\n  WHY: If `HEAL_PY` is stale or missing the `request-report-identity` function, the check will fail unexpectedly. The script fails open, but `grep` is a fragile way to detect a feature; trying the call and handling failure would be more robust.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/ai_engine_fallback_report.sh:lines 337 and 431 | severity=NIT | confidence=4\n  PROBLEM: The new EXIT trap at line 192 covers every exit path, so the inline `rm -rf -- \"${REPORT_DIR}\" 2>/dev/null || true` calls at lines 337 and 431 are duplicated cleanup.\n  WHY: It does not fail at runtime. The redundant calls could mislead a future maintainer into thinking one path bypasses the trap. HARDENING_SUGGESTION: drop the two explicit `rm -rf` lines (2 deletions); HARDENING_RISK_SCORE: 1.\n- scripts/workflow_failure_heal.py:lines 499-510 | severity=NIT | confidence=3\n  PROBLEM: `\"implement.yml\"` is in the `engine_fallback` allowlist, but `.github/workflows/implement.yml:6584-6595` calls the reporter with `WORKFLOW_HEAL_ENABLED=false AI_ENGINE_FALLBACK_REPORT_WAITS_ONLY=true`, so it never sends an `engine_fallback` report.\n  WHY: It does not fail at runtime. The `job_workflow_ref_mismatch` branch is never exercised; the entry is a least-privilege mismatch, not a runtime defect.\n- .github/workflows/workflow_failure_heal_non_retryable_backfill.yml:1-84 / scripts/ai_engine_fallback_report.sh:192 | severity=NIT | confidence=5\n  PROBLEM: The trap removes `${REPORT_DIR}` (holding `${REPORT_DIR}/report_identity.jwt`) on EXIT, which shortens how long the token lives. The reusable workflow grants `id-token: write` only for the backfill identity path.\n  WHY: It does not fail at runtime. The trap is fail-safe and scoped to the scratch dir; the `id-token: write` grant matches `review_autofix_sweep.yml` (#10476 plan \u00a73) and does not expand the trust boundary.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0db3847f893c578683576db37a420bcbefc9e557037df1a8b475b1954868aab6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10491,
+    "run_id": "46714819365",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46714819365",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201193933_bdf06cb55a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10491,
+    "run_id": "46714819365"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 4 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T19:39:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

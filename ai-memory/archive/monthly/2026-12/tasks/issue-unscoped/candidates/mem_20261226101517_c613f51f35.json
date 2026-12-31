@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Then update the switch sentence in agents.d/11420-merge-lease-not-ready-handback.md and changelog.d/11420-merge-lease-not-ready-handback.md to say the repository variable now reaches it.\"\n  expected_change_site: CHANGELOG.md:8139 (the folded #11420 changelog entry under \"## [Unreleased]\"; changelog.d/11420-merge-lease-not-ready-handback.md no longer exists)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: Neither the PR diff nor the last-run diff touches CHANGELOG.md, CHANGELOG.md:8139 still says \"It is not yet passed through the workflow `env:` blocks, so a repository variable does not reach it.\", the agents-side sentence at agents.md:3568 was fixed but this one was not, so it will contradict changelog.d/11723-queue-ready-only-var.md once folded. Severity NIT. Mitigating factors noted: CHANGELOG.md is outside the issue's files_touched grant (changelog.d/*), and round 1 recorded this as non-blocking.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP:\n  Requirement: \"Then update the switch sentence in agents.d/11420-merge-lease-not-ready-handback.md and changelog.d/11420-merge-lease-not-ready-handback.md to say the repository variable now reaches it.\"\n  Expected change site: CHANGELOG.md:8139, under \"## [Unreleased]\". That section starts at CHANGELOG.md:8 and runs until \"## [v1.1.0]\" at line 15906. The changelog.d/11420 fragment has already been folded into CHANGELOG.md; changelog.d/11420* no longer exists.\n  Evidence of absence: Neither the PR diff nor the last-run diff touches CHANGELOG.md. Line 8139 still reads: \"`MERGE_LEASE_QUEUE_READY_ONLY_ENABLED=false` (default `true`, read by the helper) restores the old behaviour. It is not yet passed through the workflow `env:` blocks, so a repository variable does not reach it.\" The last run fixed the matching folded sentence on the agents side (agents.md:3568) but not this one. When changelog.d/11723-queue-ready-only-var.md is folded into the same Unreleased section, the release notes will contradict each other. Mitigating factors: the new 11723 fragment does state the new behaviour, and CHANGELOG.md is outside the issue's files_touched grant (changelog.d/*). Round 1 recorded this as non-blocking (one reviewer); this pass agrees.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"Then update the switch sentence in agents.d/11420-merge-lease-not-ready-handback.md and changelog.d/11420-merge-lease-not-ready-handback.md to say the repository variable now reaches it.\"\n  Expected change site: The existing folded changelog entry in CHANGELOG.md:8139, corresponding to the requested changelog fragment.\n  Evidence of absence: No changelog.d/11420 fragment exists in the checkout, and the PR does not modify CHANGELOG.md. Its line 8139 still says the switch \"is not yet passed through the workflow `env:` blocks, so a repository variable does not reach it,\" contradicting the new changelog.d/11723 entry.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP:\n  Requirement: \"Then update the switch sentence in agents.d/11420-merge-lease-not-ready-handback.md and changelog.d/11420-merge-lease-not-ready-handback.md to say the repository variable now reaches it.\"\n  Expected change site: CHANGELOG.md line 8139 (the folded #11420 fragment; the source file changelog.d/11420-merge-lease-not-ready-handback.md no longer exists, it was folded and deleted at release/sync time).\n  Evidence of absence: CHANGELOG.md:8139 still reads \"`MERGE_LEASE_QUEUE_READY_ONLY_ENABLED=false` (default `true`, read by the helper) restores the old behaviour. It is not yet passed through the workflow `env:` blocks, so a repository variable does not reach it.\" Neither the PR diff nor the last run diff touches CHANGELOG.md. The last run fixed the mirrored sentence on the agents side (agents.md:3568) but not the changelog side, so once changelog.d/11723-queue-ready-only-var.md folds into the same Unreleased section the release notes will contradict themselves. Mitigating constraints: CHANGELOG.md is outside the issue's files_touched grant (which covers changelog.d/* only), \u00a720 forbids direct CHANGELOG.md edits with no correction carve-out, and one fragment per PR is already shipped. Round 1 recorded this as non-blocking (single reviewer); re-raised only because the last run fixed the agents half and left the changelog half inconsistent.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "cea7b457a82bc24d84a8e1181356ac80d1009ae708e3a393e5896daa92d472d3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12137,
+    "run_id": "51929779201",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51929779201",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226101517_c613f51f35",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12137,
+    "run_id": "51929779201"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T10:15:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

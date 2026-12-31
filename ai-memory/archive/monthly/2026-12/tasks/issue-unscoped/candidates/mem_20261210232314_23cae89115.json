@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR acceptance criteria require `tests/test_lint_grant_flags_automation_globs`, `test_lint_grant_ignores_exact_and_non_automation_entries`, and `test_lint_grant_cli_output_format` to be red on base.\n  expected_change_site: `tests/test_files_touched_scope_guard.py` and the acceptance test gate.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description marks all three checks \u201cunmet (passes on base),\u201d so this acceptance criterion is not satisfied. (SEVERITY: NIT. anthropic_claude-opus-5_5 explicitly declined this item: the three new tests call `guard.files_touched_glob_grant_findings` and run `--lint-grant`, neither of which exists on the merge-base, so the tests cannot pass there.)\n- requirement: The PR acceptance criteria list `tests/test_support_script_single_source.py` as a required test.\n  expected_change_site: The PR test gate.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description marks this test \u201cnot run.\u201d (SEVERITY: NIT. anthropic_claude-opus-5_5 explicitly declined this item: the test's assertions are satisfied by the current layout and CI reports 0 failures on the head.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Note: The last run added only four comment lines to `.github/workflows/clarify.yml` (lines 1229-1232) and they change no behaviour. The comment records an accepted, advisory-only duplicate-post race caused by the release-marker concurrency group at line 60. The comment does not name the partial-delivery restart marker; this is a wording gap only and was already set aside in an earlier round.\n- Note: The new `for f in files_touched_scope_guard.py; do` loop is inside the `# support-scripts-legacy:begin` / `:end` region (clarify.yml lines 534-641), so `tests/test_support_script_single_source.py` (test lines 215-222, 265-274, 301) is satisfied. The PR head shows 0 failed check-runs.\n- Note: Every deliverable in issue #10996 is present. The reviewer did not adopt pass 1's acceptance-table items (\"Unmet (passes on base)\" and \"Not run\") because they describe test-gate bookkeeping, not missing code.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: The PR acceptance criteria require `tests/test_lint_grant_flags_automation_globs`, `test_lint_grant_ignores_exact_and_non_automation_entries`, and `test_lint_grant_cli_output_format` to be red on base.\n  Expected change site: `tests/test_files_touched_scope_guard.py` and the acceptance test gate.\n  Evidence of absence: The PR description marks all three checks \u201cunmet (passes on base),\u201d so this acceptance criterion is not satisfied.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- TASK_GAP\n  Requirement: The PR acceptance criteria list `tests/test_support_script_single_source.py` as a required test.\n  Expected change site: The PR test gate.\n  Evidence of absence: The PR description marks this test \u201cnot run.\u201d\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Note: The last run diff adds only four comment lines (.github/workflows/clarify.yml:1229-1232). The comment's claim is accurate: clarify.yml:60 adds the `-release-<comment.id>` suffix. The residual risk of a duplicate post was already accepted, and the comment changes no behavior.\n- Note: All deliverables for issue #10996 are present (scripts/files_touched_scope_guard.py ~2735-2749, clarify.yml ~1217-1302, plan.yml ~3754-3811, `FILES_TOUCHED_GLOB_LINT_ENABLED` default-on, unit and contract tests, README, changelog, agents fragments, staging). No gaps.\n- Note: The jq renderers use `[split(\"\\n\")[] | capture(...)]` (clarify.yml:1274, plan.yml:3779), and the trailing empty element was examined. The contract test runs this path with real jq and asserts `outcome=posted`, and CI has 0 failures, so no defect is reported.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "feeb5293bb0c40cfc34309a6abb581b4bd12f36aeeee7375511ccb962faa05c5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10999,
+    "run_id": "48667655583",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48667655583",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210232314_23cae89115",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10999,
+    "run_id": "48667655583"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-10T23:23:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

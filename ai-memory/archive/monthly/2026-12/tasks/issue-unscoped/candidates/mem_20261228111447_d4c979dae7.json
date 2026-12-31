@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1731-1735 (callee `_baseline_target_statuses` 1583-1591) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: When `plan_units(repo, base_selection)` (line 1591) raises `HardEndReached`, the `except HardEndReached:` handler in run_gate sets `base_statuses = {target: {\"base\": \"unverified\"} for target, _path, _name in base_targets}`, which throws away the `{\"base\": \"not_run\", \"base_reason\": \"absent_on_base\"}` entries that `_baseline_target_statuses` had already recorded (line 1586).\n  WHY: If the hard end passes between the head run and the done-check baseline re-run, a red-on-base target whose test file is new in the PR shows `base: unverified` instead of `not_run/absent_on_base` in the Acceptance table. The overall status, failures, `ran`, `inherited` and the unverified lists stay correct, so only per-target detail is lost. All four reviewers rated it NIT, mapped here to low. The suggested ~3-4 line fix is to reuse the `(baseline / path).is_symlink() or not (baseline / path).is_file()` check in the handler, or to wrap the plan_units call in its own try inside `_baseline_target_statuses`, and then mirror the change to the live copy `.claude/hooks/prepush_affected_tests.py`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1731-1735 (callee _baseline_target_statuses 1583-1588, plan_units at 1591; the live copy .claude/hooks/prepush_affected_tests.py is the same byte-for-byte copy) | severity=NIT | confidence=3\n  PROBLEM: `_baseline_target_statuses` works out which targets are absent on base before it calls plan_units. When plan_units raises HardEndReached, the partial \"out\" dict is lost and the handler marks every base target \"unverified\", including targets already known to be absent on base.\n  WHY: Only the per-target Acceptance detail gets worse; the overall status and the failures, inherited and unverified lists are still correct. Fix (about 3 lines): keep absent_on_base in the handler for targets where `(baseline / path).is_symlink() or not (baseline / path).is_file()`, or move the plan_units call into its own try. The same item is repeated as HARDENING_SUGGESTION at lines 1733-1735 (HARDENING_RISK_SCORE: 1) (2 related items).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1583-1591 (run_gate `except HardEndReached:` handler; the live copy .claude/hooks/prepush_affected_tests.py has the same content) | severity=NIT | confidence=3\n  PROBLEM: When `plan_units` raises `HardEndReached`, the partial `out` dict is lost and the handler marks every base target `unverified`, including targets already known to be absent from the baseline tree.\n  WHY: A red-on-base target whose test file is new in the PR reports `base: unverified` instead of `not_run/absent_on_base`. The result is conservative (unverified, not a false pass); status, failures and the `plan_units`/`hard_end_reached` entry are still correct. Fix (about 3 lines): reuse the `(baseline / path).is_symlink() or not (baseline / path).is_file()` check.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1731-1735 (`_baseline_target_statuses()` at 1583-1591) | severity=NIT | confidence=4\n  PROBLEM: If baseline planning raises `HardEndReached`, the handler marks every target `base: unverified` and discards any `absent_on_base` results that `_baseline_target_statuses()` had already recorded.\n  WHY: In a done-check with one target absent from the baseline and one present on it, a hard end during `plan_units()` makes the absent target's Acceptance result show `unverified` instead of `not_run` with `base_reason: absent_on_base`.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1731-1735 (run_gate handler; callee `_baseline_target_statuses` lines 1583-1591, absent_on_base set at line 1586) | severity=NIT | confidence=4\n  PROBLEM: The `except HardEndReached:` handler builds `base_statuses = {target: {\"base\": \"unverified\"} for target, _path, _name in base_targets}`, which discards the `absent_on_base` entries stored before `plan_units` raised at line 1591.\n  WHY: Running `test_hard_end_while_planning_the_baseline_target_rerun_keeps_collected_results` with an extra target that is absent on base gives `{\"head\": \"pass\", \"base\": \"unverified\"}` for that target. Overall status, failures, `ran` and `inherited` stay correct. Fix (3-4 lines): pre-seed absent-on-base targets using the `(baseline / path).is_symlink() or not (baseline / path).is_file()` check, apply it in the template and mirror it to the live copy. The same item is repeated as HARDENING_SUGGESTION at lines 1733-1735 (HARDENING_RISK_SCORE: 1) (2 related items).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2775a6fbd6ea4017b01253f9ed4588f0e439ef71b9e7b816a5a06e1a9d5277c8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12304,
+    "run_id": "52279663381",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52279663381",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228111447_d4c979dae7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12304,
+    "run_id": "52279663381"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T11:14:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

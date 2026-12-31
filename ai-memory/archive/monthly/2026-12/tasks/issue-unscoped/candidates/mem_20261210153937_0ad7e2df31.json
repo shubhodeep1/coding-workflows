@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:555 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `review / gate` check (run 48559338233, job 149197482935, head d1e84067) failed because the protected-main support-ref lookup `gh_api_retry repos/shubhodeep1/coding-workflows/branches/main` got HTTP 403 on the core bucket, gave up and exited with code 75.\n  WHY: The gate step stops before support-ref resolution and before the reviewers run, so the failure comes from infrastructure (rate limit or auth) and none of the PR's hunks touch it; all three reviewers rated it NIT (mapped here to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/review_autofix.yml:line 555, `support_main_json=\"$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)\"` | severity=NIT | confidence=4\n  PROBLEM: The only failed check on head d1e84067 is the review gate's own support-ref lookup, which logs `GH_API_RETRY outcome=gave_up kind=primary bucket=core status=403 ... endpoint=repos/shubhodeep1/coding-workflows/branches/main` and then `Process completed with exit code 75`. Neither the PR diff nor the last run's diff touches this workflow.\n  WHY: The gate step ends before it resolves the support ref, so the check is red for an infrastructure reason; a re-run after the rate limit resets should clear it, and no PR file needs to change.\n- tests/test_stall_recovery_pr_lookup.py:the `gh()` stub in `test_queue_progress_read_once_per_base_per_process` | HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1)\n  PROBLEM: The stub ignores the `--jq` argument and returns the raw fixture, so no test exercises the projection added in the last run.\n  WHY: A typo in that filter would turn every real read into `error` and would only show up in production as hold lapses. Suggested fix: pipe the fixture through `jq \"<the filter argument>\"` when `--jq` is passed, or add a case that checks the filter on array and object inputs (4-6 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/review_autofix.yml:Line 555, protected-main lookup | severity=NIT | confidence=5\n  PROBLEM: The supplied `review / gate` check failed when this lookup returned HTTP 403, and `gh_api_retry` exited with code 75.\n  WHY: The failed assignment ends the step before support-ref resolution and reviewer execution; the failure lies outside this PR's changes and does not show a defect in the changed code.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/review_autofix.yml (review / gate check run, run 48559338233, job 149197482935, head sha d1e840678fac6143ae83960c5a61cbf4ebaaca90):gate support-ref resolution step; log shows `GH_API_RETRY outcome=gave_up kind=primary bucket=core status=403 attempt=1/5 wait_secs=1025 endpoint=repos/shubhodeep1/coding-workflows/branches/main` followed by `##[error]Process completed with exit code 75` | severity=NIT | confidence=3\n  PROBLEM: The only failed check run on the PR head is the review gate's own GitHub API 403 while resolving the protected-main support ref. No PR hunk touches the gate, support-ref resolution or any workflow file.\n  WHY: The gate step uses up its retry budget on a 403 from `branches/main` and exits 75 before the reviewers run. The `container_rc_137` pre-push test gate result has the same cause: infrastructure, not a defect from this change.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "89c1e80a7f851b6e75e60a04ad2552fe150a29fd2e7481964fd129836060d66e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11062,
+    "run_id": "48569529194",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48569529194",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210153937_0ad7e2df31",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11062,
+    "run_id": "48569529194"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T15:39:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

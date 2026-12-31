@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal.py:11517-11520 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_heal_source_step_bound_ids` unions labels from every failed runtime job containing the selected step name, not just the first failed job. When two jobs fail on same-named steps, both jobs' `run:` bodies are bound and scanned.\n  WHY: Scripts used only by the other job can enter the frozen heal scope. Severity disagreement: openai_gpt-6-luna rated it MAJOR. The other two reviewers rated it NIT, and the highest rating is used here.\n- scripts/workflow_failure_heal.py:11535-11537 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `heal_scope_linked_workflow_paths` docstring says the `run:` body of \"every matched step\" is appended. The code at 11639-11646 appends only steps whose `id(step)` is in `bound_step_ids`.\n  WHY: The docstring contradicts the code and could mislead future callers. This does not fail at runtime. Both reviewers rated it NIT.\n- scripts/workflow_failure_heal.py:11519 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The matrix-suffix strip regex also removes a literal trailing \"(...)\" from a job's own name (for example `Tests (unit)` becomes `Tests`). This was raised as a hardening suggestion, and the confidence value is assumed because the source states none.\n  WHY: The binding misses and falls back to the single-owner or fail-closed path, so the scope is narrower than intended but still safe.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/workflow_failure_heal.py:11517-11520 | severity=low (NIT) | confidence=3\n  PROBLEM: `_heal_source_step_bound_ids` binds every failed job with a same-named step. The selected step belongs to only one job, so bodies from other jobs widen the scope.\n  WHY: Up to 4 scripts named only by the second job can fill the frozen scope ahead of the subject reserve. The reviewer suggests `chosen = (failed or with_step)[:1]`.\n- scripts/workflow_failure_heal.py:11535-11537 | severity=low (NIT) | confidence=4\n  PROBLEM: The `heal_scope_linked_workflow_paths` docstring still says \"every matched step\", which contradicts the code at 11639-11646.\n  WHY: The docstring could mislead future callers. This is not a runtime failure.\n- Hardening: scripts/workflow_failure_heal.py:11519 (matrix-suffix strip regex)\n  PROBLEM: The regex strips a literal trailing \"(...)\" from a job name such as `Tests (unit)`.\n  WHY: The binding misses and falls back to fail-closed, which is safe but narrower. The suggested fix is to add both the raw and stripped forms to `labels`. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/workflow_failure_heal.py:11517-11520 | severity=high (MAJOR) | confidence=5\n  PROBLEM: The job-binding logic unions labels from every failed runtime job containing the selected step name. `_linked_scope_step_name` picks a step name, not a unique job.\n  WHY: Scripts from a different failed job's same-named step are added to the frozen heal scope, so the heal can edit a script used only by the other job. HARDENING_RISK_SCORE: 4.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/workflow_failure_heal.py:11535-11536 (vs 11639-11646) | severity=low (NIT) | confidence=4\n  PROBLEM: The `heal_scope_linked_workflow_paths` docstring says bodies of \"every matched step\" are appended, but the code appends only steps in `bound_step_ids`.\n  WHY: This is a doc/code contract mismatch with no runtime failure.\n- scripts/workflow_failure_heal.py:11518-11520 | severity=low (NIT) | confidence=3\n  PROBLEM: The helper docstring says \"the failed job\" (singular), but the code aggregates labels from every failed job containing the selected step name. With two jobs whose same-named step failed, both jobs' bodies join the frozen scope.\n  WHY: The reviewer downgraded this from the pass-1 MAJOR rating. Every body still comes from a step that failed in the same run, and the paths still pass `_safe_heal_path`. The change also narrows the pre-fix behaviour.\n- Hardening: scripts/workflow_failure_heal.py:11519 (`labels` construction)\n  PROBLEM: The matrix-suffix strip also removes a literal trailing parenthesized group from a job name such as `Tests (unit)`.\n  WHY: The binding then fails and falls back to the single-owner path or adds nothing. The suggested fix is to add both the raw and stripped forms to `labels`. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b5abb417c8ad8eda49c2e24c425f0b25b2ccabce200bc30e70be59b201bd3e4d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11229,
+    "run_id": "49086035894",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49086035894",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213082918_89b2e39806",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11229,
+    "run_id": "49086035894"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-13T08:29:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

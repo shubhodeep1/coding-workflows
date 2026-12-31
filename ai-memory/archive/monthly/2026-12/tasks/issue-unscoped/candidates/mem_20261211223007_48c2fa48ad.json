@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11144 acceptance criteria 1-2: read the tests-system-python (28) and (5) job durations and the \"Promote cycle unit tests (moved part 1)\" / \"(moved part 3)\" step durations from at least 3 main CI runs completed after PR #11127, and cite run ids and durations in the tests-system-python header comment and the comments above the part 1 and part 3 steps (criterion 3 rebalance and MOVED_PROMOTE_10894_STEPS depends on this data)\n  expected_change_site: .github/workflows/ci.yml: tests-system-python header comment (around lines 3196-3218), comment above \"Promote cycle unit tests (moved part 1)\" (around lines 5563-5574), comment above \"Promote cycle unit tests (moved part 3)\" (around lines 5730-5739)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: No hunk in the PR diff or last-run diff adds a post-#11127 run id or measured duration, the only run id cited is 48736637967 (pre-#11127), the new comments say the legs are \"not yet measured on main\", test_promote_11144_timing_comments_name_the_monitor (tests/test_ci_poll_test_sharding.py:9612) checks only \"#11144\" and \"budget-watch\", and the PR body still says \"Closes .../issues/11144\" so merge would close the issue with the gap open (suggested fix: \"Refs #11144\" or a follow-up issue owning the 3-run measurement). Severity MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\nTASK_GAP\nRequirement: Issue #11144 acceptance criteria 1-2. Read the \"tests-system-python (28)\" and \"tests-system-python (5)\" job durations, and the \"Promote cycle unit tests (moved part 1)\" and \"(moved part 3)\" step durations, from at least 3 main CI runs that completed after PR #11127. Cite those run ids and durations in the tests-system-python header comment in .github/workflows/ci.yml and in the comments above the part 1 and part 3 steps. Criterion 3 depends on that data.\nExpected change site: three comments in .github/workflows/ci.yml: the tests-system-python header comment (around lines 3196-3218), the comment above \"Promote cycle unit tests (moved part 1)\" (around lines 5563-5574), the comment above \"Promote cycle unit tests (moved part 3)\" (around lines 5730-5739)\nEvidence of absence: No hunk in the PR diff or last-run diff adds a run id or measured duration from after #11127; the only run id cited is 48736637967, which predates #11127. New comment text says the measurement is missing. test_promote_11144_timing_comments_name_the_monitor in tests/test_ci_poll_test_sharding.py checks only for \"#11144\" and \"budget-watch\". The PR body still says \"Closes .../issues/11144\".\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP\nRequirement: Acceptance criteria 1 and 2 require measured job and step durations from at least three main CI runs completed after PR #11127, with their run IDs and durations cited in the `tests-system-python` header and comments above parts 1 and 3.\nExpected change site: `.github/workflows/ci.yml`, the `tests-system-python` header comment and comments above \"Promote cycle unit tests (moved part 1)\" and \"(moved part 3)\".\nEvidence of absence: The PR diff contains no post-#11127 run IDs or measured durations. The comments say the legs have not yet been measured and name future `budget-watch` warnings as a rebalance trigger. The PR description still says it closes issue #11144.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP\nRequirement: Issue #11144 acceptance criteria 1 and 2: read the `tests-system-python (28)` and `(5)` job durations and the \"Promote cycle unit tests (moved part 1)\" / \"(moved part 3)\" step durations from at least 3 main CI runs that completed after PR #11127 merged, and cite them in the header comment and the comments above parts 1 and 3. Criterion 3 depends on this data.\nExpected change site: `.github/workflows/ci.yml` header comment of the `tests-system-python` job (lines 3196-3218) and the comments above part 1 (lines 5563-5574) and part 3 (lines 5730-5739).\nEvidence of absence: Neither the PR diff nor the last-run diff adds any post-#11127 run id or measured duration. The header cites only run 48736637967 (pre-#11127). The new comments say \"No main run after #11127 had finished when #11144 was planned, so legs 28 and 5 have not yet been measured with their part\" and \"these projections are not yet measured on main\". test_promote_11144_timing_comments_name_the_monitor (tests/test_ci_poll_test_sharding.py:9612) asserts only \"#11144\" and \"budget-watch\". The deferral came only from the sandbox's lack of Actions API access. The PR description still says \"Closes .../issues/11144\"; fix is \"Refs #11144\" or a follow-up issue owning the 3-run measurement.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "afd75592f0c46c11d9c4e7509da43057afe52e33d32940619d00291159b29902",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11145,
+    "run_id": "48887571554",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48887571554",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211223007_48c2fa48ad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11145,
+    "run_id": "48887571554"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T22:30:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

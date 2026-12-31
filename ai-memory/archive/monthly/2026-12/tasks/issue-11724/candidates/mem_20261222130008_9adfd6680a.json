@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: REFRAME\n\nRATIONALE:\nQ1: Option A won't work. The hold message `plan.yml` posts for `heal_scope_plan_out_of_scope` (lines 3794-3795) says \"`/approved` alone does not help\". The reason is that implementation commits only files inside this issue's heal scope marker (`.github/workflows/implement.yml`, `tests/**`, `changelog.d/*.md`). The design in `docs/plans/heal-scope-linked-runs-script-closure-plan.md` (lines 188, 193 and 336) also rules out widening or re-issuing a heal from clarify, and editing the marker is refused by design. Option B would add a test that stays red, or a test-only change that records the defect as healed while it is still live. The root cause is in `scripts/` and I confirmed it at this ref: `scripts/codex_stall_guard.sh:473` still arms `threading.Timer(0.5, ...)`, while the guard's own kill path uses `STALL_KILL_GRACE_SECS` (default 30, line 189). `scripts/codex_thread_reuse.sh:552` and `:686` still use `--kill-after=5s`. So the right result is C's route (fix it through an ordinary, non-heal issue), reached through the plan gate hold rather than by any pipeline step that closes or files issues.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: reframe\n  inputs:\n    - `scripts/codex_stall_guard.sh`: lines 83, 157, 189 (`CODEX_STALL_KILL_GRACE_SECONDS` read as `STALL_KILL_GRACE_SECS`), lines 451-475 (`_forward_signal` with `Timer(0.5, _kill_child_group_if_running)` at 473), lines 526 and 591 (the existing 30 s stall-kill grace)\n    - `scripts/codex_thread_reuse.sh`: line 552 (codex `timeout --kill-after=5s`) and line 686 (Claude `timeout --kill-after=5s`)\n    - `tests/test_codex_stall_guard_scripts.py` (exists; this is where the regression test goes)\n    - `scripts/files_touched_scope_guard.py`: lines 2236-2239 (any planned path outside the heal scope gets `heal_scope_plan_out_of_scope`)\n    - `.github/workflows/plan.yml`: lines 3794-3795 (the hold text that sends the fix to an ordinary issue)\n    - the heal scope marker in the issue body: `paths=.github/workflows/implement.yml,tests/**,changelog.d/*.md`\n  steps:\n    - The planner writes the full root-cause plan, unchanged from the diagnosis. Its Files section lists exactly `scripts/codex_stall_guard.sh`, `scripts/codex_thread_reuse.sh`, `tests/test_codex_stall_guard_scripts.py` and one `changelog.d/<issue>-*.md` fragment.\n    - Change 1: in `_forward_signal`, the escalation timer uses `STALL_KILL_GRACE_SECS` instead of the literal `0.5`. `_kill_child_group_if_running` stays as the bounded fallback. No env var, identifier or log prefix is renamed.\n    - Change 2: both `--kill-after` values (lines 552 and 686) become longer than the guard grace, for example `$(( ${CODEX_STALL_KILL_GRACE_SECONDS:-30} + 15 ))s`. Invalid values fall back to the same default the guard uses. The plan notes that this fits inside the existing 120 s cleanup reserve in the implement step and does not raise the budget.\n    - Change 3: a regression test runs `codex_stall_guard.sh` around a child that traps TERM, sleeps about 2 s and then writes a marker file, all under `timeout --kill-after=<grace>`. It asserts rc 124 and that the marker file exists. This test fails on the current code and passes with the fix.\n    - The plan says plainly in its body that the root-cause files `scripts/codex_stall_guard.sh` and `scripts/codex_thread_reuse.sh` are outside this heal's verified scope marker. It says the plan gate is expected to hold the plan with `heal_scope_plan_out_of_scope`, and that the fix should go through an ordinary (non-heal) issue as the hold message describes.\n    - The planner does not ship a test-only subset inside the scope. A red test would break CI, and a skipped or xfail test would let the heal read as resolved while timed-out attempts still lose their sandbox edits.\n    - No step posts comments, closes this issue, files a new issue, or edits the issue body or the scope marker.\n  replaces_acceptance_criterion: Option A's \"an operator accepts the hold and approves by hand\" and Option C's \"close this heal issue\". Both are replaced by: a complete root-cause plan that names the out-of-scope paths so the existing plan gate holds it and its hold message hands delivery to an ordinary issue.\n  equivalence_argument: The intent is that the 0.5 s SIGKILL write-back loss gets fixed without weakening any guard. The plan gate's hold is the repo's built-in route for a heal whose fix lies outside its scope. Planning the full fix gives that route a ready plan to carry over. A narrower in-scope plan would either fail CI or wrongly mark the defect as healed.\n  reversibility: If a maintainer disagrees, `/reclarify` can request a different in-scope plan. If the heal-scope rescope scan, or a later regeneration of the scope that adds the failing step's scripts, puts both `scripts/` paths in scope, the same plan passes the gate unchanged. Nothing in the repository is changed by this decision itself.",
+  "fingerprint": "29529b9924d17536f5f4376104cc9359271b3508f96d5fd7e87a4acac3e775ed",
+  "lineage": {
+    "issue_number": 11724,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51062165300",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51062165300",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11724"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261222130008_9adfd6680a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11724,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51062165300"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11724",
+  "timestamps": {
+    "created_at": "2026-12-22T13:00:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

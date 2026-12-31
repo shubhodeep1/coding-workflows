@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .claude/hooks/gh_api_write_guard.py:346 | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The allowlisted field name is `labels`, but `gh api` commonly sends arrays as `labels[]`, so the allowlist may be brittle.\n  WHY: Reported severity NIT. Another reviewer (z-ai_glm-5_3-flash) verified that normalization at .claude/hooks/gh_api_write_guard.py:917 already strips the array suffix, so the concern is likely already handled.\n- changelog.d/10455-gh-api-guard-routine-issue-create.md:8 | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The changelog describes the endpoint as `POST repos/<owner>/<repo>/issues`, while the guard allowlist uses the internal normalized `^issues$` regex.\n  WHY: Reported severity NIT. It has no runtime effect and is a documentation-clarity concern only. z-ai_glm-5_3-flash judged it not a defect.\n- CI signal (no code site):check run `copilot-pull-request-reviewer` (run 46593426464, job 142456597390) | severity=low | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  PROBLEM: The check run failed with an empty summary and a 0-byte log tail, and it cannot be mapped to any hunk in the diff.\n  WHY: Reported severity NIT. The cause is unknown, and a real pipeline failure could go unaccounted for.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .claude/hooks/gh_api_write_guard.py:346 | severity=NIT | confidence=3\n  PROBLEM: The allowlisted field name is `labels`, but `gh api` commonly sends arrays as `labels[]`.\n  WHY: Without explicit normalization, issue creation with `labels[]` could fall back to prompting and stall unattended tasks. Suggested fix: allow both `labels` and `labels[]` (HARDENING_RISK_SCORE: 1).\n- changelog.d/10455-gh-api-guard-routine-issue-create.md:8 | severity=NIT | confidence=3\n  PROBLEM: The changelog describes the endpoint as `POST repos/<owner>/<repo>/issues`, while the guard allowlist uses the normalized `^issues$` regex.\n  WHY: No runtime effect, but it can confuse readers mapping the documented endpoint to the implementation.\n- CI_FAILURE_NOTE: The check run `copilot-pull-request-reviewer` (run 46593426464, job 142456597390) failed with an empty summary and a 0-byte log tail. The reviewer says the editor should investigate whether it is a regression.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- CI signal (no code site):check run `copilot-pull-request-reviewer` on head SHA bafed0c62580070072a240728a5a5a040192bd41 (run 46593426464, job 142456597390) | severity=NIT | confidence=2\n  PROBLEM: The failed check run cannot be mapped to any hunk in the diff, and its failure cause is unknown from the inlined context.\n  WHY: If it is a real pipeline failure rather than a Copilot reviewer-app transport error, one required signal is unaccounted for, so the editor should inspect the run logs before merging.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "28044e62dad208292ef4b6152b5f1f7a9c612615c871ac67cbba4238e18d940e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10455,
+    "run_id": "46591220176",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46591220176",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201091148_9965ddfe4f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10455,
+    "run_id": "46591220176"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T09:11:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

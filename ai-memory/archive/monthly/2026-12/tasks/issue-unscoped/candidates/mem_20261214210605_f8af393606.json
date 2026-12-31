@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/plan.yml:2926-2932 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above the wait-reason parsing still says \"page at WARNING instead of CRITICAL\", but the wait branch now logs level=DEBUG (line 3003) and sets PLAN_BLOCKED_TG_LEVEL=\"DEBUG\" (line 3005).\n  WHY: No runtime effect, but a later editor trusting the comment could restore WARNING and bring back the alert-inbox noise behind #11294. Reviewers rated it NIT.\n- agents.md:6246, agents.md:2333 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The contractual log-prefix registry entry for PLAN_BLOCKED_WAIT (line 6246) and the Workflow architecture paragraph (line 2333) still document level=WARNING, while plan.yml:3003 emits level=DEBUG and plan.yml:3005 sends the Telegram alert at DEBUG.\n  WHY: The documented contract of a registered log prefix no longer matches its output, so anyone filtering on level=WARNING never matches a live line. Severity disagreement: anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash rated it MAJOR, and openai_gpt-6-luna rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR changes the PLAN_BLOCKED_WAIT log line to level=DEBUG. That prefix is recorded in the contractual log-prefix registry, so the documentation must be updated, as an agents.d/ fragment under \u00a725 or a direct correction of existing text.\n  expected_change_site: agents.md:6246 (Stable log prefixes registry) and agents.md:2333 (Workflow architecture paragraph), or an agents.d/11294-plan-wait-alert-debug.md fragment targeting those sections\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: pr_changed_files.txt lists only .github/workflows/plan.yml, changelog.d/11294-plan-wait-alert-debug.md and tests/test_plan_blocked_wait_on_pr.py, and no agents.md hunk or agents.d/ fragment exists, so both passages still say level=WARNING while plan.yml:3003 emits level=DEBUG.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/plan.yml:2926-2932 | severity=NIT | confidence=5\n  PROBLEM: The comment above PLAN_BLOCKED_WAIT_PR=\"\" says \"page at WARNING instead of CRITICAL\", but the code now uses DEBUG (line 3003 logs level=DEBUG, line 3005 sets PLAN_BLOCKED_TG_LEVEL=\"DEBUG\").\n  WHY: Runtime behaviour is unaffected, but a later editor trusting the comment could restore WARNING and bring back the noise behind #11294.\n- agents.md:6246, agents.md:2333 | severity=MAJOR | confidence=4\n  PROBLEM: PLAN_BLOCKED_WAIT is registered under \"Stable log prefixes (contractual)\" (agents.md:7024), but both agents.md passages still document level=WARNING while plan.yml:3003 and plan.yml:3005 now use DEBUG.\n  WHY: The documented contract no longer matches the output, so log filters on \"level=WARNING\" never match. No script parses the line, so no code breaks.\n- TASK_GAP\n  Requirement: The PR description says \"the wait-on-PR branch sends its alert at DEBUG and logs PLAN_BLOCKED_WAIT ... level=DEBUG\". The log line's format is recorded in the contractual registry, so the documentation must be updated too.\n  Expected change site: agents.md:6246 (Stable log prefixes registry entry) and agents.md:2333 (Workflow architecture paragraph)\n  Evidence of absence: pr_changed_files.txt lists only plan.yml, changelog.d/11294-plan-wait-alert-debug.md and tests/test_plan_blocked_wait_on_pr.py. No hunk touches agents.md and no agents.d/ fragment exists.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/plan.yml:2929-30, agents.md:2333, agents.md:6246 (code reference: plan.yml:3003-05) | severity=NIT | confidence=5\n  PROBLEM: The behavior change leaves the adjacent workflow comment and the documented log contract describing the old alert level.\n  WHY: The branch now logs DEBUG, not the WARNING described. This misleads readers and causes no runtime failure.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/plan.yml:2926-2932 (comment block) vs 2999-3005 (wait branch) | severity=NIT | confidence=5\n  PROBLEM: The comment still says \"Say so, and page at WARNING instead of CRITICAL\", but the wait branch emits level=DEBUG (line 3003) and sets PLAN_BLOCKED_TG_LEVEL=\"DEBUG\" (line 3005).\n  WHY: No runtime failure, but an editor trusting the comment could restore WARNING and reintroduce the alert-inbox noise fixed for #11294.\n- agents.md:6246, agents.md:2333 (also plan.yml:3003) | severity=MAJOR | confidence=5\n  PROBLEM: The registry bullet and the architecture paragraph still say level=WARNING, but the emitted line is level=DEBUG (plan.yml:3003) and the Telegram send is at DEBUG (plan.yml:3005).\n  WHY: No script parses PLAN_BLOCKED_WAIT, so nothing breaks today, but readers and log-analysis tooling will never match a live line, and the docs wrongly say the alert pages a person.\n- TASK_GAP\n  Requirement: Per \u00a725 (\"agents.md Fragments\") and the \"Stable log prefixes (contractual)\" contract in agents.md, a PR that changes a contractually documented log line ships the agents-file update as an agents.d/<issue>-<slug>.md fragment in the same PR.\n  Expected change site: an agents.d/11294-plan-wait-alert-debug.md fragment with blocks targeting \"## Stable log prefixes (contractual)\" (the PLAN_BLOCKED_WAIT bullet at agents.md:6246) and \"## Workflow architecture\" (the paragraph at agents.md:2333), flipping both from level=WARNING to level=DEBUG.\n  Evidence of absence: pr_changed_files.txt lists only plan.yml, changelog.d/11294-plan-wait-alert-debug.md and tests/test_plan_blocked_wait_on_pr.py. Neither the PR diff nor the last-run diff contains an agents.d/ fragment or an agents.md edit, and greps confirm agents.md:6246 and agents.md:2333 still say level=WARNING.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b0d4e373f118fb9a50baaa7b43d9c35046d6c7460c909171dbbb99e2bd01ecef",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11295,
+    "run_id": "49389686460",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49389686460",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214210605_f8af393606",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11295,
+    "run_id": "49389686460"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T21:06:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

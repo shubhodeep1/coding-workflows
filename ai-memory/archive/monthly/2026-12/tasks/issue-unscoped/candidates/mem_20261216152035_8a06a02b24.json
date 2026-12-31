@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-181 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The snapshot prune pipeline's head command `doctl compute snapshot list` is still fatal under `set -euo pipefail` (line 31), so a failed listing after the successful `doctl apps update` makes main() exit non-zero.\n  WHY: The failure() Telegram step then sends a false \"Runner image rebake failed; the scaler stays on its current image\" alert, although RUNNER_SCALER_IMAGE already points at the new snapshot. All three reviewers rated this NIT, so I mapped it to low. A fix is `done || log \"outcome=prune_failed reason=list_failed\"`.\n- tools/runner_scaler/env_gap_check.py:177-180 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `except (urllib.error.URLError, OSError, ValueError)` handler at line 179 around recent_droplet_jobs() does not catch KeyError, although the baseline handler at line 199 does.\n  WHY: recent_droplet_jobs() indexes run['id'], run[\"workflow_id\"] and job[\"name\"] directly (lines 141, 149-151). One malformed API object ends the whole scan, loses the gaps already found, and produces a \"failed to run\" alert. Opus and Luna reported this as a hardening suggestion, and GLM-5.3-flash reported it as a NIT finding. Fix: add KeyError to the tuple at line 179.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-181 | severity=NIT | confidence=4\n  PROBLEM: The prune pipeline's `doctl compute snapshot list` is still fatal under `set -euo pipefail` (line 31). It runs after `doctl apps update --wait` on line 168.\n  WHY: A failed list makes main() exit non-zero, and the failure() Telegram step sends a false alert even though RUNNER_SCALER_IMAGE already points at the new snapshot. Suggested fix: append `|| log \"outcome=prune_failed reason=list_failed\"` after `done` on line 181.\n- HARDENING: tools/runner_scaler/env_gap_check.py:179 (check(), around the recent_droplet_jobs() call)\n  PROBLEM: The handler lacks KeyError, which was added at line 199. recent_droplet_jobs() reads run['id'], run[\"workflow_id\"] and job[\"name\"] by direct key lookup.\n  WHY: One malformed run or job object ends the scan for every repository and loses the gaps already found. Suggested fix: add KeyError to the except tuple (1 line).\n- HARDENING: tools/runner_scaler/bootstrap/rebake.sh:181\n  PROBLEM: This repeats the prune-listing finding above.\n  WHY: Suggested fix: `done || log \"outcome=prune_failed reason=list_failed\"` (1 line).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-181 | severity=NIT | confidence=4\n  PROBLEM: Snapshot pruning is described as best-effort, but failure of `doctl compute snapshot list` still makes the pipeline fail under `pipefail`. `set -euo pipefail` is at line 31.\n  WHY: The pipeline runs after `doctl apps update` succeeds at line 167. A failed listing exits the script, and the workflow reports a rebake failure even though the scaler already points to the new image.\n- HARDENING: tools/runner_scaler/env_gap_check.py:177-180 (direct indexing at lines 141 and 149-151)\n  PROBLEM: recent_droplet_jobs() can raise KeyError, which the surrounding handler does not catch, unlike the baseline handler at line 199.\n  WHY: A malformed response aborts the scan. Suggested fix: add KeyError to the tuple at line 179 (1 line).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/rebake.sh:170 | severity=NIT | confidence=4\n  PROBLEM: The prune pipeline's head command `doctl compute snapshot list` is still fatal under `set -euo pipefail` (line 31). It runs right after the successful `doctl apps update` at lines 167-168.\n  WHY: A transient listing failure makes main() exit non-zero, and the Telegram alert in `.github/workflows/runner-image-rebake.yml` (`if: failure()`) is false because the deploy already succeeded.\n- tools/runner_scaler/env_gap_check.py:179 | severity=NIT | confidence=4\n  PROBLEM: The handler at line 179 around recent_droplet_jobs() lacks KeyError, which was added to the baseline handler at line 199. KeyError paths are at lines 141, 149, 151 and 156.\n  WHY: The hourly run crashes mid-scan and loses gaps already collected. The `.github/workflows/runner-env-gap-check.yml` scan step exits 1 and alerts \"failed to run\". Fix: add KeyError to the tuple at line 179.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "44441e57090f670aab773aa634abb1281118f7946d27662eab0c920ba265949f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11393,
+    "run_id": "49821836733",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49821836733",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216152035_8a06a02b24",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11393,
+    "run_id": "49821836733"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T15:20:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

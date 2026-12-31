@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The fix's two script files are outside the heal scope marker. How should this be resolved?\nChoices:\nA) Widen the scope to the diagnosis's files. An operator edits the issue body so the marker's `paths=` list also includes `scripts/prepush_test_gate_run.sh` and `scripts/review_autofix_step_stage_codex_logs.sh`, then implement all of fix items 1-4 as written. **Note:** if the marker is not edited, implement will stop with `out_of_heal_scope`.\nB) Stay inside the current scope, with no edit to the issue body. In `scripts/review_conflict_resolve.sh`, after the resolver gate returns, read the validated `${RUNTIME_DIR}/prepush_gate_resolver/run*/result.json`. Log the counts and up to 50 cleaned `item=`/`reason=` lines per unverified unit, using new log lines and leaving the existing `reason=container_rc_0` line alone. Add regression tests under `tests/`. Item 3 (staging `result.json` and `summary.md` into the failure-log artifact) is dropped, because the staging list lives outside the scope. (RECOMMENDED)\nC) Stop here and let a human widen the scope or close the issue.\nQ2: The fix rules call the failure deterministic and ask for its cause to be removed, but the suggested fix only adds diagnostics. Which do we deliver?\nChoices:\nA) Diagnostics only: logging, plus evidence staging if Q1 allows it. The combined-resolution guard is not loosened. The \"regression test that reproduces the failing condition\" means a test that feeds an `unverified` `result.json` containing `timeout` and `tests_file_missing` entries. It must fail without the new log fields and pass with them. The PR records that it was run both ways. (RECOMMENDED)\nB) Deliver nothing. Escalate to a human now (this is lineage generation 2 of a cap of 3), because no root-cause fix can be checked until a run keeps the per-unit reasons.",
+  "fingerprint": "01240349fb095e4241466e5f5b915cc6d95ce482d4ca97a2c04d0844b630d613",
+  "lineage": {
+    "issue_number": 12232,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52057301683",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52057301683",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261227043809_c3ce0031da",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12232,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52057301683"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12232 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-27T04:38:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

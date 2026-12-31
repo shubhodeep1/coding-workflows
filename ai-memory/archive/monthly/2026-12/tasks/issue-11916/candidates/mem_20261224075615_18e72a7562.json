@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Clarification required\n\nClarification is needed before this issue can close. Planning ran against `main` at `26122690f48a645b030a24f7688c98658f9c95e1`, and the work this audit plan asks for is already there.\n\n**What's already on the branch:**\n- **The lookup is already done (#10564).** In `scripts/review_apply_fixes.sh`, `review_unreachable_followup_sync` (lines 1270-1294) runs one open-issue lookup, by title plus body marker, whenever the ledger has no follow-up number. That covers a first round, a lost ledger cache and the `orphan` marker alike. The comment there credits #10564. The contract comment at lines 1179-1187 already describes this.\n- **When the lookup fails:** on the orphan path, a failed lookup skips the create (lines 1287-1290). On the plain path it warns `lookup_failed=1` and still creates the issue (lines 1291-1292), so findings are never held back.\n- **Tests:** `tests/test_review_unreachable_followup.py` already covers:\n  - existing issue, so it comments and creates nothing: `test_missing_ledger_number_comments_on_existing_followup`, line 1347;\n  - no match, so it creates one issue: `test_missing_ledger_number_no_match_creates_after_lookup`, line 1365;\n  - the plain-path choice to create anyway: `test_plain_path_lookup_failure_still_creates`, line 1377.\n- **Earlier choices stay:** AD-1 kept the create-anyway behaviour and AD-2 kept the lookup to open issues only. Nothing here changes either.\n\n**Why the last plan run couldn't close the issue:** it emitted `PLAN_OUTCOME: not_planned`, but the close step refused with `option_not_no_work`. Option A of Q1 described the code instead of saying \"build nothing / close as not planned\". The latest `/answer` is free text and picks no option, so a close emitted now would be refused too, because the answer doesn't name an option. The question below gives one option the close step accepts. I ran its exact text through the checker with a test thread, and it returned `not_planned` for both a typed `Q1: A` and an automatic answer that picks the RECOMMENDED option.\n\n> **Q1: The lookup this audit plan asks for is already on main (#10564). How should this issue end?**\n>\n> Choices:\n> - **A** \u2014 No work needed; already on main from #10564; close this issue as not planned. (RECOMMENDED)\n> - **B** \u2014 Keep it open and make the plain-path lookup failure skip the create, which AD-1 rejected.\n> - **C** \u2014 Keep it open and widen the lookup to match closed issues, which AD-2 rejected.\n>\n> Reply: `Q1: A`\n\nAnswering `Q1: A` lets the next plan run emit `PLAN_OUTCOME: not_planned question=Q1 option=A`, and the close step will then close the issue as not planned. No files change on any path.\n\nAssumptions:\n- The tests and code named above were read on the current planning ref, not from a pull request.\n- Open PR #11914 also touches `scripts/review_apply_fixes.sh`, but it is for issue #11298, not this follow-up logic. I didn't inspect its diff; this outcome doesn't depend on it.\n\nPLAN_SELF_CHECK: BLOCKER: clarification required; the work is already on the planning ref and the no-work close needs Q1 answered\nSTATUS: NOT_CLEAR\nReply with:\n/answer",
+  "fingerprint": "a4207e4362924392c48ba28d77b3f982bda94a720249bbadac2990b3352023c1",
+  "lineage": {
+    "issue_number": 11916,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51539564695",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51539564695",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11916"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261224075615_18e72a7562",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11916,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51539564695"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Plan requested re-clarification for issue #11916",
+  "timestamps": {
+    "created_at": "2026-12-24T07:56:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The frozen heal scope leaves out `scripts/review_run_reviewers.sh` and `scripts/reviewer_failback_chains.json`, which are the files the fix needs. How should this go ahead?\nChoices:\nA. Close this heal issue and file a normal, non-heal issue with the same diagnosis. Scope it to `scripts/review_run_reviewers.sh`, `scripts/reviewer_failback_chains.json` (read-only unless a change is needed), `tests/test_review_run_reviewers*.py` and `changelog.d/*.md`. (RECOMMENDED)\nB. Keep this issue but stay inside its scope: fix only through `.github/workflows/review_autofix.yml` (for example a step-level fallback around `Run reviewer models`) plus tests. **Note:** this works around the script instead of fixing the root cause in `review_run_reviewers.sh`, and the observability fix (non-`unknown` `failure_class`/`dominant_rc`) cannot be done this way.\nC. Keep this issue and plan the `scripts/` edits anyway, accepting that the heal scope gate will hold the plan and the commit scope check will refuse it until a person intervenes outside the pipeline.\nQ2: In the new branch, if the alternate reviewer (`openai/gpt-5.6-luna` from the failback chain) is itself skipped by the reviewer health circuit breaker (`reviewer_health_dispatch_prepare` returns `skip_open`), what should happen?\nChoices:\nA. Try the next seeded model from `REVIEWER_MODELS` once, and stop there with no further attempts. The same health check applies to it. (RECOMMENDED)\nB. Make no alternate attempt and fail with `reviewers_failed`, as today, but with the specific failure class logged.\nC. Ignore the circuit breaker for this one rescue attempt and run `openai/gpt-5.6-luna` anyway.",
+  "fingerprint": "1d1bf38b156b408137bfa52cc0a849a041c870b6f9c9e93ee48156b360891d99",
+  "lineage": {
+    "issue_number": 11841,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51389313689",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51389313689",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261223170851_95489016ad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11841,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51389313689"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11841 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-23T17:08:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

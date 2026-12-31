@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: C\n\nRATIONALE:\nQ1: The goal is that a report which falls back gets captured. That needs `GH_TOKEN` on the steps whose reports can be captured: the two `orchestrate_poll.yml` steps, and \"Send web egress review Telegram alert\" (`scripts/web_egress_allowlist_review.py` sends through `tg_send_report_msg`, lines 979-981). The audit step has to carry `ALERT_INBOX_CAPTURE_OPT_OUT=true` (`agents.d/11335-relay-fallback-capture.md` line 2). With that set, `alert_inbox_fallback_allowed` returns false, so a token there would capture nothing. It would only put `GH_PAT` into a step that `tests/test_workflow_issue_pr_audit_wiring.py::test_secrets_are_step_scoped` (lines 77-78) deliberately keeps free of it. Security comes first (\u00a76), so the audit step stays as it is and is named as the one deliberate exception. Option B would leave the web egress fallback uncaptured for no gain: that review's report is already published in a pull request, so it exposes nothing private.\n\nEXECUTION PLAN (required for any non-letter decision):\n(Not required: Q1 is a lettered decision.) Binding scope for the planner, for clarity:\n- In `.github/workflows/workflow-log-analysis.yml`, add `GH_TOKEN: ${{ secrets.GH_PAT }}` to the env of \"Send web egress review Telegram alert\" (lines 820-829). Update the step-scoped-secrets comment above \"Web egress allowlist review\" (lines 772-778) so it says the Telegram step also holds `GH_PAT`, only so a relay-fallback report can be captured.\n- In `tests/test_web_egress_allowlist_review.py` (lines 653-654), change the assertion so that step's `GH_TOKEN` must equal `${{ secrets.GH_PAT }}`. Keep the `TG_BOT_SECRET` and `continue-on-error` assertions.\n- In `.github/workflows/orchestrate_poll.yml`, add `GH_TOKEN: ${{ secrets.GH_PAT }}` to the step that runs `openrouter_spend_alert.py run` (around lines 1810-1827) and to the step that runs `claude_pool_daily_usage.sh send` (around lines 3427-3439). Use the same expression the other `GH_TOKEN` steps in that file use. Add or extend a contract test that checks both.\n- Leave \"Send issue and PR audit Telegram report\" unchanged: no `GH_TOKEN` and no opt-out. Keep `tests/test_workflow_issue_pr_audit_wiring.py` lines 77-78 as they are.\n- In `agents.d/11335-relay-fallback-capture.md`, rewrite the clause \"no report step sets it today (...) so their fallbacks log ... reason=no_token\". It should say that the web egress Telegram step and the two `orchestrate_poll.yml` report steps now set `GH_TOKEN`. It should also say that the audit Telegram step (`scripts/issue_pr_audit_run.sh telegram`) deliberately holds no token, so its fallback still logs `ALERT_INBOX capture outcome=failed reason=no_token`. Keep the rule that giving it a token requires `ALERT_INBOX_CAPTURE_OPT_OUT=true` in the same change.\n- Reversibility: if someone later wants the audit step changed too, it is a two-line env addition plus one test change. Nothing else depends on this decision.",
+  "fingerprint": "f9dfef8688b6db35c8da04c9b8598c53566f25a7b7ff47f75fd2f033de71d1e6",
+  "lineage": {
+    "issue_number": 11951,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51626760399",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51626760399",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11951"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261224164750_04bba49258",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11951,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51626760399"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11951",
+  "timestamps": {
+    "created_at": "2026-12-24T16:47:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

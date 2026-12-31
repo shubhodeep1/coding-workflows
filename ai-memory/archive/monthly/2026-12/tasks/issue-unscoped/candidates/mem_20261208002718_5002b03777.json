@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/stage_workflow_support.sh:586-591,947-968 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol]\n  PROBLEM: If the helper's checkout of the pinned SHA fails and it falls back to main, stage_consumer_validation_renderer_entry takes the renderer from main and replaces an existing consumer copy, because it only checks whether SUPPORT_PRIMARY_ROOT has the renderer and not whether that root came from the pin.\n  WHY: validate.yml records the verified SHA before the helper runs, so the run executes main's renderer but still attributes its support code to the pinned SHA. The old preserve path kept the consumer renderer. Severity is MAJOR in the source, mapped to high. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash examined the same claim and rejected it: the renderer and templates both come from main, and the log line shows ref=main.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- scripts/stage_workflow_support.sh:586-591,947-968 | severity=high | confidence=5\n  PROBLEM: If the helper's checkout of the pinned SHA fails and it falls back to main, stage_consumer_validation_renderer_entry takes the renderer from main and replaces an existing consumer copy, because it only checks whether SUPPORT_PRIMARY_ROOT has the renderer and not whether that root came from the pin.\n  WHY: validate.yml (.github/workflows/validate.yml:553-562,758) records the verified SHA before the helper runs, and template mode then executes the replacement from main (scripts/validate_process.sh:3161). The run still attributes its support code to the pinned SHA, and the previous preserve path (scripts/stage_workflow_support.sh:748-753) kept the consumer renderer. The source severity was MAJOR.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "583e3d8fb18ae7c6a77eb5285ab7bdcdcd890b49f12d32820d5e49fb93162de9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10879,
+    "run_id": "47947682423",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47947682423",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208002718_5002b03777",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10879,
+    "run_id": "47947682423"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T00:27:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_autopilot.py:226 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The first alternative of HUMAN_ONLY_GUARD_RE, `(?:smart\\s+)?(?:order|trade|payment)\\s+routing`, matches only when plain whitespace separates the words and accepts only singular \"payment\". Since the bare `routing` alternative was removed and no other alternative covers \"payment\", forms like \"payment-routing\" and \"payments routing\" match nothing.\n  WHY: A question such as \"Enable payment-routing fallback?\" is left out of `_guard_terms` (lines 397-422) and `_human_only_set` (line 434). Unless the model also tagged it `human_only`, `_auto_decide_plan` (line 2127) auto-decides it, even though the issue says payment routing must keep being held and the bare `routing` term held it before this PR. All four reviewers rated it SEVERITY: NIT, mapped here to low; confidence ranged from 3 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/plan_autopilot.py:line 226, the first alternative of HUMAN_ONLY_GUARD_RE: (?:smart\\s+)?(?:order|trade|payment)\\s+routing | severity=NIT | confidence=4\n  PROBLEM: The money-qualified forms match only with whitespace between the words. Hyphenated or plural forms (\"payment-routing\", \"payments routing\", \"payment-routing fallback\") match nothing, and no other alternative contains \"payment\". \"order-routing\" and \"trade-routing\" are still held through `(?<!in )orders?` and `trad(?:e|es|ed|ing)`, but the reported term is then \"order\" or \"trade\".\n  WHY: For \"Q1: Enable payment-routing fallback?\" with a RECOMMENDED option, _guard_terms (lines 397-422) finds no match, so _human_only_set (line 434) does not add Q1. _auto_decide_plan (line 2127) then decides it unless the model tagged it human_only. The linked issue asked to keep holding \"payment routing\", and the comment at lines 220-224 is true only for the space-separated form.\n- HARDENING: scripts/plan_autopilot.py line 226. Change the alternative to (?:smart[\\s-]+)?(?:orders?|trades?|payments?)[\\s-]+routing and add a test that pa.HUMAN_ONLY_GUARD_RE.search(\"Enable payment-routing fallback\") matches. Estimated lines changed: 3. HARDENING_RISK_SCORE: 1.\n- Task completeness: NONE. Every deliverable is present: the regex at lines 226-227, the comment at 220-224, decision_body at 2066-2073, status[\"guard_terms\"] at 2147, and the three named tests.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/plan_autopilot.py:HUMAN_ONLY_GUARD_RE, first alternative `(?:smart\\s+)?(?:order|trade|payment)\\s+routing` (about line 226) | severity=NIT | confidence=3\n  PROBLEM: The alternative needs plain whitespace and accepts only singular `payment`. With the bare `routing` term gone, \"payment-routing\" and \"payments routing\" match nothing. Order and trade variants still match through `orders?` and `trad(?:e|es|ed|ing)`.\n  WHY: \"Enable payment-routing fallback?\" no longer appears in `_guard_terms` or `_human_only_set`, so `_auto_decide_plan` can auto-decide it unless the model tagged it `human_only`. The issue says payment routing must keep being held. The reviewer calls the risk narrow.\n- HARDENING: HUMAN_ONLY_GUARD_RE, first alternative. Change it to `(?:smart[\\s-]+)?(?:orders?|trades?|payments?)[\\s-]+routing`. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n- Task completeness: NONE. The diff covers the regex and comment, the matched term in the decision body, the tests, a changelog entry and an `agents.d` fragment.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_autopilot.py:226, HUMAN_ONLY_GUARD_RE | severity=NIT | confidence=4\n  PROBLEM: The money-qualified routing alternative requires whitespace between \"payment\" and \"routing\", so it does not match \"payment-routing\", and no other alternative matches that phrase.\n  WHY: \"Enable payment-routing fallback?\" is not added to the human-only set by the guard. If it has a recommended option and no human-only tag, _auto_decide_plan auto-decides it at line 2127.\n- HARDENING: scripts/plan_autopilot.py line 226, and tests/test_plan_autopilot.py, test_guard_holds_money_qualified_routing. Accept a hyphen as a separator and add a regression assertion for \"Enable payment-routing.\" Estimated lines changed: 2. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/plan_autopilot.py:226, first alternative of HUMAN_ONLY_GUARD_RE: `(?:smart\\s+)?(?:order|trade|payment)\\s+routing` | severity=NIT | confidence=4\n  PROBLEM: With the bare `routing` alternative removed, \"payment-routing\" and \"payments routing\" match nothing. `\\s+` does not match a hyphen, there are no plural forms, and no other alternative covers \"payment\", whereas \"order-routing\" is caught by `orders?` at line 227 and \"trade-routing\" by `trad(?:e|es|ed|ing)`.\n  WHY: Such a question is absent from `_guard_terms` and `_human_only_set` (line 397/431), so `_auto_decide_plan` (line 2127) auto-decides it with no guard hold and no \"Keyword guard matches\" entry unless the model tagged it `human_only`.\n- HARDENING: scripts/plan_autopilot.py line 226. Change the alternative to `(?:(?:smart[\\s-]+)?(?:orders?|trades?|payments?)[\\s-]+routing` (copied verbatim, including its unbalanced parenthesis) and add an assertion that `pa.HUMAN_ONLY_GUARD_RE.search(\"Enable payment-routing\")` matches in `test_guard_holds_money_qualified_routing`. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1.\n- Task completeness: NONE. All four issue deliverables are present, and the `_guard_terms`/`_human_only_set` refactor does not change behaviour.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "49882e7aeac03ecf75c0be297fbefc8047e69f3b695631a392f8f6d8e022168e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12397,
+    "run_id": "52286252562",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52286252562",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228115539_e37deb6a7b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12397,
+    "run_id": "52286252562"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T11:55:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

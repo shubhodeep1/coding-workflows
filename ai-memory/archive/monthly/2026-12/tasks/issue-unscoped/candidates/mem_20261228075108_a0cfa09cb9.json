@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Change only the template and say in the pull request that the live copy has to follow\" (issue #12238, files_touched constraint).\n  expected_change_site: `workflow-templates/.claude/hooks/prepush_affected_tests.py`; `.claude/hooks/prepush_affected_tests.py` should be untouched for this task.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR diff modifies both files, including a matching implementation change in `.claude/hooks/prepush_affected_tests.py`, contrary to the template-only requirement, The PR diff (not the last-run diff) also modifies `.claude/hooks/prepush_affected_tests.py` (identical blob `b205757112dd` in both copies); both reviewers rated it SEVERITY: NIT. z-ai_glm-5_3-flash gave mitigating context: the edit came from the pipeline's byte-for-byte mirror (`scripts/review_commit_changes.sh`), the parity contract requires it (`tests/test_claude_template_live_parity.py`), the pre-merge hold gated it and a person released it, and `changelog.d/prepush-gate-large-changed-file.md` and `agents.d/prepush-gate-large-changed-file.md` state that the live copy follows the template. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 considered this gap and explicitly did not adopt it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cChange only the template\u201d and state that the live copy has to follow.\n  Expected change site: `workflow-templates/.claude/hooks/prepush_affected_tests.py`; `.claude/hooks/prepush_affected_tests.py` should remain unchanged.\n  Evidence of absence: The PR diff modifies both files, including a matching implementation change in `.claude/hooks/prepush_affected_tests.py`, contrary to the template-only requirement.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"Change only the template and say in the pull request that the live copy has to follow\" (issue #12238, files_touched constraint).\n  Expected change site: `workflow-templates/.claude/hooks/prepush_affected_tests.py`; `.claude/hooks/prepush_affected_tests.py` should be untouched for this task.\n  Evidence of absence: The PR diff (not the last-run diff) also modifies `.claude/hooks/prepush_affected_tests.py` (identical blob `b205757112dd` in both copies). Mitigating context, not a deferral in the issue itself: the live-copy edit came from the pipeline's deterministic byte-for-byte mirror (`scripts/review_commit_changes.sh`), is required by the repo's own parity contract (`tests/test_claude_template_live_parity.py` would fail on merge otherwise), was gated by the documented pre-merge hold, and was human-released (comment entry[14], entry[21], entry[24]). The PR does state in `changelog.d/prepush-gate-large-changed-file.md` and `agents.d/prepush-gate-large-changed-file.md` that the live copy follows the template.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1b9ec7dba38fd83b465bc4519d61315744f869e2b634dd57587ad3a62ff9fd58",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12285,
+    "run_id": "52248403426",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52248403426",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228075108_a0cfa09cb9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12285,
+    "run_id": "52248403426"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T07:51:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

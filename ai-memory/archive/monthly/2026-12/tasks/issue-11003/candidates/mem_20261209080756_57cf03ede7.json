@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should a `resolver_blocked` (`semantic_conflict`) PR be handed to the unblock judge?\nChoices:\nA) Post the one summary comment and mark the PR as stopped (a new stop or marker, with `reason=semantic_conflict`) so the unblock judge's normal run picks it up. The judge then decides under its existing rules: re-issue on main, or close as superseded when main already holds the change. The resolver closes nothing and opens no issue. (RECOMMENDED)\nB) Reuse the host-only route as it is: in the same step the resolver closes the PR as not planned and opens a re-issue issue on the current base, with no judge decision. **Note:** this contradicts the issue's non-goal \"No auto-close of the PR by this change\" and the goal that \"the judge chooses\". Choosing it means dropping that non-goal.\nC) No hand-off: post the summary comment, log `RESOLVER_OUTCOME=blocked reason=semantic_conflict` and classify it as `semantic_conflict` so the heal intake skips it. The PR stays open for an operator or a later sweep, and the unblock judge gets nothing from this change.",
+  "fingerprint": "eb27fb99b11a0af51bcc47c45acaf7f0b10d6dc42ba548b1e61608bea494273d",
+  "lineage": {
+    "issue_number": 11003,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48255589807",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48255589807",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261209080756_57cf03ede7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11003,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48255589807"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11003 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-09T08:07:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

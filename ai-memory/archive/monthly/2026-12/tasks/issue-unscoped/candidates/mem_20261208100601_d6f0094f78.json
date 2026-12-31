@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/alert-relay/src/buffer.ts:303-309,237-243 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: If the write of FLUSH_BACKOFF_UNTIL_KEY fails, rescheduleFailed() swallows the error and leaves the marker absent, so a later append() that brings the buffer to FLUSH_BYTES or more sees no marker, calls setAlarm(now) to replace the delayed retry alarm set for retryAt, and retries the failed flush before the backoff expires.\n  WHY: Reviewers disagree on severity: openai_gpt-6-luna rated it MAJOR (high) at confidence 4 and z-ai_glm-5_3-flash rated it NIT (low) at confidence 3; the highest is used here. z-ai_glm-5_3-flash says the impact is bounded to one early retry, that the missing marker predates the last run, and that the README (\"the 200 KB trigger waits for it\") and the buffer.test.ts test \"keeps the failed-flush backoff when appends pass 200 KB\" cover only the case where the marker is present. anthropic_claude-opus-5_5 checked this finding and chose not to report it because the last run neither caused it nor made it materially worse.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"app: string of at most 64 characters, or `\"\"`\"; the issue does not restrict app characters to a slug.\n  expected_change_site: tools/alert-relay/src/index.ts, SOURCE_RE and parseSource()\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: SOURCE_RE at line 77 accepts app values only from `[A-Za-z0-9_.-]`. Other app strings are rejected by parseSource() instead of being accepted and stored, so the implementation narrows the specified app value format. Severity NIT. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash did not report it as a gap: the issue does not say which characters are allowed, and the previous round judged it non-blocking.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/alert-relay/src/buffer.ts:rescheduleFailed() lines 303-309; append() lines 237-243 | severity=MAJOR | confidence=4\n  PROBLEM: If writing FLUSH_BACKOFF_UNTIL_KEY fails, rescheduleFailed() swallows the error and leaves the marker absent.\n  WHY: The retry alarm is scheduled for retryAt, but a later append that brings the buffer to FLUSH_BYTES or more sees no marker and calls setAlarm(now), replacing the delayed alarm and triggering a flush before the configured backoff expires.\n- TASK_GAP\n  Requirement: \u201capp: string of at most 64 characters, or `\"\"`\u201d; the issue does not restrict app characters to a slug.\n  Expected change site: tools/alert-relay/src/index.ts, SOURCE_RE and parseSource().\n  Evidence of absence: SOURCE_RE at line 77 accepts app values only from `[A-Za-z0-9_.-]`. Other app strings are rejected by parseSource() instead of being accepted and stored, so the implementation narrows the specified app value format.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/alert-relay/src/buffer.ts:rescheduleFailed(), the try/catch swallowing the FLUSH_BACKOFF_UNTIL_KEY put (lines ~304-309, introduced by the last run); append(), the 200 KB trigger that reads FLUSH_BACKOFF_UNTIL_KEY and calls setAlarm(now) when the marker is absent or expired (lines ~237-243) | severity=NIT | confidence=3\n  PROBLEM: When the backoff marker write fails, the error is swallowed and the marker stays absent. A later append that pushes the buffer past FLUSH_BYTES then finds no marker and replaces the pending retry alarm (set at retryAt) with setAlarm(now), so the failed GitHub flush is retried immediately instead of after FLUSH_SECONDS. This contradicts the README (\"the 200 KB trigger waits for it\"), and the buffer.test.ts test \"keeps the failed-flush backoff when appends pass 200 KB\" only covers the case where the marker is present.\n  WHY: A brief storage write failure after setAlarm succeeded leaves no marker, and the next large append schedules an immediate retry of the flush that just failed. The impact is bounded (one early retry; a repeated failure reschedules correctly through rescheduleFailed), and the missing-marker outcome predates the last run, which changed only how the error propagates.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c6ec1d26d15dcf97a8935e825233ca96fa41d4db29c4da4a261cc80b4bcdc2ad",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10904,
+    "run_id": "48031618810",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48031618810",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208100601_d6f0094f78",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10904,
+    "run_id": "48031618810"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T10:06:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

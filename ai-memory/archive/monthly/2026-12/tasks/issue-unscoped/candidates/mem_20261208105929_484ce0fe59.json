@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- (no repository file identified; external check run 48035639266 `copilot-pull-request-reviewer`) | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The `copilot-pull-request-reviewer` check run 48035639266 failed with `custom_instructions_too_large` (HTTP 422) because its prompt exceeded the system-message limit.\n  WHY: The check produced no review result and is failing on the PR head. The log does not map the failure to a changed code location. Source severity was NIT, mapped to low. The z-ai_glm-5_3-flash reviewer also noted this failure as external tooling with no defect in the diff, but it did not report it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- (no repository file identified; external check run 48035639266 `copilot-pull-request-reviewer`) | severity=NIT | confidence=5\n  PROBLEM: The review check could not create a review request because its prompt exceeded the system-message limit (`custom_instructions_too_large`, HTTP 422).\n  WHY: This check produced no review result and is failing on the PR head. The provided log does not map the failure to a changed code location.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4afa477d62c703bc7404cc5ab2d6c137a8b0ea4c80a78af92981281145314817",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10909,
+    "run_id": "48035617542",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48035617542",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208105929_484ce0fe59",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10909,
+    "run_id": "48035617542"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-08T10:59:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

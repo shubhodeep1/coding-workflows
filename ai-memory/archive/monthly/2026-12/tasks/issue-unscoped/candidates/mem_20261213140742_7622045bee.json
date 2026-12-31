@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_judge.sh:619-645 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The condition compares a run's start time with the hold's created_at, but the issue requires a run that completed after the hold was created.\n  WHY: A run that started before the hold and completed afterward is reported as unmet, so the hold stays open instead of resuming. Severity is MAJOR from openai_gpt-6-luna; anthropic_claude-opus-5_5 rated the same deviation as a NIT task gap, and z-ai_glm-5_3-flash judged it a deliberate documented rule.\n- scripts/unblock_judge.sh:619-645 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The predicate checks only the newest 20 completed runs and does not fetch later pages.\n  WHY: If a qualifying run is followed by more than 20 completed runs that do no work before the next judge check, the hold stays open until another qualifying run appears or it expires. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash reviewed this and judged it not a valid or demonstrable failure.\n- scripts/unblock_judge.sh:unblock_workflow_run_condition (jq no-work filter) | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The no-work conclusion list omits `action_required`, so a run waiting for approval that did no work can make the function print `met`.\n  WHY: A fork pull request run on a same-named branch can meet the hold early, so hold-followup posts the resume command while the awaited log still does not exist.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Linked issue #11231, item 2: \"It resolves when a run of that workflow on that branch completed after the marker's creation time.\"\n  expected_change_site: scripts/unblock_judge.sh, unblock_workflow_run_condition (the `usable and .started > $since` predicate)\n  confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: The predicate compares `started: (.run_started_at // .created_at // \"\")` with the hold's created_at and never looks at completion time (`updated_at`), so a run that started before the hold and completed after it does not count.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/unblock_judge.sh:unblock_workflow_run_condition (jq no-work filter) | severity=low | confidence=3\n  PROBLEM: The no-work conclusion list omits `action_required`, so a run waiting for approval that did no work can make the function print `met`.\n  WHY: A fork pull request run on a same-named branch can meet the hold early, so hold-followup posts the resume command while the awaited log still does not exist.\n- TASK_GAP:\n  Requirement: Linked issue #11231, item 2: \"It resolves when a run of that workflow on that branch completed after the marker's creation time.\"\n  Expected change site: scripts/unblock_judge.sh, unblock_workflow_run_condition (the `usable and .started > $since` predicate)\n  Evidence of absence: The predicate compares the run's start time with the hold's created_at and never looks at completion time (`updated_at`). The stricter rule was a deliberate earlier choice, so this is a spec deviation, not an accidental bug.\n  severity=low\n  ISSUE_CONFIDENCE: 3\n- HARDENING_SUGGESTIONS: In scripts/unblock_judge.sh, add \"action_required\" to the ignored conclusions array. Optionally exclude runs from head repositories other than `${REPOSITORY}`. About 2-3 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_judge.sh:622,644 | severity=high | confidence=5\n  PROBLEM: The condition compares a run's start time with the hold's `created_at`, but the issue requires a run that completed after the hold was created.\n  WHY: A run that started before the hold and completed afterward is reported as `unmet`, so the hold stays open instead of resuming.\n- scripts/unblock_judge.sh:619-622,632-645 | severity=low | confidence=4\n  PROBLEM: The predicate checks only the newest 20 completed runs and does not fetch later pages.\n  WHY: If a qualifying run is followed by more than 20 completed runs that do no work before the next judge check, the hold stays open until another qualifying run appears or it expires.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "df7c494261a1af5b7e7cd0b397dc5ab2afbbc7114481a89409b4c7955a013576",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11232,
+    "run_id": "49118157087",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49118157087",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213140742_7622045bee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11232,
+    "run_id": "49118157087"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 4 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-13T14:07:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

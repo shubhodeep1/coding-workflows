@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11636,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11636\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11791\",\"pr_number\":11791,\"branch\":\"ai/issue-11636\",\"run_id\":\"51280467971\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51280467971\",\"changed_files\":[\".github/workflows/plan.yml\",\"agents.d/11636-heal-refile.md\",\"changelog.d/11636-heal-refile.md\",\"scripts/files_touched_scope_guard.py\",\"scripts/plan_superseded_merged_pr.py\",\"tests/test_files_touched_scope_guard.py\",\"tests/test_plan_clarify_blocked_output.py\",\"tests/test_plan_nothing_to_implement_verify.py\",\"tests/test_plan_superseded_merged_pr.py\",\"tests/test_plan_superseded_merged_pr_workflow.py\"]}",
+  "fingerprint": "cfa7297c3392915b2fb2343e60193cd81e04e1939c1220fcd7ac2c3c38178334",
+  "lineage": {
+    "issue_number": 11636,
+    "parent_ids": [],
+    "pr_number": 11791,
+    "run_id": "51280467971",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51280467971",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11791"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261223085153_65cfb073c0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11636,
+    "level": "run",
+    "pr_number": 11791,
+    "run_id": "51280467971"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11636: https://github.com/shubhodeep1/coding-workflows/pull/11791",
+  "timestamps": {
+    "created_at": "2026-12-23T08:51:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

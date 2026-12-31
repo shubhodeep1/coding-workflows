@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1. Which part of the coding-workflows repository should this issue change?\nChoices:\nA. The clarify, plan or implement phases (`ai-clarify.yml`, plan, implement)\nB. Review and autofix (`review_autofix.yml` and its reviewer panel)\nC. The orchestrator (`orchestrate_poll.yml`, `scripts/orchestrate_poll_process.sh`)\nD. Validation, the stable gate, CI or the workflow-log-analysis tooling\nE. Docs only (README.md, docs/)\nF. Something else: name the file, workflow or feature in your answer (RECOMMENDED)\nQ2. What is wrong now, and what should \"better\" mean?\nChoices:\nA. Reliability: fewer failed, stalled or flaky runs (give a run ID or error if you can)\nB. Cost or speed: fewer tokens, API calls or runner minutes, or faster delivery\nC. Correctness: a specific behaviour is wrong (describe what happens now and what should happen)\nD. Usability: clearer comments, alerts, logs or docs\nE. Describe the exact problem and the expected result in your answer (RECOMMENDED)\nQ3. How big a change is acceptable?\nChoices:\nA. Surgical: one focused fix with its contract tests and a changelog entry (RECOMMENDED)\nB. Moderate: several related fixes within the one component chosen in Q1\nC. Large: a multi-phase project for the orchestrator (only if Q1 and Q2 describe a broad problem)",
+  "fingerprint": "3547d4fd09c803ee95417b606b04d22dc723d5583e68ed7161bc4a344655f94e",
+  "lineage": {
+    "issue_number": 11147,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48873121671",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48873121671",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261211205725_45ae7b491a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11147,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48873121671"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11147 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-11T20:57:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

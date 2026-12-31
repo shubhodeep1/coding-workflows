@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- (PR head e5c8930f0c5e880ca4078a76c876891068019113, Actions run 52240629922) | severity=high | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: CI failed on the post-main-merge head (the merge brought 142 files / 9,065 insertions from main, including a 58-line ci.yml change), and the failing check cannot be mapped to a site in this PR's diff.\n  WHY: A red required check on the merge head blocks the merge. The source gave SEVERITY: MAJOR, which is mapped to high here. The reviewer says the failure most likely comes from main's merged content, but this must be confirmed against the failing job log before merge. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 looked at the same signal and explicitly declined to raise it because no failing job or log was available (collection_status: timeout, failed_count: 0, 41 incomplete).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: tests/test_ci_final_merge_ref_fresh.py lines 480-481, the comment above `assert seen == 12`\n  PROBLEM: The comment still says tests-main-delta is \"push-only; their checks never run\". Since #12302 its merge-ref check runs in the PR-delta dispatch. This is comment-only and has no runtime effect.\n  WHY: Suggested minimal fix: reword it to say that tests-main-delta's check runs for the PR-delta dispatch (estimated 2 lines changed). HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- (PR head e5c8930f0c5e880ca4078a76c876891068019113, Actions run 52240629922) | severity=MAJOR | confidence=3\n  PROBLEM: CI failed on the post-main-merge head (the merge brought 142 files / 9,065 insertions from main, including a 58-line ci.yml change). The failing check cannot be mapped to a site in this PR's diff. The PR carries the pipeline marker `ai:freshness-ci-failed:v1 pr=12312 head=e5c8930f...`, and check-run collection timed out (failed_count: 0, 41 incomplete), so no failing job or log tail is available.\n  WHY: A red required check on the merge head blocks the merge. This PR's contract points are intact on the merged tree: ci.yml lines 5841-5862 match tests/test_ci_main_delta.py:1621-1633 and tests/test_ci_final_merge_ref_fresh.py:461-472, and security-audit.yml lines 319-406 match tests/test_security_audit_workflow_contract.py:493-502 and 862-870. The failure therefore most likely comes from main's merged content, not this PR's hunks, but this must be confirmed against the failing job log before merge.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b5dfd7db42740454791d147d9b5740b7e9c920d573514231a1c652df78805875",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12312,
+    "run_id": "52242261276",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52242261276",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228072433_41d79492ec",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12312,
+    "run_id": "52242261276"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T07:24:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

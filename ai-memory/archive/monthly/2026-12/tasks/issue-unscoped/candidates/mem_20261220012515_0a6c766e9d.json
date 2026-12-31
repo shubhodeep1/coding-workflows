@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_prepare.sh:1580-1593 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The 180-second reserve leaves only about 30 seconds for the gate wrapper's setup and cleanup. The wrapper allows `timeout_minutes * 60 + 120` seconds for Docker, plus 30 seconds of kill grace, and its setup before Docker is not bounded.\n  WHY: The wrapper exports the baseline and source trees before Docker starts (`scripts/prepush_test_gate_run.sh:219\u2013332`). If that takes more than 30 seconds, the outer timeout sends TERM first, the status file is missing, and the gate stays unverified. The source rated it NIT; it is mapped to low here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_conflict_prepare.sh:1580-1593 (especially the `ap_fit_minutes` calculation at line 1586) | severity=NIT | confidence=4\n  PROBLEM: The 180-second reserve leaves only about 30 seconds for the gate wrapper's setup and cleanup. The wrapper allows `timeout_minutes * 60 + 120` seconds for Docker, plus 30 seconds of kill grace, and its setup before Docker is not bounded.\n  WHY: The wrapper exports the baseline and source trees before Docker starts (`scripts/prepush_test_gate_run.sh:219\u2013332`). If that takes more than 30 seconds, the outer timeout sends TERM first. The caller suppresses the timeout result and reads a missing status file (`review_conflict_prepare.sh:1593\u20131596`). The gate is then unverified and the additive pre-pass cannot apply its resolution.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4fdd6059d6ce84e7881f13bcf18521623426671b854053d422dbaef4aa5ca3e8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11562,
+    "run_id": "50563093937",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50563093937",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220012515_0a6c766e9d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11562,
+    "run_id": "50563093937"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-20T01:25:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

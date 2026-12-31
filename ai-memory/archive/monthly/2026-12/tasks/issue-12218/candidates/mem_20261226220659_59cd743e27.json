@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The run's own data can link `iss_` ids to this run's findings. The ledger writer `scripts/review_issue_ledger.sh` writes `${RUNTIME_DIR}/ledger_status.txt` (via `LEDGER_STATUS_FILE`, lines 2085 and 2811-2815). Each row there is `issue_id<TAB>status<TAB>persist_count<TAB>file:lines<TAB>lens<TAB>outcomes` (lines 2718-2721 and 2771-2774). The status says whether the finding is open in this run (`NEW`, `PERSISTING`, `RESURGENT`, `unreachable`, set at lines 2522-2548, 2581 and 2638) or stale (`FIXED` at line 2732, `accepted-residual` at lines 2540, 2589, 2604, 2632 and 2646). The `RESIDUAL ISSUE` and `UNREACHABLE ISSUE` stubs also carry `LEDGER_ISSUE_ID:` lines (lines 685 and 707). Option B would stop a real decline written with an `iss_` id from capping the head, which breaks plan step 3. Option C would still write the marker on a run that has any other open finding, even though the bullet itself is stale. Option A keeps the #8321 fallback when the data is missing.\nQ2: The writers confirm these block headers. `=== RESIDUAL ISSUE <id> ===` is always `STATUS: accepted-residual` (`review_issue_ledger.sh` lines 680-686), which is exactly the stale case from PR #12177. `=== UNREACHABLE ISSUE <id> ===` (line 702), `=== ADVISORY ISSUE <id> ===` (line 1762) and `=== ISSUE PASSTHROUGH <n> ===` (`scripts/review_parse_consolidator.sh` line 969, regex at `scripts/review_findings_record.py` line 88) are live findings of this run that the editor can decline. Plan step 3 also says a security-hold decline must still count. Option C would bring the failure back on any re-run that brings back residual stubs.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone required: both decisions are lettered. The notes below are binding on how the implementer applies them.\nQ1 (applying option A):\n  - Open ids: an id is open in this run when either of these holds:\n    - it is the numeric id of an open block (see Q2) in `${RUNTIME_DIR}/review_issues.txt`;\n    - it is an `iss_` id that appears with status `NEW`, `PERSISTING`, `RESURGENT` or `unreachable` in column 2 of `${RUNTIME_DIR}/ledger_status.txt`, or in a `LEDGER_ISSUE_ID:` line inside an `UNREACHABLE ISSUE` block.\n  - Stale ids: an `iss_` id whose only status is `FIXED` or `accepted-residual`, or that appears only inside a `RESIDUAL ISSUE` block, is stale.\n  - Fallback to today's count: an `iss_` id bullet counts as it does today in any of these cases:\n    - `ledger_status.txt` is missing or unreadable;\n    - the id is found in neither file;\n    - `review_issues.txt` itself is missing or unreadable (plan step 2).\n  - Bullets with no id: a bullet with no id, or with `no-issue-id`, counts only when this run has at least one open block (plan step 1).\n  - Tests: add a case where `ledger_status.txt` lists `iss_17fbbcb852db59a4` as `accepted-residual` (no marker), and one where it lists that id as `PERSISTING` (marker, count 1).\nQ2 (applying option A):\n  - Open blocks: these headers count as open findings:\n    - `=== ISSUE <id> ===`, security-hold blocks included;\n    - `=== ADVISORY ISSUE <id> ===`;\n    - `=== UNREACHABLE ISSUE <id> ===`;\n    - `=== ISSUE PASSTHROUGH <n> ===`, whose id for matching is `<n>`.\n  - Not open: `=== RESIDUAL ISSUE <id> ===` and every `=== END ... ===` line do not count.\n  - Parsing: match `ISSUE PASSTHROUGH` explicitly, before the generic `ISSUE <id>` pattern, so the passthrough id is parsed correctly.\n\nESCALATION (required for any ESCALATE decision):\nNone.",
+  "fingerprint": "570dd768bddd66df4121189a1250e07c219f14725c8fcfd95212da8869e2df75",
+  "lineage": {
+    "issue_number": 12218,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52014653442",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52014653442",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12218"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261226220659_59cd743e27",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12218,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52014653442"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12218",
+  "timestamps": {
+    "created_at": "2026-12-26T22:06:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

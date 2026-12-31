@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/7021-no-tests-on-fragments.md:4 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog sentence \"The rule is in `prompts/mode-implement.txt` and its template.\" omits the inline `mode-implement-inline.txt` heredoc in scripts/implement_step_run_codex_implementation.sh:170-172, which is the prompt the implement job actually sends.\n  WHY: Nothing fails at runtime. The folded release notes would point readers at only two of the three places that carry the rule. All three reviewers rated it NIT, which is mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/7021-no-tests-on-fragments.md:4 | severity=NIT | confidence=3\n  PROBLEM: The changelog names only the two prompts/ files. It omits the inline heredoc in scripts/implement_step_run_codex_implementation.sh at lines 170-172, which the last autofix run also changed.\n  WHY: Nothing fails at runtime. It is a documentation inaccuracy that would carry into CHANGELOG.md.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/7021-no-tests-on-fragments.md:4 | severity=NIT | confidence=3\n  PROBLEM: The sentence leaves out the inline heredoc in `scripts/implement_step_run_codex_implementation.sh` (lines 170-172), which is the prompt the implement job actually sends.\n  WHY: Nothing fails. This is a docs-only inaccuracy, and the released notes would point readers at only two of the three places that carry the rule.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/7021-no-tests-on-fragments.md:4 | severity=NIT | confidence=4\n  PROBLEM: The changelog names only the two prompt files. The last-run diff also added the rule to the inline `mode-implement-inline.txt` heredoc in scripts/implement_step_run_codex_implementation.sh:170-172, which is the prompt the implement job actually sends.\n  WHY: Nothing fails at runtime. The shipped release notes would understate where the rule lives.\n- HARDENING_SUGGESTION: tests/test_agents_fragment_contract.py (test_implement_prompt_forbids_tests_that_read_fragments, lines 93-95)\n  PROBLEM: The split `expanded_implement_text().split('cat > \"${PROMPT_TEMPLATE_FILE}\" <<\\'EOF\\'', 1)[1]` raises a bare IndexError if the heredoc start marker moves.\n  WHY: The missing terminator already has a clear assertion message. The fix is to split once, assert `len(parts) == 2` with a \"heredoc start marker not found\" message, then index `[1]` (about 3 lines changed). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "42c18934ce433b3b20b9878461e9812a4090c35d2b85b41dbaf244901f844eef",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11927,
+    "run_id": "51536581334",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51536581334",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224074754_30d8190621",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11927,
+    "run_id": "51536581334"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T07:47:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

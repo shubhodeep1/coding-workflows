@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_nothing_to_implement_verify.sh:416-420 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: When a follow-up check fails, the verifier blocks the issue with a \"did not pass\" note, but that note does not match the unblock judge's failed-verification predicate.\n  WHY: On the no-wait path, `scripts/unblock_judge.sh` only holds the close when a `Verify:` note matches `did not all pass on the planning ref (failed|timeout)` (lines 1054-1055, 1180-1185), so a later judge run can close the follow-up through the ordinary close path (lines 1186-1194, 3643-3649) even when a cited file is untouched or the source PR is open. Severity is the source's MAJOR. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash checked this finding and rejected it: they say this is pre-existing, documented no_tests judge behaviour that this PR does not change.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1) scripts/plan_nothing_to_implement_verify.sh: the `if [ -n \"${pnti_followup_detail}\" ]` branch, around lines 416-421\n  PROBLEM: When the follow-up check fails on a deterministic guard (detail=followup_pr_open or followup_path_untouched), the block note does not match the hold pattern of unblock_nothing_to_implement_verify_failed (unblock_judge.sh line 1055), so a later unblock-judge run on the no-wait path still closes the issue without checking.\n  WHY: This is unchanged from today's no_tests behaviour, so it is not a regression. The suggested fix is optional: word the note for those two details so it matches the hold pattern (scripts/unblock_judge.sh is outside files_touched), estimated at 3-5 lines. Opus also rejected the pass-1 consensus finding as pre-existing behaviour, citing the issue's \"Otherwise keep today's blocked comment\", and confirmed that all issue deliverables and all five FollowupCloseTests are present.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_nothing_to_implement_verify.sh:416-420 | severity=MAJOR | confidence=5\n  PROBLEM: When a follow-up check fails, the verifier blocks with a note saying the check \"did not pass,\" but that note does not match the unblock judge's failed-verification predicate.\n  WHY: On the no-wait path, `scripts/unblock_judge.sh` only holds the close when a `Verify:` note matches `did not all pass on the planning ref (failed|timeout)` (lines 1054-1055, 1180-1185). The new note does not match, so the judge reaches its ordinary nothing-to-implement close path (lines 1186-1194; called for standalone blocked issues at lines 3643-3649). A later judge run can therefore close the follow-up despite an untouched cited file or an open source PR.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "206c631226e042a684e197bca55288a0042024408ce2c982ac6053adb39e4288",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10995,
+    "run_id": "48246235006",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48246235006",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209085320_d32d9c067d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10995,
+    "run_id": "48246235006"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T08:53:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

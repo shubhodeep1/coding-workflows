@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: `pending_template_paths` in `tests/claude_template_drift.py` (lines 75-106) also returns drift that was already on the PR's base (`_drifted_at(repo_root, base, ...)`). Choice B would hold every pipeline PR, and give each one an operator-step entry, whenever `main` has a pending held sync. Today that means every PR while #10593 stays open, which would stall the whole pipeline for a problem that is not theirs. Choice A holds only on drift this PR causes. That is the issue's goal (\"a pipeline PR that leaves a `.claude/` live copy behind its template never merges\") without widening it. Inherited drift stays with the held sync PR and its alert, and the provenance gate is not changed.\nQ2: Plan step 3 requires the hold to clear on its own, and step 2 requires `ai:needs-human`. Choice A meets both. It reuses the comment-first, label-second, trusted-latch release rules that `release_head_bound_needs_human_latches` already enforces (`agents.d/9839-needs-human-head-latch-release.md`), so the pipeline never removes a label a person added. Choice B leaves a manual step that the issue explicitly wants automated, and choice C contradicts plan step 2.\n\nEXECUTION PLAN (required for any non-letter decision):\n(Not required: both answers are lettered. Binding notes for the planner follow.)\nQ1 notes:\n  - Holding drift set = the paths `pending_template_paths` (or its internals in `tests/claude_template_drift.py`) returns, evaluated with the PR's merge base as `CLAUDE_PARITY_PR_BASE_SHA` and the PR head as `HEAD`, narrowed to paths whose `workflow-templates/.claude/<path>` appears in `git diff --name-only <merge_base>...<head>`. Reuse the existing helper and `scripts/sync_claude_live_copies.py` (`mismatched`, `TEMPLATE_PREFIX`, `LIVE_PREFIX`, the provenance rule). Do not add a second implementation of the drift or provenance logic.\n  - Drift that came from the base does not hold the PR, and it adds no `ai:needs-human` and no operator-step entry.\n  - Any git or helper error fails closed for the hold decision: treat it as not clear, keep the PR off the merge lease for this tick, and log the reason. Do not merge on an error.\n  - Test \"PR that changes both copies identically: not held\" must hold true. The helper already drops paths whose two copies match, because they are not in `mismatched`.\nQ2 notes:\n  - The writer posts a trusted latch comment `<!-- ai:claude-live-copy-premerge-hold:v1 pr=<n> head=<sha> -->` first, then adds `ai:needs-human`, then adds the operator-step entry on #10041 that names the PR and each path.\n  - The release fires when a later poll finds the PR-caused drift set empty on the current head. It applies the same safety checks as `release_head_bound_needs_human_latches`:\n    - the newest `ai:needs-human` labeled event is by the latch author, within the bound window after the latch;\n    - no later trusted needs-human comment;\n    - no other human-gated latch;\n    - no `ai:scope-blocked` or `ai:destructive-blocked` label;\n    - the PR is re-read before the write, and a relatch check runs after the removal;\n    - it releases at most once per head, and posts an auto-release comment with a new reason token.\n  - On release it also resolves or ticks that PR's operator-step entry.\n  - Every read failure skips the PR for the tick and leaves the hold in place.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\n- None. The repo variable `CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED` defaults to `true` in code and needs no operator provisioning.",
+  "fingerprint": "f1032ba68e396d82bcd633c9ffb70cf6f52c98d1dea03f2702d17bcded995ccf",
+  "lineage": {
+    "issue_number": 10612,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47211150231",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47211150231",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10612"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261203215807_432822eb67",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10612,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47211150231"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10612",
+  "timestamps": {
+    "created_at": "2026-12-03T21:58:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

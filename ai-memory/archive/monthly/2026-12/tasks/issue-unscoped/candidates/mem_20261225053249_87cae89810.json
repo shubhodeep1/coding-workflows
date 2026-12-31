@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:6278 (also changelog.d/11969-runner-scaler-boot-spare.md:2; code tools/runner_scaler/runner_scaler/reconcile.py:1583-1594) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The README `RUNNER_SCALER_BOOT_SPARE_SECONDS` row and the changelog say a CI run is not moved while a slow droplet's replacement is still booting, but the code allows that hold only once per run (`spare_hold_used`).\n  WHY: A second slow droplet failing in the same run, or a spare's own spare, reroutes the run with `ci_rerouted reason=boot_failed` while a replacement is still booting. This contradicts the docs; the fix is to add \"(once per run)\" to both texts. All four reviewers rated it NIT, mapped here to low. Behaviour is never worse than before the PR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:6278 (also changelog.d/11969-runner-scaler-boot-spare.md:2; reconcile.py:1583-1590) | severity=NIT | confidence=4\n  PROBLEM: The spare hold is stored once per run, not per failed droplet or size. A second slow droplet's timeout reroutes the run even though its replacement is still booting, which contradicts the README and changelog.\n  WHY: An operator reading `ci_rerouted reason=boot_failed` for a run whose replacement is still booting will see the documented contract broken. Add \"(once per run)\" to both texts.\n- HARDENING (tests/test_runner_scaler_reconcile.py, `test_a_boot_spare_at_or_above_the_boot_timeout_keeps_unlisted_droplets_as_supply`): the test calls `_slow_boot` directly on a listed droplet and never runs the unlisted branch (reconcile.py:950-959). Hide the droplet from the fake listing, advance the clock to between 241 and 479 s, run `reconcile`, and assert no second droplet is created (about 4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:6278 (also changelog.d/11969-runner-scaler-boot-spare.md:2; reconcile.py:1583-1590) | severity=NIT | confidence=3\n  PROBLEM: The documentation describes the hold as unconditional, but the code limits it to one per run via `spare_hold_used`.\n  WHY: A spare's own spare, or a second slow droplet for the same run, reroutes while a boot is pending. Add \"(once per run)\" to both texts.\n- HARDENING (tests/test_runner_scaler_reconcile.py, `test_a_boot_spare_at_or_above_the_boot_timeout_keeps_unlisted_droplets_as_supply`): the test never runs the unlisted branch in `reconcile` (around reconcile.py:950-957). Hide the droplet from the fake listing, advance past 480 s but under 900 s, reconcile, and assert no second droplet is created (about 4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:6278; changelog.d/11969-runner-scaler-boot-spare.md:2 (code: tools/runner_scaler/runner_scaler/reconcile.py:1583-1594) | severity=NIT | confidence=4\n  PROBLEM: The README and changelog say a CI run moves only if the replacement fails, but the implementation permits the hold only once per run (`spare_hold_used`).\n  WHY: If another slow boot for the same run fails after the hold was used, `_ci_boot_outcome` reroutes at once while a replacement is still booting.\n- HARDENING (tests/test_runner_scaler_reconcile.py, `test_a_boot_spare_at_or_above_the_boot_timeout_keeps_unlisted_droplets_as_supply`, lines 2313-2318): the test calls `_slow_boot` directly on a listed droplet. Remove the droplet from `h.do.droplets`, advance the clock beyond the spare age but before the register timeout, reconcile, and assert no replacement was created (about 4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:6278 (also changelog.d/11969-runner-scaler-boot-spare.md:2; reconcile.py:1583-1590) | severity=NIT | confidence=4\n  PROBLEM: The README row and changelog describe the hold unconditionally, but `spare_hold_used` makes it once per run. In the chain case, B's failure reroutes while C is booting (reconcile.py:1594). A second slow droplet failing after the flag is set also reroutes at once.\n  WHY: This is documentation drift, not a code defect. The runtime behaviour is intentional. Add \"(once per run)\" to the README row and the changelog sentence.\n- HARDENING (tests/test_runner_scaler_reconcile.py, `test_a_boot_spare_at_or_above_the_boot_timeout_keeps_unlisted_droplets_as_supply`, lines ~2315-2320): the unlisted-droplet branch at reconcile.py:952-960 is never exercised. Hide the droplet from the fake listing, advance past the boot timeout but under the register timeout, and assert no second droplet is created (about 4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e5d75e067c40459cb18a71b7166f477e5c83a5a293df699d68eeb05a48fda555",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11979,
+    "run_id": "51730372837",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51730372837",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225053249_87cae89810",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11979,
+    "run_id": "51730372837"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T05:32:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

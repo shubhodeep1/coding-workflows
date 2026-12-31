@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The tree already has the runner-boot part, and its test already exists. `tools/runner_scaler/bootstrap/runner-boot.sh:52` lists `docker-compose-v2` in `APT_PACKAGES`, and `:392-394` runs `docker compose version > /dev/null || fail_boot docker_compose_missing`. `tests/test_runner_scaler_bootstrap.py:117-118` already asserts both. Option B's extra test is therefore already done, and option D would only duplicate it and conflict with open PR #11455. GITHUB FACTS show #11455 is open with base `main`, while this issue targets `stable`. Option C would make the pipeline wait on another PR. What is missing is in `scripts/validate_process.sh`: lines 3316 and 3346 call `docker compose` with no check that the plugin exists, and line 3818 maps every such failure to `compose_schema_lint`. `tools/runner_scaler/env_gap_check.py` `MARKERS` (lines 35-52) has no compose marker either.\nQ2: Option C would leave the root-cause misclassification unfixed, and the fix constraints forbid that outcome. Option B would leave out the env-gap marker, so a missing plugin on a droplet would still not show up as a runner environment gap. Widening the scope to both files is the smallest change that delivers the diagnosed fix. Both files are inside this repo's validation and runner-scaler surface, and the change adds to existing code without renaming anything.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/validate_process.sh:3316 (the `docker compose -f validation/docker-compose.test.yml config --quiet` pre-flight check), :3346 (the second `docker compose ... config --format json` call), and :3816-3818 (maps `Compose syntax/validation check failed.` to `PRE_FLIGHT_FAILURE_REASON=\"compose_schema_lint\"`)\n    - tools/runner_scaler/env_gap_check.py:35-52 (the `MARKERS` dict of name -> regex)\n    - tools/runner_scaler/bootstrap/runner-boot.sh:52, :392-394 and tests/test_runner_scaler_bootstrap.py:117-118 (already done; do not edit)\n  steps:\n    - In `scripts/validate_process.sh`, run `docker compose version` once, just before the line-3316 compose config check. Send its output to `PRE_FLIGHT_LOG_FILE`. If it fails:\n      - write a distinct line, for example `Docker Compose v2 plugin unavailable (docker compose version failed).`, to `PRE_FLIGHT_LOG_FILE`;\n      - set `PRE_FLIGHT_FAILURE_CLASS=\"non_lint\"`;\n      - give an `_emit_preflight_tail` hint that names the runner or harness, not consumer YAML;\n      - skip the compose config checks at 3316 and 3346.\n    - In the reason-mapping block near line 3816, add a branch for that distinct line that sets `PRE_FLIGHT_FAILURE_REASON=\"compose_plugin_missing\"`. Place it before the existing `compose_schema_lint` branch so a missing plugin is never reported as `compose_schema_lint`.\n    - Keep these unchanged: the `Compose syntax/validation check failed.` line, the `compose_schema_lint` reason, the `VALIDATION_OWNER` prefix and fields, and every existing identifier.\n    - Do not edit `runner-boot.sh`, `rebake.sh` or `rebake_render.py`. The runner-boot package and self-check already exist here and are covered by #11455.\n    - In `tools/runner_scaler/env_gap_check.py`, add one new `MARKERS` entry, `\"docker_compose_missing\"`. It should match the stderr Docker prints when the compose plugin is absent, for example `unknown shorthand flag: 'f' in -f` or `'compose' is not a docker command`, plus the new pre-flight line from step 1. Add only; do not change existing entries.\n    - Add regression tests under `tests/`:\n      - Put a stub `docker` first on `PATH` that rejects `compose`. Pre-flight must then produce `compose_plugin_missing` with the `non_lint` class, never `compose_schema_lint`.\n      - With a stub where `compose version` succeeds and `config` fails, pre-flight must still produce `compose_schema_lint`.\n      - `env_gap_check.markers_in` must report `docker_compose_missing` for a log line `unknown shorthand flag: 'f' in -f`.\n    - Add a `changelog.d/*.md` entry.\n  replaces_acceptance_criterion: Suggested fix items 1-2 (runner-boot APT package, self-check and rebake) and the APT_PACKAGES regression test in item 5.\n  equivalence_argument: Items 1 and the APT test already exist in this tree (runner-boot.sh:52 and :394, tests/test_runner_scaler_bootstrap.py:117-118). Rebake reuses runner-boot's package list (no `compose` reference exists in `tools/runner_scaler` outside runner-boot.sh), so it picks up the plugin without its own edit. The plan therefore delivers every part of the diagnosed fix that this tree still lacks.\n  reversibility: The new check adds a code path and a reason without renaming anything. Removing it brings back today's `compose_schema_lint` behaviour. The env-gap marker is a single dict entry.\nQ2:\n  strategy: derive_from_repo\n  inputs:\n    - heal-scope marker `paths=.github/workflows/validate.yml,tests/**,changelog.d/*.md`\n  steps:\n    - Treat the allowed scope as `.github/workflows/validate.yml`, `tests/**`, `changelog.d/*.md`, `scripts/validate_process.sh` and `tools/runner_scaler/env_gap_check.py`.\n    - Edit nothing outside that set. Do not edit `.github/workflows/validate.yml` unless a test requires it.\n  replaces_acceptance_criterion: heal-scope paths limited to validate.yml, tests and changelog\n  equivalence_argument: The diagnosed defect is in `scripts/validate_process.sh`, and the env-gap visibility the diagnosis calls for lives in `env_gap_check.py`. The declared scope leaves out both files, so the scope cannot satisfy the issue's own fix constraints.\n  reversibility: Each of the two added files gets a small additive edit that can be reverted on its own.",
+  "fingerprint": "e43d8ded453b8550476fc55e59588b455e9bd05386905156256b6fbe4f490c54",
+  "lineage": {
+    "issue_number": 11466,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50189910822",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50189910822",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11466"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261218002440_f0c718a8bb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11466,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50189910822"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11466",
+  "timestamps": {
+    "created_at": "2026-12-18T00:24:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nThe plan replaces the two-line canary file with the three lines the issue asks for. No test reads its current contents, so nothing else needs to change.\n\n## Planning ref\n- `git rev-parse HEAD`: 4f74a24d50222d9478d4872f1e8edc4376bfc7de (branch `main`)\n- Integration branch mismatch: unknown, so it is not treated as a blocker.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check test\nACCEPTANCE: post-merge none: data-only change to a smoke canary text file; no workflow depends on its contents\n\n## Functions or modules to implement\n- None. This is a content-only edit.\n- The file currently holds two LF-terminated lines: `status: ok` and `decompose-run: 41445772297`.\n- Replace them with exactly these three lines, each ending in a newline (LF):\n  - `status: ok`\n  - `run_id: alt-48135675290`\n  - `updated-by: ai-pipeline`\n\n## Data structures affected\n- None.\n\n## API or interface changes\n- None.\n- Other tests mention `e2e_smoke_canary.txt` only as a path. A search for the old `decompose-run` value found no test that reads the file's contents.\n- The sibling file `tests/e2e_smoke_canary_b.txt` also contains `decompose-run: 41445772297`. The issue limits the change to one file, so the sibling stays as it is.\n\n## Decisions\n### D1 \u2014 Trailing newline\n- Chosen: End the file with a single newline after the last line, as the current file does.\n- Alternatives considered: No newline at the end of the file.\n- Why: This keeps the file's existing convention and is POSIX-clean. \"Exactly three lines\" means three lines of content.\n\n## Security considerations\n- No trust boundaries, endpoints or secrets are involved. The run ID is a public identifier.\n\n## Potential risks or edge cases\n- Watch for an accidental CRLF line ending or a trailing blank fourth line.\n\n## Testing considerations\n- After the edit, `cat -A tests/e2e_smoke_canary.txt` should show exactly three lines, each ending in `$`.\n- Existing tests are unaffected because none of them read the file's contents.\n\n## Pre-execution self-check\n- Only one file changes, and the target content is fully specified.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a one-file content replacement. The existing file is edited in place, and no new code, helpers or scheduler wiring are needed.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "06c706e3452502d7eeeaa9e238ccb049422215bc7a1e0f5bd0965a632ce7013f",
+  "lineage": {
+    "issue_number": 10968,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48156950210",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48156950210",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10968"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261208205109_30d1b8d88f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10968,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48156950210"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10968",
+  "timestamps": {
+    "created_at": "2026-12-08T20:51:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

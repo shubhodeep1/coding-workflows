@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nI've written a plan for issue #10596. It is a one-file content change, so it ends `STATUS: CLEAR`. Nothing was edited or run during planning.\n\nPLANNING REF: `main` @ `2f57af6ab29e06d7871c4c0bbaa2cba218f28ee7`. The integration branch mismatch value is \"unknown\", not \"true\", so the plan goes ahead.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: the change only replaces the text of a smoke-canary fixture, so no workflow has to pass after merge\n\n## Functions or modules to implement\nNone. Replace the whole content of `tests/e2e_smoke_canary.txt` with exactly these three lines:\n\n```\nstatus: ok\nrun_id: alt-47108874199\nupdated-by: ai-pipeline\n```\n\nEnd the file with a single LF after the last line, which is the usual text-file ending. Do not add trailing spaces or a blank line at the end, and do not use CRLF line endings.\n\n## Data structures affected\nOnly the content of that one file.\n\nIts current content is `status: ok` followed by `decompose-run: 41445772297`. The `decompose-run` line is removed.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Replace the whole file\n- Chosen: overwrite the file with exactly the three lines the issue gives.\n- Alternatives considered: change only some of the lines and keep the old `decompose-run` line.\n- Why: the issue says the content must be exactly those three lines.\n\n## Security considerations\n- The only thing touched is a test fixture. No trust boundary, endpoint, secret or money logic is involved.\n- The values `alt-47108874199` and `ai-pipeline` are not secrets.\n\n## Potential risks or edge cases\n- `tests/test_e2e_editor_smoke_canary.py` compares the canary with `tests/e2e_smoke_canary_spec.txt`, but only when the release-gate smoke run supplies the environment variables `E2E_CANARY_FILE` and the expected run id. In normal CI the test does not make that comparison, so CI is not affected.\n- Getting the ending wrong (an extra newline or CRLF) would break an exact byte-for-byte comparison, which is why the edit specifies a single LF.\n\n## Testing considerations\n- After the edit, `cat -A tests/e2e_smoke_canary.txt` should show three lines, each ending in `$`, with no `^M` characters.\n- Running `pytest tests/test_e2e_editor_smoke_canary.py` without the canary environment variables should not fail.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies the change: one existing file, exact content. No helpers or new code are involved, and the plan changes nothing outside the file the issue names.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"the change only replaces the text of a smoke-canary fixture, so no workflow has to pass after merge\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "e80c646ad917332eac9ba7739e0d46d3b3810b3255ab2b8c0f179ff2a02d2808",
+  "lineage": {
+    "issue_number": 10596,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47112111448",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47112111448",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10596"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261203131355_ce8056e8c7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10596,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47112111448"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10596",
+  "timestamps": {
+    "created_at": "2026-12-03T13:13:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

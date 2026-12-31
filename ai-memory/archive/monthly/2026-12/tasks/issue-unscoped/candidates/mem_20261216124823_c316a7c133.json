@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:8004-8005 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The auto-generated Repo-tree omits `.github/workflows/runner-env-gap-check.yml` and `.github/workflows/runner-image-rebake.yml`, both added by this PR, because it was not regenerated after the forward-merge resolution.\n  WHY: `make generate-check` fails with \"agents.md is out of date\" (exit 2), so the required `quick / static-checks` check fails and the PR cannot merge. The reviewers rated it BLOCKER, which is mapped to critical here. The fix is `make generate`, not a hand edit or an agents.d fragment.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.md:8004-8005 | severity=BLOCKER | confidence=5\n  PROBLEM: The generated repo tree in agents.md was not regenerated and omits `.github/workflows/runner-env-gap-check.yml` and `.github/workflows/runner-image-rebake.yml`, both added by this PR.\n  WHY: `make generate-check` (`tools/repo_tree/update_repo_tree.py --check`) fails and exits 2, so `quick / static-checks` fails and the PR cannot merge. The fix is `make generate`.\n- HARDENING_SUGGESTIONS: tools/runner_scaler/bootstrap/rebake.sh, main(), final snapshot-prune pipeline. Under `set -euo pipefail`, a failed `doctl compute snapshot delete ... && log` makes main exit non-zero after RUNNER_SCALER_IMAGE has already switched to the new snapshot. The Telegram alert then wrongly says the scaler stays on its current image. Suggested fix: append `|| log \"outcome=prune_failed snapshot=${name}\"` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.md:8004-8005 | severity=BLOCKER | confidence=5\n  PROBLEM: The generated workflow tree omits `.github/workflows/runner-env-gap-check.yml` and `.github/workflows/runner-image-rebake.yml`, both added by this PR.\n  WHY: `make generate-check` fails because agents.md is out of date, so the `quick / static-checks` check fails.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:8004-8005 | severity=BLOCKER | confidence=5\n  PROBLEM: The PR adds `.github/workflows/runner-env-gap-check.yml` and `.github/workflows/runner-image-rebake.yml`, but the auto-generated Repo-tree in agents.md omits both. docs/INVENTORY.md:103-104 lists them.\n  WHY: `quick / static-checks` on head a400c7f fails at `make generate-check` with \"FAIL: agents.md is out of date; run make generate\" (exit 2), so the forward-merge PR cannot merge. The fix is `make generate`, not a hand edit.\n- HARDENING_SUGGESTIONS: tools/runner_scaler/env_gap_check.py, hosted_baseline(), lines 161-167 (called from check() at line 197). Per marked droplet job, the baseline scan lists up to 50 completed runs and fetches each run's jobs. On a fully-do-runner consumer this can take about 51 API calls per job against the shared GH_PAT, each with a 0.25 s sleep. Suggested fix: change `per_page=50` to `per_page=10` (1 line).\n- HARDENING_SUGGESTIONS: tools/runner_scaler/bootstrap/rebake.sh, main(), final snapshot-prune pipeline. A failed snapshot delete aborts the script under `set -euo pipefail` after `doctl apps update` has already switched the scaler to the new snapshot, so the Telegram alert falsely says the scaler stays on its current image. Suggested fix: append `|| log \"outcome=prune_failed snapshot=${id}\"` (1 line). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8318134197f2449b36b9fbd4edc18fb9389b2c09f79df341adc151c0c49554eb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11381,
+    "run_id": "49791927447",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49791927447",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216124823_c316a7c133",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11381,
+    "run_id": "49791927447"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T12:48:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11575,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11575\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11580\",\"pr_number\":11580,\"branch\":\"ai/issue-11575\",\"run_id\":\"50588925167\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/50588925167\",\"changed_files\":[\"tests/e2e_smoke_canary.txt\"]}",
+  "fingerprint": "1f57cc579f8f6cb1ea6f0ebbc9f180d275578f265aa3463ef9e0d0474cfa3abe",
+  "lineage": {
+    "issue_number": 11575,
+    "parent_ids": [],
+    "pr_number": 11580,
+    "run_id": "50588925167",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50588925167",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11580"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261220061729_62a46d52e7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11575,
+    "level": "run",
+    "pr_number": 11580,
+    "run_id": "50588925167"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11575: https://github.com/shubhodeep1/coding-workflows/pull/11580",
+  "timestamps": {
+    "created_at": "2026-12-20T06:17:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

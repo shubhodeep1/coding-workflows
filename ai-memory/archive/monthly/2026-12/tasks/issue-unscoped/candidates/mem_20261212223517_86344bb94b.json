@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:15874-15886 | severity=major | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: judge_resume_reset_integration_sync_counter picks the round type from the login alone. A human OWNER/MEMBER/COLLABORATOR `/judge_resume --reset-recovery` posted from the GH_PAT (UNBLOCK_TRUSTED_LOGIN) account always takes the `r<k>` pipeline path, so the `c<id>` human path is unreachable for that account.\n  WHY: The helper logs `refused_ambiguous reason=no_round_marker` or `refused_same_round`, and the counter stays at the cap. The next sync tick then hits the lifetime cap at line 16342 and fails the project again, which is the #11119 symptom. The reviewers gave severity MAJOR throughout; confidence ranged from 3 to 4.\n- tests/test_orchestrate_poll_process.py:24912 | severity=nit | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The assertion `\"lifetime dispatch cap (10) reached\" in json.dumps(latest)` is always true, because `_integration_failed_state` (line 33752) already seeds that `integration_sync_last_error`.\n  WHY: The test cannot detect a regression where the cap no longer fires after a refused reset. Seed a different error, or check the tracking comments for the cap comment.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:15874-15886 | severity=major | confidence=3\n  PROBLEM: The pipeline-login jq branch runs before the human `c<id>` branch. A human resume from the GH_PAT account therefore always takes the `r<k>` path.\n  WHY: This yields `refused_ambiguous no_round_marker` or `refused_same_round`, and the counter stays at 10. The project fails again at line 16342.\n- tests/test_orchestrate_poll_process.py:24912 | severity=nit | confidence=4\n  PROBLEM: The assertion is always true because `_integration_failed_state` (line 33752) seeds the error string.\n  WHY: The test does not prove the cap fires again after a refused reset.\n- HARDENING (scripts/orchestrate_poll_process.sh, judge_resume_reset_integration_sync_counter JRISC_SUMMARY assignments): The summary says \"ambiguous round\" for every refusal. Suggested fix: put the reason token in the summary (3 lines).\n- HARDENING (scripts/orchestrate_poll_process.sh, successful reset jq): `integration_sync_last_error` stays stale after the reset. Suggested fix: clear it in the reset jq (1 line).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:15874-15885 | severity=major | confidence=4\n  PROBLEM: A human `/judge_resume --reset-recovery` from the same account as the pipeline's GH_PAT is treated as a pipeline resume. It requires a preceding `ai:unblock:v1` marker and has no fallback to the comment-ID token.\n  WHY: The helper reports `no_round_marker` and leaves the counter at the cap. The next sync tick can hit the cap again instead of running the resolver.\n- tests/test_orchestrate_poll_process.py:24912 (fixture at 33752) | severity=nit | confidence=5\n  PROBLEM: The lifetime-cap error assertion does not verify that the refused reset caused the cap to fire, because the fixture already contains the string.\n  WHY: The test can miss a regression in the behaviour it intends to verify.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:15874,15882 (UNBLOCK_TRUSTED_LOGIN at 5432-5433) | severity=major | confidence=4\n  PROBLEM: The `r<k>` pipeline-login branch is ahead of the human `c<id>` branch with no fallback. A human OWNER/MEMBER/COLLABORATOR using the shared GH_PAT login gets `no_round_marker`, or a stale-round `refused_same_round`.\n  WHY: The counter stays at 10 and the project fails again at line 16342. The `c<id>` branch is unreachable for that login, and the changelog/agents.d claim is inaccurate. Suggested fix: fall back to `c<id>` for a non-Bot OWNER/MEMBER/COLLABORATOR, or key human resumes by comment id regardless of login.\n- tests/test_orchestrate_poll_process.py:24912 (fixture `_integration_failed_state` at 33752) | severity=nit | confidence=5\n  PROBLEM: The assertion is a tautology, because the fixture seeds `integration_sync_last_error` with that string.\n  WHY: Only the `latest[\"status\"] == \"failed\"` assertions at 24909-24911 pin the behaviour. Check the comments or seed a different error.\n- HARDENING (scripts/orchestrate_poll_process.sh, JRISC_SUMMARY at lines 15854, 15897, 15918): All three refusal paths use the same \"ambiguous round\" summary. Suggested fix: interpolate the reason token (3 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2f9257de12c37fbf69354ccb02e99ccd0584839bc94146a15b645dfe7720f4b4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11217,
+    "run_id": "49032349477",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49032349477",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212223517_86344bb94b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11217,
+    "run_id": "49032349477"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T22:35:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

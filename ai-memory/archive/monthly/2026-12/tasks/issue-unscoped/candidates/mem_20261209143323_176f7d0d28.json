@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:1187 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: CI fails the check `assert len(workflow.encode()) < 480_000` in test_implement_workflow_maps_exit_43_to_repro_not_fixed because the expanded implement workflow is 482,042 bytes (\"assert 482042 < 480000\").\n  WHY: This failure makes `tests-heal-plan-and-validation` (heal shard 1) and `tests-system-python` (shard 2 of 32) fail in run 48066209377, and the `lint` gate then fails because it aggregates them, so required CI stays red. The cause comes from the merge base (base f130a20) and lies outside this PR's files_touched. The fix belongs on main: move inline `run:` bodies into `scripts/implement_step_*.sh` (\u00a724). Raising the guard is forbidden. The reviewers disagreed on severity: anthropic_claude-opus-5_5 said NIT and openai_gpt-6-luna said BLOCKER, so the highest is used.\n- .github/workflows/implement.yml:whole file | severity=high | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The expanded implement workflow is over the 480,000-byte guard at 482,042 bytes, so the assertion at tests/test_heal_isolated_editor.py:1187 (`assert len(workflow.encode()) < 480_000`) fails in `tests-heal-plan-and-validation` (heal shard 1) and `tests-system-python` (shard 2/32) in run 48066209377.\n  WHY: The `lint` gate fails on \"CI jobs that did not succeed: tests-heal-plan-and-validation, tests-system-python\", so the PR cannot merge. The failure is inherited from the merge ref (base f130a20), and the fix belongs on main: move inline `run:` bodies into `scripts/implement_step_*.sh`, then re-run or rebase this PR. This is the same root cause as the test-file finding above. It is listed separately because the cited file is different.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:1187 | severity=NIT | confidence=5\n  PROBLEM: CI run 48066209377 fails `tests-heal-plan-and-validation` (heal shard 1) and `tests-system-python` (shard 2 of 32) on \"assert 482042 < 480000\", and the `lint` gate fails because it aggregates them. `expanded_implement_text()` (tests/review_autofix_step_scripts.py, line 256; IMPLEMENT_STEP_SCRIPTS lines 169-172) builds the text from files this PR does not change, so the overflow comes from the merge base (base f130a20).\n  WHY: Required CI stays red until main brings the expanded implement workflow back under 480,000 bytes by moving inline `run:` bodies into `scripts/implement_step_*.sh` (CLAUDE.md \u00a724). This PR cannot make that change because those files are outside its files_touched grant, and raising the guard is forbidden. Rebase or re-run this PR once main is fixed.\n- The reviewer checked and found correct: the `break` removal in `_heal_dedup_gate_run_id_matches` (scripts/workflow_failure_heal_intake.sh, lines 5140-5149), the case-insensitive repo comparison, the `outcome=failed step=aggregate` log, the `_release_origin` annotation, and the stub's run-id search branch. It found no task gaps: every requirement in issue #10928 is in the diff. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_heal_isolated_editor.py:1187 | severity=BLOCKER | confidence=5\n  PROBLEM: CI on the current head fails this assertion because the expanded workflow is 482,042 bytes.\n  WHY: The heal-plan-and-validation and system-Python test jobs fail on this check, and the lint gate fails when it aggregates their results. The workflow-size problem is outside this PR's changed files, but CI is currently red.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/implement.yml:whole file | severity=MAJOR | confidence=5\n  PROBLEM: The expanded implement workflow is over the 480,000-byte guard (\u00a724/\u00a727) at 482,042 bytes. The failing assertion is at tests/test_heal_isolated_editor.py:1187 (`assert len(workflow.encode()) < 480_000`), in check-runs `tests-heal-plan-and-validation` (heal shard 1) and `tests-system-python` (shard 2/32) of run 48066209377. The failure is inherited from the merge ref (base f130a20 + this PR). The fix belongs on main: move the largest inline `run:` bodies into `scripts/implement_step_*.sh`.\n  WHY: Pytest fails the assertion in two jobs and the lint aggregation job then fails, so the PR cannot merge however correct its own changes are. The reviewer marked this as outside the PR's scope; the editor should route it to a main-side \u00a724 change.\n- The reviewer verified the last-run diff as clean: scripts/workflow_failure_heal_intake.sh:5140-5148 (break removal), :5139 (repo comparison is safe under `set -u`), :5213 (fail-open on aggregate failure is preserved), and tests/test_heal_intake_dedup_gate.py:21, :641 (`Callable` import and `_release_origin` annotation). It found no task gaps: all issue #10928 deliverables are present. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d4dce4dbbf4d8ff2a5ea27ad2435d6530e121dc494d9f7224c3dbe0858607656",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10936,
+    "run_id": "48312588724",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48312588724",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209143323_176f7d0d28",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10936,
+    "run_id": "48312588724"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T14:33:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cscripts/review_run_reviewers.sh: forward the enable decision and the role to the sandbox / config writer.\u201d\n  expected_change_site: `scripts/review_run_reviewers.sh`, at the config-writer invocation in `execute_reviewer_attempt`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The invocation passes `--serena off` but no web-fetch decision or role; the added code logs `unsandboxed_host_run` instead, and the test explicitly asserts that this script does not pass `--web-fetch on`, so the reviewer path in this script still cannot use the broker-backed fetch (SEVERITY: MAJOR; anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash both deliberately did not flag this, citing the plan-approved fetch-off posture for host-run panel reviewers)\n- requirement: \u201cIn a manual `opencode-live-smoke.yml` run, a reviewer `webfetch` of an allowlisted host succeeds, or the log shows the skip reason.\u201d\n  expected_change_site: PR validation evidence for the OpenCode live smoke\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR acceptance information does not provide a smoke result; it says this is the only end-to-end check and that no scheduled workflow covers it, so the required live behavior remains unverified (SEVERITY: MAJOR)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cscripts/review_run_reviewers.sh: forward the enable decision and the role to the sandbox / config writer.\u201d\n  Expected change site: `scripts/review_run_reviewers.sh`, at the config-writer invocation in `execute_reviewer_attempt`.\n  Evidence of absence: The invocation passes `--serena off` but no web-fetch decision or role. The added code logs `unsandboxed_host_run` instead, and the test explicitly asserts that this script does not pass `--web-fetch on`. Thus the reviewer path in this script remains unable to use the requested broker-backed fetch.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \u201cIn a manual `opencode-live-smoke.yml` run, a reviewer `webfetch` of an allowlisted host succeeds, or the log shows the skip reason.\u201d\n  Expected change site: PR validation evidence for the OpenCode live smoke.\n  Evidence of absence: The PR acceptance information does not provide a smoke result; it says this is the only end-to-end check and that there is no scheduled workflow covering it. The required live behavior therefore remains unverified.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "aea1e78d964a7383f20a959295fbe9a933378aefdc5cbfd6be25cad1843c47df",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11023,
+    "run_id": "48355849201",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48355849201",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209181138_0dfe61ec32",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11023,
+    "run_id": "48355849201"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-09T18:11:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

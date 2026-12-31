@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/implement.yml:2659-2661 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The outer retry loop prints \"retrying...\" and sleeps attempt*15 s after every failed read, including the fifth and final one (75 s with no retry following) and permanent rc 2 failures (401/404), so a permanent failure takes 225 s to surface.\n  WHY: This only delays failure and the log line is misleading. The reviewers rated it NIT (low) and it was already recorded as non-blocking in earlier rounds. anthropic_claude-opus-5_5 raised it only as a hardening suggestion with no severity.\n- tests/test_workflow_gh_retry_fallback_contract.py:686 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment \"Reset beyond the helper's 600 s maximum wait\" is stale, because the step under test now sets the cap to 3600 s.\n  WHY: The test still passes because reset_offset=5000 is past both caps, but the comment names the wrong cap. The reviewers rated it NIT (low). anthropic_claude-opus-5_5 raised it only as a hardening suggestion with no severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nHardening suggestions only, with no severity or confidence stated:\n- .github/workflows/implement.yml:2659-2661\n  PROBLEM: After the fifth failed read the loop still prints \"retrying...\" and sleeps 75 s, and permanent rc 2 failures take 225 s in total against about 30 s before.\n  WHY: The runner is held for no reason. The suggested fix is to sleep and echo only when attempt < 5, and optionally to break on rc 2.\n- tests/test_workflow_gh_retry_fallback_contract.py:686\n  PROBLEM: The comment names the 600 s cap, but the step now sets 3600 s.\n  WHY: The comment is stale and the test still passes.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/implement.yml:2659-2661 | severity=low (NIT) | confidence=5\n  PROBLEM: After the fifth failed read the loop still prints \"retrying...\" and sleeps 75 s, and permanent failures (rc 2) take 225 s in total.\n  WHY: The step reports the failure 75 s later than needed and the log line is misleading. Earlier rounds already recorded it as a non-blocking advisory.\n- tests/test_workflow_gh_retry_fallback_contract.py:686 | severity=low (NIT) | confidence=4\n  PROBLEM: The comment still names the old 600 s cap, but the step sets implement_comments_rl_max_wait=3600.\n  WHY: Nothing fails, but a reader is told the wrong cap.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/implement.yml:2659-2660 | severity=low (NIT) | confidence=5\n  PROBLEM: The outer loop retries every nonzero result and sleeps attempt*15 s, including permanent failures (rc 2) and the fifth attempt.\n  WHY: A permanent API error is retried five times with 15, 30, 45, 60 and 75 s sleeps, which delays the failure by 225 s in total. The final 75 s sleep follows the last read.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/implement.yml:2659-2661 | severity=low (NIT) | confidence=5\n  PROBLEM: The retry path runs on every failed read, including the fifth. It prints \"retrying...\", sleeps 75 s and then ends the loop. The same backoff applies to permanent rc 2 failures, which take 225 s in total against about 30 s before.\n  WHY: The log line is misleading and the runner sits idle for 75 s before the `::error::Unable to read issue comments` line is emitted.\n- tests/test_workflow_gh_retry_fallback_contract.py:686 | severity=low (NIT) | confidence=4\n  PROBLEM: The comment says \"600 s maximum wait\", but the step caps the wait at 3600 s (implement.yml:2645). The round-5 editor summary claimed the comment was updated, but the file still has the old wording.\n  WHY: No runtime failure, because reset_offset=5000 exceeds both caps. A reader is told the wrong cap.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0391d2b1098f75fc07b81c647fb1700c7f6d3dae4499051daa51b1aa7b85e88c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11831,
+    "run_id": "51461057802",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51461057802",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223232959_618374e327",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11831,
+    "run_id": "51461057802"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T23:29:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

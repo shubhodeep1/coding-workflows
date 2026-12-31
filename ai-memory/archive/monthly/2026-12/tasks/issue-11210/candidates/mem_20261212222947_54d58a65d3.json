@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11210,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11210\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11219\",\"pr_number\":11219,\"branch\":\"ai/issue-11210\",\"run_id\":\"49027808937\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/49027808937\",\"changed_files\":[\"agents.d/ipa-2026-12-12-lease-scan-rotation.md\",\"changelog.d/ipa-2026-12-12-lease-scan-rotation.md\",\"scripts/review_merge_train.sh\",\"tests/test_merge_lease.py\"]}",
+  "fingerprint": "c9d6294ea0f295f09e33541d3bf9c10941648baf045f6776b5ef26b7dd5870ac",
+  "lineage": {
+    "issue_number": 11210,
+    "parent_ids": [],
+    "pr_number": 11219,
+    "run_id": "49027808937",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49027808937",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11219"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261212222947_54d58a65d3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11210,
+    "level": "run",
+    "pr_number": 11219,
+    "run_id": "49027808937"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11210: https://github.com/shubhodeep1/coding-workflows/pull/11219",
+  "timestamps": {
+    "created_at": "2026-12-12T22:29:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

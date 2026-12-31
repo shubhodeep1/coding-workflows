@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/forward_merge_lease_check.sh:59-62,122-125 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: When `git merge-tree` reports a conflict, `forward_merge_lease_changed_files` returns 3 and computes no changed-file list, so `forward_merge_lease_decide` skips the holder overlap check and keeps `push_direct`. The fragment carry from #11137 (`_fmc_carry_if_enabled`, workflow line 381) can then resolve a fragment-only modify/delete conflict and skip the conflict block, and the workflow pushes straight to main at .github/workflows/forward-merge-stable-to-main.yml line 426 even when a live lease holder's paths overlap.\n  WHY: This repeats the #10867 incident that issue #11027 exists to prevent: the holder's base-freshness gate updates it from main and its final CI restarts. Fragment-only conflicts happen on every release, and the FORWARD_MERGE_LEASE_CHECK line logs overlap=0 although no overlap check ran. No test covers the case, and test_conflicting_merge_keeps_the_conflict_path codifies the wrong expectation. All three reviewers rated it MAJOR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/forward_merge_lease_check.sh:forward_merge_lease_changed_files, lines 59-62 (\"if [ \"${fml_mt_rc}\" -eq 1 ]; then return 3; fi\"), together with forward_merge_lease_decide lines 122-125 (\"A conflicting merge (rc 3) or an empty change list cannot overlap\"). The interacting code is .github/workflows/forward-merge-stable-to-main.yml line 381 (\"if ! git merge --no-ff origin/stable -m \"${MSG}\" && ! _fmc_carry_if_enabled; then\"), the deferral gate at lines 403-408, and the push at line 426 (\"git push origin main\"). | severity=MAJOR | confidence=5\n  PROBLEM: The lease check returns rc 3 on any merge-tree conflict, assuming the merge will take the conflict-PR path, so the decision stays push_direct with overlap=0. The #11137 fragment carry (`_fmc_try_carry`) breaks that assumption: when the only unmerged paths are changelog.d/*.md or agents.d/*.md fragments it commits the merge and returns 0, and line 426 then pushes to main.\n  WHY: The forward-merge pushes to main even when the stable fix files overlap a live lease holder (the #10867 incident #11027 prevents), and overlap=0 in the log hides the missed deferral. No test covers it. Suggested fix: handle rc 1 like rc 0 (the merge-tree tree OID is still printed) or drop `return 3`, update the comments, change test_conflicting_merge_keeps_the_conflict_path to expect deferred_to_pr, and add a fragment-only conflict test with an overlapping holder.\n- Task gaps: NONE. The merge resolution kept both sides (lines 161-165 env and both README rows). The ahead=0 log-line case is an accepted residual (iss_c01e8ec788b8ebad).\n- HARDENING: scripts/forward_merge_lease_check.sh forward_merge_lease_changed_files lines 59-69: let rc 0 or rc 1 reach the tree-diff block, then adjust the rc-3 comment. About 4 lines. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/forward_merge_lease_check.sh:60-61, 122-125 | severity=MAJOR | confidence=5\n  PROBLEM: When `git merge-tree` reports a conflict, `forward_merge_lease_changed_files` returns 3 without a changed-file list, so `forward_merge_lease_decide` skips the overlap check and keeps the default `push_direct`.\n  WHY: `_fmc_carry_if_enabled` can resolve fragment conflicts and continue past the conflict block at `.github/workflows/forward-merge-stable-to-main.yml:379-381`, so the workflow reaches the direct push even if a live holder overlaps. This bypasses the lease and can restart the holder's CI.\n- Task gaps: NONE\n- HARDENING: scripts/forward_merge_lease_check.sh forward_merge_lease_changed_files lines 60-61: let the conflict case fall through to the three-dot diff fallback. About 1 line. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/forward_merge_lease_check.sh:forward_merge_lease_changed_files lines 59-61 (`if [ \"${fml_mt_rc}\" -eq 1 ]; then return 3; fi`), consumed by the guard in forward_merge_lease_decide lines 122-125; interacts with .github/workflows/forward-merge-stable-to-main.yml lines 381, 403-408, and the `git push origin main` at line 426 | severity=MAJOR | confidence=5\n  PROBLEM: The lease check returns rc 3 on any merge-tree conflict without computing holder overlap (the guard at scripts/forward_merge_lease_check.sh:125 requires `fml_changed_rc -eq 0`). Since #11137, `_fmc_carry_if_enabled` (workflow line 365-367, invoked at line 381) can resolve fragment-only modify/delete conflicts, skip the conflict block at lines 382-398, and reach line 403 with `push_direct`, then `git push origin main` at line 426. Fragment-only conflicts recur on every release.\n  WHY: The forward-merge pushes to main despite a live lease holder that changes the same files (the #10867 incident #11027 prevents), and the holder's final-CI run is thrown away. `overlap=0` is logged falsely, and `tests/test_forward_merge_lease_check.py::test_conflicting_merge_keeps_the_conflict_path` codifies the buggy `(\"push_direct\", 1, 0)`. Suggested fix: let rc 1 fall through to the three-dot diff fallback.\n- Narration: The reviewer confirmed the finding against the checkout. The last-run resolution of `6f832a48` kept both sides and left no conflict markers, and that resolution introduces no defect.\n- Task gaps: NONE. Every #11027 deliverable is present, and the ahead=0 log-line scope is an accepted residual (iss_c01e8ec788b8ebad).\n- HARDENING: scripts/forward_merge_lease_check.sh forward_merge_lease_changed_files lines 59-61 (and the comment at lines 122-124): remove the `return 3` branch so rc 1 falls through to `git diff --name-only \"${fml_base_ref}...${fml_stable_ref}\"`, update the comments, update `test_conflicting_merge_keeps_the_conflict_path`, and add a fragment-only conflict test with an overlapping holder. About 10 lines plus tests. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9b61d305575ad8b8b6c74e44272fb0fff60702fe023a80ecaf32276f0a4fadeb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11029,
+    "run_id": "49021746120",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49021746120",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261212203444_e51ffc49ae",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11029,
+    "run_id": "49021746120"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-12T20:34:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

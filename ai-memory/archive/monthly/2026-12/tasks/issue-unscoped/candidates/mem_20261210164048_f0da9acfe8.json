@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:5032, 5042\u20135043, 5081\u20135082 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The stretch cap (DEADLINE + 735) lets a label sighted by a poll that started before the credited deadline, but whose read ended past it during an uncredited wait, be confirmed and pass, contradicting the workflow comment and changelog claim that such a label still fails.\n  WHY: A late clarification label can make the negative release-gate test pass, and the new test covers only a 600 s wait, not the 60-135 s range. Both reviewers rated it NIT (low). One also cites changelog.d/11059-clarify-negative-wait-deadline.md line 2 and workflow lines 5021-5025. anthropic_claude-opus-5_5 disagreed and dropped the equivalent pass-1 finding as not confirmed.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Only report 'did not act' when no candidate label was pending.\" (Linked issue #11059, Suggested fix 1)\n  expected_change_site: .github/workflows/test-and-mark-stable.yml, failure handling at the end of the `wait` step (lines 5131-5138)\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: Lines 5131-5136 log that a label is still awaiting confirmation, but line 5137 then unconditionally emits \"Clarify did not act on the under-specified issue within timeout\", so no branch distinguishes the pending-label case. The gate outcome is unchanged, so this is a message-accuracy gap only. anthropic_claude-opus-5_5 disagreed and judged the deliverable present.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/test-and-mark-stable.yml:5032, 5042\u20135043, 5081\u20135082 | severity=NIT | confidence=4\n  PROBLEM: The timeout cap does not ensure that a label observed during an uncredited rate-limit wait fails. A poll that starts 15 s before the credited deadline and reads for 60 s still records its sighting before the deadline, so the label can persist for 60 s and be accepted before the cap, which is 135 s beyond the credited deadline.\n  WHY: A late clarification label can make the negative release-gate test pass, contradicting the workflow comment at lines 5023\u20135025 and the changelog at line 2. The regression test at lines 197\u2013208 covers a 600 s wait, not this 60 s boundary.\n- TASK_GAP: Requirement: \"Only report 'did not act' when no candidate label was pending.\"\n  Expected change site: The failure handling at the end of the wait step in `.github/workflows/test-and-mark-stable.yml`.\n  Evidence of absence: Lines 5131\u20135135 report that clarification or planning is still awaiting confirmation, but line 5137 unconditionally reports \"Clarify did not act\" afterward. The pending-label case therefore still receives the \"did not act\" error.\n  severity=NIT | confidence=5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11059-clarify-negative-wait-deadline.md:2 (with .github/workflows/test-and-mark-stable.yml lines 5021-5025 and 5032) | severity=NIT | confidence=3\n  PROBLEM: Both texts overstate how late a label application can be and still be rejected. With CLARIFY_NEG_STRETCH_MAX = DEADLINE + 735 (lines 5031-5032), a poll whose sighting read starts just under the credited deadline (SEEN_AT < DEADLINE_NOW, line 5042) with an uncredited read of 60-75 s ends at up to about DEADLINE + 675. CLARIFY_FIRST_SEEN is set at that read end (line 5081) and the confirmation completes, so the step exits 0. A label applied up to roughly 75 s after the credited deadline can therefore be accepted.\n  WHY: This is not a gate weakening, since the cap strictly narrows acceptance versus the old code. But the operator-facing text states an invariant the code does not enforce. The new test test_label_applied_during_uncredited_reset_wait_still_fails covers only a full 600 s wait.\n- TASK_GAP: Requirement: \"Only report 'did not act' when no candidate label was pending.\" (Linked issue #11059, Suggested fix 1.)\n  Expected change site: .github/workflows/test-and-mark-stable.yml, failure handling at the end of the `wait` step in job `clarify-rejects-unsolvable-test` (lines 5131-5138).\n  Evidence of absence: Lines 5131-5136 log that a clarification or planning label \"was still awaiting its ... confirmation when the wait ended\", and line 5137 then unconditionally emits \"::error::Clarify did not act on the under-specified issue within timeout\" with exit 1. The pending-label case therefore still reports \"did not act\". No branch distinguishes it. The gate outcome (failure) is unchanged, so this is a message-accuracy gap only.\n  severity=NIT | confidence=5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f021cf09e94ab3b9d47ea877f11531a992949d85ad52228fa42fb2d1784b7be4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11061,
+    "run_id": "48588876998",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48588876998",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261210164048_f0da9acfe8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11061,
+    "run_id": "48588876998"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-10T16:40:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

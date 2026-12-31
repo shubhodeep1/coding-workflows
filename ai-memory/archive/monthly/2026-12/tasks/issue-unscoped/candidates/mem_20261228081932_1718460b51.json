@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:181-185 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above `ENV_GAP_ROOT_FAILURE_OUTCOMES` says `gaps` fails the scan step only on listing failures. The emitter sets `outcome=gaps` whenever gaps exist and returns 2 for it, with or without listing failures.\n  WHY: It is a comment-accuracy issue only, with no runtime failure, but it can mislead anyone diagnosing `env_gap_gaps`. Reviewers rated it NIT. anthropic_claude-opus-5_5 checked the same comment and judged it accurate, because it describes the workflow step, which accepts rc 2.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"On the last line across all steps that contains `PROMOTE_CYCLE_FAILED reason=`, take only the `reason=` value\"; malformed lines should return `None`.\n  expected_change_site: scripts/collect_workflow_logs.py, `_root_failure_class_from_promote_cycle_failed` and its line-selection helper\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `_last_anchored_match_group` updates its result only for lines that fullmatch the regex, so a later malformed marker line is skipped and an earlier valid reason is kept. The added test `test_root_failure_class_promote_envgap_trailing_nonmatching_marker_skipped` expects that behavior. The reviewer rated it NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py:~181-185 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The comment about `gaps` does not match the emitter. In `tools/runner_scaler/env_gap_check.py` `main()`, `outcome=gaps` is chosen whenever `summary[\"gaps\"]` is non-empty (line 433), and `main()` returns 2 (lines 448-449) regardless of listing failures.\n  WHY: It does not fail at runtime. It is a comment-accuracy issue that could mislead someone diagnosing `env_gap_gaps`. The `partial` half of the comment is correct.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:181-184 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The comment says a `gaps` outcome fails the scan only on listing failures. The emitter sets `outcome=gaps` whenever gaps exist and returns 2 for that outcome, regardless of listing failures.\n  WHY: It misstates what `env_gap_gaps` means and can mislead readers diagnosing a reported root failure class.\n- TASK_GAP: Requirement: \"On the last line across all steps that contains `PROMOTE_CYCLE_FAILED reason=`, take only the `reason=` value\"; malformed lines should return `None`.\n  Expected change site: `scripts/collect_workflow_logs.py`, `_root_failure_class_from_promote_cycle_failed` and its line-selection helper.\n  Evidence of absence: `_last_anchored_match_group` updates its result only for lines that fullmatch the regex, skipping a later malformed marker line and retaining an earlier valid reason. The added test `test_root_failure_class_promote_envgap_trailing_nonmatching_marker_skipped` explicitly expects that behavior.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:182-185 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The clause \"partial exits 0 and gaps fails the scan step only on listing failures\" misstates the emitter's semantics. `tools/runner_scaler/env_gap_check.py` picks `gaps` at line 433 and `main()` returns 2 at lines 448-449 whenever the gaps list is non-empty. Listing failures produce `outcome=error`.\n  WHY: It is a comment-only inaccuracy with no runtime failure, but it misleads readers diagnosing `env_gap_gaps`. The reviewer suggested rewording, for example \"partial exits 0 (errors with some jobs scanned); gaps and error exit non-zero\".\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "326f7a295015322563beb357ed68adc56fb9168461f197fba51d7b504c74faed",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12381,
+    "run_id": "52252305937",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52252305937",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228081932_1718460b51",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12381,
+    "run_id": "52252305937"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T08:19:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

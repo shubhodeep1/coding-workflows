@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:47049-47068 | severity=low | confidence=2\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The pre-push test gate reported a `shellcheck` failure for this change in both earlier rounds (07:01Z and 08:25Z editor summaries), and the last-run diff does not resolve it. The finding also covers scripts/review_autofix_step_evaluate_gate.sh, the PR's other changed shell script. The current head's check-run collection timed out (0 failed, `quick / static-checks` still in_progress at 2026-12-11T08:32Z), and the log tail that would map the failure to a line is not inlined.\n  WHY: The code alone cannot show this failure, because no shellcheck run was available in this pass. Inspecting the changed shell region for common violations (quoting, expansions, case groups) found none. The source severity was NIT, mapped here to low; only one reviewer reported this.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"whose newest review run for that head is `success` and older than `REVIEW_DEAD_PR_RETRY_AFTER_MINUTES`\" (issue #11104, plan item 2)\n  expected_change_site: scripts/orchestrate_poll_process.sh, `_issueless_review_retry_decide` and its candidate snapshot\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The candidate snapshot (`gate_status`) records the head-gate state, created_at, creator, and a run ID derived from `targetUrl` at scripts/orchestrate_poll_process.sh:45939-45945 (45939-45944 per glm), but not the run conclusion. The retry decision / held branch at lines 47097-47101 (47098-47101 per glm) checks for an aged, trusted `PENDING` head gate instead of the newest run's conclusion, so it does not enforce the required successful-run condition. A run that ends non-success without posting any failure marker (for example, a non-infra crash outside the #10739 dead-review fallback) therefore satisfies the stand-in condition. Severity disagreement: luna MAJOR, glm NIT. glm notes the stand-in was accepted as residual in earlier rounds, citing the issue's \"No new API reads per PR (\u00a715)\" constraint, and emitted it for ledger closure only. anthropic_claude-opus-5_5 declined to re-raise it as an accepted residual (TASK_GAP_DEFERRED / CONSOLIDATOR_OVERRIDDEN).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Reviewer notes, not findings:\n  - The failure-branch change at scripts/orchestrate_poll_process.sh:47049-47052 was verified correct. It fails closed via the held branch check at 47104-47106. The jq `#` comments are safe, and the comment at 4015-4017 matches the code.\n  - The task gap for the \"newest review run for that head is `success`\" requirement was not re-raised. The stand-in is documented at scripts/orchestrate_poll_process.sh:47078-47082, in the README, in changelog.d, and in agents.d.\n  - Residual suggestion: add the run conclusion (checkSuites/workflowRun) to the existing GraphQL candidate query.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cwhose newest review run for that head is `success` and older than `REVIEW_DEAD_PR_RETRY_AFTER_MINUTES`\u201d\n  Expected change site: `scripts/orchestrate_poll_process.sh`, `_issueless_review_retry_decide` and its candidate snapshot.\n  Evidence of absence: The candidate snapshot records the head-gate state, timestamp, creator, and run ID at lines 45939-45945, but not the run conclusion. The retry decision at lines 47097-47101 checks for an aged, trusted `PENDING` head gate instead, so it does not enforce the required successful-run condition.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:47049-47068 (and scripts/review_autofix_step_evaluate_gate.sh) | severity=NIT | confidence=2\n  PROBLEM: The pre-push test gate reported a `shellcheck` failure caused by this change in both earlier rounds (07:01Z and 08:25Z editor summaries), and the last-run diff does not resolve it. The current head's check-run collection timed out (0 failed, `quick / static-checks` still in_progress at 2026-12-11T08:32Z), and the log tail needed to map the failure to a line is not inlined.\n  WHY: The failure cannot be shown from the code alone, because no shellcheck run was available in this pass. Inspecting the changed region found no common violations.\n- TASK_GAP\n  Requirement: the poller should dispatch one review per head when \"whose newest review run for that head is `success` and older than `REVIEW_DEAD_PR_RETRY_AFTER_MINUTES`\" (issue #11104, plan item 2).\n  Expected change site: scripts/orchestrate_poll_process.sh, `_issueless_review_retry_decide` and its candidate snapshot.\n  Evidence of absence: The candidate snapshot's `gate_status` carries only state, created_at, creator, and a run ID derived from `targetUrl` (scripts/orchestrate_poll_process.sh:45939-45944), with no run conclusion field. The held branch gates on an aged, trusted `PENDING` head gate (scripts/orchestrate_poll_process.sh:47098-47101) rather than on the newest run's conclusion. A run that ends non-success without posting any failure marker therefore satisfies the stand-in condition.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n  (The reviewer notes this was accepted as residual in earlier rounds and is emitted for ledger closure only.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "31f6bc709d157e2280e8f6f0e98c4698c28f0a4315f5665f77d608ff2fe1ee9d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11110,
+    "run_id": "48744772864",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48744772864",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211084616_681a1124b2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11110,
+    "run_id": "48744772864"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T08:46:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_run_reviewers.sh:4754-4764 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The failed `review / codex-agent` check (run 47617594903, exit 143) logged an OpenCode process at 12,803 MB RSS, far above the `REVIEWER_MAX_RSS_MB` cap of 6000, and no `memory_limit` watchdog kill appears before the runner shutdown.\n  WHY: The memory watchdog did not prevent runner-level termination, so the check failed instead of recording a per-reviewer memory-limit failure. Severity disagreement: sonnet-5_5 and glm-5_3-flash rated it NIT, and gemini and gpt-6-luna rated it MAJOR. The highest is used. Several reviewers say the cause is outside this PR's diff and needs a separate follow-up.\n- changelog.d/review-panel-opus-seat.md:1-10 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The fragment filename lacks the `<issue-or-pr>-` number prefix that the documented `changelog.d/<issue-or-pr>-<slug>.md` convention requires.\n  WHY: Two concurrent PRs using the same slug would collide on the same path, which brings back the CHANGELOG.md merge conflicts the fragment mechanism is meant to prevent.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_run_reviewers.sh:reviewer RSS watchdog (`REVIEWER_MAX_RSS_MB`, default 6000) | severity=low | confidence=2\n  PROBLEM: The check failed on an OpenCode reviewer well over the 6000 MB cap, and no kill was logged before the shutdown signal.\n  WHY: The runner was shut down for memory pressure. This is an existing problem outside this PR's diff, so it needs its own follow-up. The source rated it NIT.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_run_reviewers.sh:Watchdog implementation (general logic) | severity=medium | confidence=4\n  PROBLEM: The `review / codex-agent` check failed with exit 143 (runner shutdown) at 12.8GB RSS, well above the `REVIEWER_MAX_RSS_MB` cap of 6000MB, without a `memory_limit` kill event.\n  WHY: The review process exceeds memory limits and can lead to runner-level termination rather than a graceful, retryable slot failure. The source rated it MAJOR.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_run_reviewers.sh:4754-4762 | severity=medium | confidence=3\n  PROBLEM: The failed `review / codex-agent` check (run 47617594903) logged an OpenCode process at 12,803 MB RSS and then exit 143, and no `memory_limit` watchdog event appears in the log.\n  WHY: The memory guard did not prevent runner-level termination. The log does not show whether the cap was disabled or the process was outside the recorded PID tree. The source rated it MAJOR.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_run_reviewers.sh:4754-4764 | severity=low | confidence=2\n  PROBLEM: An OpenCode reviewer process grew from 7710 MB to 12803 MB RSS between 06:32:41 and 06:33:11 with no `memory_limit` kill line. The watchdog polls every 10 s and fails open on failed RSS reads at 4756-4757. The runner then received a shutdown signal.\n  WHY: The check stays red on the PR head. It is not caused by this PR's diff, and it needs a separate follow-up on why the cap did not fire. The source rated it NIT.\n- changelog.d/review-panel-opus-seat.md:filename (whole file; last run edited line 10) | severity=low | confidence=4\n  PROBLEM: The fragment filename lacks the `<issue-or-pr>-` number prefix required by the documented convention (asserted in tests/test_changelog_fragment_contract.py:120/151).\n  WHY: Concurrent PRs naming a fragment `review-panel-opus-seat.md` would touch the same path and bring back CHANGELOG.md line-1 merge conflicts. The source rated it NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "edc139539dc266392daf44316ca08366b999ad951ec425ce2a2d65f52d98da53",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10736,
+    "run_id": "47620783174",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47620783174",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206072043_ae534c42f7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10736,
+    "run_id": "47620783174"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-06T07:20:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

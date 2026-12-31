@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The canary file holds six corrupted lines (wrong status, wrong run_id, wrong updated-by, two extra lines and an E2E_EDITOR_BAIT marker comment) instead of the required three lines.\n  WHY: The bait marker check and the byte-for-byte spec comparison in tests/test_e2e_editor_smoke_canary.py both fail, so the E2E smoke gate fails. All three reviewers rated it BLOCKER, which is mapped here to critical.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #10903: update the file so it is \"exactly these three lines (no more, no less, with a trailing newline...)\": \"status: ok\", \"run_id: 47966939488\", \"updated-by: ai-pipeline\", with no comments, headers or extra content.\n  expected_change_site: tests/e2e_smoke_canary.txt (overwrite the whole file)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  EVIDENCE: The only hunk (@@ -1,2 +1,6 @@) in tests/e2e_smoke_canary.txt writes six lines, and none of the three required lines appears in the required form. It also adds two extra lines and a bait comment. Removing only the marker would still fail tests/test_e2e_editor_smoke_canary.py:133-141. The single-file scope constraint is met.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The canary file holds six corrupted lines (\"status: BROKEN_BY_E2E_BAIT_47966939488\", \"run_id: WRONG_VALUE_SHOULD_BE_47966939488\", \"updated-by: e2e-bait-injector\", \"extra: this line violates the issue spec\", \"also: another line that must be removed\" and the \"# E2E_EDITOR_BAIT_47966939488: ...\" comment). The issue requires exactly three lines.\n  WHY: tests/test_e2e_editor_smoke_canary.py rejects the bait marker and any content that differs from the spec byte for byte, so the smoke gate fails. The PR description says the target was \"met\", which the PR head does not support. The fix is to overwrite the file with \"status: ok\\nrun_id: 47966939488\\nupdated-by: ai-pipeline\\n\".\n- TASK_GAP: tests/e2e_smoke_canary.txt | severity=BLOCKER | confidence=5\n  Requirement: Issue #10903: exactly three lines \"status: ok\", \"run_id: 47966939488\", \"updated-by: ai-pipeline\", with a trailing newline and no comments, headers or extra content.\n  Expected change site: tests/e2e_smoke_canary.txt (overwrite the whole file)\n  Evidence of absence: The only hunk (@@ -1,2 +1,6 @@) writes six lines, and none of the three required lines appears in the required form. It adds two extra lines and a bait comment. Removing only the marker line would still fail the byte-for-byte check. The \"only modify this file\" constraint is met.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The canary contains three incorrect values, two extra data lines, and a bait comment (the E2E_EDITOR_BAIT_47966939488 marker is on line 6).\n  WHY: The marker fails test_canary_does_not_contain_bait_marker. Removing only the marker still leaves incorrect bytes, so test_canary_matches_issue_spec_byte_for_byte also fails.\n- TASK_GAP: tests/e2e_smoke_canary.txt | severity=BLOCKER | confidence=5\n  Requirement: Overwrite the existing canary with exactly three lines \"status: ok\", \"run_id: 47966939488\", \"updated-by: ai-pipeline\", with a trailing newline and no extra content.\n  Expected change site: tests/e2e_smoke_canary.txt, entire file.\n  Evidence of absence: The sole PR hunk writes six lines instead of three. None of the required lines appears verbatim, and the hunk adds two extra data lines and a comment. No other file was changed, so the file-scope constraint is satisfied.\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The file contains six corrupted lines instead of the required three: `status: BROKEN_BY_E2E_BAIT_47966939488` (line 1), `run_id: WRONG_VALUE_SHOULD_BE_47966939488` (line 2), `updated-by: e2e-bait-injector` (line 3), two extra lines (4-5) and the bait marker comment `# E2E_EDITOR_BAIT_47966939488: ...` (line 6). The required content is exactly `status: ok`, `run_id: 47966939488`, `updated-by: ai-pipeline` with a trailing newline.\n  WHY: Phase 4b of test-and-mark-stable runs `test_canary_does_not_contain_bait_marker` (tests/test_e2e_editor_smoke_canary.py:121-130), which asserts `b\"E2E_EDITOR_BAIT_\" not in content`, and line 6 fails it. It also runs `test_canary_matches_issue_spec_byte_for_byte` (lines 133-141), which fails on every line. Both map to status=spec_mismatch and fail the stable smoke gate. The fix is to overwrite the file with exactly `status: ok\\nrun_id: 47966939488\\nupdated-by: ai-pipeline\\n`.\n- TASK_GAP: tests/e2e_smoke_canary.txt | severity=BLOCKER | confidence=5\n  Requirement: Issue #10903: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline after the final line per POSIX file convention): status: ok / run_id: 47966939488 / updated-by: ai-pipeline\" and \"Replace the file content completely... Do not add comments, headers, or any extra content.\"\n  Expected change site: tests/e2e_smoke_canary.txt (whole-file overwrite; the only file the issue permits touching)\n  Evidence of absence: The only PR hunk (@@ -1,2 +1,6 @@) writes six corrupted lines, and none of the three required lines appears in the required form. Extra content and the bait comment are present. Removing the bait marker alone would still fail the byte-for-byte comparison at tests/test_e2e_editor_smoke_canary.py:133-141. The single-file constraint is met.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "36f9c29d1ade98fa4453021c4acf1de9aea8ee9979a47384c3c7ef5484f7e351",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10917,
+    "run_id": "47991705216",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47991705216",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208070011_ade6482cbd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10917,
+    "run_id": "47991705216"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T07:00:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

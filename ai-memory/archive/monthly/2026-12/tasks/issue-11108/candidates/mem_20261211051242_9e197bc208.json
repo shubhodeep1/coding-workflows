@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11108,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11108\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11109\",\"pr_number\":11109,\"branch\":\"ai/issue-11108\",\"run_id\":\"48713338285\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/48713338285\",\"changed_files\":[\"README.md\",\"agents.d/11108-forward-merge-priority-lane.md\",\"changelog.d/11108-forward-merge-priority-lane.md\",\"scripts/pr_checks_lib.sh\",\"scripts/review_sweep_head_gate.sh\",\"tests/test_review_priority_lane.py\"]}",
+  "fingerprint": "bc2e6357e8629278f88a83098698b177889aed3f0984395877e992eea2e71c70",
+  "lineage": {
+    "issue_number": 11108,
+    "parent_ids": [],
+    "pr_number": 11109,
+    "run_id": "48713338285",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48713338285",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11109"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261211051242_9e197bc208",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11108,
+    "level": "run",
+    "pr_number": 11109,
+    "run_id": "48713338285"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11108: https://github.com/shubhodeep1/coding-workflows/pull/11109",
+  "timestamps": {
+    "created_at": "2026-12-11T05:12:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

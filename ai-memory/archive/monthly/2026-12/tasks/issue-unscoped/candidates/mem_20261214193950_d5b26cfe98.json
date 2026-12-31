@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/implement_handle_guard_block.sh:310-318 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The recovery re-read after a failed close (`no_cause_state` via `--json state -q '.state'`) counts any `CLOSED` state as success without checking `stateReason`. It therefore cannot tell this handler's `--reason \"not planned\"` close apart from another actor's close with a different reason, such as completed or duplicate.\n  WHY: If another actor closes the remediation as completed while this handler's close call is failing, `no_cause_reason` is cleared and the hand-off completes anyway. The source issue keeps `auto-heal:human-review`, and the comments at lines 334 and 345 say \"closed as not planned\", which is false and contradicts agents.d/11288-remediation-no-cause-in-code.md. Both reviewers rated this MAJOR (mapped to high), with confidence 4 and 3. anthropic_claude-opus-5_5 disagreed: it did not reproduce this as a defect the last run introduced, called it the same accepted pre-existing behaviour that needs an unlikely concurrent manual close, and listed it only under HARDENING_SUGGESTIONS. Proposed fix: read `--json state,stateReason` and clear `close_failed` only on `CLOSED` plus `NOT_PLANNED`, then update the `GH_STUB_VIEW_STATE` / `--json state` test stub case.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/implement_handle_guard_block.sh, the `no_cause_state` re-read after a failed `gh issue close` (lines 316-318)\n  PROBLEM: The re-read accepts `CLOSED` whatever the close reason. The remediation comment then says \"closed as not planned\" even when the lost-response close was really someone else's close with another reason.\n  WHY: The reviewer judged this pre-existing accepted behaviour, not a MAJOR defect. Suggested fix: read `--json state,stateReason -q '.state + \":\" + (.stateReason // \"\")'` and accept only `CLOSED:NOT_PLANNED`; update the stub for the `view_state=\"CLOSED\"` test case (about 3 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/implement_handle_guard_block.sh:310\u2013318, failed-close recovery | severity=MAJOR | confidence=4\n  PROBLEM: The recovery check treats any `CLOSED` state as success without checking the close reason.\n  WHY: If another actor closes the remediation as completed or duplicate while this close call fails, the handler proceeds with the human-review hand-off and comments that it was closed as not planned, although this handler did not establish that outcome.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/implement_handle_guard_block.sh:lines 316-318 (`no_cause_state=\"$(guard_block_gh gh issue view \"${ISSUE_NUMBER}\" ... --json state -q '.state' ...)\"; [ \"${no_cause_state}\" != \"CLOSED\" ] || no_cause_reason=\"\"`) | severity=MAJOR | confidence=3\n  PROBLEM: The lost-response recovery reads only `state`, not `stateReason`. It cannot tell its own not-planned close (line 310-311) apart from a concurrent close by another actor (a human, the unblock judge, or an orchestrator sweep) that used a different reason.\n  WHY: On a concurrent \"completed\" close, `no_cause_reason` is cleared and the hand-off completes. The comments at line 345 and line 334 then falsely say the remediation was closed as not planned, which contradicts agents.d/11288-remediation-no-cause-in-code.md. Suggested fix: read `--json state,stateReason` and clear `close_failed` only on `CLOSED` plus `NOT_PLANNED`, then update the `GH_STUB_VIEW_STATE` stub case in tests/test_files_touched_scope_guard.py. HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f995d95135601f47e9626dcb3b951771b153c506d2239eca22fa05f23c6b8f18",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11290,
+    "run_id": "49372155996",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49372155996",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214193950_d5b26cfe98",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11290,
+    "run_id": "49372155996"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T19:39:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

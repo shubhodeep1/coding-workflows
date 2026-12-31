@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"No new per-waiter GitHub API calls (\u00a714). Reuse the rows the tick already holds (`tick_base_prs`).\"\n  expected_change_site: scripts/review_merge_train.sh, `_mt_merge_lease_rotation_probe`\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: On the capped path the probe invokes `_merge_lease_pr_eligible` for a waiter outside the normal scan at scripts/review_merge_train.sh lines 1855\u20131856, which reads per-PR statuses and required checks (scripts/pr_checks_lib.sh:6709, 6784), and then readiness and final-CI helpers at lines 1882 and 1892 add further per-PR reads. The probe does not reuse those status/check results. The comment at lines 1793\u20131799 documents these reads. Severity stated by the reviewer: MAJOR. Other reviewers (anthropic_claude-opus-5_5, z-ai_glm-5_3-flash) explicitly declined to re-raise it, citing the earlier editor rejection.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"No new per-waiter GitHub API calls (\u00a714). Reuse the rows the tick already holds (`tick_base_prs`).\"\n  Expected change site: scripts/review_merge_train.sh, `_mt_merge_lease_rotation_probe`\n  Evidence of absence: On the capped path, the probe invokes `_merge_lease_pr_eligible` for a waiter outside the normal scan at lines 1855\u20131856. That helper reads per-PR statuses and required checks (scripts/pr_checks_lib.sh:6709, 6784); the probe then invokes readiness and final-CI helpers at lines 1882 and 1892, which can add further per-PR reads. The probe uses the cached PR row for metadata, but does not reuse those status/check results for the selected waiter. The script comment at lines 1793\u20131799 also documents these additional reads.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a622666f988d922e991ddaeae9eafeed083a7fb1514ff46a0eed25c83993a88e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11219,
+    "run_id": "49054810669",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49054810669",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261213022315_ec2eba1cf4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11219,
+    "run_id": "49054810669"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-13T02:23:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

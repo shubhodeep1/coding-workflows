@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11716-promote-stall-job-timeout.md:2 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The sentence \"the only test edits update the two constants, `JOB_TIMEOUT_EXCEPTIONS_MINUTES` ... and `PROMOTE_10894_SOURCE_TIMEOUT_MINUTES` ...\" does not cover every test edit, because tests/test_ci_poll_test_sharding.py:7957 also changes a hard-coded literal `20` in an assertion to reference the constant.\n  WHY: The published changelog would slightly misdescribe the test changes (documentation accuracy only, no runtime impact). The source labels this a NIT. Three other reviewers read the sentence as accurate and did not flag it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11716-promote-stall-job-timeout.md:2 | severity=low | confidence=3\n  PROBLEM: The sentence \"the only test edits update the two constants, `JOB_TIMEOUT_EXCEPTIONS_MINUTES` ... and `PROMOTE_10894_SOURCE_TIMEOUT_MINUTES` ...\" does not cover all test edits in the PR. tests/test_ci_poll_test_sharding.py:7957 (test_both_jobs_keep_their_budgets) also changes a hard-coded literal `20` in an assertion to reference `PROMOTE_10894_SOURCE_TIMEOUT_MINUTES`, which is an assertion rewrite, not a constant update. The assembler (scripts/assemble_changelog.py) would publish this slightly inaccurate list of test changes.\n  WHY: No runtime failure; the published changelog entry would misdescribe the test changes by omitting the third edit. Impact is documentation accuracy only. Dropping \"only\" fixes it, and leaving it as-is is also defensible.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e0456555edba88111fdb6716857628b32b3422f14954cf14d41d452085a4c46c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11756,
+    "run_id": "51202676767",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51202676767",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223001351_1f54e3c73d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11756,
+    "run_id": "51202676767"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-23T00:13:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

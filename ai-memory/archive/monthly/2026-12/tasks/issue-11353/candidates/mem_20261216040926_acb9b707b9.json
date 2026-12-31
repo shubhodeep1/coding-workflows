@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan for issue #11353: set the content of `tests/e2e_smoke_canary.txt`\n\nPlanning ref: `main` at `3b7a2880f22a31ffaa34495c17191e9967f59aa0`. The integration branch mismatch value is `unknown`, not `true`, so the plan goes ahead.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check test\nACCEPTANCE: post-merge none: this smoke canary data file changes no runtime behaviour, so no workflow needs to pass after merge.\n\n## Functions or modules to implement\nNone. Replace the whole file with exactly these three lines, ending with a single trailing newline:\n```\nstatus: ok\nrun_id: 49706042783\nupdated-by: ai-pipeline\n```\nThe file currently holds `status: ok` and `decompose-run: 41445772297`.\n\n## Data structures affected\nOnly the text of the canary file. The new file is exactly 55 bytes.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Overwrite the whole file\n- Chosen: replace the complete content with the three lines the issue specifies.\n- Alternatives considered: editing individual lines in place.\n- Why: the issue asks for an exact replacement. Writing the whole file guarantees the old `decompose-run` line is gone.\n\n## Security considerations\nNo trust boundary, endpoint, secret or external input is involved. The run ID is a public workflow run number.\n\n## Potential risks or edge cases\n- Several tests mention `e2e_smoke_canary`, for example `tests/test_review_autofix_review_pipeline_contract.py`. The ones that read canary content (around lines 10368\u201310394) read copies inside temporary fixture folders, not this file in the repository. Changing the content should not break them.\n- The file must end with exactly one `\\n`, with no CRLF line endings and no extra blank line.\n\n## Testing considerations\n- Run `printf 'status: ok\\nrun_id: 49706042783\\nupdated-by: ai-pipeline\\n' | cmp - tests/e2e_smoke_canary.txt`. It should exit with status 0.\n- `git diff --stat` should list only `tests/e2e_smoke_canary.txt`.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a change to one file and forbids touching anything else. A wider scope is not justified, and there is nothing to reduce. Following \u00a76 Core Priorities (Security > Correctness & safety > Backward compatibility > Operational clarity > Performance > Speed), replacing the whole file is both the complete option and the correct one.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "daef9cb7ee173cfe1c172f37bbbb10a71f445f6fbaf7ba8157957d8075f39099",
+  "lineage": {
+    "issue_number": 11353,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49714811658",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49714811658",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11353"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261216040926_acb9b707b9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11353,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49714811658"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11353",
+  "timestamps": {
+    "created_at": "2026-12-16T04:09:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

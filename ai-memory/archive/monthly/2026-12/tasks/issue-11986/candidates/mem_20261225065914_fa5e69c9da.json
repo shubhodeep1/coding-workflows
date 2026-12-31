@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The current code already does what AUD-006 asks for. In `scripts/check_triage_resolution.py`, lines 485-498 build `final_ci_dispatch_run`, and line 502 accepts it next to `event == \"pull_request\"`. That check requires all of the following:\n- `event == \"workflow_dispatch\"`;\n- `on_triage_head`, meaning the run is on the trusted failed head SHA and the PR's head branch;\n- the run's workflow path is `ci.yml`;\n- the run name or `display_title` is exactly `CI [pr:<triage pr>]`.\n\nThe repository and `workflow_id` checks at lines 500-508 still apply. `tests/test_check_triage_resolution.py` lines 1395-1484 already cover the cases the plan lists: a matching dispatch run resolves through `path=merged`, and another PR's tag, a `[sync-quick]` run, a `push` run, a `schedule` run, a different path, head or branch, and a header without a Head SHA all stay `run_identity_mismatch`. GITHUB FACTS show #9618 closed as completed and PR #9562 merged on 2026-11-25. Option B would add a flag whose only use is turning a verified fix back off, and the plan's own risk note asks for no such rollback. Option C would let a dispatch run on the PR's current head bind, not only the triage head, which loosens the existing run-to-PR binding with no evidence that it is needed. Both go beyond what this issue needs.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. Q1 is a letter decision. The planner records this issue as already fixed / not planned. It changes no repository files and opens no pull request. It adds no steps that post comments or close issues; the pipeline's existing not-planned handling does that.",
+  "fingerprint": "36af43eb3d58ade64b6c081593fd6ad4ca337aafd9355f335045e7e956d73327",
+  "lineage": {
+    "issue_number": 11986,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51742467187",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51742467187",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11986"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261225065914_fa5e69c9da",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11986,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51742467187"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11986",
+  "timestamps": {
+    "created_at": "2026-12-25T06:59:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

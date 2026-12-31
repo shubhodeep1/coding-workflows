@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11296: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" Done condition: \"with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" Rollback: \"Rollback: revert.\"\n  expected_change_site: PR #11297 description body (no repository file can close this gap)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The PR description contains \"Closes \u2026/issues/11296\", \"Refs #10453\", the \"Pre-push test gate\" section and the \"Acceptance\" table, but quotes neither the \"Done when\" sentence nor \"Rollback: revert.\"; the rollback text appears only in agents.d/11296-issue-pr-audit-needs-your-action.md, which does not meet the requirement to quote it in the PR body; merge-resolve commit 1c6e4476 did not change the description; the code meets the done condition (load_act_results returns None without act files, telegram_decision takes section_entries, already_sent_today is checked first), so only the PR-body quotes are missing; all three reviewers rated it SEVERITY: NIT, and sonnet notes that earlier rounds treated it as advisory and non-blocking\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP:\n  Requirement: Issue #11296, Scope: \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" The plan's Phase 7 section (docs/plans/issue-pr-audit-act-and-operator-steps-plan.md) gives the done condition as \"with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" It gives the rollback as \"Rollback: revert.\"\n  Expected change site: The PR #11297 description body. No repository file can close this gap.\n  Evidence of absence: The PR description contains \"Closes \u2026/issues/11296\", \"Refs #10453\", the \"Pre-push test gate\" section and the \"Acceptance\" table. It quotes neither the \"Done when\" sentence nor \"Rollback: revert.\" The rollback text appears only in agents.d/11296-issue-pr-audit-needs-your-action.md. Merge-resolve commit 1c6e4476 did not change the description. The code meets the done condition (load_act_results returns None without act files, telegram_decision takes section_entries, already_sent_today is checked first), so only the PR-body quotes are missing.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Verification notes, no findings (4 related items): tests/test_web_egress_allowlist_review.py:597 asserts job[\"timeout-minutes\"] == 135, which matches .github/workflows/workflow-log-analysis.yml:111 and tests/test_workflow_issue_pr_audit_wiring.py:103, and no conflict markers remain; all helpers are still present in scripts/issue_pr_audit.py (REPO_RE :114, TG_PART_LIMIT/TG_MAX_ITEMS :181-182, _act_scope_set :400, EARLIER_REPORT_URL_RE :1420, _write_private_text :2976, _read_raw_optional :2988); OPERATOR_TRACKER_TITLE/OPERATOR_TRACKER_LABEL still equal scripts/operator_step_issue.py TITLE (:325) and LABEL (:323); the PR head has no failed check runs (failed_count: 0).\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP:\n  Requirement: Issue #11296 says \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" The plan's Phase 7 entry gives the done condition as \"with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" The rollback is \"revert.\"\n  Expected change site: The PR #11297 description body. No repository file can close this.\n  Evidence of absence: The PR description has only the \"Pre-push test gate\" section and the \"Acceptance\" table and quotes neither the done condition nor the rollback. The rollback appears only in `agents.d/11296-issue-pr-audit-needs-your-action.md`. The code and test deliverables are all present and meet the done condition. Earlier rounds treated this as advisory and non-blocking.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Verification note, no finding: the merge-conflict resolution in `tests/test_web_egress_allowlist_review.py` line 597 asserts `job[\"timeout-minutes\"] == 135`, which matches `.github/workflows/workflow-log-analysis.yml:111` (`timeout-minutes: 135`); no conflict markers are left.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: Issue #11296 requires quoting the Phase 7 done condition and rollback in the PR body: \"with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not\" and \"Rollback: revert.\"\n  Expected change site: PR #11297 description body.\n  Evidence of absence: The provided PR description contains the \"Pre-push test gate\" and \"Acceptance\" sections, but neither quote. The rollback text in the agents fragment does not satisfy the requirement to quote both in the PR body.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "67e4ffbc0b8de84dae92a99e8aedfad85b1366172eb66b11ab3854f8dddfca2f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11297,
+    "run_id": "51177126118",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51177126118",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222220939_ea1801df1a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11297,
+    "run_id": "51177126118"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T22:09:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

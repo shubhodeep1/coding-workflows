@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Update the switch sentence in `changelog.d/11420-merge-lease-not-ready-handback.md` to say the repository variable now reaches it.\n  expected_change_site: changelog.d/11420-merge-lease-not-ready-handback.md\n  confidence=[2]\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: That fragment has already been folded into `CHANGELOG.md` and deleted, so it cannot be edited. The repository forbids direct `CHANGELOG.md` edits, and the file is outside the issue's `files_touched` grant. The new `changelog.d/11723-queue-ready-only-var.md` fragment carries the correction instead. Earlier rounds accepted this, and the reviewer rated it a NIT, not a blocker.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\n- Requirement: \"Update the switch sentence in `changelog.d/11420-merge-lease-not-ready-handback.md` to say the repository variable now reaches it.\"\n  Expected change site: `changelog.d/11420-merge-lease-not-ready-handback.md`\n  Evidence of absence: That fragment has already been folded into `CHANGELOG.md` and deleted, so it cannot be edited. The repository forbids direct `CHANGELOG.md` edits, and the file is outside the issue's `files_touched` grant. The new `changelog.d/11723-queue-ready-only-var.md` fragment carries the correction instead. Earlier rounds accepted this, and it is not a blocker.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0f6f7917ce6dc349000ee1fa0e224bd6f10bb0d17dbe45a05eb43ef74d0c0561",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12137,
+    "run_id": "51967004523",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51967004523",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226154419_1117de3e69",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12137,
+    "run_id": "51967004523"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T15:44:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_heal_isolated_editor.py:1187 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `assert len(workflow.encode()) < 480_000` in `test_implement_workflow_maps_exit_43_to_repro_not_fixed` fails on the merge with main because the expanded implement workflow is 482,042 bytes, which turns `tests-heal-plan-and-validation`, `tests-system-python (2)` and the aggregate `lint` gate red.\n  WHY: All three reviewers say the cause is in main's `.github/workflows/implement.yml` and not in this PR, which does not touch `implement.yml`, any `scripts/implement_step_*.sh` or this test; the fix is to move inline `run:` bodies on main, because \u00a724 forbids raising the guard. All three reviewers set severity=NIT, recorded here as low, so they agree on severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_heal_isolated_editor.py:line 1187, `assert len(workflow.encode()) < 480_000` in test_implement_workflow_maps_exit_43_to_repro_not_fixed | severity=NIT | confidence=5\n  PROBLEM: The test fails in \"tests-heal-plan-and-validation\" and \"tests-system-python (2)\", and the final \"lint\" gate fails with them. CI tests the merge with main (CI_FINAL_PR_BASE_SHA f130a20ee97d33de52b8e054011521eb9db707fa), where the expanded implement workflow is 482042 bytes, over the 480,000-byte guard.\n  WHY: This PR does not cause the failure: it touches only scripts/workflow_failure_heal_intake.sh, the two test files and the agents.d and changelog.d fragments, and not .github/workflows/implement.yml or any scripts/implement_step_*.sh. Under \u00a724 the fix is to move inline `run:` bodies out of implement.yml on main and then re-run or rebase this PR. Nothing in this PR's allowed scope can fix it.\n- Verification notes (no defects): The `${SOURCE_REPO,,}` vs `${SELF_REPO,,}` comparison in `_heal_dedup_gate_run_id_matches` is safe under `set -euo pipefail` (line 273) because SELF_REPO is set at line 315 with `:?` and SOURCE_REPO at line 554. Removing the `break` correctly makes the last match the newest: `_heal_fetch_linked_runs` (lines 3566-3608) keeps linked-runs order, and the scripts/workflow_failure_heal.py `select_linked_runs` docstring (line 1083) says \"newest mention last\". The `step=aggregate` log line is followed by a fail-open fallback (output reset to `[]`, `rid_count=0`, `rid_failed` incremented), and the agents.d fragment matches the code. The `_release_origin` return annotation `tuple[Callable[[Path, Path], None], str]` is correct, with `Callable` imported from `collections.abc`. (4 related items)\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_heal_isolated_editor.py:1187, `assert len(workflow.encode()) < 480_000` | severity=NIT | confidence=5\n  PROBLEM: CI fails this assertion on the PR merge ref: the expanded workflow is 482,042 bytes.\n  WHY: The failed assertion fails `tests-heal-plan-and-validation`, `tests-system-python (2)` and the aggregate `lint` check. The issue already exists on the base branch; this PR does not change the cited test or the workflow files that cause the size.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_heal_isolated_editor.py:line 1187, `assert len(workflow.encode()) < 480_000` in `test_implement_workflow_maps_exit_43_to_repro_not_fixed` | severity=NIT | confidence=5\n  PROBLEM: The check-run failure (tests-heal-plan-and-validation, tests-system-python (2) and the aggregate lint gate) fires at 482,042 bytes on the merge with main (CI_FINAL_MERGE_REF_LOCAL_MERGE ec1d9f21). The cause is in main's `.github/workflows/implement.yml`, not in this PR, which touches neither `implement.yml`, any `scripts/implement_step_*.sh`, nor this test; \u00a724 forbids raising the guard, and the fix belongs on main.\n  WHY: CI merges the PR with main and expands the implement workflow there, and the size guard test fails before this PR's own changes can pass the gate.\n- Verification notes (no defects; checked by reading the code only, the tests were not run): The linked-run loop at scripts/workflow_failure_heal_intake.sh:5140-5148 picks the newest match, consistent with scripts/workflow_failure_heal.py:1083. The case-insensitive check at scripts/workflow_failure_heal_intake.sh:5139 is safe (SELF_REPO set at line 315, SOURCE_REPO at line 554). The `step=aggregate` log is at line 5213. The gate accepts the extra `source` key (scripts/issue_dedup_gate.py:1039-1045, 996-1045) and `build_context` ignores it (scripts/issue_dedup_gate.py:620-642). The test stub at tests/test_workflow_failure_heal.py:2115-2120 matches the search shape at scripts/workflow_failure_heal_intake.sh:5162. Fail-open paths are at 5164-5168, 5213 and 5247-5252. Only validated inputs go into the query (5151, 5162), and results are re-filtered at 5189-5203. The API budget is at most 2 calls with `per_page=10` through `gh_retry`. No new trust-boundary surface was added (`_heal_dedup_gate_check`, 5286-5293). The issue #10928 deliverables were all found, including the matches-first 30,000-byte cap (5269-5276), the `source: \"run_id_search\"` key (5208), the log line (5217-5223), the tests (tests/test_heal_intake_dedup_gate.py:565-725) and the fragments. (6 related items)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0ed0299e9f6e2170200286c2d3835da093c78f17d4e61ab52834d86c02178ef8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10936,
+    "run_id": "48338252366",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48338252366",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209163246_af0de3c5db",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10936,
+    "run_id": "48338252366"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T16:32:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

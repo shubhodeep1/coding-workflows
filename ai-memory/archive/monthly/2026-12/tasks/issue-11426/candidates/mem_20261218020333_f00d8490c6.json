@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11426,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11426\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11474\",\"pr_number\":11474,\"branch\":\"ai/issue-11426\",\"run_id\":\"50197866784\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/50197866784\",\"changed_files\":[\"agents.d/11426-security-pass-transient-hold.md\",\"changelog.d/11426-security-pass-transient-hold.md\",\"scripts/review_autofix_step_telegram_rb_judge_decision.sh\",\"scripts/review_rb_judge_security_pass.sh\",\"scripts/review_security_hold_sweep.py\",\"scripts/review_single_issue_security_pass.sh\",\"tests/test_review_security_hold_sweep.py\",\"tests/test_single_issue_security_pass.py\"]}",
+  "fingerprint": "cd4bf460057bbe658f6b14867fd6ffa4a21f63132de1c03bda1d65b34e2aecaa",
+  "lineage": {
+    "issue_number": 11426,
+    "parent_ids": [],
+    "pr_number": 11474,
+    "run_id": "50197866784",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50197866784",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11474"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261218020333_f00d8490c6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11426,
+    "level": "run",
+    "pr_number": 11474,
+    "run_id": "50197866784"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11426: https://github.com/shubhodeep1/coding-workflows/pull/11474",
+  "timestamps": {
+    "created_at": "2026-12-18T02:03:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

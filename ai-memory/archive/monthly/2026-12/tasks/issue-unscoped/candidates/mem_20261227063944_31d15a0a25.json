@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:1752-1757 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `count()` in `_resolver_prepush_gate_detail_log` calls `math.isfinite(value)` on integers. A JSON integer too large for a float raises OverflowError, and the outer `except Exception: pass` (lines 1791-1792) then drops the whole detail block. Opus also notes that `str(int(value))` can fail on very large integers.\n  WHY: The documented behavior is that an invalid count prints `unknown` and the detail is kept. Only a forged result.json triggers the bug, and the gate verdict is unaffected. All reviewers rated it NIT. A suggested fix is to apply `isfinite` only to floats and wrap the int-to-str step in try/except.\n- changelog.d/12232-resolver-gate-unverified-detail.md:6 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog bullet says \"pass and fail results print no new lines\". The code at scripts/review_conflict_resolve.sh:1776 (`if status == \"unverified\" or entries:`) prints detail for pass/fail results that list unverified units, and the first bullet of the same fragment says so.\n  WHY: The fragment contradicts itself and the code, with no runtime impact. All reviewers rated it NIT. The fix is to say \"pass and fail results without unverified units print no new lines\".\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_conflict_resolve.sh:1752-1757 (`count()` in `_resolver_prepush_gate_detail_log`; outer `except Exception: pass` at lines 1791-1792) | severity=NIT | confidence=4\n  PROBLEM: `math.isfinite(value)` raises OverflowError on a huge JSON integer (for example 10**309), and `str(int(value))` fails above the 4300-digit limit. The outer handler then drops the whole detail block.\n  WHY: The comment (lines 1737-1738) and the changelog promise `unknown` and no dropped detail. Only a garbage or forged result.json triggers this, and the gate verdict is unaffected.\n- changelog.d/12232-resolver-gate-unverified-detail.md:6 | severity=NIT | confidence=5\n  PROBLEM: The bullet \"pass and fail results print no new lines\" contradicts the code at line 1776 and bullet 1 of the same fragment.\n  WHY: The shipped changelog misstates the behavior, with no runtime failure.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_conflict_resolve.sh:~1755 (`count()` in `_resolver_prepush_gate_detail_log`) | severity=NIT | confidence=4\n  PROBLEM: `math.isfinite()` raises OverflowError on a JSON integer of about 309 or more digits. The error escapes `count()`, and the outer `except Exception: pass` drops the whole detail block.\n  WHY: The changelog and the function comment say such a count prints as `unknown`. Only a forged result.json triggers it, and the gate verdict is unaffected.\n- changelog.d/12232-resolver-gate-unverified-detail.md:6 | severity=NIT | confidence=5\n  PROBLEM: The line \"pass and fail results print no new lines\" contradicts the first bullet of the fragment and the `status == \"unverified\" or entries` condition.\n  WHY: There is no runtime impact, but the changelog misstates the shipped behavior.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/12232-resolver-gate-unverified-detail.md:6 | severity=NIT | confidence=5\n  PROBLEM: The statement that pass and fail results print no new lines contradicts line 4 and scripts/review_conflict_resolve.sh:1776, where a non-empty unverified list prints detail lines regardless of status.\n  WHY: Execution is not broken, but the changelog misstates the output for pass/fail results that contain unverified entries.\n- scripts/review_conflict_resolve.sh:1752-1756 | severity=NIT | confidence=4\n  PROBLEM: `count()` calls `math.isfinite(value)` for integers. A large integer parsed from result.json raises OverflowError, and the outer handler suppresses the entire diagnostic block.\n  WHY: The detail lines are lost instead of printing `unknown`, and the gate verdict is unchanged.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_conflict_resolve.sh:1755 (`count()` in `_resolver_prepush_gate_detail_log`; outer handler at 1791-1792) | severity=NIT | confidence=4\n  PROBLEM: `math.isfinite()` raises OverflowError on a JSON integer of 309 or more digits. The outer `except Exception: pass` then drops the entire detail block.\n  WHY: `scripts/prepush_test_gate_run.sh` does not validate counter ranges, so an oversized integer suppresses all the diagnostics this change exists to provide. The gate verdict is unaffected and the function fails open.\n- changelog.d/12232-resolver-gate-unverified-detail.md:6 (contradicts line 4 and scripts/review_conflict_resolve.sh:1776) | severity=NIT | confidence=5\n  PROBLEM: The closing bullet \"pass and fail results print no new lines\" contradicts the code, which prints when `status == \"unverified\" or entries:`. The last run fixed bullet 2 and the function comment but left this bullet.\n  WHY: There is no runtime impact, but the changelog misstates the shipped behavior.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c30d4495047c8ab0dd1ae5dd786890b287e5edf7eac98ed59f1143f0da788cfb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12235,
+    "run_id": "52068022779",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52068022779",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227063944_31d15a0a25",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12235,
+    "run_id": "52068022779"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T06:39:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:892-956 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The shorter boot timeout (480 s) applies only to droplets already in the tag listing, so a created-but-unlisted droplet (`create_lost` branch, line 949) is held as booting supply for the full `register_timeout_seconds` (900 s).\n  WHY: In the failure mode this PR targets, the queued job can still wait about 900 s instead of the advertised 480 s, and the README documents no such asymmetry. The reviewer rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR adds the env var `RUNNER_SCALER_BOOT_TIMEOUT_SECONDS` (default 480) and changes when unregistered droplets are destroyed. Repository convention requires one `changelog.d/<issue-or-pr>-<slug>.md` fragment for new or changed env vars and for behaviour an operator would notice.\n  expected_change_site: changelog.d/<pr>-runner-boot-timeout.md (new fragment)\n  confidence=[4]\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: pr_changed_files.txt lists only README.md, tests/test_runner_scaler_reconcile.py, tools/runner_scaler/runner_scaler/config.py and tools/runner_scaler/runner_scaler/reconcile.py, and a glob of changelog.d/ finds no fragment mentioning boot_timeout/BOOT_TIMEOUT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:943-956 (interacting with the new limit at 892-896) | severity=NIT | confidence=3\n  PROBLEM: The shorter boot timeout (480 s) applies only to droplets already in the tag listing. A droplet this process created that never appears in the listing (`create_lost` branch, line 949) is still held as booting supply for the full `register_timeout_seconds` (900 s). The queued job can therefore wait about 15 minutes, and the phantom droplet blocks replacement creation the whole time. The reviewer called the conservative choice defensible against DigitalOcean listing lag, but noted the README documents no such asymmetry.\n  WHY: A create whose droplet never materializes in the tag listing keeps its job queued about 900 s instead of the advertised about 480 s.\n- TASK_GAP:\n  Requirement: The PR introduces the new env var `RUNNER_SCALER_BOOT_TIMEOUT_SECONDS` (default 480) and changes when unregistered droplets are destroyed. Repository convention (CLAUDE.md \u00a720.A and existing fragments in changelog.d/) requires exactly one `changelog.d/<issue-or-pr>-<slug>.md` fragment for new or changed env vars and operator-visible behaviour.\n  Expected change site: changelog.d/<pr>-runner-boot-timeout.md (new fragment accompanying this PR)\n  Evidence of absence: pr_changed_files.txt lists only README.md, tests/test_runner_scaler_reconcile.py, tools/runner_scaler/runner_scaler/config.py and tools/runner_scaler/runner_scaler/reconcile.py, and a glob of changelog.d/ finds no fragment for this PR or any file mentioning boot_timeout/BOOT_TIMEOUT.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3c325d52f172aa325db7356b7ef008fc10ac96c5bd349a343d7e0866f2767330",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11970,
+    "run_id": "51697035533",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51697035533",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225010702_46d87bc6d4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11970,
+    "run_id": "51697035533"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-25T01:07:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

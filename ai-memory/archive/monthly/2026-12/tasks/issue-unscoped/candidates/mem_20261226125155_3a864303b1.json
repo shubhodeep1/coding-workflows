@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_apply_fixes.sh:1792-1806 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: In review_unreachable_followup_sync's summary renderer, `closed_set` reads the closed `#N` values from column 7 of the all.tsv rows only when the ledger header has no number (`if not number`). When the header has a number (for example 777 after a partial skip recorded `#500` rows), `closed_set` is empty, so the heading becomes \"tracked in #777\" while some rows still show \"follow-up: 500\".\n  WHY: From the round after a partial skip onward, the PR editor-summary comment says every unreachable finding is tracked in #777, but some are only in closed #500. ISSUE 002 fixed this misreport only for the case with no header number. The source marked it SEVERITY: NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: AD-3 (clarify-respond, adopted): \"count body and comments of every matching closed follow-up for the PR\"\n  expected_change_site: scripts/review_apply_fixes.sh, the closed-follow-up search at line 1332 (`gh issue list --repo ... --state closed --search \"\\\"${ru_title}\\\" in:title\" --limit 100 ...`)\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The search caps results at --limit 100 and never paginates, and the embedded Python filter (lines 1367-1450) only inspects the issues `gh` returned, so ids found only in matching closed follow-ups past the first 100 are not deduplicated and are filed again. The agents.d fragment's known-gaps list does not record this page cap. Both reviewers rated it SEVERITY: NIT. glm notes that 100+ closed same-title follow-ups for one PR is far beyond the observed incident (6). anthropic_claude-opus-5_5 explicitly did not adopt this gap, because the search is narrowed to the exact per-PR title and the agents fragment lists this kind of shortfall as a known gap that fails toward a duplicate.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_apply_fixes.sh:review_unreachable_followup_sync, summary renderer, lines 1792-1806 (`closed_set = set(filed.values())`, then `if not number: closed_set |= {row[6] ...}`, then `elif number: heading = f\"### Unreachable findings (tracked in #{number})\"`) | severity=NIT | confidence=3\n  PROBLEM: Closed follow-up numbers are collected from the `#N` values in all.tsv column 7 only when the header has no number. When the header has a number (777) and some rows are `#500`, `closed_set` is empty and the heading says \"tracked in #777\" while some rows show \"follow-up: 500\".\n  WHY: From the round after a partial skip onward, the PR editor-summary comment misreports findings tracked only in closed #500 as tracked in #777. This is the same misreport ISSUE 002 fixed for the case with no header number. The suggested fix is about 2 lines: collect the `#N` row values that differ from `#{number}` regardless of the header number.\n- HARDENING (no severity): scripts/review_apply_fixes.sh, review_unreachable_followup_sync, awk filters at lines 1279 and 1471. The awk filters match column 7 with `^#[1-9][0-9]*$`, while the ledger writer and summary renderer use `#[1-9][0-9]{0,9}`. Suggested fix: optionally limit the awk pattern to the same 10 digits (2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cCount body and comments of every matching closed follow-up for the PR.\u201d\n  Expected change site: scripts/review_apply_fixes.sh, closed-follow-up search at line 1332.\n  Evidence of absence: The search is capped at --limit 100, so matching closed follow-ups beyond the first 100 are not inspected. An ID present only in an omitted follow-up is not deduplicated and is filed again.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: AD-3 (clarify-respond, adopted): \"count body and comments of every matching closed follow-up for the PR\" \u2014 the dedup must consider ids filed in every closed follow-up matching the PR.\n  Expected change site: scripts/review_apply_fixes.sh, the closed-follow-up search at line 1332 (`gh issue list --repo ... --state closed --search \"\\\"${ru_title}\\\" in:title\" --limit 100 ...`).\n  Evidence of absence: The search caps results at 100 and never paginates, and the embedded Python filter (lines 1367-1450) only inspects the issues `gh` returned. Matching issues beyond the cap are invisible to the filter, and their ledger ids are re-filed in a new follow-up. The agents.d fragment's known-gaps list does not record this page cap. The same cap exists on the #10564 open lookup, but that path fails toward a comment on the newest match, not a duplicate create. Mitigating context: 100+ closed same-title follow-ups for one PR is far beyond the observed incident (6), and this is documented-limitation-class residue, not a blocker.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1ebba58a4af7142664816b2eabc8a3cb27b7e21febf4d8927259189245d66e20",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12168,
+    "run_id": "51944584665",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51944584665",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226125155_3a864303b1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12168,
+    "run_id": "51944584665"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T12:51:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

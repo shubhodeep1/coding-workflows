@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Update the README's description of `CW_CI_8GB_JOBS` and the 4 GB job routing, which the PR does not touch. The PR description says `ci.yml` part of #11621 is undone.\n  expected_change_site: `README.md` lines about 321 and 6053-6058\n  confidence=[3]\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The PR changes no `README.md` hunk, so it still describes the four jobs asking for `-4gb` and says to \"remove an id to try that job on 4 GB again\". The previous round already classed this as non-blocking (single reviewer). Severity NIT.\n- requirement: The earlier `changelog.d/ci-4gb-droplets.md` fragment from #11621 still announces the 4 GB routing, while the new `changelog.d/ci-4gb-revert.md` reverses it.\n  expected_change_site: `changelog.d/ci-4gb-droplets.md` (edit or remove)\n  confidence=[3]\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The PR leaves that fragment unchanged. Folded together, the release notes announce the routing and its reversal. This is a documentation inconsistency only, and the previous round already classed it as non-blocking. Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\n- Requirement: Update the README's description of `CW_CI_8GB_JOBS` and the 4 GB job routing, which the PR does not touch. The PR description says `ci.yml` part of #11621 is undone.\n  Expected change site: `README.md` lines about 321 and 6053-6058.\n  Evidence of absence: The PR changes no `README.md` hunk, so it still describes the four jobs asking for `-4gb` and says to \"remove an id to try that job on 4 GB again\". The previous round already classed this as non-blocking (single reviewer).\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- Requirement: The earlier `changelog.d/ci-4gb-droplets.md` fragment from #11621 still announces the 4 GB routing, while the new `changelog.d/ci-4gb-revert.md` reverses it.\n  Expected change site: `changelog.d/ci-4gb-droplets.md` (edit or remove).\n  Evidence of absence: The PR leaves that fragment unchanged. Folded together, the release notes announce the routing and its reversal. This is a documentation inconsistency only, and the previous round already classed it as non-blocking.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "518180659bf60aa95c2436f460308c854d9c3d8f58d9b50db444fcefae3c6ec2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11639,
+    "run_id": "50805485002",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50805485002",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221131313_3fc71bed81",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11639,
+    "run_id": "50805485002"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-21T13:13:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

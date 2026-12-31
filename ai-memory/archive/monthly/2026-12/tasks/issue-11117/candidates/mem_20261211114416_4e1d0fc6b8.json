@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which `DEEP_VERIFY_FAILED` line did the first failing release-gate run on `stable` or `main` after #11081 print? Its phase, step and reason decide what gets fixed, and the issue forbids guessing.\nChoices:\nA) I'll paste the exact `::error::DEEP_VERIFY_FAILED phase=... step=... reason=...` line and the run URL in a `/answer` (RECOMMENDED)\nB) No release-gate run on `stable` or `main` has failed deep verify since #11081 yet, so park this issue until one does\nC) The failing run didn't print a `DEEP_VERIFY_FAILED` line (for example, #11081 isn't in that ref yet), so first make sure #11081's diagnostic reaches the release-gate ref, then re-run to get the line\nQ2: Where is the #11081 change that emits `DEEP_VERIFY_FAILED`? It isn't in this snapshot's `scripts/stable_e2e_step_deep_verify.sh` or `test-and-mark-stable.yml`, and the regression test has to fail on isolated-base and pass after the fix.\nChoices:\nA) It's merged to `main` but not yet released to `@stable`. Plan against `main`, and build the regression test on #11081's reason tokens (RECOMMENDED)\nB) It's only on an orchestrator integration branch that hasn't merged. Wait for that branch to merge before planning\nC) #11081 isn't the PR that added the line. I'll give the correct PR number in `/answer`",
+  "fingerprint": "049fda7dcdcffb771b23696f15bce4bfbd6b74f4d890bd9c90aa14d496822a69",
+  "lineage": {
+    "issue_number": 11117,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48774567818",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48774567818",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261211114416_4e1d0fc6b8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11117,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48774567818"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11117 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-11T11:44:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

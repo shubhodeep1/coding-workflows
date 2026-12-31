@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Plan: overwrite `tests/e2e_smoke_canary.txt` with the three canary lines\n\nPlanning ref: `518921989f7fad86a1a7b8fe4cad1047303d69a2` (branch `main`). The integration branch mismatch line reads `unknown`, not `true`, so it does not block this plan.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check e2e_smoke_canary content\nACCEPTANCE: post-merge none: this changes one plain-text data file and no workflow depends on it after merge\n\n## Functions or modules to implement\nNone. Replace the whole file so its bytes are exactly `status: ok\\nrun_id: 50524733704\\nupdated-by: ai-pipeline\\n`. That is three lines, each ending in LF, including the last one.\n\n## Data structures affected\nOnly the content of the plain-text canary file.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Replace the file instead of editing it in place\n- Chosen: overwrite the whole file with the three exact lines, as `printf` would write them.\n- Alternatives considered: change only the lines that differ.\n- Why: the issue asks for the exact final content, and a full overwrite gives exactly those bytes whatever the file holds now.\n\n## Security considerations\nNo trust boundary, endpoint or input handling is involved. The file contains a public run ID and no secrets.\n\n## Potential risks or edge cases\n- The file must end in exactly one newline, with no CRLF line endings and no trailing spaces.\n- No other file may change: no changelog fragment and no agents fragment, because the issue says to touch only this file.\n\n## Testing considerations\nAfter the edit, check that `git diff --stat` shows only this one file. Then check that the file's bytes match `printf 'status: ok\\nrun_id: 50524733704\\nupdated-by: ai-pipeline\\n'`, for example with `cmp` against that output.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies the result: one existing file with exact content and no other changes. So the plan is limited to that single overwrite, with nothing added or removed.\n\nPLAN_SELF_CHECK: WARNING: the acceptance check name e2e_smoke_canary content is not confirmed in this repo's CI; if the host drops it, the change counts as done when CI is green\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-19T19:16:37Z newest=2026-12-19T19:09:03Z -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "1ae49bb13cd5e5bb8888230bce19193da69faad14691623bb287cb2a10914e9f",
+  "lineage": {
+    "issue_number": 11546,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50527868059",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50527868059",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11546"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261219192131_ca9f19fc93",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11546,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50527868059"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11546",
+  "timestamps": {
+    "created_at": "2026-12-19T19:21:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

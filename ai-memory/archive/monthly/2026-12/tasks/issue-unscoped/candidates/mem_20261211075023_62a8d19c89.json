@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_main_cycle.sh:2575-2581 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `promote_cycle_finish_check`, a fast gate that completed before its start run ended is classified as `detail=in_job` once the start run is older than `PROMOTE_CYCLE_GATE_MAX_HOURS` (24h by default). The function returns before the `promote_cycle_state_artifact_count` read, so the completed asynchronous gate is never finished, even though its `promote-cycle-state` artifact is still retained.\n  WHY: If the poller is delayed past that window, the gate's failure record (`smoke_gate_failed`/`smoke_gate_cancelled`, `gate_cancel_cause`, #10266 retry marker) and its attempt accounting are silently dropped, and `tests/test_promote_main_cycle.py:2975-2980` asserts this behaviour. Severity disagreement: openai_gpt-6-luna=MAJOR with confidence 5, while z-ai_glm-5_3-flash=NIT with confidence 3, which notes the cycle self-heals through a new cycle and guard 2b at line 2477 uses the same window. anthropic_claude-opus-5_5 checked this exact pass-1 item and explicitly declined to report it as a deliberate bounded-read cutoff.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding) scripts/promote_main_cycle.sh: promote_cycle_gate_in_flight_guard, the completed) branch, on the path where gif_start_epoch < gif_updated_epoch (no state-artifact check before the finish-run lookup at about line 2482)\n  ISSUE: With the in-job wait (switch false), the cycle can request a cancel when the wait expires and end before GitHub finalises the cancellation. The gate's updated_at then falls after the start run's. If the switch is turned back on, guard 2b holds ticks with pending=finish for up to PROMOTE_CYCLE_GATE_MAX_HOURS, but no finish run can ever be dispatched because the finish check ends with detail=state_missing. This existed before the last run.\n  FIX: add gif_state_count=\"$(promote_cycle_state_artifact_count \"${gif_cycle}\")\" || return 0 and [ \"${gif_state_count}\" -gt 0 ] || return 0 before the finish-run lookup (about 3 lines). HARDENING_RISK_SCORE: 1\n- NOTE (not raised): this reviewer checked the pass-1 finding at lines 2575-2580 against the code at lines 2576-2578 and declined it. It needs a poller outage longer than PROMOTE_CYCLE_GATE_MAX_HOURS, it is the deliberate \u00a714 bounded read, and pin_freeze cleans up the leftover freeze tag. Separately, widening the artifact-read window at lines 2477 and 2578 means about 96 REST calls instead of about 4 for in-job fast gates. The reviewer did not raise this because it is one read per tick and is documented at lines 2420-2431.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_main_cycle.sh:2575-2580 | severity=MAJOR | confidence=5\n  PROBLEM: A fast gate that completed before its start run ended is classified as `in_job` once the start run is older than `PROMOTE_CYCLE_GATE_MAX_HOURS`, and `promote_cycle_finish_check` returns before checking the state artifact or dispatching a finish run.\n  WHY: If the poller is delayed beyond that window, a completed asynchronous gate whose artifact is still valid is never finished. The max-hours deadline applies to gates that are still running, not to completed ones. `tests/test_promote_main_cycle.py:2975-2980` asserts the missed-finish behaviour.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/promote_main_cycle.sh:2576-2581 | severity=NIT | confidence=3\n  PROBLEM: In the `fc_start_epoch >= fc_gate_updated_epoch` fast-gate branch, line 2578 returns `detail=in_job` before the `promote_cycle_state_artifact_count` read once the start run is older than `PROMOTE_CYCLE_GATE_MAX_HOURS` (24h by default), although the `promote-cycle-state` artifact is retained for 7 days.\n  WHY: Poller ticks delayed past that window mean the completed fast gate is never finished. Its failure record and attempt accounting (`smoke_gate_failed`/`smoke_gate_cancelled`, `gate_cancel_cause`, #10266 retry marker) are dropped. Guard 2b uses the same window at line 2477, so the next tick starts a fresh cycle and the pipeline self-heals rather than stalling. The last run widened the window from 1h to 24h.\n- HARDENING (not a finding) scripts/promote_main_cycle.sh: promote_cycle_gate_in_flight_guard, `completed)` branch, the `gif_start_epoch < gif_updated_epoch` (normal async) path, before the `gif_finish` lookup at line ~2479\n  ISSUE: This branch holds ticks with `pending=finish` for up to PROMOTE_CYCLE_GATE_MAX_HOURS without checking that the start run has a `promote-cycle-state` artifact. In the in-job cancel-at-wait-expiry corner case, it holds every tick and retry for 24h while the finish check always answers `state_missing`.\n  FIX: add `gif_state_count=\"$(promote_cycle_state_artifact_count \"${gif_cycle}\")\" || return 0` then `[ \"${gif_state_count}\" -gt 0 ] || return 0` before the finish-run lookup (about 3 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1cb8fd68bfe1199d8299522fba26e07d4204170706a00dc0ff857238e554dec5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11107,
+    "run_id": "48736263101",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48736263101",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261211075023_62a8d19c89",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11107,
+    "run_id": "48736263101"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-11T07:50:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

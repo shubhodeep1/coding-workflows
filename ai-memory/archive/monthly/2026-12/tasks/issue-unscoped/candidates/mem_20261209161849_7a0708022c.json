@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11010-dependency-wait-project-branch.md:4 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog's unsafe-name parenthetical \"(anything outside letters, digits and `._/+-`, or containing `..`)\" leaves out some rules: `_valid_branch` in scripts/dependency_wait_resume.py (lines 736\u2013740/736-741) also rejects names that start with `-` or `/`, or that end with `/` or `.lock`.\n  WHY: No code fails, but the user-facing release note describes shipped behaviour wrongly. Branch names like `-x` or `x.lock` (both are PR test cases in `test_project_branch_with_unsafe_names_waits_then_escalates_without_rest` that expect `detail=base_name_unsafe`) make no REST call and wait until escalation after `DEPENDENCY_WAIT_ESCALATE_DAYS`, instead of getting a compare check and auto-resume. All reviewers rated this NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/11010-dependency-wait-project-branch.md:line 4, the parenthetical \"(anything outside letters, digits and `._/+-`, or containing `..`)\". Compare `_valid_branch` in scripts/dependency_wait_resume.py. | severity=NIT | confidence=4\n  PROBLEM: The rewritten sentence lists only some of the rejection rules. `_valid_branch` also rejects names that start with `-` or `/`, or that end with `/` or `.lock`. The PR's test cases `{\"base\": \"-x\"}` and `{\"base\": \"x.lock\"}` (in test_project_branch_with_unsafe_names_waits_then_escalates_without_rest) expect `detail=base_name_unsafe`.\n  WHY: No code fails, but the changelog describes unsafe names wrongly. An operator with `release-x.lock` would expect a compare check and auto-resume. Instead the wait never resumes on its own, the log shows `detail=base_name_unsafe`, and the issue escalates after `DEPENDENCY_WAIT_ESCALATE_DAYS`. Fix: append \", starting with `-` or `/`, or ending with `/` or `.lock`\".\n  HARDENING_SUGGESTION: changelog.d/11010-dependency-wait-project-branch.md line 4. Add the rules for a leading `-` or `/` and a trailing `/` or `.lock`. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n  NOTES: `detail=base_not_default` vs `reason=` is not a gap, because the owner's summary (entry[0]) confirms the `detail=` form. The orphan-sweep check on whether the base branch exists was overridden earlier for a valid reason (project branches land by squash merge). `+` is encoded on both REST paths (`compare_repo_refs` uses `quote(base, safe='/')`, `merged_pulls_from_head` uses `quote(..., safe='')`). The `base_name_unsafe` branch in `scan()` (lines 1842-1846) runs only for a `waiting`/`escalate` decision on a merged `pr` target. The escalate path at line 1882 passes `fix_detail` on.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/11010-dependency-wait-project-branch.md:Line 4; scripts/dependency_wait_resume.py::_valid_branch (lines 736\u2013740) | severity=NIT | confidence=4\n  PROBLEM: The changelog's unsafe-name criteria leave out checks: `_valid_branch` also rejects names that start with `-` or `/`, and names that end with `/` or `.lock`.\n  WHY: A branch such as `-x` or `x.lock` fits the changelog's character and `..` rules, but the code makes no REST call and waits until escalation, so the changelog misstates how these cases behave.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11010-dependency-wait-project-branch.md:line 4 (the parenthetical \"(anything outside letters, digits and `._/+-`, or containing `..`)\"); compare scripts/dependency_wait_resume.py:736-741 (`_valid_branch`) | severity=NIT | confidence=4\n  PROBLEM: The changelog says a name is unsafe only when it uses characters outside `._/+-` or contains `..`. `_valid_branch` also rejects names that start with `-` or `/` and names that end with `/` or `.lock` (scripts/dependency_wait_resume.py:740). The PR test case `{\"base\": \"-x\"}` in tests/test_dependency_wait_resume.py (`test_project_branch_with_unsafe_names_waits_then_escalates_without_rest`) expects `detail=base_name_unsafe`.\n  WHY: No code fails, but the release note describes shipped behaviour wrongly. An operator would expect a leading-dash or trailing-`.lock` name to go through the compare check, but the code holds the wait with no REST call and logs `detail=base_name_unsafe`.\n  HARDENING_SUGGESTION: changelog.d/11010-dependency-wait-project-branch.md line 4. Replace the parenthetical with \"(anything outside letters, digits and `._/+-`, containing `..`, starting with `-` or `/`, or ending with `/` or `.lock`)\". Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n  NOTES: All linked-issue deliverables are present (`baseRefName`/`baseRef`/`baseRepository` in the targets query, wait/skip logic in scripts/dependency_wait_resume.py and scripts/orphan_fixup_close.py, the poller passing the fields in scripts/orchestrate_poll_process.sh, four `decide()` tests, the sweep-select skip test, no new env vars, and the changelog fragment). The `reason=` vs `detail=base_not_default` wording was addressed by the prior editor.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "82e35f159569b66ef88b3bf4c97ae682e021bbbe48eaf96d15092ce41e7faafa",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11013,
+    "run_id": "48337071065",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48337071065",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261209161849_7a0708022c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11013,
+    "run_id": "48337071065"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-09T16:18:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

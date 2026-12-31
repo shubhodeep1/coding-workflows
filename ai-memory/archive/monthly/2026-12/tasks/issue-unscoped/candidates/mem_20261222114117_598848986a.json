@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n\nHARDENING_SUGGESTIONS (not a defect, per reviewer):\n- File: `.github/workflows/update_workflows.yml`\n- Location: fetch step, line 162, `upstream_git sparse-checkout set \"${TEMPLATES_DIR}\" \"${SCRIPTS_DIR}\"`\n- Issue: The clone uses `--filter=blob:none`, so `sparse-checkout set` downloads the template and script blobs from the remote. That is a network operation outside the retry loops and the stage-coded failure path. If it fails, the step exits under `set -e` without writing `failure_reason_code`, so the Summary shows no \"Failure stage\" line and the log has no `UPDATE_WORKFLOWS_FETCH outcome=failed` line. The issue lists only clone, fetch and checkout, so this is hardening, not a defect.\n- Suggested minimal fix: `if ! upstream_git sparse-checkout set \"${TEMPLATES_DIR}\" \"${SCRIPTS_DIR}\"; then upstream_fetch_fail checkout 1; fi`\n- Estimated lines changed: 1\n\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nHARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a334c044e46bf411fec7e99f5ff90afbc09528d5e9d624919820752062ba6441",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11696,
+    "run_id": "51043091009",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "51043091009",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222114117_598848986a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11696,
+    "run_id": "51043091009"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-22T11:41:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

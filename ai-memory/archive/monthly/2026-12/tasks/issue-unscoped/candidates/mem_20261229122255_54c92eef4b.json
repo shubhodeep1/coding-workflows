@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/github-app-read-isolation.md:5 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The `codex_isolated_exec.sh` bullet says `gh_app_read_dir_guard` covers only includes outside the workdir, but the last autofix added `gh_app_read_dir_guard \"${include}\"` at scripts/codex_isolated_exec.sh:1105, so the guard also runs on a `--mode read-only` include inside the workdir before `workspace_py copy-include`.\n  WHY: Nothing breaks at runtime, but the out-of-date contract text could lead a later reader to remove the guard or add it a second time; the fix is to add \"or a read-only include inside the workdir\" to the bullet (source severity NIT, mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The new variable names must join every list that already drops GH_PAT or GH_READ_TOKEN from a child environment\"\n  expected_change_site: strip lists in scripts/validate_process.sh, scripts/validate_driver.sh, scripts/issue_dedup_gate.py, scripts/check_failure_triage.sh, scripts/alert_self_fix*.sh, plan_autopilot.py, claude_live_sync_auto_approve.py, validate_scheduled_sink.sh, workflow_failure_heal.py (plus the `env -u` list in .github/workflows/orchestrate.yml, to be named in the PR body)\n  confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: Among these lists, the diff changes only scripts/validation_harness_sandbox.sh, tests/test_gh_app_read_token_isolation.py:73-88 pins the remaining lists as `pending:<reason>`, and agents.d/github-app-read-isolation.md:7 records the deferral and names the orchestrate.yml list. The issue's hard limit \"Stay inside files_touched\" excludes these scripts, so both reviewers call this a tracked deferral rather than an in-scope gap (severity NIT). A follow-up must land before Phase 3 starts fetching the token.\n- requirement: \"If a list lives in a workflow YAML rather than a script, do not edit that YAML here: the Phase 3 issue for that workflow handles it. Name the file in the PR body.\"\n  expected_change_site: PR description/body, naming `.github/workflows/orchestrate.yml`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description says there is no post-merge run until Phase 3 adds the token-fetch steps, but it does not name `.github/workflows/orchestrate.yml`. The agents fragment does identify that workflow's `env -u` list (severity NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/github-app-read-isolation.md:line 5, the `codex_isolated_exec.sh` bullet: \"`gh_app_read_dir_guard` fails (`path reaches the App read-token folder`) for a static-context file, `--codex-home`, `--claude-home` or an include outside the workdir that reaches the folder.\" | severity=NIT | confidence=4\n  PROBLEM: The last autofix run added `gh_app_read_dir_guard \"${include}\"` at scripts/codex_isolated_exec.sh:1105, so the guard now also runs on a `--mode read-only` include inside the workdir before `workspace_py copy-include` copies it into `${root}/work/`. The fragment still says the guard covers only includes outside the workdir.\n  WHY: Nothing breaks at runtime, but the out-of-date contract text could lead a later reader to remove the guard or add it a second time. The fix is to add \"or a read-only include inside the workdir\" to that bullet.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP | severity=NIT | confidence=2\n  Requirement: \"The new variable names must join every list that already drops GH_PAT or GH_READ_TOKEN from a child environment\". This covers the lists in `scripts/validate_process.sh`, `scripts/validate_driver.sh`, `scripts/issue_dedup_gate.py`, `scripts/check_failure_triage.sh`, `scripts/alert_self_fix*.sh` and others.\n  Expected change site: the strip lists in those scripts.\n  Evidence of absence: Among these lists, the diff changes only `scripts/validation_harness_sandbox.sh`. `tests/test_gh_app_read_token_isolation.py` pins the rest as `pending:`, and `agents.d/github-app-read-isolation.md` records the deferral. The hard limit \"Stay inside files_touched\" excludes these scripts, so this is a deferred item, not an in-scope gap. A follow-up must land before Phase 3. This is the same item as the previous round and was already marked non-blocking.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: \"If a list lives in a workflow YAML rather than a script, do not edit that YAML here: the Phase 3 issue for that workflow handles it. Name the file in the PR body.\"\n  Expected change site: PR description/body, naming `.github/workflows/orchestrate.yml`.\n  Evidence of absence: The PR description says there is no post-merge run until Phase 3 adds the token-fetch steps, but it does not name `.github/workflows/orchestrate.yml`. The agents fragment identifies that workflow's `env -u` list.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP | severity=NIT | confidence=3\n  Requirement: \"The new variable names must join every list that already drops GH_PAT or GH_READ_TOKEN from a child environment\" (strip lists in scripts/validate_process.sh, validate_driver.sh, issue_dedup_gate.py, check_failure_triage.sh, alert_self_fix*.sh, plan_autopilot.py, claude_live_sync_auto_approve.py, validate_scheduled_sink.sh, workflow_failure_heal.py, plus the `env -u` list in .github/workflows/orchestrate.yml).\n  Expected change site: those scripts' strip lists (and the named workflow YAML per the issue's instruction to name YAML lists in the PR body instead of editing them).\n  Evidence of absence: Among these lists, the PR DIFF modifies only scripts/validation_harness_sandbox.sh. tests/test_gh_app_read_token_isolation.py:73-88 pins the remaining lists as `pending:<reason>`, and agents.d/github-app-read-isolation.md:7 documents the deferral and names the orchestrate.yml list. The hard limit \"Stay inside files_touched\" excludes these files, and the test fails CI on any unclassified new strip list, so this is a tracked deferral. A follow-up must land before Phase 3 fetches the token.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8aa3c6b56c7b4a7dcc95ec8416b5eb3e4bcb40f9b9e7b771fa86cb2464b24b7b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12493,
+    "run_id": "52516280591",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52516280591",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229122255_54c92eef4b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12493,
+    "run_id": "52516280591"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-29T12:22:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

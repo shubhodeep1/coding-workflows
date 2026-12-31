@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:4289-4290 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  PROBLEM: Final CI on head 2b8fd73b is red. orchestrate-poll (0) shard 2 and tests-system-python (19) hit the 180s poller timeout in test_staged_support_latch_release_is_source_only_and_compensates_comment_failure and test_security_hold_escalates_once_after_escalate_days.\n  WHY: Both reviewers say the failures do not trace to this diff, because neither test sets the removed variables. They recommend re-running CI on a branch synced to main. Both rated it NIT, so I mapped it to low. Their confidence differed (2 and 1), and I kept the highest.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The linked issue suggests setting RUNNER_TEMP to the per-test runtime_dir so the shared poll_idle_tick file cannot leak between tests, and the regression test should check that isolation.\n  expected_change_site: tests/test_orchestrate_poll_process.py::_run_poller (and test_run_poller_isolates_scheduled_runner_idle_tick)\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: _run_poller does not set RUNNER_TEMP, and enable_fake_isolation (tests/codex_isolation_fakes.py:254-262) overwrites it with the short shared directory, so the regression test's tick file is in the shared directory. The opt-in leg's POLL_IDLE_TICK=1 bypasses the tick file. Sonnet judges the deviation deliberate and the goal met, rated NIT. Luna says per-test tick-file isolation is not verified, rated NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:38,427,6595,6990 | severity=low | confidence=2\n  PROBLEM: Final CI on head 2b8fd73b is red. orchestrate-poll (0) shard 2 and tests-system-python (19) each hit the 180s poller timeout.\n  WHY: The failures cannot be traced to this diff, which removes only GITHUB_EVENT_NAME, POLL_IDLE_TICK and POLL_IDLE_SWEEP_EVERY_N_TICKS. The merge gate stays red until the legs are re-run on a branch synced to main. The reviewer rated it NIT.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_orchestrate_poll_process.py:4289-4290 | severity=low | confidence=1\n  PROBLEM: Final CI on head 2b8fd73b is red. The failures are test_staged_support_latch_release_is_source_only_and_compensates_comment_failure and test_security_hold_escalates_once_after_escalate_days, both with \"poller did not exit within 180s; process group killed\".\n  WHY: Neither test sets the three removed variables, and the poller only compares GITHUB_EVENT_NAME with \"schedule\". The right action is to re-run CI on a branch synced to main. The reviewer rated it NIT.\n- TASK_GAP:\n  Requirement: The linked issue suggests that pointing RUNNER_TEMP at the per-test runtime_dir stops the shared ${RUNNER_TEMP}/poll_idle_tick file leaking between tests, and that the regression test should check the tick file stays unchanged.\n  Expected change site: tests/test_orchestrate_poll_process.py::_run_poller (env[\"RUNNER_TEMP\"] = str(runtime_dir))\n  Evidence of absence: _run_poller does not set RUNNER_TEMP. This is deliberate, because enable_fake_isolation (tests/codex_isolation_fakes.py:254-262) always overwrites it with the short shared directory to keep the broker socket path under 108 bytes. The gate inputs are dropped instead, so the tick file is read only on opt-in. The reviewer says the goal is met.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: The suggested fix says to set RUNNER_TEMP to the per-test runtime directory so the shared poll_idle_tick file cannot leak between tests, and the regression test should exercise that isolation.\n  Expected change site: tests/test_orchestrate_poll_process.py::_run_poller and test_run_poller_isolates_scheduled_runner_idle_tick\n  Evidence of absence: _run_poller does not isolate RUNNER_TEMP, and enable_fake_isolation replaces it with the shared short directory. The regression test writes its tick file there, while its opt-in case supplies POLL_IDLE_TICK=1, which bypasses reading that file. So the test does not verify per-test tick-file isolation.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "707894b061dcda8e9e07e8cdb50411cbda5591b751187dbeb7364e74eda081d4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11503,
+    "run_id": "50479452167",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50479452167",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219115336_fa2687ce31",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11503,
+    "run_id": "50479452167"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T11:53:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

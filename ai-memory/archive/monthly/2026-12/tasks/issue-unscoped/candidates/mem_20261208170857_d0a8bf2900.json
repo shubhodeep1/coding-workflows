@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/implement.yml:433-437 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The project-owned `no_phase_restore_hint` override in the \"Precheck approval phase label\" step gives `ai:split-to-project` and `ai:orchestrator-tracking` the same recovery text, \"follow the project's tracking issue instead.\"\n  WHY: An issue with `ai:orchestrator-tracking` is already the project's tracking issue, so the `::warning::` sends the maintainer back to the issue they are on (the skip decision and the `AI_PHASE_GATE_V1` lines are unaffected); all three reviewers rated it SEVERITY: NIT, mapped here to low, with no disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/implement.yml:lines 433-437, the `stop_label` hint override: `no_phase_restore_hint=\"${no_phase_restore_owner_label} means an orchestrator project owns this issue's plan: do not remove that label or approve this issue directly; follow the project's tracking issue instead.\"` | severity=NIT | confidence=3\n  PROBLEM: The same sentence is used for `ai:split-to-project` and `ai:orchestrator-tracking`, and the jq on line 434 picks whichever label it finds first. When that label is `ai:orchestrator-tracking`, \"follow the project's tracking issue instead\" sends the maintainer back to the issue they are already on.\n  WHY: Nothing breaks. The skip decision and both `AI_PHASE_GATE_V1` lines are correct. Only the `::warning::` recovery text is wrong for `ai:orchestrator-tracking`, which goes against the goal of one-step recovery.\n- HARDENING: .github/workflows/implement.yml, \"Precheck approval phase label\", lines 435-437. Branch on `no_phase_restore_owner_label`. For `ai:orchestrator-tracking`, say \"this is an orchestrator tracking issue and is not implemented directly; its sub-issues carry the work\". Keep the current sentence for `ai:split-to-project`. Estimated lines changed: 3. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/implement.yml:433-437 | severity=NIT | confidence=4\n  PROBLEM: The project-owned warning uses the same recovery text for `ai:split-to-project` and `ai:orchestrator-tracking`, telling both to \"follow the project's tracking issue instead.\"\n  WHY: An issue with `ai:orchestrator-tracking` is already the project's tracking issue, so the warning directs the maintainer back to the issue they are on rather than giving a step they can act on.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/implement.yml:lines 434-436 (\"Precheck approval phase label\" step, the project-owned hint override) | severity=NIT | confidence=4\n  PROBLEM: The same replacement hint is used for both `ai:split-to-project` and `ai:orchestrator-tracking`. Per `.github/ai/label_contract.v1.json:164-167`, an issue with `ai:orchestrator-tracking` IS the project's tracking issue, so \"follow the project's tracking issue instead\" points the maintainer back at the same issue.\n  WHY: When the skip reason is `stop_label` and the owner label is `ai:orchestrator-tracking`, the `::warning::` at line 439 emits a circular instruction for the tracking issue itself.\n- HARDENING: .github/workflows/implement.yml, line 436, the `no_phase_restore_hint` override. Branch the hint on the matched label. Keep \"do not remove that label or approve this issue directly\" for both. For `ai:orchestrator-tracking`, end with e.g. \"wait for the project's waves to complete here\"; `ai:split-to-project` keeps \"follow the project's tracking issue instead\". Estimated lines changed: 4. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "cd6f58f1e362d5c59dccbc0dfef011ed036bde32d78fc609eb22efd5c3a5dcc0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10939,
+    "run_id": "48097663646",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48097663646",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261208170857_d0a8bf2900",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10939,
+    "run_id": "48097663646"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-08T17:08:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

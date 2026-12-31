@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"On any error, keep today's hold and operator step.\"\n  expected_change_site: `.github/workflows/plan.yml`, the post-create failure handling in \"Re-file out-of-scope heal plan.\"\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: At lines 5652-5662, a failed label update only logs a warning after the heal issue has been closed. At lines 5694-5712, a failed explanation comment also only logs a warning; execution still marks the `approve-<ISSUE_NUMBER>` operator step done and outputs `outcome=closed`. These error paths do not preserve the hold or operator step. (anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each rejected this gap: both named failures happen only after `gh issue close` succeeds, so no hold is left to keep; both paths already log `::warning::` and send a Telegram WARNING; an earlier editor round rejected the same gap.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"On any error, keep today's hold and operator step.\"\n  Expected change site: `.github/workflows/plan.yml`, the post-create failure handling in \"Re-file out-of-scope heal plan.\"\n  Evidence of absence: At lines 5652-5662, a failed label update only logs a warning after the heal issue has been closed. At lines 5694-5712, a failed explanation comment also only logs a warning; execution still marks the `approve-<ISSUE_NUMBER>` operator step done and outputs `outcome=closed`. These error paths do not preserve the hold or operator step.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0cab47a617fd9a37740c1b36c9a93628e26f21c10179ecc6bb531c34a27b32f4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12612,
+    "run_id": "52769761309",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52769761309",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230144326_f11d9683d7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12612,
+    "run_id": "52769761309"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-30T14:43:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

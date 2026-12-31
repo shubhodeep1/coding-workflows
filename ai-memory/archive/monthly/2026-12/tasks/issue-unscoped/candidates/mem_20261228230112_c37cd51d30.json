@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/wfopt-2026-12-28-collector-slow-jobs.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog says a transient error is \"retried up to 3 times\", but `gh_api_json` (`retries=3`, scripts/collect_workflow_logs.py:1098, 1124) makes 3 total attempts, which is 2 retries.\n  WHY: The changelog overstates the worst-case API cost as 4 \u00d7 `--slow-jobs-max` when the real bound is 3 \u00d7, and it contradicts the function docstring. All four reviewers rated it NIT. The README-level label \"low\" is the closest scale match.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"At most `--slow-jobs-max` extra REST calls per collection.\"\n  expected_change_site: scripts/collect_workflow_logs.py, `_fetch_jobs_for_slow_successful_runs` at the `list_jobs_for_run` call and its retry behavior\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `max_pages=min(max_pages, 1)` limits pagination to one page per run, but `list_jobs_for_run` calls `gh_api_json` with 3 total attempts. A transient failure can therefore produce up to 3 \u00d7 `--slow-jobs-max` requests, as the docstring at lines 2461-2463 confirms. Severity MAJOR per the source. Opus-5_5 and sonnet-5_5 considered this gap and chose not to report it, because the retry behavior is shared and documented.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/wfopt-2026-12-28-collector-slow-jobs.md:2 | severity=NIT | confidence=5\n  PROBLEM: The changelog says \"retried up to 3 times\", but `gh_api_json` makes 3 total attempts (scripts/collect_workflow_logs.py:1098, 1124, 1128, 1157), which is at most 2 retries.\n  WHY: The changelog disagrees with the code and the docstring. It implies a worst case of 4 \u00d7 `--slow-jobs-max` requests when the real worst case is 3 \u00d7.\n- HARDENING (not a finding): scripts/collect_workflow_logs.py `_fetch_jobs_for_slow_successful_runs`, `first_page_full = per_page > 0 and len(jobs) >= per_page`. With `--per-page` above 100, a truncated first page is never marked `first_page_only`. Suggested fix: `min(per_page, 100)`. Risk score 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/wfopt-2026-12-28-collector-slow-jobs.md:2 | severity=NIT | confidence=4\n  PROBLEM: `gh_api_json` makes at most 3 total attempts (scripts/collect_workflow_logs.py:1098, 1124), which is 2 retries, but the changelog wording reads as 3 retries.\n  WHY: This is a documentation inaccuracy only. It is slightly inconsistent with the docstring's 3 \u00d7 `--slow-jobs-max` bound.\n- HARDENING (not a finding): the same `first_page_full` check does not cap at 100 when `--per-page` is above 100. The reviewer did not check whether `_build_jobs_endpoint` already caps `per_page`. Risk score 1.\n- TASK GAPS: none reported. The reviewer considered the \"at most `--slow-jobs-max` extra REST calls\" requirement and decided it is met, with the retry multiplier documented.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/wfopt-2026-12-28-collector-slow-jobs.md:2 | severity=NIT | confidence=5\n  PROBLEM: The changelog says \"retried up to 3 times\", but `gh_api_json` uses `retries=3` as the total number of attempts (scripts/collect_workflow_logs.py:1094-1099, 1124-1131).\n  WHY: Readers are told to expect up to four requests per chosen run, while the helper makes at most three.\n- TASK_GAP:\n  Requirement: \"At most `--slow-jobs-max` extra REST calls per collection.\"\n  Expected change site: `scripts/collect_workflow_logs.py`, `_fetch_jobs_for_slow_successful_runs`, at the `list_jobs_for_run` call and its retry behavior.\n  Evidence of absence: `max_pages=min(max_pages, 1)` limits pagination to one page per chosen run, but `list_jobs_for_run` calls `gh_api_json` with its default of three total attempts. A transient failure can produce up to `3 * --slow-jobs-max` REST requests, as the docstring at lines 2461-2463 confirms.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/wfopt-2026-12-28-collector-slow-jobs.md:2 | severity=NIT | confidence=4\n  PROBLEM: The changelog says \"retried up to 3 times\", which reads as 4 total attempts. `gh_api_json` defaults to `retries: int = 3` (scripts/collect_workflow_logs.py:1098) and loops `range(1, retries + 1)` (helper at lines 1124-1164), so it makes at most 3 total attempts.\n  WHY: The changelog contradicts the docstring at scripts/collect_workflow_logs.py:2461-2463 (\"up to 3 attempts\"). Operators sizing the PAT budget from it would get a bound of 4 \u00d7 `--slow-jobs-max` instead of 3 \u00d7.\n- HARDENING (not a finding): scripts/collect_workflow_logs.py:2544 `first_page_full = per_page > 0 and len(jobs) >= per_page`. With `--per-page` above 100 (accepted by `main()` at line 4256), a truncated first page is stored as complete `success` data. Suggested fix: `min(per_page, 100)`. Risk score 1.\n- TASK GAPS: none reported.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "43d8f8f1aa0ee50675271c42af4e097087a9100499c23e67cde36ccd69072bbd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12438,
+    "run_id": "52399994314",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52399994314",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228230112_c37cd51d30",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12438,
+    "run_id": "52399994314"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T23:01:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

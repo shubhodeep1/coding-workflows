@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11369,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11369\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11961\",\"pr_number\":11961,\"branch\":\"ai/issue-11369\",\"run_id\":\"51661172254\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51661172254\",\"changed_files\":[\".github/workflows/workflow-failure-heal-intake.yml\",\"README.md\",\"agents.d/11369-heal-stale-target-retire.md\",\"changelog.d/11369-heal-stale-target-retire.md\",\"scripts/workflow_failure_heal.py\",\"scripts/workflow_failure_heal_intake.sh\",\"tests/test_workflow_failure_heal.py\",\"tests/test_workflow_failure_heal_stale_target.py\"]}",
+  "fingerprint": "5ef736ffef3be4dafe4cf87b2979a6b5df1437c080fbfc862abd78a5df317d16",
+  "lineage": {
+    "issue_number": 11369,
+    "parent_ids": [],
+    "pr_number": 11961,
+    "run_id": "51661172254",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51661172254",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11961"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261224213142_0bdfe259bd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11369,
+    "level": "run",
+    "pr_number": 11961,
+    "run_id": "51661172254"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11369: https://github.com/shubhodeep1/coding-workflows/pull/11961",
+  "timestamps": {
+    "created_at": "2026-12-24T21:31:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

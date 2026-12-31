@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/plan.yml:5578-5608 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash, anthropic_claude-sonnet-5_5]\n  PROBLEM: When the step reuses an earlier generation's open re-file #M, it copies the held plan to #M with a non-idempotent comment POST. `gh_retry` runs that POST only once (scripts/gh_helpers.sh:3742-3752 / 3740-3751). If GitHub accepts the comment but the response is lost, the `else` branch clears `new_issue` and files a second re-file issue, and #M keeps a stray plan-copy comment.\n  WHY: The severities disagree. openai_gpt-6-luna and z-ai_glm-5_3-flash rate this MAJOR (mapped here to high) because it breaks the \"at most one re-file per heal issue\" invariant (D3) / \"file one issue\" requirement. anthropic_claude-sonnet-5_5 rates it NIT (confidence 2): it says the effect is cosmetic, no plan text is lost, the grant is not widened, and the heal issue is still closed against exactly one issue. anthropic_claude-opus-5_5 checked this and did not report it, calling it an unlikely precondition with a cosmetic effect. luna and sonnet also mention the double-failure rerun variant listed separately below.\n- .github/workflows/plan.yml:5578-5592,5645-5655 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: Run 1 posts the plan copy to the reused #M, then fails both to close the heal issue and to post the close-failure marker note. Run 2 then finds no `heal=<N> new=M` marker, the root search finds open #M again, and run 2 posts the byte-identical \"Held plan from a later heal generation\" comment on #M a second time.\n  WHY: #M collects duplicate plan-copy comments, but no state is lost and the heal comment wording stays accurate. It is cosmetic only (NIT). anthropic_claude-sonnet-5_5 and openai_gpt-6-luna mention this rerun variant inside their lost-response finding. anthropic_claude-opus-5_5 checked it and did not report it because it needs two independent write failures.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): .github/workflows/plan.yml lines 5584-5590 (the `else` branch after a failed plan copy to #M). Extend the `::warning::` with \"the comment may have been posted to #${new_issue}; check for a duplicate held-plan comment\". Estimated lines changed: 1. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/plan.yml:step \"Re-file out-of-scope heal plan\", root-reuse branch (`gh_retry gh api \".../issues/${new_issue}/comments\" -F \"body=@${root_comment_file}\"`, followed by `scope_root_reused=\"true\"` or `new_issue=\"\"`) | severity=NIT | confidence=2\n  PROBLEM: The plan-copy comment POST to the reused issue #M is a single attempt. If the response is lost after GitHub accepts the comment, the step files a new re-file and #M keeps a stray plan-copy comment. A rerun after a failed close plus a failed close-failure note can post a second identical copy.\n  WHY: This needs a lost response or two consecutive write failures. The only effect is a duplicate quoted-plan comment or an extra re-file alongside #M. No plan text is lost, the grant is not widened, and the heal issue is closed against exactly one issue.\n- HARDENING_SUGGESTION (not a finding): .github/workflows/plan.yml, root-reuse branch after the failed plan-copy POST. Before posting, skip the copy if #M already has a comment ending in `<!-- ai:heal-scope-refile-plan:v1 heal=<N> plan_comment=<id> -->`. Estimated lines changed: about 8. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/plan.yml:5584-5589 and 5596-5608; scripts/gh_helpers.sh:3742-3752 | severity=MAJOR | confidence=4\n  PROBLEM: Copying the held plan to a reused issue is a non-idempotent comment POST. If the response is lost after GitHub accepts it, `gh_retry` makes one attempt and returns failure, and the workflow clears `new_issue` and creates a new re-file issue.\n  WHY: The reused issue already has the plan comment, yet another ordinary issue is created, which violates the requirement to file one issue. A related rerun path also duplicates the plan comment when the copy succeeds but both the heal-issue close and the close-failure marker post fail.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/plan.yml:5578-5592 (root-search reuse branch, `gh_retry gh api \"repos/${REPO_SLUG}/issues/${new_issue}/comments\" -F \"body=@${root_comment_file}\"`), with scripts/gh_helpers.sh:3740-3751 (`gh_retry` makes non-idempotent POSTs one attempt per `_gh_cmd_is_unsafe_post`) | severity=MAJOR | confidence=4\n  PROBLEM: The held-plan copy POST to the reused #M runs exactly once. If it fails after GitHub accepted the comment (lost response, ambiguous 5xx), the `else` branch clears `new_issue` and files a brand-new re-file issue with the same plan.\n  WHY: #M keeps the plan copy while a second re-file is created and the heal issue is closed pointing at the duplicate. This breaks the \"at most one re-file per heal issue\" invariant (D3).\n- .github/workflows/plan.yml:5578-5592 (plan-copy post on root reuse) and 5645-5655 (close-failure marker note) | severity=NIT | confidence=4\n  PROBLEM: Run 1 posts the plan copy, then fails both the close and the close-failure marker note. Run 2 finds no `heal=<N> new=M` marker, the `heal=<N>` body search misses, and the root search finds #M again, so run 2 posts the byte-identical \"Held plan from a later heal generation\" comment again.\n  WHY: #M collects duplicate plan-copy comments. No state is lost and the heal comment wording stays accurate, so the defect is cosmetic.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "302938d3e9d9d9e3e6986399b03acb3d1b2d7ab5d4dcf851880dd3684c6e1e33",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12612,
+    "run_id": "52729258794",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52729258794",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261230104218_e63426b12f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12612,
+    "run_id": "52729258794"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-30T10:42:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

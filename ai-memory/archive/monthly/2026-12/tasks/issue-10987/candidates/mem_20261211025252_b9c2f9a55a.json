@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: #10910 (PR #10938) and #10924 (PR #11018) are both on `main` now. The logged failure was gate 47966939488 on 2026-12-08: it failed because the time it spent waiting for runners counted against its phase budgets. That condition is what #10924 fixes. After it came a `runner_wait_long` skip on 12-09 and a `smoke_gate_cancelled` skip on 12-10. Both are designed outcomes while the queue stays above 30 minutes. What should this issue deliver?\nChoices:\nA) No code change. Close this issue as delivered by #10910 and #10924. Treat the remaining skips as the account-wide runner queue (candidate 3). If `cycle_stale` comes back after a cycle gate has run on `main` at or after 01e94da, a new heal report will raise it with fresh evidence. (RECOMMENDED)\nB) Ship a step-7 hardening. Re-plan the bounded walk so that a newest cycle gate that ended cancelled for a runner wait no longer resets the 24 h `runner_wait_long` bound. #10924 now makes such cancels the normal outcome under a long queue. **Note:** no captured run shows this condition causing a skip yet, so the \"red on the reported head\" test would be synthetic, not a reproduction of run 48195265290.\nC) Look into candidate 1 instead: the proving run from the 2026-12-05T22:13Z baseline never promoted. **Note:** that lives in `scripts/orchestrate_poll_process.sh`, which is outside this heal's `ai:workflow-heal-scope` paths. Choosing C means widening the scope.\nQ2: Only applies if Q1 = B. Which cancelled cycle gates should stop resetting the 24 h bound? Today `gate_cancel_cause` (lines 643-702) returns `runner_wait` only when the gate's own job log has `RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested gate_run=<id>`. A gate that #10924's promote cycle cancels itself (`PROMOTE_CYCLE_GATE_WAIT_EXPIRED ... outcome=cancel_requested`, then `smoke_gate_cancelled cause=runner_wait`) has no such marker, so it would be classified `other`.\nChoices:\nA) Both kinds: gates that cancelled themselves (the `RELEASE_GATE_RUNNER_WAIT` marker) and gates the cycle cancelled after a runner wait (identified from the cycle run's own `smoke_gate_cancelled cause=runner_wait` record). Any other or unreadable cause still counts as a real gate. (RECOMMENDED)\nB) Only gates that cancelled themselves, as `gate_cancel_cause` classifies them today. Gates the cycle cancels still reset the bound.",
+  "fingerprint": "d08d636938575443b775bea1173f4fa4c1bd7f5a72b77b23e79ff76436e5e41a",
+  "lineage": {
+    "issue_number": 10987,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "48699830270",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "48699830270",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261211025252_b9c2f9a55a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10987,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "48699830270"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10987 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-11T02:52:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

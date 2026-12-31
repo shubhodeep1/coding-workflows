@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cGive each workflow-size finding a measured_at: the earliest created_at of this run's jobs\u201d and file it when the run was created after the close.\n  expected_change_site: scripts/ci_budget_watch.py, main() filing loop.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The filing loop at lines 1866\u20131869 replaces the stamped job-created time with the HEAD commit time whenever that time is readable, so on a real checkout a run created after the close but using an older commit is checked against the older commit time and can be suppressed as stale; the new after-close test uses a temporary tree where `_head_commit_time` is unavailable, so it verifies only the fallback path (source SEVERITY: MAJOR; anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 noted the commit-time-first order as deliberate and documented at lines 1860-1864 and in the changelog, and did not raise it)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cGive each workflow-size finding a measured_at: the earliest created_at of this run's jobs\u201d and file it when the run was created after the close.\n  Expected change site: scripts/ci_budget_watch.py, main() filing loop.\n  Evidence of absence: The filing loop at lines 1866\u20131869 replaces the stamped job-created time with the HEAD commit time whenever that time is readable. On a real checkout, a run created after the close but using an older commit is therefore checked against the older commit time and can be suppressed as stale. The new after-close test uses a temporary tree where `_head_commit_time` is unavailable, so it verifies only the fallback path.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0d6ddc07d876c7e37905012ef53e7ac15846366eb311c11b4d4ed41103c9bfc1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12174,
+    "run_id": "52048750951",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52048750951",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227032706_2871943d4e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12174,
+    "run_id": "52048750951"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T03:27:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

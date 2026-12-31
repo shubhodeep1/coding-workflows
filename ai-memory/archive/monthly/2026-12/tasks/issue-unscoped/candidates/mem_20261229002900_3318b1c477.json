@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/claude-pool-broker/test/github_read_route.test.ts:the `answers 400 to body %j` it.each block (over-cap case `{\"scope\":\"own\",\"pad\":\"<2000 x>\"}`) vs tools/claude-pool-broker/src/index.ts:1670-1681 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: No vitest case covers the new branch that refuses a chunked body when `total > GITHUB_READ_MAX_BODY_BYTES` (cancel, then refuse). Every vitest `Request` built from a string body carries a Content-Length header, so each over-cap case is refused at the pre-check (index.ts:1659-1662) and the streaming loop never runs in CI.\n  WHY: A regression in the cap comparison or in the cancel/throw ordering of the streaming branch would pass CI unnoticed. That would lose the unbuffered refusal of chunked bodies, which was the purpose of the last-run change. The source severity was NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/claude-pool-broker/test/github_read_route.test.ts:the `answers 400 to body %j` it.each block (over-cap case `{\"scope\":\"own\",\"pad\":\"<2000 x>\"}`) vs tools/claude-pool-broker/src/index.ts:1670-1681 | severity=NIT | confidence=4\n  PROBLEM: No vitest case covers the new branch that refuses a chunked body when `total > GITHUB_READ_MAX_BODY_BYTES` (cancel, then refuse). String-body `Request`s always carry Content-Length, so every over-cap case is refused at the pre-check (index.ts:1659-1662) and the streaming loop is dead code under CI. The only check was the editor's manual Node run, which is not committed.\n  WHY: A regression in the streaming branch (the cap comparison or the cancel/throw ordering) would pass CI unnoticed. The unbuffered refusal of chunked bodies would then be lost with no failing test.\n- HARDENING_SUGGESTION: tools/claude-pool-broker/test/github_read_route.test.ts, in the \"answers 400 to body\" it.each block. The streaming over-cap branch (index.ts:1676-1679) has no automated coverage. Suggested fix: add one vitest case that builds the `Request` with a `ReadableStream` body (or a `duplex: \"half\"` stream init) of more than 1024 bytes and no Content-Length, then asserts 400 `invalid_body` and zero mint calls. About 8 lines. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4c68963e60b3de19186a3878dd93b78616e9a38ac8ad75669c66407f6b63387c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12446,
+    "run_id": "52414553180",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52414553180",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261229002900_3318b1c477",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12446,
+    "run_id": "52414553180"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-29T00:29:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

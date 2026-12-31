@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/10337-standalone-stall-marker-trust.md:3 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog fragment's second bullet omits `retrigger_implement` from the list of actions refused for untrusted authors.\n  WHY: The code gates and agents.d/10337-standalone-stall-marker-trust.md list all four actions, so the changelog understates the behavior (doc drift only). Reviewers rated it NIT. Confidence ranged 4-5.\n- scripts/orchestrate_poll_process.sh:24832-24857, 32550-32574 | severity=critical | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The shell script logic is indented with spaces instead of tabs.\n  WHY: The reviewer says this violates the tab convention and causes shellcheck and slop_scan failures that block CI. Severity disagreement: anthropic_claude-sonnet-5_5, minimax_minimax-m3 and z-ai_glm-5_3-flash rejected this as not a defect, since the file uses 2-space indentation and shellcheck is green.\n- scripts/orchestrate_poll_process.sh:33489-33513 | severity=critical | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The Python heredoc logic is indented with spaces instead of tabs.\n  WHY: The reviewer says this causes lint failures and slop_scan parse errors that block the PR. Severity disagreement: three other reviewers rejected it as stale or not a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: PR acceptance criteria lists `tests/test_orchestrate_poll_process.py::test_standalone_stall_state_skips_candidate_when_pipeline_login_unavailable` as a deliverable verifying fail-closed behavior when `unblock_trusted_login` cannot resolve the pipeline login.\n  expected_change_site: tests/test_orchestrate_poll_process.py near the other #10337 tests\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The test file diff adds three acceptance tests but not this one, and the login-lookup guard in scripts/orchestrate_poll_process.sh:32485-32495 is not exercised by any added test. Anthropic_claude-sonnet-5_5, minimax_minimax-m3 and z-ai_glm-5_3-flash found the test already exists at tests/test_orchestrate_poll_process.py:16851, so they rejected the gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/10337-standalone-stall-marker-trust.md:second bullet | severity=NIT | confidence=4\n  PROBLEM: The bullet omits `retrigger_implement`, although `run_standalone_stall_recovery` and `execute_stall_recovery_action` refuse all four actions for an untrusted author.\n  WHY: Documentation drift only. The changelog understates which actions are refused.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/orchestrate_poll_process.sh:24832-24857 and 32550-32574 | severity=BLOCKER | confidence=5\n  PROBLEM: The shell script logic is indented with spaces instead of tabs.\n  WHY: This violates the tab convention and causes shellcheck and slop_scan failures that block CI.\n- scripts/orchestrate_poll_process.sh:33489-33513 | severity=BLOCKER | confidence=5\n  PROBLEM: The Python heredoc logic is indented with spaces instead of tabs.\n  WHY: Inconsistent indentation causes lint failures and slop_scan parse errors that block the PR.\n- changelog.d/10337-standalone-stall-marker-trust.md:3 | severity=NIT | confidence=4\n  PROBLEM: The changelog fragment omits `retrigger_implement` from the refused-action list.\n  WHY: Operators will not learn that `retrigger_implement` is now gated.\n- TASK_GAP: tests/test_orchestrate_poll_process.py | severity=MAJOR | confidence=4\n  Requirement: PR acceptance criteria lists `tests/test_orchestrate_poll_process.py::test_standalone_stall_state_skips_candidate_when_pipeline_login_unavailable` as a deliverable verifying fail-closed behavior.\n  Expected change site: `tests/test_orchestrate_poll_process.py` near the other `#10337` tests.\n  Evidence of absence: The test diff adds three acceptance tests but not this one. The login-lookup guard at scripts/orchestrate_poll_process.sh:32485-32495 and the empty-login clause in the marker filter are not exercised by any added test.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- changelog.d/10337-standalone-stall-marker-trust.md:3 (second bullet) | severity=NIT | confidence=5\n  PROBLEM: The second bullet lists only `retrigger_pipeline`, `auto_approve` and `close_and_reissue`, while agents.d/10337-standalone-stall-marker-trust.md (line 2) and the `case` arms in scripts/orchestrate_poll_process.sh (lines 24846 and 33499) list all four, including `retrigger_implement`.\n  WHY: Documentation drift only, not a runtime defect.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/10337-standalone-stall-marker-trust.md:3 (second bullet) | severity=NIT | confidence=4\n  PROBLEM: The changelog omits `retrigger_implement`, although the code gates (scripts/orchestrate_poll_process.sh:33500 loop gate and 24846 executor gate) and agents.d/10337-standalone-stall-marker-trust.md list all four actions.\n  WHY: Documentation-vs-behavior drift that misleads operators about which actions are gated. The first editor run claimed to update the fragment, but the file on the current ref still omits it.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b13564dfda3a120cfe52b579e40f939b8ecc2a17b6d4df459f93e60be88aefa7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10648,
+    "run_id": "47296530703",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47296530703",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204090032_2ab5cf6f16",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10648,
+    "run_id": "47296530703"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T09:00:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

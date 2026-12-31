@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/11899-merge-security-hold-sweep.md:2 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The fragment says the #7099 contract and #11508 runner note \"now describe this single job\", but agents.md:917-918 and agents.md:2548 still describe the removed `security-hold-sweep` job with `needs: provider-outage-resume`.\n  WHY: Fragments only append, so the contract text contradicts itself after folding; the reviewer rated this NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"PR body (\u00a726): jobs per scheduled tick go from 3 to 2 (non-retryable-backfill plus the merged job). The sweep now shares the probe's cancel-in-progress: false group. Rollback is a template revert.\"\n  expected_change_site: PR description (the only in-repo place is changelog.d/wfopt-2026-12-23-3-merge-security-hold-sweep.md)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description has no 3-to-2 jobs-per-tick count, no note that the sweep shares the probe's `cancel-in-progress: false` group and no rollback note, and the changelog fragment says only \"one job fewer\".\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: \"PR body (\u00a726): jobs per scheduled tick go from 3 to 2 (non-retryable-backfill plus the merged job). The sweep now shares the probe's `cancel-in-progress: false` group. Rollback is a template revert.\"\nExpected change site: the PR description of this pull request. The only place in the repo is `changelog.d/wfopt-2026-12-23-3-merge-security-hold-sweep.md`.\nEvidence of absence: The PR description has no jobs-per-tick count before and after (3 to 2), no note on the shared `cancel-in-progress: false` group and no rollback note. The changelog fragment says \"one job fewer\" and \"Behaviour is unchanged\" but gives none of the three.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n\nHARDENING_SUGGESTIONS:\n- workflow-templates/ai-review.yml, step \"Re-dispatch stale security holds\", run line 179: because of `!cancelled()`, the step also starts after a failed support checkout and then fails with python's \"can't open file\". Suggested fix: a `[ -f .provider-outage-support/scripts/review_security_hold_sweep.py ]` guard that prints `SECURITY_HOLD_SWEEP outcome=skip reason=helper_missing` and exits 0. This also means updating the `sweep[\"run\"] ==` assertion at tests/test_review_security_hold_sweep.py line 371. About 6 lines changed.\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: \"PR body (\u00a726): jobs per scheduled tick go from 3 to 2 (non-retryable-backfill plus the merged job). The sweep now shares the probe's cancel-in-progress: false group. Rollback is a template revert.\"\nExpected change site: PR description. The only in-repo place is `changelog.d/wfopt-2026-12-23-3-merge-security-hold-sweep.md`.\nEvidence of absence: The PR description has no 3-to-2 jobs count, no shared-concurrency-group note and no rollback note. The changelog fragment says \"one job fewer\" only.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n\nHARDENING_SUGGESTIONS: None worth making. An optional \"skip if the script is missing\" guard on the sweep step would change fail-closed behavior for a case the old job also failed on.\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: \"PR body (\u00a726): jobs per scheduled tick go from 3 to 2 (non-retryable-backfill plus the merged job). The sweep now shares the probe's cancel-in-progress: false group. Rollback is a template revert.\"\nExpected change site: Pull request description.\nEvidence of absence: The PR description does not state the before-and-after job count, the shared concurrency group or the rollback procedure. The changelog fragment says \"one job fewer\" but gives neither the concurrency-group nor the rollback details.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/11899-merge-security-hold-sweep.md:2 | severity=low | confidence=5\n  PROBLEM: The fragment says the #7099 contract and #11508 runner note \"now describe this single job\", but agents.md:917-918 and agents.md:2548 still describe the removed `security-hold-sweep` job with `needs: provider-outage-resume`.\n  WHY: Fragments only append, so they cannot correct existing text, and readers see contradictory contract statements after the fragment folds at release. Source rated this NIT.\n\nTASK_GAP:\nRequirement: \"PR body (\u00a726): jobs per scheduled tick go from 3 to 2 (non-retryable-backfill plus the merged job). The sweep now shares the probe's cancel-in-progress: false group. Rollback is a template revert.\"\nExpected change site: the PR description (outside the diff; the only in-repo place is changelog.d/wfopt-2026-12-23-3-merge-security-hold-sweep.md)\nEvidence of absence: The PR description has the implementation summary, test gate and acceptance table but none of the three required statements. The changelog fragment says only \"one job fewer\" and \"waits for one runner fewer\".\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n\nHARDENING_SUGGESTIONS:\n- workflow-templates/ai-review.yml, step \"Re-dispatch stale security holds\" (line 169-179): because of `!cancelled()`, the step also runs after a failed shared checkout and then fails on the missing `.provider-outage-support/scripts/review_security_hold_sweep.py`. A one-line guard (`[ -f ... ] || exit 0`) would keep the fail-open contract. Advisory only. About 1 line changed.\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "894f47c4ad323a514ad37309fceb54989e073cd5333c2d006893dc84671960a0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11912,
+    "run_id": "51511785028",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51511785028",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224050311_a9d1615a96",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11912,
+    "run_id": "51511785028"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T05:03:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

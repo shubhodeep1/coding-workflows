@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:30-95 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: A literal newline in a directly supplied plain CUSTOM_TESTS/SKIP_TESTS value is now accepted and split by the Bash newline read into several commands or skip entries. The old JSON parser aborted on it.\n  WHY: The failure mode changed from a loud abort to silent misbehavior (a multiline command runs in separate shells, and a multiline skip entry stops matching). Severity is MAJOR from both reporters. anthropic_claude-opus-5_5 did not report it as a defect and listed it as hardening only, since supported inputs cannot reach it.\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:46-93 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6_2-sol, z-ai_glm-5_3-flash]\n  PROBLEM: The plain CUSTOM_TESTS/SKIP_TESTS fallback now runs the value raw, but validate.env.j2:38-46 still backslash-escapes the generated plain default, so escaped quotes and backslashes reach the shell literally.\n  WHY: The old decoder unescaped these through JSON. Now a check such as test \"a b\" = \"a b\" fails silently when CUSTOM_TESTS_JSON is overridden to empty. anthropic_claude-opus-5_5 disputed this finding because it could not check the template tree and the renderer code suggests byte-exact handling.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6_2-sol ===\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:30\u201355 and 70\u201395 | severity=MAJOR | confidence=5\n  PROBLEM: A literal newline in a directly supplied plain environment value now turns one entry into several. The old JSON parser rejected the value.\n  WHY: Python prints the string with its newlines intact and Bash splits it into array elements. The manifest renderer rejects literal newlines, so only direct environment inputs are affected.\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:70\u201393 | severity=MAJOR | confidence=5\n  PROBLEM: The fallback treats the generated CUSTOM_TESTS default as raw shell text, but validate.env.j2:38\u201346 still escapes its quotes and backslashes for the old decoder.\n  WHY: A manifest can set CUSTOM_TESTS_JSON to an empty string to select the fallback. validate_driver.sh:59\u201371 keeps the backslashes, so test \"a b\" = \"a b\" now fails. The new quote test supplies the raw value directly and misses this handoff.\n- HARDENING: tests/test_validation_streaming_output.py:271\u2013277 and 314\u2013327\n  PROBLEM: No case uses a literal backslash. The precedence test checks only SKIP_TESTS_JSON because CUSTOM_TESTS is empty.\n  WHY: Suggested fix is to add a backslash case and give CUSTOM_TESTS a distinct nonempty command, asserting it does not run (about 3 lines).\n=== END FINDINGS FROM openai_gpt-6_2-sol ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:47-48 and 87-88 (read at lines 30 and 70) | severity=MAJOR | confidence=3\n  PROBLEM: A plain CUSTOM_TESTS/SKIP_TESTS value containing a literal newline was previously rejected. The new plain branch accepts it and the host-side IFS=$'\\n' read splits it into multiple entries.\n  WHY: The failure mode changed from a loud abort to silent misbehavior. The input arrives via direct env injection, which is narrow but real.\n- workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:46-48 and 86-88 (with validate.env.j2:44-46, scripts/validate_driver.sh:61-71) | severity=MAJOR | confidence=4\n  PROBLEM: The rendered plain default is double-quoted and escaped, and load_env_file never unescapes it. The new plain branch therefore runs literal \\\" and \\\\ where the old JSON decode restored the original.\n  WHY: This is reachable when CUSTOM_TESTS_JSON is overridden to \"\" or when a hand-written validate.env uses escaped double quotes. Previously working configurations now run a different command with no error.\n- HARDENING: tests/test_validation_streaming_output.py:~314-327\n  PROBLEM: The precedence test sets CUSTOM_TESTS to \"\", so a swapped CUSTOM decoder branch would still pass.\n  WHY: Suggested fix is to set CUSTOM_TESTS to \"echo plain-must-not-run\" and assert it does not run.\n- HARDENING: tests/test_validation_streaming_output.py:271-277\n  PROBLEM: The changelog claims backslashes no longer abort, but no parametrize case contains a backslash.\n  WHY: Suggested fix is to add one backslash case.\n- HARDENING: workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2:46-48 and 86-88\n  PROBLEM: CR/LF in a direct-env plain value silently splits into multiple entries.\n  WHY: Suggested fix is to reject \"\\n\" or \"\\r\" in each else branch with a stderr message and SystemExit(1) (about 6 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1b1232ac82b1dde3b379e4e3537849643fe13b4f969b74aebc3dd2c67eec6925",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10869,
+    "run_id": "47889248483",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47889248483",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261207184413_891d831fb3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10869,
+    "run_id": "47889248483"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-07T18:44:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

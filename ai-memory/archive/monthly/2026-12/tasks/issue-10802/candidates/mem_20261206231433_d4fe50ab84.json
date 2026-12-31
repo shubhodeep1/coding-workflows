@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: REFRAME\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: All three options fail. Option A asks for this issue to be closed and filed again. The pipeline cannot close or file issues. `docs/plans/heal-scope-linked-runs-script-closure-plan.md` lists \"re-filing out-of-scope heals as ordinary issues automatically\" as a non-goal (line 44). It also records that an earlier clarify-respond answer of \"re-issue with the correct scope\" left a heal stuck, because no code does it (line 22). Its rule G5 (lines 52, 188) says a heal's scope must never be widened or re-issued. Option B leaves the defect in place. Option C is a configuration change in another repository, not a fix here. The one thing in scope is the `SANDBOX_SOLC_VERSIONS` env line in `.github/workflows/implement.yml:66`. The only fix possible there is to blank it, which would switch solc off for every consumer and break the rule against disabling the failing feature. So the plan describes the real fix, says plainly that it lies outside the frozen scope, and the plan gate holds it with `heal_scope_plan_out_of_scope` (`scripts/files_touched_scope_guard.py:1708`).\nQ2: The header contract at `scripts/codex_isolated_exec.sh:85-86` says a checksum mismatch fails the build. The heal's fix constraints also forbid weakening a check. So only fetch and network failures fall back to an image without solc. Checksum failures stay fatal. Either way, the installer's outcome line is shown in the job log.\nQ3: GITHUB FACTS show #10800 open, not merged, and covering exactly the User-Agent change. Leaving that change to #10800 avoids a conflict, and this work stays on the diagnostics and the fallback.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: reframe\n  inputs:\n    - Heal scope marker on this issue: `paths=.github/workflows/implement.yml,tests/**,changelog.d/*.md`\n    - `scripts/codex_isolated_exec.sh`: header contract lines 82-93; installer `log()` around lines 299-300; outcome calls around lines 418-430; `build_image` around lines 554-597 (build-arg lines 569-571, `docker build -q` fallback line 580, `tail -n 30` line 588)\n    - `scripts/sandbox_image.sh:113` (`docker build -q`)\n    - `tests/test_codex_isolated_exec.py`\n    - `docs/plans/heal-scope-linked-runs-script-closure-plan.md` lines 22, 30, 44, 52, 188\n    - `scripts/files_touched_scope_guard.py:1705-1708`\n  steps:\n    - Write the complete fix plan, using the answers to Q2 and Q3. Its files to change are `scripts/codex_isolated_exec.sh`, `tests/test_codex_isolated_exec.py` and one `changelog.d/<issue>-*.md` fragment. Add `scripts/sandbox_image.sh` only if its progress mode has to change.\n    - In the plan, say explicitly that `scripts/codex_isolated_exec.sh` (and `scripts/sandbox_image.sh` if used) lie outside this heal's frozen scope. The plan gate should hold the plan with `heal_scope_plan_out_of_scope` and list those paths as denied. Do not try to get around the gate.\n    - Do not add a workaround in `.github/workflows/implement.yml`. In particular, do not blank or override `SANDBOX_SOLC_VERSIONS`: that would disable an opt-in feature for every consumer.\n    - Do not plan any step that closes, files or comments on an issue.\n  replaces_acceptance_criterion: \"Deliver the fix through this heal issue's locked scope, or re-file it as a regular issue.\"\n  equivalence_argument: The plan records the exact, reviewable fix and the paths it needs, in the form the plan gate already understands. The gate's hold is the designed escalation for a heal whose fix lies outside its frozen scope. The stated chain is: fail at generation cap 3, then a human. Nothing is widened by the model and nothing is weakened to hide the symptom.\n  reversibility: A maintainer can approve the same plan on an issue with the right scope, or file one. Until then nothing changes on disk. The consumer can also unset `SANDBOX_SOLC_VERSIONS` on fun-token-multi-chain at any time, independently of this decision.\nQ2 (binding detail for the planner, letter A):\n  strategy: derive_from_repo\n  inputs:\n    - `scripts/codex_isolated_exec.sh` lines 85-92 and the outcome names `fetch_failed`, `checksum_missing`, `checksum_mismatch`\n  steps:\n    - When a solc build fails, show the `CODEX_ISOLATION solc_install version=<v> outcome=<...>` line in the job log, either by searching the build's stderr for it or by building without `-q`.\n    - For `fetch_failed`, add the exception class and, for an HTTP error, the status code (for example `reason=http_403`). Keep the host allow-list, the HTTPS-only rule and the checksum checks unchanged.\n    - Fall back only when the outcome is `fetch_failed` and the retries are used up. In that case, print `::warning::CODEX_ISOLATION solc_install_failed; building the sandbox image without solc`, clear the solc build-arg and build the default context once more.\n    - Keep `checksum_missing`, `checksum_mismatch`, `not_amd64_elf`, `write_failed` and `path_rejected` fatal, and an unknown outcome as well.\n    - Tests: (1) a fake `docker` that fails only when the solc build-arg is present and logs `outcome=fetch_failed` must lead to a successful fallback with the warning; (2) the same setup with `outcome=checksum_mismatch` must still fail the build; (3) a `fetch` that raises `HTTPError(403)` must put the reason in the log line.\n  reversibility: Making more outcomes fall back later only loosens the filter. No identifiers or log prefixes are renamed.\nQ3 (binding detail for the planner, letter A):\n  strategy: derive_from_repo\n  inputs:\n    - GITHUB FACTS: PR #10800 is open, not merged, base `main`\n  steps:\n    - Do not add or change a User-Agent header in `fetch()`. If #10800 merges first, rebase on it.\n  reversibility: If #10800 is closed without merging, the User-Agent change can be added to this work later.\n\nESCALATION (required for any ESCALATE decision):\nNone.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\nNone.",
+  "fingerprint": "08d607923aad8a1d452bb526f7c2107431072d1cd69b52466c0f8c6577f64d33",
+  "lineage": {
+    "issue_number": 10802,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47713763180",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47713763180",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10802"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261206231433_d4fe50ab84",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10802,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47713763180"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10802",
+  "timestamps": {
+    "created_at": "2026-12-06T23:14:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
