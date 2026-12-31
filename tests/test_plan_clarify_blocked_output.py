@@ -1867,7 +1867,7 @@ def test_parse_step_fenced_files_heading_is_not_a_plan_body() -> None:
 
 
 def test_parse_step_keeps_blocked_none_of_the_named_files() -> None:
-	for line in ("BLOCKED: none of the named files exist", "BLOCKED: none; files missing", "BLOCKED: N/A - no access"):
+	for line in ("BLOCKED: none of the named files exist", "BLOCKED: none; files missing", "BLOCKED: N/A - no access", "BLOCKED: none.txt is missing", "BLOCKED: N/A.json cannot be fetched"):
 		with tempfile.TemporaryDirectory() as tmp:
 			result, out = _run_parse_plan(Path(tmp), line + "\n" + PLAN_BODY_12702)
 		assert out["blocked"] == "true", line

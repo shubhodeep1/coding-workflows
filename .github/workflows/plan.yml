@@ -2599,7 +2599,8 @@ jobs:
           # Issue #12702 (run 52921149597): a reply line that says there is no
           # blocker ("BLOCKED: none", "n/a", "no blocker(s)", any case) must not
           # park a finished plan on ai:blocked. Such a line is skipped when the
-          # reason ends there or after a full stop; text after the full stop is
+          # reason ends there or after a full stop (a dot followed by a space or
+          # the end, so "none.txt" is kept); text after the full stop is
           # skipped only when the reply also holds a plan body (the approval
           # gate's "Files ... change" heading, fences already stripped).
           # "none of the named files exist" stays a block. A later real line
@@ -2629,7 +2630,7 @@ jobs:
                 $reason = $1;
               }
               $reason =~ s/^\s+|\s+$//g;
-              if ($reason =~ /^(?:none|n\/a|no\s+blockers?)(?:\.(.*))?$/i) {
+              if ($reason =~ /^(?:none|n\/a|no\s+blockers?)(?:\.(\s.*)?)?$/i) {
                 my $tail = defined $1 ? $1 : "";
                 if ($tail !~ /\S/ || $ENV{PLAN_NONE_HAS_BODY} eq "true") { $skipped++; next; }
               }
