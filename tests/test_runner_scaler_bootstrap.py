@@ -553,6 +553,77 @@ def test_env_gap_reports_only_droplet_only_markers() -> None:
 	assert "Likely fix" in gap.telegram_text(summary)
 
 
+def test_env_gap_window_scan_seeds_run_jobs_cache() -> None:
+	# REUSE-001: a completed run's jobs listing read by the window scan is not
+	# read again by the baseline lookup; in-progress runs and failed reads are.
+	from datetime import datetime, timedelta, timezone
+	gap = _env_gap()
+	now = datetime.now(timezone.utc)
+	stamp = (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+	def job(job_id, name, droplet):
+		return {"id": job_id, "name": name, "labels": ["do-runner"] if droplet else ["ubuntu-latest"],
+			"status": "completed", "conclusion": "success", "completed_at": stamp,
+			"html_url": f"https://x/{job_id}", "runner_name": "r"}
+
+	class Fake:
+		calls = 0
+		logs = {
+			1: "2026-12-16T08:00:00Z JUDGE_ISOLATION role=X outcome=deferred\n2026-12-16T08:00:01Z cp: Permission denied",
+			2: "2026-12-16T08:00:01Z cp: Permission denied",
+			3: "2026-12-16T08:00:00Z bash: jq: command not found",
+		}
+
+		def __init__(self):
+			self.paths: list[str] = []
+
+		def get_json(self, path):
+			self.paths.append(path)
+			if "/workflows/10/runs" in path:
+				return {"workflow_runs": [{"id": 100}, {"id": 102}]}
+			if "/workflows/11/runs" in path:
+				return {"workflow_runs": [{"id": 101}]}
+			if path.endswith("/runs/100/jobs?per_page=100"):
+				return {"jobs": [job(1, "poll", True)]}
+			if path.endswith("/runs/101/jobs?per_page=100"):
+				return {"jobs": [job(3, "lint", True)]}
+			if path.endswith("/runs/102/jobs?per_page=100"):
+				if self.paths.count(path) == 1:
+					raise OSError("jobs listing down")
+				return {"jobs": [job(2, "poll", False)]}
+			if "/actions/runs?" in path:
+				return {"workflow_runs": [
+					{"id": 100, "workflow_id": 10, "name": "Poller", "status": "completed", "updated_at": stamp},
+					{"id": 101, "workflow_id": 11, "name": "Lint", "status": "in_progress", "updated_at": stamp},
+					{"id": 102, "workflow_id": 12, "name": "Other", "status": "completed", "updated_at": stamp},
+				]}
+			raise AssertionError(path)
+
+		def job_log(self, repo, job_id):
+			return self.logs[job_id]
+
+	def reads(fake, run_id):
+		return fake.paths.count(f"/repos/o/r/actions/runs/{run_id}/jobs?per_page=100")
+
+	fake = Fake()
+	summary = gap.check(fake, ["o/r"], now - timedelta(minutes=70), 8)
+	assert reads(fake, 100) == 1  # completed: the baseline lookup reused the window read
+	assert reads(fake, 101) == 2  # in progress: read again
+	assert reads(fake, 102) == 2  # failed read: never cached, read again
+	assert {(g["job"], g["marker"]) for g in summary["gaps"]} == {("poll", "judge_isolation_deferred"), ("lint", "command_not_found")}
+	assert {(s["job"], s["marker"]) for s in summary["shared"]} == {("poll", "permission_denied")}
+	assert summary["shared"][0]["hosted_job"] == "https://x/2"
+	assert any("run 102: jobs list failed" in e for e in summary["errors"])
+
+	fake, cache, errors = Fake(), {}, []
+	gap.recent_droplet_jobs(fake, "o/r", now - timedelta(minutes=70), 8, errors, run_jobs_cache=cache)
+	assert set(cache) == {("o/r", 100)} and len(errors) == 1
+	# Without a cache the window scan behaves as before.
+	fake, errors = Fake(), []
+	assert {j["id"] for j in gap.recent_droplet_jobs(fake, "o/r", now - timedelta(minutes=70), 8, errors)} == {1, 3}
+	assert len(errors) == 1
+
+
 def test_env_gap_failure_classification(monkeypatch, capsys) -> None:
 	# Pins main()'s gate; merge resolution b33f48f once dropped the quiet-hour clause.
 	gap = _env_gap()
