@@ -644,7 +644,7 @@ def _reportable_hidden_named_file(name):
 		return False
 	admitted_dot = len(parts) >= 3 and parts[:2] in ((".github", "workflows"), (".github", "actions"))
 	return not any((part.startswith(".") and not (admitted_dot and position == 0)) or part.lower() in EXCLUDED
-		or part.lower().endswith(_EXCLUDED_NAME_SUFFIXES) for position, part in enumerate(parts))
+		or part.lower().endswith(_EXCLUDED_NAME_SUFFIXES) or _key_material_template_name(part) for position, part in enumerate(parts))
 
 
 def hidden_named_files(tracked):
@@ -1488,10 +1488,14 @@ def main():
 	if sys.argv[1:2] == ["hidden-note"]:
 		if len(sys.argv) != 3:
 			raise SystemExit(2)
-		try:
-			note = "\n\n".join(part for part in (hidden_build_note(Path(sys.argv[2])), hidden_named_files_note(Path(sys.argv[2]))) if part)
-		except Exception:  # noqa: BLE001 - the note is advisory; never fail the run
-			note = ""
+		# Each note fails open on its own, so one cannot drop the other.
+		note_parts = []
+		for note_builder in (hidden_build_note, hidden_named_files_note):
+			try:
+				note_parts.append(note_builder(Path(sys.argv[2])))
+			except Exception:  # noqa: BLE001 - the note is advisory; never fail the run
+				pass
+		note = "\n\n".join(part for part in note_parts if part)
 		if note:
 			print(note)
 		return

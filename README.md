@@ -2362,8 +2362,10 @@ the copy, so nothing new can be edited or written back.
 
 The copy also leaves out every file whose path contains `secret` or
 `credential`, even an ordinary test. The same note now names the committed
-ones (paths only, at most 40, same path rules), because the project judge
-re-filed a merged test it could not see (#12741). The snapshot logs the count
+ones (paths only, at most 40, same path rules; files under a `secrets/` or
+`credentials/` directory or with a key-material name are not listed), because
+the project judge re-filed a merged test it could not see (#12741). The
+snapshot logs the count
 as `REVIEW_ISOLATION_SNAPSHOT hidden_named_files=<n>`; the files stay hidden.
 
 The merged-PR guard (`.claude/hooks/pr_merge_status_guard.py`) is excluded

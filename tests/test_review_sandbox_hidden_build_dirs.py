@@ -201,10 +201,11 @@ def test_hidden_named_files_note_ignores_unsafe_sidecar_entries_and_caps_the_lis
 	manifest = tmp_path / "baseline.json"
 	sidecar = manifest.with_name(manifest.name + ".hidden_named_files.json")
 	names = [f"src/secret_{i:02d}.py" for i in range(45)]
-	sidecar.write_text(json.dumps([*names, "src/secret evil.py", "../secret.py", "/etc/secret", "src/plain.py", 7]), encoding="utf-8")
+	sidecar.write_text(json.dumps([*names, "src/secret evil.py", "../secret.py", "/etc/secret", "src/plain.py", "config/secret.pem.j2", 7]), encoding="utf-8")
 	note = _note(manifest)
 	assert note.count("- `src/secret_") == 40
 	assert "...and 5 more" in note
 	assert "evil" not in note and ".." not in note.replace("...", "") and "/etc" not in note and "plain" not in note
+	assert "secret.pem.j2" not in note
 	sidecar.write_text(json.dumps({"src/secret.py": 1}), encoding="utf-8")
 	assert _note(manifest) == ""
