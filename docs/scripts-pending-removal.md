@@ -53,6 +53,17 @@ Copy this block when adding a new entry:
 
 ## Entries
 
+### `scripts/dependency_advisory_scan.py` + the "Scan npm lockfiles for dependency advisories" step of `.github/workflows/update_workflows.yml`
+
+- **Introduced in:** PR for #12661 (2026-12-31)
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. The step is the only managed path that files an issue when npm publishes a high or critical advisory for a package a consumer runs; it goes only if another mechanism takes over that job.
+- **Removal preflight checks:**
+  - The `update_workflows` run logs of every repository in `.github/ai/consumer_repos.json` for the last 90 days contain no `DEPENDENCY_ADVISORY_SCAN` line with `outcome=filed` or `outcome=updated`: `grep -E 'DEPENDENCY_ADVISORY_SCAN outcome=(filed|updated)'` over the downloaded logs counts `0`.
+  - No consumer has an open issue whose first line is `<!-- ai:dependency-advisories:v1 -->`: for each repo, `gh issue list -R <consumer> -s open --search 'in:body "ai:dependency-advisories:v1"' --json number --jq length` prints `0`.
+  - The removal PR also drops `tests/test_dependency_advisory_scan.py`, the `docs/INVENTORY.md` line and the `DEPENDENCY_ADVISORY_SCAN_ENABLED` README row.
+- **Owner:** @shubhodeep1
+
 ### `scripts/consumer_activation_gates.py` + the "Track consumer activation gates" step of `.github/workflows/update_workflows.yml`
 
 - **Introduced in:** PR for #10806 (2026-12-07)

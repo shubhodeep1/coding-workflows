@@ -3996,6 +3996,8 @@ jobs:
           RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED: ${{ vars.RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED || 'true' }}
           # New non-blank lines allowed per conflict block (clamped to 0..20; 0 is strict).
           RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET: ${{ vars.RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET || '5' }}
+          # #12670: accept a combined head whose unverified gate only ran out of time.
+          RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED: ${{ vars.RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED || 'true' }}
           # Newest trusted same-head failure marker: a second unverified gate on a combined head parks (#10387).
           GATE_FINGERPRINT_CAP_REASON: ${{ needs.gate.outputs.fingerprint_cap_reason }}
           GATE_FINGERPRINT_CAP_COUNT: ${{ needs.gate.outputs.fingerprint_cap_count }}

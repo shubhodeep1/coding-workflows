@@ -163,6 +163,9 @@ jobs:
           # Issue #11137: carry main's edit to a fragment stable already
           # folded and deleted. Default on; 'false' restores the old path.
           FORWARD_MERGE_FRAGMENT_CARRY_ENABLED: ${{ vars.FORWARD_MERGE_FRAGMENT_CARRY_ENABLED || 'true' }}
+          # Issue #12678: merge a conflicting docs/INVENTORY.md as a line
+          # union of main and stable. Default on; 'false' restores the old path.
+          FORWARD_MERGE_INVENTORY_CARRY_ENABLED: ${{ vars.FORWARD_MERGE_INVENTORY_CARRY_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           # Reset local main to origin/main right before merging.
@@ -217,24 +220,44 @@ jobs:
               _fmc_enabled=false
               ;;
           esac
+          # Inventory carry (issue #12678). docs/INVENTORY.md is a list of
+          # "- `path` — role" rows that most PRs on both branches append to,
+          # so nearly every forward-merge conflicted on it and opened a
+          # fallback PR. When it is unmerged, the carry merges it as a line
+          # union of main and stable and accepts the result only when no
+          # row path appears with two different texts, no row that one
+          # side removed comes back, and the headings and prose match one
+          # side. Independent of the fragment switch.
+          _fmc_inv_enabled="$(printf '%s' "${FORWARD_MERGE_INVENTORY_CARRY_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+          case "${_fmc_inv_enabled}" in
+            ""|true) _fmc_inv_enabled=true ;;
+            false) _fmc_inv_enabled=false ;;
+            *)
+              echo "::warning::FORWARD_MERGE_INVENTORY_CARRY_ENABLED is neither true nor false; inventory carry is off for this run"
+              _fmc_inv_enabled=false
+              ;;
+          esac
           _fmc_dir=""
           # Unmerged paths as seen before the carry staged anything, so the
           # conflict block still names them if the carry fails after staging.
           _fmc_conflicts_before=""
-          if [ "${_fmc_enabled}" = "true" ]; then
+          if [ "${_fmc_enabled}" = "true" ] || [ "${_fmc_inv_enabled}" = "true" ]; then
             # Copy main's fold helpers before the merge, so a merge that
             # changes or conflicts on a helper cannot change the carry. A
             # missing copy falls back with reason=helper_unavailable.
             if _fmc_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/forward-merge-fragment-carry.XXXXXX")"; then
               trap 'rm -rf "${_fmc_dir}"' EXIT
-              for _fmc_helper in assemble_changelog.py assemble_agents.py; do
-                if [ -f "scripts/${_fmc_helper}" ] && [ ! -L "scripts/${_fmc_helper}" ]; then
-                  cp "scripts/${_fmc_helper}" "${_fmc_dir}/${_fmc_helper}" || true
-                fi
-              done
+              if [ "${_fmc_enabled}" = "true" ]; then
+                for _fmc_helper in assemble_changelog.py assemble_agents.py; do
+                  if [ -f "scripts/${_fmc_helper}" ] && [ ! -L "scripts/${_fmc_helper}" ]; then
+                    cp "scripts/${_fmc_helper}" "${_fmc_dir}/${_fmc_helper}" || true
+                  fi
+                done
+              fi
             else
               # Stay enabled with no helper dir: each conflicting fragment
-              # then logs outcome=fallback reason=helper_unavailable.
+              # then logs outcome=fallback reason=helper_unavailable, and
+              # docs/INVENTORY.md reason=workdir_unavailable.
               echo "::warning::Could not create a temp dir for the fragment carry; fragments fall back with reason=helper_unavailable"
               _fmc_dir=""
             fi
@@ -251,23 +274,138 @@ jobs:
             local _fmc_unmerged _fmc_path _fmc_other=0 _fmc_stages _fmc_helper
             local _fmc_out _fmc_rc _fmc_reason="" _fmc_failed="" _fmc_index=0
             local _fmc_base _fmc_main _fmc_file _fmc_touched=""
-            local -a _fmc_fragments=()
+            local _fmc_inv=0 _fmc_inv_path="docs/INVENTORY.md" _fmc_inv_rc=0
+            local -a _fmc_fragments=() _fmc_all=() _fmc_commit_args=()
             _fmc_unmerged="$(git diff --name-only --diff-filter=U 2>/dev/null | sort -u)" || return 1
             _fmc_conflicts_before="$(printf '%s\n' "${_fmc_unmerged}" | tr '\n' ' ' | sed 's/^ *//; s/ *$//')"
             while IFS= read -r _fmc_path; do
               [ -n "${_fmc_path}" ] || continue
-              if [[ "${_fmc_path}" =~ ^(changelog|agents)\.d/[A-Za-z0-9._-]+\.md$ ]] && [ "${_fmc_path##*/}" != "README.md" ]; then
+              if [ "${_fmc_enabled}" = "true" ] \
+                && [[ "${_fmc_path}" =~ ^(changelog|agents)\.d/[A-Za-z0-9._-]+\.md$ ]] && [ "${_fmc_path##*/}" != "README.md" ]; then
                 _fmc_fragments+=("${_fmc_path}")
+              elif [ "${_fmc_inv_enabled}" = "true" ] && [ "${_fmc_path}" = "${_fmc_inv_path}" ]; then
+                _fmc_inv=1
               else
                 _fmc_other=1
               fi
             done <<< "${_fmc_unmerged}"
-            [ "${#_fmc_fragments[@]}" -gt 0 ] || return 1
+            [ "${#_fmc_fragments[@]}" -gt 0 ] || [ "${_fmc_inv}" -eq 1 ] || return 1
+            _fmc_all=("${_fmc_fragments[@]}")
+            if [ "${_fmc_inv}" -eq 1 ]; then
+              _fmc_all+=("${_fmc_inv_path}")
+            fi
             if [ "${_fmc_other}" -eq 1 ]; then
-              for _fmc_path in "${_fmc_fragments[@]}"; do
+              for _fmc_path in "${_fmc_all[@]}"; do
                 _fmc_log "${_fmc_path}" fallback other_conflicts
               done
               return 1
+            fi
+            # Inventory union (issue #12678). Writes only to the temp dir, so
+            # a fallback here leaves the index for `git merge --abort`. Main
+            # is "ours" (stage 2). The row check is a fixed script that reads
+            # the four versions as data; it never runs code from the tree.
+            if [ "${_fmc_inv}" -eq 1 ]; then
+              _fmc_stages="$(git ls-files -u -- "${_fmc_inv_path}" | awk '{print $1 " " $3}' | sort | tr '\n' ' ')"
+              if [ "${_fmc_stages}" != "100644 1 100644 2 100644 3 " ]; then
+                _fmc_reason=unsupported_stage
+              elif [ -z "${_fmc_dir}" ]; then
+                _fmc_reason=workdir_unavailable
+              elif ! git show ":1:${_fmc_inv_path}" > "${_fmc_dir}/inv-base.md" 2>/dev/null \
+                || ! git show ":2:${_fmc_inv_path}" > "${_fmc_dir}/inv-main.md" 2>/dev/null \
+                || ! git show ":3:${_fmc_inv_path}" > "${_fmc_dir}/inv-stable.md" 2>/dev/null; then
+                _fmc_reason=unreadable
+              elif ! git merge-file -p --union "${_fmc_dir}/inv-main.md" "${_fmc_dir}/inv-base.md" \
+                "${_fmc_dir}/inv-stable.md" > "${_fmc_dir}/inv-union.md" 2>/dev/null; then
+                _fmc_reason=union_failed
+              else
+                _fmc_inv_rc=0
+                PYTHONDONTWRITEBYTECODE=1 python3 - "${_fmc_dir}/inv-base.md" "${_fmc_dir}/inv-main.md" \
+                  "${_fmc_dir}/inv-stable.md" "${_fmc_dir}/inv-union.md" "${_fmc_dir}/inv-carried.md" \
+                  > "${_fmc_dir}/inv-check.out" 2> "${_fmc_dir}/inv-check.err" <<'FMC_INVENTORY_CHECK' || _fmc_inv_rc=$?
+          import sys
+
+          PREFIX = "- `"
+          SEPARATOR = "` \u2014 "
+
+
+          def load(path):
+              with open(path, encoding="utf-8", newline="") as handle:
+                  return handle.read().splitlines(keepends=True)
+
+
+          def key_of(line):
+              # Same row form as tests/inventory_parity.py parse_inventory.
+              text = line.rstrip("\r\n")
+              if not text.startswith(PREFIX) or SEPARATOR not in text:
+                  return None, text
+              return text[len(PREFIX):].split(SEPARATOR, 1)[0], text
+
+
+          def rows(lines):
+              found = {}
+              for line in lines:
+                  key, text = key_of(line)
+                  if key:
+                      found.setdefault(key, []).append(text)
+              return found
+
+
+          base, main, stable, union = (load(path) for path in sys.argv[1:5])
+          rows_base, rows_main, rows_stable, rows_union = (rows(lines) for lines in (base, main, stable, union))
+          for key, texts in rows_union.items():
+              if len(set(texts)) > 1:
+                  print("reason=inventory_row_conflict")
+                  sys.exit(2)
+          for key in rows_union:
+              if key in rows_base and (key not in rows_main or key not in rows_stable):
+                  print("reason=inventory_row_removed")
+                  sys.exit(2)
+          # Headings and prose are not rows: the union keeps both sides of a
+          # conflicting hunk, so accept them only when they match one side.
+          def prose(lines):
+              return [text for key, text in map(key_of, lines) if not key and text.strip()]
+
+
+          if prose(union) not in (prose(main), prose(stable)):
+              print("reason=inventory_line_conflict")
+              sys.exit(2)
+          # Collapse a row both sides added identically: keep a key only as
+          # many times as the side that has it most often.
+          allowed = {
+              key: max(len(rows_main.get(key, [])), len(rows_stable.get(key, [])))
+              for key in rows_union
+          }
+          seen = {}
+          carried = []
+          for line in union:
+              key, _text = key_of(line)
+              if key:
+                  seen[key] = seen.get(key, 0) + 1
+                  if seen[key] > allowed[key]:
+                      continue
+              carried.append(line)
+          with open(sys.argv[5], "w", encoding="utf-8", newline="") as handle:
+              handle.write("".join(carried))
+          print("carried")
+          FMC_INVENTORY_CHECK
+                if [ "${_fmc_inv_rc}" -eq 0 ] && grep -qx 'carried' "${_fmc_dir}/inv-check.out" 2>/dev/null \
+                  && [ -f "${_fmc_dir}/inv-carried.md" ]; then
+                  _fmc_reason=""
+                elif [ "${_fmc_inv_rc}" -eq 2 ]; then
+                  _fmc_reason="$(grep -E '^reason=inventory_[a-z_]+$' "${_fmc_dir}/inv-check.out" 2>/dev/null | tail -n1 | cut -d= -f2 || true)"
+                  _fmc_reason="${_fmc_reason:-inventory_check_failed}"
+                else
+                  _fmc_reason=inventory_check_failed
+                  tail -n 5 "${_fmc_dir}/inv-check.err" >&2 2>/dev/null || true
+                fi
+              fi
+              if [ -n "${_fmc_reason}" ]; then
+                _fmc_log "${_fmc_inv_path}" fallback "${_fmc_reason}"
+                for _fmc_path in "${_fmc_fragments[@]}"; do
+                  _fmc_log "${_fmc_path}" fallback sibling_fallback
+                done
+                return 1
+              fi
             fi
             for _fmc_path in "${_fmc_fragments[@]}"; do
               _fmc_index=$((_fmc_index + 1))
@@ -331,6 +469,9 @@ jobs:
                   _fmc_log "${_fmc_path}" fallback sibling_fallback
                 fi
               done
+              if [ "${_fmc_inv}" -eq 1 ]; then
+                _fmc_log "${_fmc_inv_path}" fallback sibling_fallback
+              fi
               return 1
             fi
             # Keep stable's deletion and stage the carried text.
@@ -342,28 +483,45 @@ jobs:
                 git add -- "${_fmc_file}" || true
               fi
             done
+            # A failed write or add leaves the inventory unmerged, which the
+            # still_unmerged check below turns into a fallback.
+            if [ "${_fmc_inv}" -eq 1 ]; then
+              if cat "${_fmc_dir}/inv-carried.md" > "${_fmc_inv_path}"; then
+                git add -- "${_fmc_inv_path}" || true
+              fi
+            fi
+            _fmc_commit_args=(-q -m "${MSG}")
+            if [ "${#_fmc_fragments[@]}" -gt 0 ]; then
+              _fmc_commit_args+=(-m "Carried folded fragment edits from main: ${_fmc_fragments[*]}")
+            fi
+            if [ "${_fmc_inv}" -eq 1 ]; then
+              _fmc_commit_args+=(-m "Merged ${_fmc_inv_path} as a line union of main and stable.")
+            fi
             _fmc_reason=""
             if [ -n "$(git diff --name-only --diff-filter=U 2>/dev/null)" ]; then
               _fmc_reason=still_unmerged
-            elif ! git commit -q -m "${MSG}" -m "Carried folded fragment edits from main: ${_fmc_fragments[*]}"; then
+            elif ! git commit "${_fmc_commit_args[@]}"; then
               _fmc_reason=commit_failed
             fi
             if [ -n "${_fmc_reason}" ]; then
-              for _fmc_path in "${_fmc_fragments[@]}"; do
+              for _fmc_path in "${_fmc_all[@]}"; do
                 _fmc_log "${_fmc_path}" fallback "${_fmc_reason}"
               done
               return 1
             fi
-            for _fmc_path in "${_fmc_fragments[@]}"; do
+            for _fmc_path in "${_fmc_all[@]}"; do
               _fmc_log "${_fmc_path}" carried
             done
             echo "fragment_carry=carried" >> "$GITHUB_OUTPUT"
             echo "carried_fragments=${_fmc_fragments[*]}" >> "$GITHUB_OUTPUT"
+            if [ "${_fmc_inv}" -eq 1 ]; then
+              echo "inventory_carry=carried" >> "$GITHUB_OUTPUT"
+            fi
             return 0
           }
 
           _fmc_carry_if_enabled() {
-            [ "${_fmc_enabled}" = "true" ] && _fmc_try_carry
+            { [ "${_fmc_enabled}" = "true" ] || [ "${_fmc_inv_enabled}" = "true" ]; } && _fmc_try_carry
           }
 
           # Source SHA is the stable commit being merged (issue #10363): the
