@@ -326,6 +326,10 @@ semble_ensure_ready()
 		elif [ "${build_rc}" -eq 124 ]; then
 			# timeout(1) killed the builder at the bootstrap deadline.
 			fail_stage="deadline"
+		elif [ "${build_rc}" -eq 0 ] && grep -Eq '^SEMBLE_BOOTSTRAP .* state=failed( |$)' "${build_log}" 2>/dev/null; then
+			# build_semble_wrapper.sh is fail-soft: mark_unavailable removes the
+			# index, prints its own state=failed line and exits 0.
+			fail_stage="build_failed"
 		elif [ "${build_rc}" -ne 0 ]; then
 			fail_stage="build_failed"
 		elif [ ! -s "${index_path}" ]; then

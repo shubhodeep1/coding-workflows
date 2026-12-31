@@ -747,6 +747,24 @@ def test_lazy_stage_build_failed_builder_line_suppresses_helper_line() -> None:
 		assert (root / "bootstrap.state").read_text().startswith("state=failed\n")
 
 
+def test_lazy_stage_build_failed_fail_soft_builder() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		# The real builder is fail-soft: mark_unavailable prints its own failed
+		# line, removes the index and exits 0. That is build_failed, not index_empty.
+		result, boot, fall = _run_lazy_bootstrap_stage(
+			root,
+			install=_STAGE_INSTALL_AVAILABLE,
+			builder="#!/bin/bash\necho 'SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=3 reason=bm25s-missing' >&2\nexit 0\n",
+		)
+		assert result.returncode == 0, result.stderr
+		assert result.stdout.strip().endswith("rc=1"), result.stdout
+		assert boot == ["SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=3 reason=bm25s-missing"], result.stderr
+		assert len(fall) == 1
+		assert fall[0].startswith("SEMBLE_FALLBACK target=stage-check reason=lazy-bootstrap-failed stage=build_failed "), fall
+		assert (root / "bootstrap.state").read_text().startswith("state=failed\n")
+
+
 def test_lazy_stage_index_empty() -> None:
 	with tempfile.TemporaryDirectory() as tmp:
 		root = Path(tmp)
