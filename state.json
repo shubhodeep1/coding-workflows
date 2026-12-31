@@ -24,33 +24,28 @@
     {
       "github_issue": 12731,
       "head_branch": "ai/issue-12731",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52971862601",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52974915249",
       "issue_status": "done",
       "local_id": "wfopt-collector-prepush-timing",
       "phase": "ai:done",
-      "run_id": 52971862601,
+      "run_id": 52974915249,
       "run_status": "in_progress",
-      "started_at": "2026-12-31T13:19:31Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 10,
-        "output": 6291,
-        "total": 6301
-      },
+      "started_at": "2026-12-31T13:40:47Z",
+      "substate": "BuildingPrompt",
       "tracking_issue": 12709,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-31T13:42:04Z",
+  "tick_at": "2026-12-31T13:55:35Z",
   "totals": {
     "deferred": 0,
     "running": 2,
     "tokens": {
-      "input": 22,
-      "output": 13046,
-      "total": 13068
+      "input": 12,
+      "output": 6755,
+      "total": 6767
     },
     "tracking_issues": 3
   },
