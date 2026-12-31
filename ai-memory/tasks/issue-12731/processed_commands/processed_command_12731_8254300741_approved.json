@@ -1,0 +1,17 @@
+{
+  "actor": "shubhodeep1",
+  "command": "approved",
+  "comment_id": 8254300741,
+  "entry_id": "processed_command_12731_8254300741_approved",
+  "issue_number": 12731,
+  "metadata": {
+    "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12731",
+    "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52966763691"
+  },
+  "run_attempt": 1,
+  "run_id": "52966763691",
+  "schema_version": "processed_command_entry.v1",
+  "status": "claimed",
+  "timestamp": "2026-12-31T12:45:43Z",
+  "workflow": "implement"
+}
