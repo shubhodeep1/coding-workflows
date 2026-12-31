@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:1238 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: With `repair=ran_x<N>` N >= 2, `_prepush_gate_hit_timeout` (called from `_prepush_gate_timing_from_full_logs` at lines 5029-5031) excludes `prepush_run2_secs` from the timeout comparison, so a re-run that reached the timeout reads as `prepush_hit_timeout=False`.\n  WHY: The gates add every re-run into `run2_secs` (review_autofix_step_prepush_test_gate.sh:1366), so the flag undercounts timeouts. Reviewers rated it NIT, and the changelog documents it as a deliberate conservative choice. Confidence ranged from 2 to 5. anthropic_claude-opus-5_5 reported it only under HARDENING_SUGGESTIONS, not as a defect.\n- scripts/collect_workflow_logs.py:1238 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: For `repair=ran_x2;_re-run_skipped:_step_time_budget` (scripts/implement_step_prepush_test_gate.sh:845-850 and 863-865, scripts/review_autofix_step_prepush_test_gate.sh:1357-1362 and 1374-1376), the turn counter and the step-budget break come before that turn's re-run. `run2_secs` is therefore a single re-run, but the `run2_single_run` heuristic (lines 5029-5031) still excludes it from the timeout comparison.\n  WHY: A re-run that reached `timeout_secs` is stored as `prepush_hit_timeout=False`, and the cache path re-derives False. The failure is in the safe direction, so it affects diagnostics only. anthropic_claude-opus-5_5 noted the same case under its hardening discussion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nNote: it listed no defects. Under HARDENING_SUGGESTIONS (risk score 1) it raised scripts/collect_workflow_logs.py `_prepush_gate_hit_timeout` (line 1222, `run_fields` at line 1238) and its caller (lines 5029-5030). With N >= 2 repair turns, `run2_secs` is never compared. It suggested passing the turn count and returning True when `run2_secs >= N * timeout_secs`, plus one test, for about 5-7 changed lines. It also noted the `ran_x2;_re-run_skipped:_step_time_budget` case at review_autofix_step_prepush_test_gate.sh:1357-1361. It treated both as conservative, not as defects.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py: `_prepush_gate_hit_timeout` with `run2_single_run=False`, called from `_prepush_gate_timing_from_full_logs` | severity=NIT | confidence=2\n  PROBLEM: With two or more repair turns, only `run1_secs` is compared with the timeout, so a re-run killed at the timeout is hidden and `prepush_hit_timeout` reads False.\n  WHY: This is a false negative on a rare path, and the changelog documents it. The earlier autofix chose it on purpose, to avoid the false positive from comparing a summed `run2_secs` with the per-run timeout. Treat it as an accepted limitation.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:1238 and 5029-5031; tests/test_collect_workflow_logs.py:7150-7151 | severity=NIT | confidence=5\n  PROBLEM: With `repair=ran_x2` or higher, the parser excludes `prepush_run2_secs` from the timeout check. The test confirms that `run2_secs=1000` with `timeout_secs=900` gives `prepush_hit_timeout=False`.\n  WHY: The linked issue requires the flag to be true when either `run1_secs` or `run2_secs` is at least `timeout_secs > 0`. A final line with a cumulative `run2_secs` at or above that threshold is therefore reported as not hitting the timeout, and analysis undercounts such runs.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:5029-5031 and 1238; scripts/implement_step_prepush_test_gate.sh:845-850 and 863-865; scripts/review_autofix_step_prepush_test_gate.sh:1357-1362 and 1374-1376 | severity=NIT | confidence=4\n  PROBLEM: The heuristic `run2_single_run = turns_match is None or int(turns_match.group(1)) < 2` assumes that N >= 2 means `run2_secs` is a sum of N re-runs. The turn counter and the step-budget break fire before that turn's re-run, so the final line can read `repair=ran_x2;_re-run_skipped:_step_time_budget` while `run2_secs` holds exactly one re-run. The collector then excludes `run2_secs` from the timeout comparison.\n  WHY: A re-run that reached `timeout_secs` is stored as `prepush_hit_timeout=False`, and the cache paths re-derive False. The failure is in the safe direction, so it is diagnostic-only. The general multi-turn case is documented in the docstring at lines 1228-1229 and was not re-reported. The `re-run_skipped` variant could be fixed in about 3 lines by treating a `re-run_skipped` token as one fewer turn.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "41124fa633e3a2dc820280324806908a6c302964caecd08179b456cf75ec4610",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12732,
+    "run_id": "52971862601",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52971862601",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231133641_b1a14ec051",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12732,
+    "run_id": "52971862601"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T13:36:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
