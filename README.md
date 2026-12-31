@@ -2360,6 +2360,12 @@ are not listed). The snapshot logs the count as
 `REVIEW_ISOLATION_SNAPSHOT hidden_build_dirs=<n>`. The directories stay out of
 the copy, so nothing new can be edited or written back.
 
+The copy also leaves out every file whose path contains `secret` or
+`credential`, even an ordinary test. The same note now names the committed
+ones (paths only, at most 40, same path rules), because the project judge
+re-filed a merged test it could not see (#12741). The snapshot logs the count
+as `REVIEW_ISOLATION_SNAPSHOT hidden_named_files=<n>`; the files stay hidden.
+
 The merged-PR guard (`.claude/hooks/pr_merge_status_guard.py`) is excluded
 from the review sandbox because it runs on the host with credentials, so
 review autofix cannot repair a CI failure in that hook (as it did in #6481).
