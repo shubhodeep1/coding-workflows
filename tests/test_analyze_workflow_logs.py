@@ -1233,6 +1233,35 @@ def test_auto_merge_wait_and_merge_detect_bounds_match_collector():
 	assert f're.fullmatch(r"{token.group(1)}", detect_outcome)' in analyzer_text
 
 
+# ---------- prepush_elapsed_secs passthrough (wfopt-2026-12-31 Speed 1) ----
+
+
+def test_normalized_run_view_passes_through_prepush_elapsed_secs():
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "prepush_elapsed_secs": 2294})
+	assert view["prepush_elapsed_secs"] == 2294
+	edge = analyzer._normalized_run_view({"run_id": 1, "prepush_elapsed_secs": analyzer.PREPUSH_ELAPSED_SECS_MAX})
+	assert edge["prepush_elapsed_secs"] == analyzer.PREPUSH_ELAPSED_SECS_MAX
+	zero = analyzer._normalized_run_view({"run_id": 1, "prepush_elapsed_secs": 0})
+	assert zero["prepush_elapsed_secs"] == 0
+	for bad_value in (True, False, -1, "5", 5.0, None, analyzer.PREPUSH_ELAPSED_SECS_MAX + 1, [5], {"v": 5}):
+		bad_view = analyzer._normalized_run_view({"run_id": 1, "prepush_elapsed_secs": bad_value})
+		assert "prepush_elapsed_secs" not in bad_view, bad_value
+	assert "prepush_elapsed_secs" not in analyzer._normalized_run_view({"run_id": 1})
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "success", "prepush_elapsed_secs": 61}]}}
+	)
+	assert context["recent_runs"][0]["prepush_elapsed_secs"] == 61
+
+
+def test_prepush_elapsed_secs_bound_matches_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	match = re.search(r"^PREPUSH_ELAPSED_SECS_MAX = ([0-9_]+)$", collector_text, re.MULTILINE)
+	assert match is not None
+	assert int(match.group(1)) == analyzer.PREPUSH_ELAPSED_SECS_MAX
+
+
 # ---------- slowest_step passthrough (wfopt-2026-12-24 S1, Refs #11905) ----
 
 

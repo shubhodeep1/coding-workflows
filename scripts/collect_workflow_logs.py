@@ -391,6 +391,19 @@ PREPUSH_RESOLVER_SCOPE_FALLBACK_LINE = re.compile(
     r"outcome=warning reason=(scope_selected_none|scope_inherited) fallback=unverified "
     r"status=(?:skipped|pass) inherited=[0-9]{1,6}$"
 )
+# Review gate's final outcome line (scripts/review_autofix_step_prepush_test_gate.sh
+# review_prepush_test_gate_main), which ends with ` elapsed_secs=<int>` since
+# wfopt-2026-12-31 Speed 1. Only the line carrying ` initial=` is the final
+# one; the non-final repair_reverted / skipped lines and every phase=resolver*
+# line are not. Anchored at both ends, ASCII-only and bounded; the optional
+# prefix is the GitHub Actions log timestamp, as in PREPUSH_RESOLVER_DETAIL_LINE.
+# The run's last final line is stored as prepush_elapsed_secs.
+PREPUSH_REVIEW_GATE_FINAL_PREFIX = "PREPUSH_TEST_GATE phase=review outcome="
+PREPUSH_REVIEW_GATE_FINAL_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?PREPUSH_TEST_GATE phase=review "
+    r"outcome=[a-z_]{1,32} initial=[a-z_]{1,32} [ -~]{0,600}? elapsed_secs=([0-9]{1,7})$"
+)
+PREPUSH_ELAPSED_SECS_MAX = 86400
 # Same-head prior-failure inputs of the resolver's combined gate
 # (scripts/review_conflict_resolve.sh _resolver_combined_resolution_gate,
 # `RESOLVER_PROVENANCE_COMBINED_PRIOR reason=<token|none> count=<int>`, printed
@@ -1114,6 +1127,22 @@ def _cached_auto_merge_wait(row: dict[str, Any] | None) -> dict[str, Any] | None
     if not isinstance(row, dict):
         return None
     return _sanitized_auto_merge_wait(row.get("auto_merge_wait"))
+
+
+def _sanitized_prepush_elapsed_secs(value: Any) -> int | None:
+    """Return value when it is an int (not a bool) in
+    0..PREPUSH_ELAPSED_SECS_MAX, else None (wfopt-2026-12-31 Speed 1).
+    Shared by the log parser and every cache path (cached data is untrusted)."""
+    if type(value) is not int or not 0 <= value <= PREPUSH_ELAPSED_SECS_MAX:
+        return None
+    return value
+
+
+def _cached_prepush_elapsed_secs(row: dict[str, Any] | None) -> int | None:
+    """Re-validate a cached row's prepush_elapsed_secs (int or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_prepush_elapsed_secs(row.get("prepush_elapsed_secs"))
 
 
 def _sanitized_merge_detect_result(value: Any) -> dict[str, Any] | None:
@@ -2038,7 +2067,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "auto_merge_wait", "merge_detect_result", "validation_durations", "slowest_step_unattributed_s", "claude_cost_by_step"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "auto_merge_wait", "merge_detect_result", "validation_durations", "slowest_step_unattributed_s", "claude_cost_by_step", "prepush_elapsed_secs"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -2397,6 +2426,9 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
     carried_auto_merge_wait = _cached_auto_merge_wait(cached_row)
     if carried_auto_merge_wait is not None:
         row["auto_merge_wait"] = carried_auto_merge_wait
+    carried_prepush_elapsed_secs = _cached_prepush_elapsed_secs(cached_row)
+    if carried_prepush_elapsed_secs is not None:
+        row["prepush_elapsed_secs"] = carried_prepush_elapsed_secs
     carried_merge_detect_result = _cached_merge_detect_result(cached_row)
     if carried_merge_detect_result is not None:
         row["merge_detect_result"] = carried_merge_detect_result
@@ -4777,6 +4809,59 @@ def _apply_auto_merge_wait_from_full_logs(run: dict[str, Any], full_logs: list[d
         run.pop("auto_merge_wait", None)
 
 
+def _prepush_elapsed_secs_from_full_logs(full_logs: Any) -> int | None:
+    """Parse elapsed_secs from the LAST review pre-push gate final line
+    (wfopt-2026-12-31 Speed 1).
+
+    The final line is a `PREPUSH_TEST_GATE phase=review outcome=` line (after
+    the optional timestamp and warning annotation) that carries ` initial=`.
+    The last such line decides: when it has no valid elapsed_secs (an older
+    script) the result is None, and an older line is never used. Fails open:
+    any error yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        last_line = None
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or PREPUSH_REVIEW_GATE_FINAL_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                stripped = line.rstrip()
+                head = MARKER_LINE_HEAD_RE.match(stripped)
+                if (
+                    head is not None
+                    and stripped.startswith(PREPUSH_REVIEW_GATE_FINAL_PREFIX, head.end())
+                    and " initial=" in stripped
+                ):
+                    last_line = stripped
+        if last_line is None:
+            return None
+        match = PREPUSH_REVIEW_GATE_FINAL_LINE.fullmatch(last_line)
+        if match is None:
+            return None
+        return _sanitized_prepush_elapsed_secs(int(match.group(1)))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_prepush_elapsed_secs_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["prepush_elapsed_secs"] for a trusted-origin run with a valid last final line; otherwise drop the key."""
+    elapsed_result: int | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        elapsed_result = _prepush_elapsed_secs_from_full_logs(full_logs)
+    if elapsed_result is not None:
+        run["prepush_elapsed_secs"] = elapsed_result
+    else:
+        run.pop("prepush_elapsed_secs", None)
+
+
 def _apply_merge_detect_result_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
     """Set run["merge_detect_result"] for a trusted-origin run with a valid last line; otherwise drop the key."""
     detect_result: dict[str, Any] | None = None
@@ -5106,6 +5191,7 @@ def export_categorized_logs(
                 _apply_claude_cost_by_step_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
                 _apply_auto_merge_wait_from_full_logs(run, full_logs)
+                _apply_prepush_elapsed_secs_from_full_logs(run, full_logs)
                 _apply_merge_detect_result_from_full_logs(run, full_logs)
                 _apply_heal_prompt_from_full_logs(run, full_logs)
         except Exception as exc:  # noqa: BLE001
@@ -5507,6 +5593,11 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["auto_merge_wait"] = reused_auto_merge_wait
                 else:
                     row_copy.pop("auto_merge_wait", None)
+                reused_prepush_elapsed_secs = _cached_prepush_elapsed_secs(row_copy)
+                if reused_prepush_elapsed_secs is not None:
+                    row_copy["prepush_elapsed_secs"] = reused_prepush_elapsed_secs
+                else:
+                    row_copy.pop("prepush_elapsed_secs", None)
                 reused_merge_detect_result = _cached_merge_detect_result(row_copy)
                 if reused_merge_detect_result is not None:
                     row_copy["merge_detect_result"] = reused_merge_detect_result
@@ -5750,6 +5841,9 @@ def main(argv: list[str] | None = None) -> int:
                     cached_auto_merge_wait = _cached_auto_merge_wait(cached_row)
                     if cached_auto_merge_wait is not None:
                         run["auto_merge_wait"] = dict(cached_auto_merge_wait)
+                    cached_prepush_elapsed_secs = _cached_prepush_elapsed_secs(cached_row)
+                    if cached_prepush_elapsed_secs is not None:
+                        run["prepush_elapsed_secs"] = cached_prepush_elapsed_secs
                     cached_merge_detect_result = _cached_merge_detect_result(cached_row)
                     if cached_merge_detect_result is not None:
                         run["merge_detect_result"] = dict(cached_merge_detect_result)
@@ -5782,6 +5876,8 @@ def main(argv: list[str] | None = None) -> int:
                             canonical["implement_commit"] = dict(cached_implement_commit)
                         if cached_auto_merge_wait is not None:
                             canonical["auto_merge_wait"] = dict(cached_auto_merge_wait)
+                        if cached_prepush_elapsed_secs is not None:
+                            canonical["prepush_elapsed_secs"] = cached_prepush_elapsed_secs
                         if cached_merge_detect_result is not None:
                             canonical["merge_detect_result"] = dict(cached_merge_detect_result)
                         if cached_heal_prompt is not None:
@@ -5807,6 +5903,7 @@ def main(argv: list[str] | None = None) -> int:
                 _apply_claude_cost_by_step_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
                 _apply_auto_merge_wait_from_full_logs(run, full_logs)
+                _apply_prepush_elapsed_secs_from_full_logs(run, full_logs)
                 _apply_merge_detect_result_from_full_logs(run, full_logs)
                 _apply_heal_prompt_from_full_logs(run, full_logs)
                 run["log_excerpts"] = log_excerpts
@@ -5822,6 +5919,7 @@ def main(argv: list[str] | None = None) -> int:
                 run.pop("claude_cost_by_step", None)
                 run.pop("implement_commit", None)
                 run.pop("auto_merge_wait", None)
+                run.pop("prepush_elapsed_secs", None)
                 run.pop("merge_detect_result", None)
                 run.pop("heal_prompt", None)
             identity = (repository, run_id)
@@ -5877,6 +5975,11 @@ def main(argv: list[str] | None = None) -> int:
                         canonical[log_signal_key] = dict(run[log_signal_key])
                     else:
                         canonical.pop(log_signal_key, None)
+                synced_prepush_elapsed_secs = _sanitized_prepush_elapsed_secs(run.get("prepush_elapsed_secs"))
+                if synced_prepush_elapsed_secs is not None:
+                    canonical["prepush_elapsed_secs"] = synced_prepush_elapsed_secs
+                else:
+                    canonical.pop("prepush_elapsed_secs", None)
                 if "heal_prompt" in run:
                     canonical["heal_prompt"] = dict(run["heal_prompt"])
                 else:
@@ -5935,6 +6038,11 @@ def main(argv: list[str] | None = None) -> int:
                                 merged_row[merged_signal_key] = dict(run[merged_signal_key])
                             else:
                                 merged_row.pop(merged_signal_key, None)
+                        merged_prepush_elapsed_secs = _sanitized_prepush_elapsed_secs(run.get("prepush_elapsed_secs"))
+                        if merged_prepush_elapsed_secs is not None:
+                            merged_row["prepush_elapsed_secs"] = merged_prepush_elapsed_secs
+                        else:
+                            merged_row.pop("prepush_elapsed_secs", None)
                         if "heal_prompt" in run:
                             merged_row["heal_prompt"] = dict(run["heal_prompt"])
                         else:
