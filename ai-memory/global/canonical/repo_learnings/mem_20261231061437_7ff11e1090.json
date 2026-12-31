@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Several wfopt PRs added new signals, such as clone and wait detail, review signals and Claude cost by step. Each one changed the collector, the analyzer and both test files, and added a `changelog.d/wfopt-<date>-<slug>.md` fragment. A plan for a new signal should cover all of these files.",
+  "fingerprint": "e74daf56553267a4742f50db1c49ba9a4434d35551dde7270926ce2dc822b97b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52913384511",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52913384511",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12597",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12631",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12633",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12635",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12637",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12612",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12632",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12634",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12636",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12638"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261231061437_7ff11e1090",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Workflow-optimization (wfopt) issues extend the log collector and analyzer as a pair: scripts/collect_workflow_logs.py and scripts/analyze_workflow_logs.py, with tests in both test_collect_workflow_logs.py and test_analyze_workflow_logs.py.",
+  "timestamps": {
+    "created_at": "2026-12-31T06:14:37Z",
+    "promoted_at": "2026-12-31T06:15:19Z",
+    "superseded_at": null
+  }
+}
