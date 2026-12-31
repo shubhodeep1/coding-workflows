@@ -379,6 +379,8 @@ def test_step_budget_fit_reserves_the_gate_wall(tmp_path):
 	assert match and 1 <= int(match.group(1)) <= 50, log
 	budget = re.search(r"outcome=warning reason=step_budget timeout_clamped=(\d+)", proc.stderr)
 	assert budget and int(budget.group(1)) == int(match.group(1)), proc.stderr
+	# The final line reports the clamped per-run timeout (wfopt-2026-12-31-2).
+	assert _implement_timing(_final_gate_line(proc))["timeout_secs"] == int(budget.group(1)) * 60
 	# The repair-turn reservation uses the same wall.
 	text = (REPO_ROOT / "scripts" / "implement_step_prepush_test_gate.sh").read_text(encoding="utf-8")
 	assert text.count("run_wall=$(( gate_timeout * 60 + 300 ))") == 2
@@ -809,6 +811,9 @@ def test_summary_shows_baseline_first_failure_for_inherited_files(tmp_path):
 
 # --- issue #11935: selected / ran / not_run on the final line -----------------
 
+# wfopt-2026-12-31-2: five integer timing keys close the final line.
+IMPLEMENT_TIMING_TAIL = r" elapsed_secs=\d+ run1_secs=\d+ repair_secs=\d+ run2_secs=\d+ timeout_secs=\d+$"
+
 def _final_gate_line(proc: subprocess.CompletedProcess) -> str:
 	final = [line for line in proc.stderr.splitlines() if line.startswith("PREPUSH_TEST_GATE phase=implement outcome=") and " initial=" in line]
 	assert len(final) == 1, proc.stderr
@@ -823,7 +828,7 @@ def test_final_line_appends_selected_ran_and_not_run(tmp_path):
 	line = _final_gate_line(proc)
 	# The existing fields keep their order; the counts come after all of them.
 	assert line.startswith("PREPUSH_TEST_GATE phase=implement outcome=unverified initial=unverified failures=0 inherited=0 mode=repair repair=")
-	assert line.endswith(" selected=5 ran=1 not_run=3")
+	assert re.search(r" selected=5 ran=1 not_run=3" + IMPLEMENT_TIMING_TAIL, line), line
 	text = _summary(tmp_path).read_text(encoding="utf-8")
 	assert "- Not started (budget spent): 3" in text
 	assert "- Ranks not finished: 0 (changed in this round), 2 (other selected tests)" in text
@@ -837,6 +842,52 @@ def test_final_line_reports_unknown_for_a_missing_or_forged_not_run(tmp_path, fo
 	repo, env = _setup(tmp_path, [result])
 	proc = _run_step(repo, env)
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
-	assert _final_gate_line(proc).endswith(" selected=1 ran=1 not_run=unknown")
+	assert re.search(r" selected=1 ran=1 not_run=unknown" + IMPLEMENT_TIMING_TAIL, _final_gate_line(proc))
 	text = _summary(tmp_path).read_text(encoding="utf-8")
 	assert "Not started" not in text and "Ranks not finished" not in text
+
+
+# --- wfopt-2026-12-31-2: timing keys on the final line ------------------------
+
+IMPLEMENT_TIMING_KEYS = ("elapsed_secs", "run1_secs", "repair_secs", "run2_secs", "timeout_secs")
+
+
+def _implement_timing(line: str) -> dict[str, int]:
+	"""The five timing keys, which must be the last tokens, right after not_run=."""
+	tokens = line.split(" ")
+	assert tokens[-6].startswith("not_run="), line
+	tail = [token.split("=", 1) for token in tokens[-5:]]
+	assert [key for key, _ in tail] == list(IMPLEMENT_TIMING_KEYS), line
+	assert all(re.fullmatch(r"\d+", value) for _, value in tail), line
+	return {key: int(value) for key, value in tail}
+
+
+def test_implement_final_line_times_run1_repair_and_run2(tmp_path):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	env["PREPUSH_TEST_GATE_TIMEOUT_MINUTES"] = "7"
+	proc = _run_step(repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _editor_calls(tmp_path) == 1 and _docker_runs(tmp_path) == 2
+	line = _final_gate_line(proc)
+	assert line.startswith("PREPUSH_TEST_GATE phase=implement outcome=pass initial=fail failures=0 inherited=0 mode=repair repair=ran")
+	timing = _implement_timing(line)
+	assert timing["timeout_secs"] == 420
+	assert timing["elapsed_secs"] >= timing["run1_secs"] + timing["repair_secs"] + timing["run2_secs"]
+
+
+def test_implement_final_line_reports_zero_for_unmeasured_parts(tmp_path):
+	repo, env = _setup(tmp_path, [PASS])
+	proc = _run_step(repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	timing = _implement_timing(_final_gate_line(proc))
+	assert timing["repair_secs"] == 0 and timing["run2_secs"] == 0
+	assert timing["timeout_secs"] == 15 * 60
+
+
+def test_implement_final_line_carries_timing_with_the_repair_loop_on(tmp_path):
+	repo, env = _setup(tmp_path, [_fail_n(3), _fail_n(1), PASS])
+	proc = _run_step(repo, _loop_env(env))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _editor_calls(tmp_path) == 2 and _docker_runs(tmp_path) == 3
+	timing = _implement_timing(_final_gate_line(proc))
+	assert timing["elapsed_secs"] >= timing["run1_secs"] + timing["repair_secs"] + timing["run2_secs"]
