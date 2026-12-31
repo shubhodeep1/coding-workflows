@@ -3968,7 +3968,7 @@ _heal_scope_rescope_evaluate()
 		_heal_rescope_skip "check_failed"
 	fi
 	python3 "${HEAL_PY}" heal-scope rescope-candidates --nodes "${rescope_node}" --login "${rescope_login}" \
-		--max-attempts "${rescope_max_attempts}" > "${rescope_recheck}" 2>/dev/null || : > "${rescope_recheck}"
+		--max-attempts "${rescope_max_attempts}" > "${rescope_recheck}" 2>/dev/null || _heal_rescope_skip "check_failed"
 	if ! jq -e -s --argjson n "${rescope_issue}" --slurpfile rescope_p "${HEAL_RESCOPE_PRIORITY_COPY}" \
 		'any(.[]; .number == $n and ((.paths_b64 | @base64d | fromjson | unique) == ($rescope_p[0] | unique)))' "${rescope_recheck}" >/dev/null 2>&1; then
 		_heal_rescope_skip "hold_superseded"

@@ -535,7 +535,7 @@ while [ "${RESCOPE_ON}" = "true" ] && IFS= read -r -u 4 rescope_candidate; do
 	fi
 	RESCOPE_RAW_FILE="${WORK}/issue_graphql.json"
 	if ! gh_retry gh api graphql -f query="${RESCOPE_ISSUE_QUERY}" -f owner="${SELF_REPO%%/*}" -f name="${SELF_REPO#*/}" -F number="${NUMBER}" > "${RESCOPE_RAW_FILE}" 2>/dev/null \
-		|| ! jq -e '.data.repository.issue | type == "object"' "${RESCOPE_RAW_FILE}" >/dev/null 2>&1; then
+		|| ! jq -e '(.data.repository.issue | type == "object") and ((.errors // []) | length == 0)' "${RESCOPE_RAW_FILE}" >/dev/null 2>&1; then
 		log "heal_rescope issue=${NUMBER} outcome=skip reason=issue_unavailable"
 		continue
 	fi
@@ -619,6 +619,13 @@ while [ "${RESCOPE_ON}" = "true" ] && IFS= read -r -u 4 rescope_candidate; do
 	fi
 	[ -n "${REASON}" ] || REASON="intake_failed"
 	case "${REASON}" in
+		hold_superseded)
+			# The intake found the listed hold replaced after listing (a newer
+			# plan, a rescope marker or other held paths): a correct decision not
+			# to act, so no failed marker and no attempt are recorded.
+			log "heal_scope_recovery outcome=scan reason=rescope_hold_superseded issue=${NUMBER} intake_rc=${INTAKE_RC}"
+			continue
+			;;
 		budget_budget_exhausted|budget_failed|comments_unavailable|identity_unavailable|issue_record_missing|issue_unavailable|heal_issue_list_failed)
 			# A cap or read failure that clears on its own: no attempt recorded.
 			log "heal_scope_recovery outcome=deferred reason=${REASON} issue=${NUMBER} rescope=true intake_rc=${INTAKE_RC}"

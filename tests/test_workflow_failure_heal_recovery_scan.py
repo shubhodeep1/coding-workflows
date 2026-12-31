@@ -580,3 +580,15 @@ def test_rescope_scan_records_a_failed_attempt_for_an_edited_scope() -> None:
 		assert len(state["posted"]) == 1
 		marker = heal.HEAL_RESCOPE_MARKER_RE.fullmatch(state["posted"][0]["body"].rstrip().split("\n")[-1])
 		assert marker and marker.group(1) == "failed" and marker.group(2) == "scope_edited"
+
+
+def test_rescope_scan_posts_no_marker_for_a_superseded_hold() -> None:
+	# The intake skipped because the listed hold was superseded after listing:
+	# not a failure, so no failed marker and no attempt are recorded.
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-superseded-") as tmp_name:
+		result, state, _, intake_env, _ = _run(Path(tmp_name), _rs_state([_rs_held_issue(31)]),
+			intake_output="WORKFLOW_HEAL heal_rescope issue=31 outcome=skip reason=hold_superseded fp=x")
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert intake_env.exists()
+		assert "heal_scope_recovery outcome=scan reason=rescope_hold_superseded issue=31" in result.stdout
+		assert "posted" not in state and "outcome=failed" not in result.stdout
