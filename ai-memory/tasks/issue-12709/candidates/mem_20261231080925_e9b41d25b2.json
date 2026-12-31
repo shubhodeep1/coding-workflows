@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-31-2.md\",\"issues\":[{\"id\":\"wfopt-semble-stage\",\"title\":\"Semble lazy bootstrap: add stage= to failed bootstrap/fallback lines and aggregate semble_bootstrap_failed_stages\",\"priority\":2},{\"id\":\"wfopt-prepush-timing\",\"title\":\"Pre-push gate: append elapsed/run1/repair/run2/timeout seconds to the final outcome line (review and implement)\",\"priority\":2},{\"id\":\"wfopt-collector-prepush-timing\",\"title\":\"Workflow log collector: parse pre-push gate timing keys into prepush_elapsed_secs/prepush_run1_secs/prepush_repair_secs\",\"priority\":3},{\"id\":\"wfopt-final-report\",\"title\":\"Finalize workflow-optimization-2026-12-31-2.md: delete source doc and append verdict table to the processing report\",\"priority\":5}],\"dependency_edges\":[{\"from\":\"wfopt-prepush-timing\",\"to\":\"wfopt-collector-prepush-timing\"},{\"from\":\"wfopt-semble-stage\",\"to\":\"wfopt-collector-prepush-timing\"},{\"from\":\"wfopt-semble-stage\",\"to\":\"wfopt-final-report\"},{\"from\":\"wfopt-prepush-timing\",\"to\":\"wfopt-final-report\"},{\"from\":\"wfopt-collector-prepush-timing\",\"to\":\"wfopt-final-report\"}]}",
+  "fingerprint": "04e4c3424d3249218c8e489cf565591f998eab4c836ecff0f1fb9b372b2ba167",
+  "lineage": {
+    "issue_number": 12709,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52927344441",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52927344441",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261231080925_e9b41d25b2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12709,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52927344441"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-31-2.md' into 4 issues (tracking #12709)",
+  "timestamps": {
+    "created_at": "2026-12-31T08:09:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
