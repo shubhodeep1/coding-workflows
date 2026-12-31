@@ -717,6 +717,19 @@ def test_lazy_stage_build_failed_silent_builder() -> None:
 		_assert_lazy_failure_stage(root, result, boot, fall, "build_failed")
 
 
+def test_lazy_stage_deadline_when_builder_times_out() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		# timeout(1) kills the slow builder at the deadline (exit 124): deadline, not build_failed.
+		result, boot, fall = _run_lazy_bootstrap_stage(
+			root,
+			install=_STAGE_INSTALL_AVAILABLE,
+			builder="#!/bin/bash\nsleep 8\n",
+			extra_env={"SEMBLE_LAZY_BOOTSTRAP_TIMEOUT_SECS": "3"},
+		)
+		_assert_lazy_failure_stage(root, result, boot, fall, "deadline")
+
+
 def test_lazy_stage_build_failed_builder_line_suppresses_helper_line() -> None:
 	with tempfile.TemporaryDirectory() as tmp:
 		root = Path(tmp)

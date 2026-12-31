@@ -1413,6 +1413,19 @@ def test_normalized_run_view_passes_through_prepush_gate_timing():
 	assert "prepush_hit_timeout" not in no_timeout_view
 	bad_timeout_view = analyzer._normalized_run_view({"run_id": 1, **dict(_PREPUSH_TIMING_FIELDS, prepush_timeout_secs="600")})
 	assert "prepush_hit_timeout" not in bad_timeout_view
+	# A stored True the int fields do not support is lowered to False.
+	for unsupported in (
+		{"prepush_run1_secs": 100, "prepush_run2_secs": 100},
+		{"prepush_timeout_secs": 0, "prepush_run1_secs": 600},
+	):
+		lowered = analyzer._normalized_run_view({"run_id": 1, **dict(_PREPUSH_TIMING_FIELDS, **unsupported)})
+		assert lowered["prepush_hit_timeout"] is False, unsupported
+	stored_false = analyzer._normalized_run_view({"run_id": 1, **dict(_PREPUSH_TIMING_FIELDS, prepush_hit_timeout=False)})
+	assert stored_false["prepush_hit_timeout"] is False
+	via_run2 = analyzer._normalized_run_view(
+		{"run_id": 1, **dict(_PREPUSH_TIMING_FIELDS, prepush_run1_secs=10, prepush_run2_secs=600)}
+	)
+	assert via_run2["prepush_hit_timeout"] is True
 	plain = analyzer._normalized_run_view({"run_id": 1})
 	assert not any(key in plain for key in _PREPUSH_TIMING_FIELDS)
 	context = analyzer.prepare_analysis_context(

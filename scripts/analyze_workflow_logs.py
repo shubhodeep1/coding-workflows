@@ -669,7 +669,12 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 			view[prepush_timing_field] = prepush_timing_value
 	prepush_hit_timeout = run.get("prepush_hit_timeout")
 	if type(prepush_hit_timeout) is bool and "prepush_timeout_secs" in view:
-		view["prepush_hit_timeout"] = prepush_hit_timeout
+		# A stored True passes only when the int fields support it.
+		prepush_timeout_limit = view["prepush_timeout_secs"]
+		view["prepush_hit_timeout"] = prepush_hit_timeout and prepush_timeout_limit > 0 and (
+			view.get("prepush_run1_secs", -1) >= prepush_timeout_limit
+			or view.get("prepush_run2_secs", -1) >= prepush_timeout_limit
+		)
 	# Additive diagnostic fields so the analysis can tell a missing/404 log
 	# archive or an unknown duration apart from a genuine 0s run.
 	for field_name in RUN_DIAGNOSTIC_STATUS_FIELDS:

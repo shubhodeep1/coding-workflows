@@ -304,7 +304,7 @@ semble_ensure_ready()
 		build_log="$(mktemp "${bootstrap_root}/semble-build.XXXXXX")" || true
 		if [ -n "${build_log}" ] && [ "${remaining}" -gt 0 ] && [ -f "${_SEMBLE_HELPERS_SCRIPT_DIR}/build_semble_wrapper.sh" ]; then
 			build_start_ms="$(_semble_now_ms)"
-			(cd "${bootstrap_root}" && GITHUB_WORKSPACE="${workspace_root}" SEMBLE_INDEX_PATH="${index_path}" env -u BASH_ENV -u ENV timeout "${remaining}" bash "${_SEMBLE_HELPERS_SCRIPT_DIR}/build_semble_wrapper.sh") 2> "${build_log}" && build_rc=0
+			(cd "${bootstrap_root}" && GITHUB_WORKSPACE="${workspace_root}" SEMBLE_INDEX_PATH="${index_path}" env -u BASH_ENV -u ENV timeout "${remaining}" bash "${_SEMBLE_HELPERS_SCRIPT_DIR}/build_semble_wrapper.sh") 2> "${build_log}" && build_rc=0 || build_rc=$?
 			cat "${build_log}" >&2
 		fi
 		if [ "${build_rc}" -eq 0 ] &&
@@ -323,6 +323,9 @@ semble_ensure_ready()
 			else
 				fail_stage="build_missing"
 			fi
+		elif [ "${build_rc}" -eq 124 ]; then
+			# timeout(1) killed the builder at the bootstrap deadline.
+			fail_stage="deadline"
 		elif [ "${build_rc}" -ne 0 ]; then
 			fail_stage="build_failed"
 		elif [ ! -s "${index_path}" ]; then

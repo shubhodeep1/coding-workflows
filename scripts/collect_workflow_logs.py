@@ -1252,9 +1252,11 @@ def _sanitized_prepush_gate_timing(value: Any, run2_single_run: bool | None = No
     Shared by the log parser and every cache path (cached data is untrusted).
     The parser passes run2_single_run from the line's `repair=` token. Cache
     paths (None) cannot see that token, so run2_secs counts only when the
-    stored prepush_hit_timeout is exactly True: a stored bool can lower the
-    flag but never raise it above what the int fields support, and the
-    parser's own output derives to the same value again.
+    stored prepush_hit_timeout is exactly True: a stored False is never
+    raised, and a stored True survives only when run1_secs or run2_secs is
+    >= timeout_secs. A hand-edited True whose run2_secs is really a summed
+    multi-turn total can therefore stay True (accepted: the flag feeds only
+    analysis output). The parser's own output derives to the same value again.
     """
     if not isinstance(value, dict):
         return None
