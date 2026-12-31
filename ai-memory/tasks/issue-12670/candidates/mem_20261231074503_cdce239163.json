@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12670,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12670\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12699\",\"pr_number\":12699,\"branch\":\"ai/issue-12670\",\"run_id\":\"52922220362\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52922220362\",\"changed_files\":[\".github/workflows/review_autofix.yml\",\"README.md\",\"agents.d/12670-resolver-combined-budget-only.md\",\"changelog.d/12670-resolver-combined-budget-only.md\",\"scripts/review_conflict_resolve.sh\",\"tests/test_review_conflict_resolve_provenance.py\",\"tests/test_review_conflict_resolve_provenance_park.py\"]}",
+  "fingerprint": "ec83800846a3693fdb731c95178f5f21421b2256d35558d17d59e852e517798b",
+  "lineage": {
+    "issue_number": 12670,
+    "parent_ids": [],
+    "pr_number": 12699,
+    "run_id": "52922220362",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52922220362",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12699"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261231074503_cdce239163",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12670,
+    "level": "run",
+    "pr_number": 12699,
+    "run_id": "52922220362"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12670: https://github.com/shubhodeep1/coding-workflows/pull/12699",
+  "timestamps": {
+    "created_at": "2026-12-31T07:45:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
