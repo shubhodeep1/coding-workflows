@@ -234,6 +234,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/cs_bridge_query.sh` — Send one agent DB bridge request from the runner with an `agent-db-bridge` OIDC token to the fixed bridge host (run by `scripts/cs_investigate.sh` and `scripts/tg_group_pool.sh`).
 - `scripts/cs_investigate.sh` — Run step of `cs_investigate.yml`: fetch the CS ticket and photos, run the CS_INVESTIGATE engine role with bridge query rounds, and emit the validated verdict or `invalid_verdict`.
 - `scripts/cs_verdict.py` — Stdlib helpers for the CS investigation: compose the prompt with UNTRUSTED blocks, classify replies, validate the cs_verdict v1 schema.
+- `scripts/dependency_advisory_scan.py` — Consumer-side daily npm dependency advisory scan, run by the scheduled "Scan npm lockfiles for dependency advisories" step of `update_workflows.yml`: reads tracked `package-lock.json` files at `GITHUB_SHA`, queries the npm bulk advisory endpoint for public runtime packages, and keeps one open marker issue (`<!-- ai:dependency-advisories:v1 -->`) for high and critical findings the repository allowlist does not cover (#12661).
 - `scripts/detect_editor_changes_lost.sh` — Defense-in-depth guard for the EDITOR_CHANGES_LOST detection step in review_autofix.yml.
 - `scripts/dispatch_and_watch_workflow_run.sh` — Shell helper for dispatch and watch workflow run.
 - `scripts/dev/replay_review_pipeline.sh` — Shell helper for replay review pipeline.

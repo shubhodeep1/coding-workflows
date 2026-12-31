@@ -37,7 +37,15 @@ on ``not_json``::
     bridge_requests=<bool> first_char=<class>
 
 It carries only fixed tokens and one integer, never reply, ticket or bridge
-text. Stdout contracts are unchanged.
+text. On ``schema_invalid`` (issue #12683) ``validate`` prints one more stderr
+line::
+
+  CS_VERDICT_SCHEMA_ERRORS count=<n> shown=<k> errors=<path:rule>,...
+
+with at most 10 deduplicated ``path:rule`` tokens of at most 120 characters.
+Paths come from schema property names and array indexes only; a key the
+schema does not name shows as ``<unexpected>``. It never carries values or
+model text. Stdout contracts are unchanged.
 
 Exit codes: 0 success; 1 the input fails the check; 2 invalid arguments.
 """
@@ -84,6 +92,7 @@ VALIDATION_KEYWORDS = frozenset(
 		"maximum",
 		"items",
 		"pattern",
+		"oneOf",
 	)
 )
 ANNOTATION_KEYWORDS = frozenset(("$schema", "$id", "$comment", "title", "description"))
@@ -271,6 +280,77 @@ def _type_ok(value: Any, name: str) -> bool:
 	raise SchemaUnsupported(f"type {name!r}")
 
 
+def _schema_errors(value: Any, schema: Any, path: str = "$") -> list[tuple[str, str, str]]:
+	"""Errors of ``value`` against ``schema`` as ``(path, rule, message)``.
+
+	``path`` is built only from schema property names, ``[index]``, ``.*``,
+	``$`` and the ``<unexpected>`` placeholder: a key of ``value`` that the
+	schema does not name never enters a path (issue #12683). ``rule`` is the
+	keyword that failed. Raises ``SchemaUnsupported`` for any keyword outside
+	VALIDATION_KEYWORDS and ANNOTATION_KEYWORDS, and for a malformed ``oneOf``,
+	so a schema change the validator cannot honour fails closed.
+	"""
+	if not isinstance(schema, dict):
+		raise SchemaUnsupported(f"schema at {path} is not an object")
+	unknown = set(schema) - VALIDATION_KEYWORDS - ANNOTATION_KEYWORDS
+	if unknown:
+		raise SchemaUnsupported(f"keyword(s) {sorted(unknown)} at {path}")
+	errors: list[tuple[str, str, str]] = []
+	if "type" in schema:
+		types = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+		if not any(_type_ok(value, name) for name in types):
+			return [(path, "type", f"expected type {types}")]
+	if "enum" in schema and value not in schema["enum"]:
+		errors.append((path, "enum", "not in enum"))
+	if isinstance(value, str):
+		if "minLength" in schema and len(value) < schema["minLength"]:
+			errors.append((path, "minLength", f"shorter than {schema['minLength']}"))
+		if "maxLength" in schema and len(value) > schema["maxLength"]:
+			errors.append((path, "maxLength", f"longer than {schema['maxLength']}"))
+		if "pattern" in schema and not re.search(schema["pattern"], value):
+			errors.append((path, "pattern", "does not match pattern"))
+	if isinstance(value, (int, float)) and not isinstance(value, bool):
+		if "minimum" in schema and value < schema["minimum"]:
+			errors.append((path, "minimum", "below minimum"))
+		if "maximum" in schema and value > schema["maximum"]:
+			errors.append((path, "maximum", "above maximum"))
+	if isinstance(value, list):
+		if "minItems" in schema and len(value) < schema["minItems"]:
+			errors.append((path, "minItems", f"fewer than {schema['minItems']} items"))
+		if "maxItems" in schema and len(value) > schema["maxItems"]:
+			errors.append((path, "maxItems", f"more than {schema['maxItems']} items"))
+		if "items" in schema:
+			for index, item in enumerate(value):
+				errors += _schema_errors(item, schema["items"], f"{path}[{index}]")
+	if isinstance(value, dict):
+		properties = schema.get("properties", {})
+		for key in schema.get("required", []):
+			if key not in value:
+				errors.append((f"{path}.{key}", "required", f"missing {key}"))
+		additional = schema.get("additionalProperties", True)
+		for key, item in value.items():
+			if key in properties:
+				errors += _schema_errors(item, properties[key], f"{path}.{key}")
+			elif additional is False:
+				errors.append((f"{path}.<unexpected>", "additionalProperties", "unexpected property"))
+			elif isinstance(additional, dict):
+				errors += _schema_errors(item, additional, f"{path}.*")
+	if "oneOf" in schema:
+		branches = schema["oneOf"]
+		if not isinstance(branches, list) or not branches or not all(isinstance(branch, dict) for branch in branches):
+			raise SchemaUnsupported(f"oneOf at {path} is not a non-empty list of schemas")
+		# Every branch is evaluated, so an unsupported keyword in any branch fails closed.
+		results = [_schema_errors(value, branch, path) for branch in branches]
+		matches = sum(1 for result in results if not result)
+		if matches == 0:
+			errors.append((path, "oneOf", "matches no oneOf branch"))
+			# The branch with the fewest errors (first on a tie) names the failing key.
+			errors += min(results, key=len)
+		elif matches > 1:
+			errors.append((path, "oneOf", "matches more than one oneOf branch"))
+	return errors
+
+
 def validate_schema(value: Any, schema: Any, path: str = "$") -> list[str]:
 	"""Errors of ``value`` against ``schema``; empty when valid.
 
@@ -278,73 +358,83 @@ def validate_schema(value: Any, schema: Any, path: str = "$") -> list[str]:
 	and ANNOTATION_KEYWORDS, so a schema change the validator cannot honour
 	fails closed instead of passing everything.
 	"""
-	if not isinstance(schema, dict):
-		raise SchemaUnsupported(f"schema at {path} is not an object")
-	unknown = set(schema) - VALIDATION_KEYWORDS - ANNOTATION_KEYWORDS
-	if unknown:
-		raise SchemaUnsupported(f"keyword(s) {sorted(unknown)} at {path}")
-	errors: list[str] = []
-	if "type" in schema:
-		types = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
-		if not any(_type_ok(value, name) for name in types):
-			return [f"{path}: expected type {types}"]
-	if "enum" in schema and value not in schema["enum"]:
-		errors.append(f"{path}: not in enum")
-	if isinstance(value, str):
-		if "minLength" in schema and len(value) < schema["minLength"]:
-			errors.append(f"{path}: shorter than {schema['minLength']}")
-		if "maxLength" in schema and len(value) > schema["maxLength"]:
-			errors.append(f"{path}: longer than {schema['maxLength']}")
-		if "pattern" in schema and not re.search(schema["pattern"], value):
-			errors.append(f"{path}: does not match pattern")
-	if isinstance(value, (int, float)) and not isinstance(value, bool):
-		if "minimum" in schema and value < schema["minimum"]:
-			errors.append(f"{path}: below minimum")
-		if "maximum" in schema and value > schema["maximum"]:
-			errors.append(f"{path}: above maximum")
-	if isinstance(value, list):
-		if "minItems" in schema and len(value) < schema["minItems"]:
-			errors.append(f"{path}: fewer than {schema['minItems']} items")
-		if "maxItems" in schema and len(value) > schema["maxItems"]:
-			errors.append(f"{path}: more than {schema['maxItems']} items")
-		if "items" in schema:
-			for index, item in enumerate(value):
-				errors += validate_schema(item, schema["items"], f"{path}[{index}]")
-	if isinstance(value, dict):
-		properties = schema.get("properties", {})
-		for key in schema.get("required", []):
-			if key not in value:
-				errors.append(f"{path}: missing {key}")
-		additional = schema.get("additionalProperties", True)
-		for key, item in value.items():
-			if key in properties:
-				errors += validate_schema(item, properties[key], f"{path}.{key}")
-			elif additional is False:
-				errors.append(f"{path}: unexpected property")
-			elif isinstance(additional, dict):
-				errors += validate_schema(item, additional, f"{path}.*")
-	return errors
+	return [f"{error_path}: {message}" for error_path, _rule, message in _schema_errors(value, schema, path)]
+
+
+SCHEMA_ERROR_RULES = VALIDATION_KEYWORDS
+MAX_SCHEMA_ERROR_TOKENS = 10
+MAX_SCHEMA_ERROR_TOKEN_CHARS = 120
+_SAFE_PATH_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
+_SAFE_PATH_INDEX_RE = re.compile(r"^\[\d{1,6}\]$")
+_PATH_SEGMENT_RE = re.compile(r"\[[^\]]*\]?|\.[^.\[]*")
+
+
+def _safe_error_path(path: str) -> str:
+	"""``path`` with every segment that is not a plain name or index replaced."""
+	if not path.startswith("$"):
+		return "<unexpected>"
+	parts = ["$"]
+	for segment in _PATH_SEGMENT_RE.findall(path[1:]):
+		if segment.startswith("["):
+			parts.append(segment if _SAFE_PATH_INDEX_RE.match(segment) else "[<unexpected>]")
+			continue
+		name = segment[1:]
+		if name in ("*", "<unexpected>") or _SAFE_PATH_NAME_RE.match(name):
+			parts.append("." + name)
+		else:
+			parts.append(".<unexpected>")
+	return re.sub(r"[^A-Za-z0-9_$.\[\]*<>]", "?", "".join(parts))
+
+
+def schema_error_summary(errors: list[tuple[str, str, str]]) -> str:
+	"""``count=<n> shown=<k> errors=<path:rule>,...`` for a ``CS_VERDICT_SCHEMA_ERRORS`` line.
+
+	Only sanitized schema paths and rule tokens; never messages, values or
+	reply text. Tokens are deduplicated in first-seen order, each cut to
+	MAX_SCHEMA_ERROR_TOKEN_CHARS (trailing ``~``), at most
+	MAX_SCHEMA_ERROR_TOKENS shown; ``count`` is the distinct total.
+	"""
+	tokens: list[str] = []
+	for error_path, rule, _message in errors:
+		token = f"{_safe_error_path(error_path)}:{rule if rule in SCHEMA_ERROR_RULES else 'unknown'}"
+		if len(token) > MAX_SCHEMA_ERROR_TOKEN_CHARS:
+			token = token[: MAX_SCHEMA_ERROR_TOKEN_CHARS - 1] + "~"
+		if token not in tokens:
+			tokens.append(token)
+	shown = tokens[:MAX_SCHEMA_ERROR_TOKENS]
+	return f"count={len(tokens)} shown={len(shown)} errors={','.join(shown) if shown else 'none'}"
+
+
+def validate_verdict_detailed(
+	reply: str, schema: Any, ticket_id: str, mode: str
+) -> tuple[str | None, str, list[tuple[str, str, str]]]:
+	"""(compact verdict, "", []) when valid, else (None, reason token, schema errors).
+
+	The error list is non-empty only for ``schema_invalid``.
+	"""
+	verdict = extract_object(reply)
+	if verdict is None:
+		return None, "not_json", []
+	try:
+		errors = _schema_errors(verdict, schema)
+	except SchemaUnsupported:
+		return None, "schema_unsupported", []
+	if errors:
+		return None, "schema_invalid", errors
+	if verdict.get("ticket_id") != ticket_id or verdict.get("mode") != mode:
+		return None, "ticket_mismatch", []
+	if (verdict.get("outcome") in VERIFY_OUTCOMES) != (mode == "verify"):
+		return None, "outcome_mode_mismatch", []
+	text = compact(verdict)
+	if len(text.encode("ascii")) > MAX_VERDICT_BYTES:
+		return None, "too_large", []
+	return text, "", []
 
 
 def validate_verdict(reply: str, schema: Any, ticket_id: str, mode: str) -> tuple[str | None, str]:
 	"""(compact verdict, "") when valid, else (None, reason token)."""
-	verdict = extract_object(reply)
-	if verdict is None:
-		return None, "not_json"
-	try:
-		errors = validate_schema(verdict, schema)
-	except SchemaUnsupported:
-		return None, "schema_unsupported"
-	if errors:
-		return None, "schema_invalid"
-	if verdict.get("ticket_id") != ticket_id or verdict.get("mode") != mode:
-		return None, "ticket_mismatch"
-	if (verdict.get("outcome") in VERIFY_OUTCOMES) != (mode == "verify"):
-		return None, "outcome_mode_mismatch"
-	text = compact(verdict)
-	if len(text.encode("ascii")) > MAX_VERDICT_BYTES:
-		return None, "too_large"
-	return text, ""
+	verdict, reason, _errors = validate_verdict_detailed(reply, schema, ticket_id, mode)
+	return verdict, reason
 
 
 def classify_reply(reply: str) -> tuple[str, list[dict[str, Any]]]:
@@ -532,10 +622,13 @@ def cmd_validate(args: argparse.Namespace) -> int:
 		print("schema_unsupported")
 		return 1
 	reply = _read_reply(args.reply)
-	verdict, reason = validate_verdict(reply, schema, args.ticket_id, args.mode)
+	verdict, reason, errors = validate_verdict_detailed(reply, schema, args.ticket_id, args.mode)
 	if verdict is None:
 		if reason == "not_json":
 			_log_reply_shape("validate", "none", reply)
+		elif reason == "schema_invalid":
+			# Issue #12683: which schema paths and rules failed; never values or reply text.
+			print(f"CS_VERDICT_SCHEMA_ERRORS {schema_error_summary(errors)}", file=sys.stderr)
 		print(reason)
 		return 1
 	print(verdict)

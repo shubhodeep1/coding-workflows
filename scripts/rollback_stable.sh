@@ -222,7 +222,8 @@ target_input="$(printf '%s' "${STABLE_ROLLBACK_TARGET_VERSION}" | tr -d '[:space
 if [ -n "${target_input}" ] && ! [[ "${target_input}" =~ ${STABLE_ROLLBACK_VERSION_RE} ]]; then
 	refuse bad_target
 fi
-if ! git fetch --quiet --force --tags origin >/dev/null 2>&1 \
+# Explicit tag refspec: a bare `--tags` also fetches every branch (#12640).
+if ! git fetch --quiet --force origin '+refs/tags/*:refs/tags/*' >/dev/null 2>&1 \
 	|| ! git fetch --quiet --force origin "+refs/heads/stable:refs/remotes/origin/stable" >/dev/null 2>&1; then
 	refuse fetch_failed
 fi
