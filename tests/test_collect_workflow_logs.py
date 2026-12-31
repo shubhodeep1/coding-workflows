@@ -7153,6 +7153,16 @@ def test_prepush_gate_timing_parsed_from_full_logs():
 	assert _pgt(multi_turn_run1) == dict(
 		_PGT_REVIEW_FIELDS, prepush_run1_secs=900, prepush_run2_secs=1000, prepush_hit_timeout=True
 	)
+	# N summed re-runs at or above N * timeout_secs: one of them hit it.
+	multi_turn_bound = multi_turn.replace("run2_secs=1000", "run2_secs=1800")
+	assert _pgt(multi_turn_bound) == dict(_PGT_REVIEW_FIELDS, prepush_run2_secs=1800, prepush_hit_timeout=True)
+	assert collector._cached_prepush_gate_timing(_pgt(multi_turn_bound)) == _pgt(multi_turn_bound)
+	# The step-budget break comes after the turn count: ran_x2 with a skipped
+	# re-run summed one re-run, so run2_secs is compared directly.
+	skipped_rerun = multi_turn.replace("repair=ran_x2;_no_progress", "repair=ran_x2;_re-run_skipped:_step_time_budget")
+	assert _pgt(skipped_rerun) == dict(_PGT_REVIEW_FIELDS, prepush_run2_secs=1000, prepush_hit_timeout=True)
+	skipped_rerun_x3 = multi_turn.replace("repair=ran_x2;_no_progress", "repair=ran_x3;_re-run_skipped:_step_time_budget")
+	assert _pgt(skipped_rerun_x3)["prepush_hit_timeout"] is False
 	one_turn = _PGT_REVIEW.replace("repair=applied_ok", "repair=ran_x1").replace("run2_secs=60", "run2_secs=950")
 	assert _pgt(one_turn) == dict(_PGT_REVIEW_FIELDS, prepush_run2_secs=950, prepush_hit_timeout=True)
 	# Cache paths keep the parser's decision: a stored False is not raised by

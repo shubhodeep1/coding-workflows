@@ -5027,8 +5027,22 @@ def _prepush_gate_timing_from_full_logs(full_logs: Any) -> dict[str, Any] | None
             parsed_timing[field_name] = min(int(raw_value), PREPUSH_GATE_TIMING_SECS_MAX)
         # run2_secs is one run unless the repair loop ran two or more turns.
         turns_match = PREPUSH_GATE_TIMING_REPAIR_TURNS_RE.search(last_match.string, 0, last_match.start(1))
-        run2_single_run = turns_match is None or int(turns_match.group(1)) < 2
-        return _sanitized_prepush_gate_timing(parsed_timing, run2_single_run)
+        rerun_count = 1
+        if turns_match is not None:
+            # The gates count a turn before the step-budget break, so
+            # `ran_x<N>;_re-run_skipped:...` summed only N - 1 re-runs.
+            repair_token = last_match.string[turns_match.end():last_match.start(1)].split(" ", 1)[0]
+            rerun_count = int(turns_match.group(1)) - (1 if "re-run_skipped" in repair_token else 0)
+        run2_single_run = rerun_count < 2
+        timing = _sanitized_prepush_gate_timing(parsed_timing, run2_single_run)
+        # N summed re-runs totalling >= N * timeout_secs means at least one
+        # reached the timeout, so this lower bound never gives a false True.
+        if (
+            timing is not None and not run2_single_run and timing.get("prepush_hit_timeout") is False
+            and timing["prepush_timeout_secs"] > 0 and timing.get("prepush_run2_secs", -1) >= rerun_count * timing["prepush_timeout_secs"]
+        ):
+            timing["prepush_hit_timeout"] = True
+        return timing
     except Exception:  # noqa: BLE001
         return None
 
