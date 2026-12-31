@@ -492,3 +492,9 @@
 - symptom (exact error line): none, release note. v1.52.0 was tagged at 2026-12-31T05:04Z; the `stable` tag and `v1.52.0` both point to 8d0d594f81f30ea16b25860465ba5909d45ab48a.
 - first seen / how many runs: checked with `git merge-base --is-ancestor`: all thirteen are in it (#12327, #12333, #12357, #12391, #12400, #12404, #12435, #12457, #12471, #12475, #12494, #12512, #12527), plus #12340.
 - suspected cause (optional): none. The launcher can leave `hotfix/runner-scaler-live` for `stable` when you are ready; please note it here when it is done.
+
+## 2026-12-31T17:52Z R54
+- repo / run or PR link: runner-scaler app log, droplet do-runner-ci-53004028688-fecbae9a
+- symptom (exact error line): `RUNNER_SCALER outcome=destroy_held reason=idle droplet=do-runner-ci-53004028688-fecbae9a status=503`, sent as a CRITICAL alert "runner delete refused (HTTP 503); idle droplets are kept until it succeeds."
+- first seen / how many runs: twice today, 09:53Z and 17:28Z, one 503 each time.
+- suspected cause (optional): a short GitHub API outage; the hold itself is the safe behaviour. For you to decide: alert only when the same delete is still refused after some retries, because a single 503 needs no person.
