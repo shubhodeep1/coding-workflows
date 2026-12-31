@@ -20116,16 +20116,21 @@ def _rs_setup(payload: dict, tg_log: Path | None = None):
 	return _setup
 
 
-def _rs_intake(paths: list, *, extra_env: dict | None = None, expected_fp: str | None = None, rescope_issue: dict | None = None, comments: list | None = None, tg_log: Path | None = None):
+_RS_SCOPE_MARKER_WORKFLOW = "<!-- ai:workflow-heal-scope:v1 paths=.github/workflows/test-and-mark-stable.yml,tests/**,changelog.d/*.md runs=o/r:1 -->"
+
+
+def _rs_intake(paths: list, *, extra_env: dict | None = None, expected_fp: str | None = None, rescope_issue: dict | None = None, comments: list | None = None, tg_log: Path | None = None,
+		original_marker: str = _RS_SCOPE_MARKER_WORKFLOW, timeline: object = None):
 	payload = heal.build_workflow_run_payload(repo=SELF_REPO, workflow_run=_rs_run())
 	fp = _recovery_fp()
 	held = _heal_issue(31, state="open", fp=fp)
 	held["author"] = RS_LOGIN
-	issue = rescope_issue or _rs_issue(body=held["body"] + "\n" + _SCOPE_MARKER_OK)
+	issue = rescope_issue or _rs_issue(body=held["body"] + "\n" + original_marker)
 	state = _intake_state(heal_issues=[held], rescope_issue_graphql={"data": {"repository": {"issue": {
 		"state": issue["state"], "body": issue["body"], "lastEditedAt": issue.get("last_edited_at"), "author": {"login": issue["author"]},
 		"labels": {"nodes": [{"name": name} for name in issue["labels"]]},
-		"userContentEdits": {"totalCount": 0, "pageInfo": {"hasNextPage": False}, "nodes": []}}}}})
+		"userContentEdits": {"totalCount": 0, "pageInfo": {"hasNextPage": False}, "nodes": []},
+		"timelineItems": timeline if timeline is not None else {"totalCount": 0, "nodes": []}}}}})
 	# The intake re-runs the candidate filter over the fresh comments, so the
 	# plan comment and the plan-gate hold for these paths come first.
 	held_comments = [
@@ -20291,3 +20296,32 @@ def test_intake_rescope_scan_skips_a_hold_superseded_after_listing() -> None:
 	result, state, _ = _rs_intake(denied, comments=[{"id": 5, "body": _rs_hold_body(31, ["scripts/other.py"]), "user": {"login": RS_LOGIN}, "created_at": "2020-01-01T11:00:00Z"}])
 	assert "WORKFLOW_HEAL heal_rescope issue=31 outcome=skip reason=hold_superseded" in result.stdout, result.stdout
 	assert _api_writes(state) == []
+
+
+def test_heal_rescope_covers_requires_the_original_scope_paths() -> None:
+	scope = "<!-- ai:workflow-heal-scope:v1 paths=scripts/a.py,.github/workflows/x.yml,tests/**,changelog.d/*.md runs=o/r:1 -->"
+	kept = "<!-- ai:workflow-heal-scope:v1 paths=.github/workflows/x.yml,tests/**,changelog.d/*.md runs=o/r:1 -->"
+	lost = "<!-- ai:workflow-heal-scope:v1 paths=.github/workflows/x.yml,scripts/gone.py,tests/**,changelog.d/*.md runs=o/r:1 -->"
+	assert heal.heal_rescope_covers(scope, ["scripts/a.py"], kept) == {"covered": True, "outside": [], "lost": []}
+	assert heal.heal_rescope_covers(scope, ["scripts/a.py"], lost) == {"covered": False, "outside": [], "lost": ["scripts/gone.py"]}
+	# An unreadable original marker fails closed.
+	assert heal.heal_rescope_covers(scope, ["scripts/a.py"], "")["covered"] is False
+
+
+def test_intake_rescope_scan_needs_a_person_when_the_scope_loses_a_path() -> None:
+	# The held issue's scope listed scripts/safe.py; the re-rendered scope does
+	# not, so a replacement would be held again on it.
+	result, state, _ = _rs_intake([".github/workflows/test-and-mark-stable.yml"], original_marker=_SCOPE_MARKER_OK)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL heal_rescope issue=31 outcome=needs_human reason=scope_lost outside=0 lost=1" in result.stdout, result.stdout
+	assert "issues_created" not in state and "issues_closed" not in state
+	assert "- `scripts/safe.py`" in state["comments_posted"][0]["body"]
+
+
+def test_intake_rescope_scan_skips_when_a_pull_request_opened_after_listing() -> None:
+	denied = [".github/workflows/test-and-mark-stable.yml"]
+	for timeline in ({"totalCount": 1, "nodes": [{"source": {"state": "OPEN"}}]}, {"totalCount": 21, "nodes": [{"source": {"state": "MERGED"}}] * 20}):
+		result, state, _ = _rs_intake(denied, timeline=timeline)
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert "WORKFLOW_HEAL heal_rescope issue=31 outcome=skip reason=hold_superseded" in result.stdout, result.stdout
+		assert _api_writes(state) == [] and "issues_created" not in state and "issues_closed" not in state

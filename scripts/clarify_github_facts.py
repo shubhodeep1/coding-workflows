@@ -414,7 +414,8 @@ def main(argv: list[str] | None = None, runner: Runner = _run_gh) -> int:
 		except OSError:
 			scope_body = ""
 		scope_labels = _read_labels(args.issue_labels_file) if args.issue_labels_file else []
-		scope_pattern, _ = _load_heal_scope_re()
+		# Import workflow_failure_heal only for a heal issue (render returns "" otherwise).
+		scope_pattern = _load_heal_scope_re()[0] if is_heal_issue(scope_labels, scope_body) else HEAL_SCOPE_RE_PARITY
 		heal_scope_line = render_heal_scope_fact(scope_body, scope_labels, scope_pattern)
 	text = ""
 	for path in args.text_file:

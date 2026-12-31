@@ -3934,14 +3934,14 @@ _heal_scope_rescope_evaluate()
 	fi
 	[ -n "${rescope_login}" ] || _heal_rescope_skip "identity_unavailable"
 	# shellcheck disable=SC2016  # GraphQL variables, not shell expansions.
-	printf '%s\n' 'query HealRescopeIssue($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){state body lastEditedAt author{login} labels(first:100){nodes{name}} userContentEdits(first:100){totalCount pageInfo{hasNextPage} nodes{editor{login} deletedAt diff}}}}}' > "${rescope_query}"
+	printf '%s\n' 'query HealRescopeIssue($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){state body lastEditedAt author{login} labels(first:100){nodes{name}} userContentEdits(first:100){totalCount pageInfo{hasNextPage} nodes{editor{login} deletedAt diff}} timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:20){totalCount nodes{... on CrossReferencedEvent{source{... on PullRequest{state}}}}}}}}' > "${rescope_query}"
 	if ! gh_retry gh api graphql -F query=@"${rescope_query}" -f owner="${rescope_repo%%/*}" -f name="${rescope_repo#*/}" -F number="${rescope_issue}" > "${rescope_raw}" 2>/dev/null \
 		|| ! jq -e '(.data.repository.issue | type == "object") and ((.errors // []) | length == 0)' "${rescope_raw}" >/dev/null 2>&1; then
 		_heal_rescope_skip "issue_unavailable"
 	fi
 	jq --argjson n "${rescope_issue}" '.data.repository.issue as $i | {number: $n, state: ($i.state // ""), body: ($i.body // ""),
 		author: ($i.author.login // ""), last_edited_at: $i.lastEditedAt, labels: [($i.labels.nodes // [])[] | .name? | strings],
-		edits: $i.userContentEdits.nodes, edits_total: $i.userContentEdits.totalCount, edits_has_next_page: $i.userContentEdits.pageInfo.hasNextPage}' \
+		edits: $i.userContentEdits.nodes, edits_total: $i.userContentEdits.totalCount, edits_has_next_page: $i.userContentEdits.pageInfo.hasNextPage, timeline_items: $i.timelineItems}' \
 		"${rescope_raw}" > "${rescope_record}"
 	if ! gh_retry gh api --method GET --paginate "repos/${rescope_repo}/issues/${rescope_issue}/comments" -F per_page=100 \
 		--jq '.[] | {id, body: (.body // ""), user: (.user // {}), created_at}' 2>/dev/null \
@@ -3960,11 +3960,13 @@ _heal_scope_rescope_evaluate()
 	# The scan listed this issue from a snapshot taken before the intake ran:
 	# re-run the same candidate filter over the fresh comments, so a newer plan
 	# comment, a rescope marker posted meanwhile or other held paths skip it.
+	# The fresh cross-reference timeline goes in too, so a pull request opened
+	# after listing (or a missing or cut timeline) also skips it (fail closed).
 	[[ "${rescope_max_attempts}" =~ ^[1-9][0-9]{0,2}$ ]] || rescope_max_attempts=3
 	if ! jq -n --slurpfile rescope_rec "${rescope_record}" --slurpfile rescope_c "${rescope_comments}" \
 		'[{number: $rescope_rec[0].number, state: "OPEN", body: $rescope_rec[0].body, author: {login: $rescope_rec[0].author},
 		comments: {nodes: [$rescope_c[0][] | {body: (.body // ""), author: {login: (.user.login // "")}, createdAt: .created_at, databaseId: .id}]},
-		timelineItems: {totalCount: 0, nodes: []}}]' > "${rescope_node}" 2>/dev/null; then
+		timelineItems: ($rescope_rec[0].timeline_items // null)}]' > "${rescope_node}" 2>/dev/null; then
 		_heal_rescope_skip "check_failed"
 	fi
 	python3 "${HEAL_PY}" heal-scope rescope-candidates --nodes "${rescope_node}" --login "${rescope_login}" \
@@ -7436,11 +7438,15 @@ _heal_rescope_apply_coverage()
 {
 	local rescope_marker_file="$1" rescope_covers="${RUNTIME_DIR}/heal_rescope_covers.json"
 	local rescope_comment="${RUNTIME_DIR}/heal_rescope_needs_human.md" rescope_marker="" rescope_outside_count=0
+	local rescope_original="${RUNTIME_DIR}/heal_rescope_original_marker.txt" rescope_lost_count=0 rescope_reason_token="outside_scope"
 	local rescope_run_id="${GITHUB_RUN_ID:-0}"
 	[[ "${rescope_run_id}" =~ ^[0-9]{1,20}$ ]] || rescope_run_id=0
-	if [ ! -s "${rescope_marker_file}" ] || ! python3 "${HEAL_PY}" heal-scope-rescope covers --marker-file "${rescope_marker_file}" \
-		--paths-file "${HEAL_RESCOPE_PRIORITY_COPY}" > "${rescope_covers}" 2>/dev/null \
-		|| ! jq -e '(.covered | type == "boolean") and (.outside | type == "array")' "${rescope_covers}" >/dev/null 2>&1; then
+	# The held issue's verified marker (heal-scope-rescope check): every explicit
+	# path it lists must stay, so promoting the held paths never drops one.
+	jq -r '.marker // ""' "${RUNTIME_DIR}/heal_rescope_check.json" > "${rescope_original}" 2>/dev/null || : > "${rescope_original}"
+	if [ ! -s "${rescope_marker_file}" ] || [ ! -s "${rescope_original}" ] || ! python3 "${HEAL_PY}" heal-scope-rescope covers --marker-file "${rescope_marker_file}" \
+		--paths-file "${HEAL_RESCOPE_PRIORITY_COPY}" --original-marker-file "${rescope_original}" > "${rescope_covers}" 2>/dev/null \
+		|| ! jq -e '(.covered | type == "boolean") and (.outside | type == "array") and (.lost | type == "array")' "${rescope_covers}" >/dev/null 2>&1; then
 		_heal_rescope_skip "scope_unresolved"
 	fi
 	if [ "$(jq -r '.covered' "${rescope_covers}")" = "true" ]; then
@@ -7448,18 +7454,26 @@ _heal_rescope_apply_coverage()
 		return 0
 	fi
 	rescope_outside_count="$(jq -r '.outside | length' "${rescope_covers}")"
-	rescope_marker="$(python3 "${HEAL_PY}" heal-scope-rescope marker --outcome needs_human --reason outside_scope \
+	rescope_lost_count="$(jq -r '.lost | length' "${rescope_covers}")"
+	[ "${rescope_outside_count}" != "0" ] || rescope_reason_token="scope_lost"
+	rescope_marker="$(python3 "${HEAL_PY}" heal-scope-rescope marker --outcome needs_human --reason "${rescope_reason_token}" \
 		--paths-file "${HEAL_RESCOPE_PRIORITY_COPY}" --run-id "${rescope_run_id}" 2>/dev/null || true)"
 	if [ -z "${rescope_marker}" ]; then
 		_heal_rescope_skip "marker_unavailable"
 	fi
 	{
-		echo "Workflow failure heal could not re-issue this held heal issue with a wider scope: the scope rendered again from the verified run does not include every path the held plan changes. A maintainer decides whether those paths belong to this fix."
+		echo "Workflow failure heal could not re-issue this held heal issue with a wider scope: the scope rendered again from the verified run does not include every path the held plan changes, or no longer lists every path of this issue's scope. A maintainer decides whether those paths belong to this fix."
 		echo
 		echo "Paths outside the re-rendered scope:"
 		echo
 		# Only path-shaped strings are quoted; anything else is counted, not shown.
 		jq -r '.outside[] | if test("^[A-Za-z0-9._/*?\\[\\]-]{1,400}$") then "- `" + . + "`" else "- (a path with unsupported characters)" end' "${rescope_covers}"
+		if [ "${rescope_lost_count}" != "0" ]; then
+			echo
+			echo "Paths of this issue's scope that the re-rendered scope no longer lists:"
+			echo
+			jq -r '.lost[] | if test("^[A-Za-z0-9._/*?\\[\\]-]{1,400}$") then "- `" + . + "`" else "- (a path with unsupported characters)" end' "${rescope_covers}"
+		fi
 		echo
 		echo "Heal intake run: ${RUN_URL}"
 		echo
@@ -7468,8 +7482,8 @@ _heal_rescope_apply_coverage()
 	if ! gh_retry gh api "repos/${HEAL_SCOPE_RECOVERY_REPO}/issues/${HEAL_SCOPE_RECOVERY_ISSUE}/comments" -F body=@"${rescope_comment}" >/dev/null 2>&1; then
 		_heal_rescope_skip "needs_human_comment_failed"
 	fi
-	tg_send_msg "Workflow failure heal: held heal issue ${HEAL_SCOPE_RECOVERY_URL} changes ${rescope_outside_count} path(s) outside its re-rendered scope, so it was not re-issued; a maintainer decides."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
-	log "heal_rescope issue=${HEAL_SCOPE_RECOVERY_ISSUE} outcome=needs_human reason=outside_scope outside=${rescope_outside_count} fp=${FP}"
+	tg_send_msg "Workflow failure heal: held heal issue ${HEAL_SCOPE_RECOVERY_URL} changes ${rescope_outside_count} path(s) outside its re-rendered scope (${rescope_lost_count} scope path(s) dropped), so it was not re-issued; a maintainer decides."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+	log "heal_rescope issue=${HEAL_SCOPE_RECOVERY_ISSUE} outcome=needs_human reason=${rescope_reason_token} outside=${rescope_outside_count} lost=${rescope_lost_count} fp=${FP}"
 	exit 0
 }
 

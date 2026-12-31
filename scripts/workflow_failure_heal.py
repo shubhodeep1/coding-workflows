@@ -6376,17 +6376,28 @@ def reconstruct_rescope_payload(*, issue: dict[str, Any], pipeline_login: str, s
 	return {"status": "ok", "payload": payload, "expected_fp": fp, "expected_issue": number, "expected_repo": self_repo}
 
 
-def heal_rescope_covers(marker_text: Any, denied: Any) -> dict[str, Any]:
+def heal_rescope_covers(marker_text: Any, denied: Any, original_marker: Any = None) -> dict[str, Any]:
 	"""Whether every denied path is literally in the rendered scope marker's paths=.
 
 	A glob or directory (trailing ``/``) entry always counts as outside, and so
 	does everything when the marker or the denied list is missing (fail closed).
+	With ``original_marker`` (the held issue's verified scope marker), every
+	explicit path it lists must also still be in the rendered marker (``lost``
+	otherwise; an unreadable original counts as not covered): promoting the
+	held paths can push other paths past the 20 explicit slots, and a
+	replacement that lost them would be held again on them (ping-pong).
 	"""
 	match = HEAL_SCOPE_RE.search(marker_text) if isinstance(marker_text, str) else None
 	scope_paths = set(match.group(1).split(",")) if match else set()
 	paths = [path for path in denied if isinstance(path, str)] if isinstance(denied, (list, tuple)) else []
 	outside = [path for path in paths if path.endswith("/") or any(c in path for c in "*?[") or path not in scope_paths]
-	return {"covered": bool(match) and bool(paths) and not outside, "outside": outside}
+	result = {"covered": bool(match) and bool(paths) and not outside, "outside": outside}
+	if original_marker is not None:
+		original = HEAL_SCOPE_RE.search(original_marker) if isinstance(original_marker, str) else None
+		lost = [path for path in original.group(1).split(",")[:-2] if path not in scope_paths] if original else []
+		result["lost"] = lost
+		result["covered"] = result["covered"] and original is not None and not lost
+	return result
 
 
 def carry_heal_scope(*, child_body: str, parent_verification: dict[str, Any]) -> str:
@@ -14739,7 +14750,8 @@ def _cmd_heal_scope_rescope(args: argparse.Namespace) -> int:
 	if args.operation == "covers":
 		paths = _load_json_file(args.paths_file)
 		marker_text = Path(args.marker_file).read_text(encoding="utf-8", errors="replace") if args.marker_file else ""
-		_write_json(heal_rescope_covers(marker_text, paths if isinstance(paths, list) else []))
+		original_text = Path(args.original_marker_file).read_text(encoding="utf-8", errors="replace") if args.original_marker_file else None
+		_write_json(heal_rescope_covers(marker_text, paths if isinstance(paths, list) else [], original_text))
 		return 0
 	issue = _load_json_file(args.issue_json)
 	comments = _load_json_file(args.comments_json) if args.comments_json else []
@@ -17253,6 +17265,8 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--paths-file", default="")
 	p.add_argument("--run-id", default="")
 	p.add_argument("--marker-file", default="")
+	# covers: the held issue's verified scope marker; its explicit paths must stay.
+	p.add_argument("--original-marker-file", default="")
 	p.set_defaults(func=_cmd_heal_scope_rescope)
 
 	p = sub.add_parser("verify-phase-provenance", help="Verify a phase failure report against GitHub-read run, job and comment evidence")
