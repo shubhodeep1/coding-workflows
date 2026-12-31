@@ -1470,13 +1470,16 @@ def test_release_path_checkouts_fetch_only_the_requested_ref() -> None:
 
 def test_release_path_tag_fetches_use_an_explicit_tag_refspec() -> None:
 	# Any `git fetch` on a line (also inside `$(...)`, `timeout`/retry wrappers);
-	# comment and echo lines only mention the command in text.
+	# comment lines and echo lines without a command substitution only mention
+	# the command in text; an echo that runs `$(git fetch ...)` is still checked.
 	fetch_command = re.compile(r"\bgit\s+fetch\b")
 	sources = [RELEASE_PATH_WORKFLOW_DIR / name for name in RELEASE_PATH_CHECKOUTS]
 	sources.append(REPO_ROOT / "scripts" / "rollback_stable.sh")
 	for source in sources:
 		for line_number, line in enumerate(_read(source).splitlines(), start=1):
-			if line.lstrip().startswith(("#", "echo")) or not fetch_command.search(line):
+			stripped = line.lstrip()
+			text_only_echo = stripped.startswith("echo") and "$(" not in line and "`" not in line
+			if stripped.startswith("#") or text_only_echo or not fetch_command.search(line):
 				continue
 			if "--tags" in line:
 				assert "refs/tags/*:refs/tags/*" in line, (
