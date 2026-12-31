@@ -80,7 +80,7 @@ For each finding, propose: which shared module (`scripts/*_helpers.sh` or a new 
 GitHub Actions enforces a hard limit of 21,000 characters per template expression (any single `${{ }}` block, including interpolated `run:` bodies). The runner rejects the entire workflow with `Exceeded max expression length 21000` if any expression exceeds this.
 
 This repo has already hit this limit at least 3 times:
-- `review_autofix.yml` — a step was split after its body hit 24.6 KB.
+- `review_autofix.yml` — the merge-conflict resolver step was split into "Prepare merge-conflict resolver prompt and pre-snapshot" and "Run Codex resolver, validate, stage, commit" after its body hit 24.6 KB.
 - `review_autofix.yml` — a prompt heredoc was moved to an external file under `prompts/`.
 - `orchestrate_poll.yml` — the poll processing body was moved out to `scripts/orchestrate_poll_process.sh`.
 
