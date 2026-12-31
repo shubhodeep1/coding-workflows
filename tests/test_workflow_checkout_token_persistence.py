@@ -95,7 +95,9 @@ def _gh_pat_support_checkouts() -> list[tuple[str, str, str, dict[str, Any]]]:
 					continue
 				if not _is_support_source_path(with_block.get("path")):
 					continue
-				if GH_PAT_TOKEN_MARKER not in str(with_block.get("token", "")):
+				# GitHub resolves secret names case-insensitively, so
+				# `secrets.gh_pat` must be selected too.
+				if GH_PAT_TOKEN_MARKER.lower() not in str(with_block.get("token", "")).lower():
 					continue
 				step_name = step.get("name")
 				if not isinstance(step_name, str) or not step_name:
