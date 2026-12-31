@@ -951,10 +951,10 @@ def test_support_checkouts_do_not_persist_credentials(workflow: str) -> None:
 
 
 # SEC-001 batch d (Refs #12729): the `.codex-workflow-src` GH_PAT support
-# checkouts of orchestrate_poll.yml and review_autofix.yml do not persist the
-# token either. Only the exact path is covered here; the orchestrate_poll
-# `.codex-workflow-src-main` snapshots are a separate batch.
-_NO_PERSIST_CODEX_SRC_CHECKOUT_COUNTS = {"orchestrate_poll.yml": 5, "review_autofix.yml": 6}
+# checkouts of orchestrate_poll.yml and review_autofix.yml, and the
+# orchestrate_poll `.codex-workflow-src-main` snapshots (only read locally,
+# then removed), do not persist the token either.
+_NO_PERSIST_CODEX_SRC_CHECKOUT_COUNTS = {"orchestrate_poll.yml": 7, "review_autofix.yml": 6}
 
 
 @pytest.mark.parametrize("workflow", sorted(_NO_PERSIST_CODEX_SRC_CHECKOUT_COUNTS))
@@ -966,7 +966,7 @@ def test_codex_src_support_checkouts_do_not_persist_credentials(workflow: str) -
 			with_ = step.get("with") or {}
 			if not str(step.get("uses", "")).startswith("actions/checkout@") or with_.get("repository") != SUPPORT_REPO:
 				continue
-			if with_.get("path") != ".codex-workflow-src":
+			if with_.get("path") not in (".codex-workflow-src", ".codex-workflow-src-main"):
 				continue
 			if "secrets.GH_PAT" not in str(with_.get("token", "")):
 				continue
