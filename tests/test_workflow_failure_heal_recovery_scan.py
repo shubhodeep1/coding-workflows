@@ -592,3 +592,15 @@ def test_rescope_scan_posts_no_marker_for_a_superseded_hold() -> None:
 		assert intake_env.exists()
 		assert "heal_scope_recovery outcome=scan reason=rescope_hold_superseded issue=31" in result.stdout
 		assert "posted" not in state and "outcome=failed" not in result.stdout
+
+
+def test_rescope_superseded_hold_gives_the_slot_to_a_later_candidate() -> None:
+	# A superseded hold records nothing, so it must not keep the tick's one
+	# slot: the next held issue is replayed in the same run.
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-superseded-slot-") as tmp_name:
+		result, state, _, intake_env, _ = _run(Path(tmp_name), _rs_state([_rs_held_issue(31), _rs_held_issue(32)]),
+			intake_output="WORKFLOW_HEAL heal_rescope issue=31 outcome=skip reason=hold_superseded fp=x")
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert "reason=rescope_hold_superseded issue=31" in result.stdout
+		assert "WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_ISSUE=32" in intake_env.read_text(encoding="utf-8")
+		assert "posted" not in state

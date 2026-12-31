@@ -622,8 +622,14 @@ while [ "${RESCOPE_ON}" = "true" ] && IFS= read -r -u 4 rescope_candidate; do
 		hold_superseded)
 			# The intake found the listed hold replaced after listing (a newer
 			# plan, a rescope marker or other held paths): a correct decision not
-			# to act, so no failed marker and no attempt are recorded.
+			# to act, so no failed marker and no attempt are recorded. It gives
+			# the tick's slot back (bounded like a deferral), so an issue the
+			# scan keeps listing cannot starve newer held issues.
 			log "heal_scope_recovery outcome=scan reason=rescope_hold_superseded issue=${NUMBER} intake_rc=${INTAKE_RC}"
+			if [ "${DEFERRED}" -lt "${MAX_DEFERRED}" ]; then
+				DEFERRED=$((DEFERRED + 1))
+				PROCESSED=$((PROCESSED - 1))
+			fi
 			continue
 			;;
 		budget_budget_exhausted|budget_failed|comments_unavailable|identity_unavailable|issue_record_missing|issue_unavailable|heal_issue_list_failed)

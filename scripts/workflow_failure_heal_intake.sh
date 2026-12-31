@@ -3936,7 +3936,7 @@ _heal_scope_rescope_evaluate()
 	# shellcheck disable=SC2016  # GraphQL variables, not shell expansions.
 	printf '%s\n' 'query HealRescopeIssue($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){state body lastEditedAt author{login} labels(first:100){nodes{name}} userContentEdits(first:100){totalCount pageInfo{hasNextPage} nodes{editor{login} deletedAt diff}}}}}' > "${rescope_query}"
 	if ! gh_retry gh api graphql -F query=@"${rescope_query}" -f owner="${rescope_repo%%/*}" -f name="${rescope_repo#*/}" -F number="${rescope_issue}" > "${rescope_raw}" 2>/dev/null \
-		|| ! jq -e '.data.repository.issue | type == "object"' "${rescope_raw}" >/dev/null 2>&1; then
+		|| ! jq -e '(.data.repository.issue | type == "object") and ((.errors // []) | length == 0)' "${rescope_raw}" >/dev/null 2>&1; then
 		_heal_rescope_skip "issue_unavailable"
 	fi
 	jq --argjson n "${rescope_issue}" '.data.repository.issue as $i | {number: $n, state: ($i.state // ""), body: ($i.body // ""),
