@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12693,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12693\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12717\",\"pr_number\":12717,\"branch\":\"ai/issue-12693\",\"run_id\":\"52926939864\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52926939864\",\"changed_files\":[\".github/workflows/cancel_on_pr_close.yml\",\".github/workflows/orchestrate.yml\",\".github/workflows/orchestrate_clarify_respond.yml\",\".github/workflows/sync_ai_labels.yml\",\"changelog.d/wfopt-2026-12-31-sec001-checkouts-a.md\"]}",
+  "fingerprint": "f7470704fcf733810b4b2a3163348f434793a7e06d2e8cbbafdb92fcbebecca1",
+  "lineage": {
+    "issue_number": 12693,
+    "parent_ids": [],
+    "pr_number": 12717,
+    "run_id": "52926939864",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52926939864",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12717"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261231083442_c59fe2e021",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12693,
+    "level": "run",
+    "pr_number": 12717,
+    "run_id": "52926939864"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12693: https://github.com/shubhodeep1/coding-workflows/pull/12717",
+  "timestamps": {
+    "created_at": "2026-12-31T08:34:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
