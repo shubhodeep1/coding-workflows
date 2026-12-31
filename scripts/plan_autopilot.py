@@ -77,8 +77,7 @@ with GH_TOKEN (the GH_PAT); listings follow at most PAGE_CAP pages of 100.
              audit at another commit (issue #12682): one compare call, then
              one commits/{sha}/pulls read per commit, at most
              OWN_MAINTENANCE_MAX_COMMITS; a failed read runs the audit.
-             tracking and pulls listings above are reused. Finished check
-             (#12665): only for an ai:validated project with no open
+             Finished check (#12665): only for an ai:validated project with no open
              sub-issue, one GET user (shared with the hold reads) and one
              comments listing per such project; the sub-issue listing also
              runs at MAX_OPEN_PROJECTS or more open when a project carries
@@ -1342,7 +1341,7 @@ def _own_maintenance_only(repo: str, workdir: Path, prior: dict[str, Any], now: 
 	except ReadError as exc:
 		print(f"::warning::plan autopilot own-maintenance check failed: {_one_line(exc, 300)}")
 		return False
-	print(f"plan autopilot: only maintenance PR merges since the audit at {last_sha[:7]}: #{', #'.join(merged) or 'none'}")
+	print(f"plan autopilot: only maintenance PR merges since the audit at {last_sha[:7]}: {', '.join('#' + n for n in merged) or 'none'}")
 	return True
 
 
