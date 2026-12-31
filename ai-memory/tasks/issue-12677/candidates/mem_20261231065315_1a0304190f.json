@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What should happen to this audit issue, now that #11447 already keeps `ai:priority` exempt from the WIP cap even when `PIPELINE_WIP_CAP_EXEMPT_LABELS` is set?\nChoices:\nA) Build nothing; close this issue as not planned. Already delivered by #11447, which made `ai:priority` always exempt whatever the repository variable says. (RECOMMENDED)\nB) Merge the whole default list (`ai:comprehensive-test-pending,ai:priority`) with the variable's labels, so a set variable also keeps `ai:comprehensive-test-pending` exempt. No `PIPELINE_WIP_CAP_EXEMPT_LABELS_MODE` switch; `ai:priority` stays always exempt.\nC) Do as the audit plan says: merge the lists by default and add `PIPELINE_WIP_CAP_EXEMPT_LABELS_MODE=replace`. **Note:** this differs from #11447. Either `replace` holds `ai:priority` items again (undoing #11447), or `replace` can only drop `ai:comprehensive-test-pending`, and you need to say which.",
+  "fingerprint": "970151ea90cf8d1a434c3b6ca53209066b833fe1839ade45de91794f43fe31de",
+  "lineage": {
+    "issue_number": 12677,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52918340549",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52918340549",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261231065315_1a0304190f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12677,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52918340549"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12677 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-31T06:53:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
