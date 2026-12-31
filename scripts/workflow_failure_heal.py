@@ -13536,7 +13536,7 @@ def _heal_scope_closure_run_trust(run: Any, default_branch: str) -> str:
 	return "ok" if head_branch in trusted else "branch_untrusted"
 
 
-def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, closure_enabled: bool = False, default_branch: str = "", closure_exists: Any = None, closure_read_file: Any = None, linked_seeds: Iterable[tuple] = (), closure_exclude: Iterable[str] = ()) -> dict[str, Any]:
+def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, closure_enabled: bool = False, default_branch: str = "", closure_exists: Any = None, closure_read_file: Any = None, linked_seeds: Iterable[tuple] = ()) -> dict[str, Any]:
 	"""Scripts and prompts the failing source runs' steps name (AUD-003).
 
 	For each cached ``(run_file, jobs_file)`` pair, the first failed step
@@ -13556,16 +13556,19 @@ def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: st
 	``closure_read_file`` default to ``exists`` and ``read_file``.
 
 	``linked_seeds`` (linked-run scope, Refs #12667) are
-	``(run_file, jobs_file, step_name, parent_run_id)`` tuples from a valid
-	``linked_scope.json``; with the closure on, each trusted one adds the
+	``(run_file, jobs_file, step_name, parent_run_id[, job_id])`` tuples from a
+	valid ``linked_scope.json``; with the closure on, each trusted one adds the
 	scripts its recorded step names as extra seeds of the same walk (see
-	_heal_scope_source_step_scripts_with_closure). ``closure_exclude`` paths are
-	then dropped from ``closure``. Both default to empty: output unchanged.
+	_heal_scope_source_step_scripts_with_closure). The default (empty) leaves
+	the output unchanged. Paths the scope already carries (step scripts, #8360
+	linked paths) are not removed here: ``closure`` already skips ``paths``, the
+	freeze drops its base paths and the renderer skips a path it has kept, so a
+	#8360 path the freeze cut can still reach the marker through the closure.
 	"""
 	if closure_enabled:
 		return _heal_scope_source_step_scripts_with_closure(pairs, repo=repo, exists=exists, read_file=read_file, default_branch=default_branch,
 			closure_exists=closure_exists or exists, closure_read_file=closure_read_file or read_file,
-			linked_seeds=linked_seeds, closure_exclude=closure_exclude)
+			linked_seeds=linked_seeds)
 	paths: list[str] = []
 	for run_file, jobs_file in pairs:
 		if len(paths) >= HEAL_SCOPE_STEP_SCRIPTS_MAX:
@@ -13587,13 +13590,15 @@ def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: st
 	return {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths)}
 
 
-def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, default_branch: str, closure_exists: Any, closure_read_file: Any, linked_seeds: Iterable[tuple] = (), closure_exclude: Iterable[str] = ()) -> dict[str, Any]:
+def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, default_branch: str, closure_exists: Any, closure_read_file: Any, linked_seeds: Iterable[tuple] = ()) -> dict[str, Any]:
 	"""heal_scope_source_step_scripts with the script closure on (#12242).
 
 	Linked seeds (Refs #12667) follow the parent candidates in ``trusted``: a
 	seed whose parent run is not a cached pair that passed
 	_heal_scope_closure_run_trust is skipped ``parent_skipped``; a seed whose
 	own run fails it is skipped with that reason. Seeds never enter ``paths``.
+	A seed that carries the selected job's id binds its step in that job only
+	(the step may be a cancelled one, which the failed-job binding ignores).
 	"""
 	candidates: list[str] = []
 	trusted: list[str] = []
@@ -13626,7 +13631,7 @@ def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]
 	linked_skipped: list[dict[str, str]] = []
 	for seed in linked_seed_list:
 		try:
-			seed_run_file, seed_jobs_file, seed_step_name, seed_parent_id = seed
+			seed_run_file, seed_jobs_file, seed_step_name, seed_parent_id, *seed_extra = seed
 		except (TypeError, ValueError):
 			continue
 		seed_label = re.sub(r"[^0-9]", "", Path(str(seed_run_file)).name.split("-jobs", 1)[0])[:20] or "0"
@@ -13646,6 +13651,11 @@ def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]
 			linked_skipped.append({"run_id": seed_label, "reason": seed_trust})
 			continue
 		linked_used += 1
+		seed_job_id = seed_extra[0] if seed_extra else None
+		if isinstance(seed_job_id, int) and not isinstance(seed_job_id, bool) and isinstance(seed_jobs, dict) and isinstance(seed_jobs.get("jobs"), list):
+			seed_selected_jobs = [job for job in seed_jobs["jobs"] if isinstance(job, dict) and job.get("id") == seed_job_id]
+			if seed_selected_jobs:
+				seed_jobs = {**seed_jobs, "jobs": seed_selected_jobs}
 		seed_bodies: list[str] = []
 		heal_scope_linked_workflow_paths(seed_run, seed_jobs, repo=repo, exists=exists, read_file=read_file, step_bodies=seed_bodies,
 			step_name_override=seed_step_name if isinstance(seed_step_name, str) and seed_step_name else None)
@@ -13680,10 +13690,6 @@ def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]
 		closure_skipped = "read_cap" if walk["truncated"] else ("read_failed" if closure_unreadable[0] else "none")
 	else:
 		closure_skipped = reasons[0] if reasons else "none"
-	if linked_used > 0:
-		# Dedupe against paths the scope already carries (e.g. #8360 linked paths).
-		closure_excluded = {path for path in closure_exclude or () if isinstance(path, str)}
-		closure = [path for path in closure if path not in closure_excluded]
 	result = {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths),
 		"closure": closure, "closure_reads": walk["reads"], "closure_skipped": closure_skipped}
 	if linked_seed_list:
@@ -13818,7 +13824,10 @@ def heal_linked_scope_runs(*, linked_dir: str, parent_runs: Iterable[Any], paren
 			parent_job = next((job for job in parent_jobs_by_run.get(parent_id, []) if isinstance(job, dict) and str(job.get("id")) == job_id), None)
 			start = _parse_actions_ts(parent_job.get("started_at")) if isinstance(parent_job, dict) else None
 			end = _parse_actions_ts(parent_job.get("completed_at")) if isinstance(parent_job, dict) else None
-			if parent is None or created is None or start is None or end is None or not (start <= created <= end):
+			if parent is None or parent_job is None:
+				# The parent run or job is missing from the cached input, not a timing miss.
+				reason = "malformed"
+			elif created is None or start is None or end is None or not (start <= created <= end):
 				reason = "outside_window"
 			else:
 				parent_actor = parent.get("triggering_actor") if isinstance(parent.get("triggering_actor"), dict) else {}
@@ -14119,27 +14128,20 @@ def _heal_scope_source_step_scripts_cli(args: argparse.Namespace) -> dict[str, A
 					if _HEAL_CLOSURE_PATH_RE.fullmatch(text_name):
 						closure_files.add(text_name)
 		linked_seed_tuples = _heal_linked_scope_seed_tuples(getattr(args, "linked_scope_json", "") or "", getattr(args, "linked_dir", "") or "")
-		closure_exclude_list: list[str] = []
-		if linked_seed_tuples:
-			try:
-				closure_exclude_raw = json.loads(getattr(args, "closure_exclude_json", "") or "[]")
-			except ValueError:
-				closure_exclude_raw = []
-			if isinstance(closure_exclude_raw, list):
-				closure_exclude_list = [path for path in closure_exclude_raw if isinstance(path, str)]
 		return heal_scope_source_step_scripts(pairs, repo=self_repo, exists=_exists, read_file=_read_file, closure_enabled=True,
 			default_branch=str(getattr(args, "default_branch", "") or ""), closure_exists=closure_files.__contains__, closure_read_file=_read_closure_file,
-			linked_seeds=linked_seed_tuples, closure_exclude=closure_exclude_list)
+			linked_seeds=linked_seed_tuples)
 	return heal_scope_source_step_scripts(pairs, repo=self_repo, exists=_exists, read_file=_read_file)
 
 
-def _heal_linked_scope_seed_tuples(linked_scope_path: str, linked_dir: str) -> list[tuple[str, str, str, Any]]:
+def _heal_linked_scope_seed_tuples(linked_scope_path: str, linked_dir: str) -> list[tuple[str, str, str, Any, Any]]:
 	"""Closure seeds from a valid ``linked_scope.json`` (Refs #12667), else ``[]``.
 
 	Only a regular file (not a symlink) whose ``schema`` is
 	HEAL_LINKED_SCOPE_SCHEMA and whose ``runs`` is a list counts. Each entry with
 	an int ``run_id`` and a dict ``step`` whose ``step_name`` is a non-empty
-	string maps to ``linked_dir/run-<id>.json`` and ``-jobs.json``.
+	string maps to ``linked_dir/run-<id>.json`` and ``-jobs.json``, its
+	``parent_run_id`` and the step's ``job_id``.
 	"""
 	if not linked_scope_path or not linked_dir:
 		return []
@@ -14152,7 +14154,7 @@ def _heal_linked_scope_seed_tuples(linked_scope_path: str, linked_dir: str) -> l
 		return []
 	if not isinstance(doc, dict) or doc.get("schema") != HEAL_LINKED_SCOPE_SCHEMA or not isinstance(doc.get("runs"), list):
 		return []
-	seeds: list[tuple[str, str, str, Any]] = []
+	seeds: list[tuple[str, str, str, Any, Any]] = []
 	for entry in doc["runs"]:
 		if not isinstance(entry, dict):
 			continue
@@ -14163,7 +14165,7 @@ def _heal_linked_scope_seed_tuples(linked_scope_path: str, linked_dir: str) -> l
 		step_name = step.get("step_name")
 		if not isinstance(step_name, str) or not step_name:
 			continue
-		seeds.append((str(Path(linked_dir, f"run-{run_id}.json")), str(Path(linked_dir, f"run-{run_id}-jobs.json")), step_name, entry.get("parent_run_id")))
+		seeds.append((str(Path(linked_dir, f"run-{run_id}.json")), str(Path(linked_dir, f"run-{run_id}-jobs.json")), step_name, entry.get("parent_run_id"), step.get("job_id")))
 	return seeds
 
 
@@ -16814,14 +16816,13 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--default-branch", default="")
 	# linked-scope (Refs #12667): cached linked runs, the parents' cached run / jobs
 	# JSON (paired by position), the parent log map and the room left in runs=.
-	# step-scripts reuses --linked-dir with --linked-scope-json / --closure-exclude-json.
+	# step-scripts reuses --linked-dir with --linked-scope-json.
 	p.add_argument("--linked-dir", default="")
 	p.add_argument("--parent-run-json", action="append", default=[])
 	p.add_argument("--parent-jobs-json", action="append", default=[])
 	p.add_argument("--parent-log-map", default="")
 	p.add_argument("--max-runs", type=int, default=HEAL_LINKED_SCOPE_MAX_RUNS)
 	p.add_argument("--linked-scope-json", default="")
-	p.add_argument("--closure-exclude-json", default="[]")
 	p.add_argument("--marker-file", default="")
 	p.add_argument("--input-json", default="")
 	p.add_argument("--body-file", default="")

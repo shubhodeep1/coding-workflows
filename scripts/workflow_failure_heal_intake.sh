@@ -5143,7 +5143,7 @@ _heal_scope_source_step_scripts()
 		step_helpers_args+=(--closure-enabled true --default-branch "${script_closure_default_branch}")
 		# Linked-run scope (Refs #12667): qualifying linked runs seed the same walk.
 		if [ -f "${RUNTIME_DIR:-}/linked_scope.json" ] && [ ! -L "${RUNTIME_DIR:-}/linked_scope.json" ] && [ -s "${RUNTIME_DIR:-}/linked_scope.json" ]; then
-			step_helpers_args+=(--linked-scope-json "${RUNTIME_DIR:-}/linked_scope.json" --linked-dir "${RUNTIME_DIR:-}/linked_runs" --closure-exclude-json "${LINKED_SCOPE_PATHS_JSON:-[]}")
+			step_helpers_args+=(--linked-scope-json "${RUNTIME_DIR:-}/linked_scope.json" --linked-dir "${RUNTIME_DIR:-}/linked_runs")
 		fi
 	fi
 	if [ "${#step_helpers_logs[@]}" -gt 0 ]; then
@@ -5240,6 +5240,8 @@ CLOSURE_SCOPE_RESERVE="$((10#${CLOSURE_SCOPE_RESERVE}))"
 # non-empty, so with the switch off or nothing linked the snapshot is
 # byte-identical. linked_runs repeats the 3-ref cap after the parent refs; the
 # self-repo render input appends both, the consumer render input never reads them.
+# linked_workflows take what is left of $linked_room after the step scripts and
+# the #8360 linked paths, so the subject reserve and the 20 cap still hold.
 jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	--argjson failing_tests "${FAILING_TESTS_JSON}" \
 	--argjson engine_runs "${ENGINE_SCOPE_RUNS_JSON:-[]}" \
@@ -5266,7 +5268,10 @@ jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	+ ((($ARGS.named.closure_paths // []) - $base - [$crash] - $step_kept)[:20] as $cp | if ($cp | length) > 0 then {closure_paths: $cp, closure_reserve: ($ARGS.named.closure_reserve // 10)} else {} end)
 	+ (($ARGS.named.suspect_files // [])[:8] as $sf | if ($sf | length) > 0 then {suspect_files: $sf} else {} end)
 	+ ((($runs + $engine_runs + $blocker_runs) | unique) as $parent_runs
-		| (($ARGS.named.linked_workflows // []) as $lw | if ($lw | length) > 0 then {linked_workflows: $lw} else {} end)
+		| (($base + (($linked_paths - $base)[:$linked_room])) as $self_kept
+			| ([$linked_room - (($self_kept | length) - ($base | length)), 0] | max) as $lw_room
+			| ((($ARGS.named.linked_workflows // []) - $self_kept - [$crash] - $step_kept)[:$lw_room]) as $lw
+			| if ($lw | length) > 0 then {linked_workflows: $lw} else {} end)
 		+ (((($ARGS.named.linked_runs // []) - $parent_runs)[: ([3 - ($parent_runs | length), 0] | max)]) as $lr | if ($lr | length) > 0 then {linked_runs: $lr} else {} end))
 	+ {crash_file: $crash, runs: (($runs + $engine_runs + $blocker_runs) | unique), self_workflows: ($base + (($linked_paths - $base)[:$linked_room])), consumer_workflows: $consumer_workflows, changed_files: $changed, failing_tests: $failing_tests}' > "${SCOPE_INPUTS_FROZEN}" \
 	&& jq -e '(.runs | type == "array") and (.changed_files | type == "array") and (.self_workflows | type == "array") and (.consumer_workflows | type == "array")' "${SCOPE_INPUTS_FROZEN}" >/dev/null 2>&1 \

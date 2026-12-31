@@ -19683,10 +19683,21 @@ def test_step_scripts_closure_seeds_from_linked_scope(tmp_path: Path) -> None:
 	assert seeded["paths"] == baseline["paths"]
 	assert seeded["closure"] == ["scripts/memory_helpers.sh", "scripts/ai_memory_lib.py"]
 	assert seeded["linked_seeds"] == {"used": 1, "skipped": []}
-	# Dedupe against paths the scope already carries.
-	excluded = _lrs_step_scripts(root, sha, staged, "--linked-scope-json", str(scope_file), "--linked-dir", staged["linked_dir"],
-		"--closure-exclude-json", json.dumps(["scripts/memory_helpers.sh"]))
-	assert excluded["closure"] == ["scripts/ai_memory_lib.py"]
+	# A seed binds its step in the selected job only: a second callee job with a
+	# same-named failed step does not take the binding from the cancelled step.
+	assert linked_scope["runs"][0]["step"]["job_id"] == _LRS_LINKED_JOB_ID
+	two_root = tmp_path / "repo-two-jobs"
+	two_tree = {**_LRS_MEMORY_TREE, "scripts/other.sh": "echo other\n", _LRS_CALLEE_WF: _LRS_MEMORY_TREE[_LRS_CALLEE_WF]
+		+ f"  other:\n    runs-on: ubuntu-latest\n    steps:\n      - name: {_LRS_STEP}\n        run: bash scripts/other.sh\n"}
+	two_sha = _sss_git_repo(two_root, two_tree)
+	two_jobs = _lrs_linked_jobs()
+	two_jobs["jobs"].append({"id": 7, "name": "maintenance / other", "status": "completed", "conclusion": "failure",
+		"steps": [{"name": _LRS_STEP, "status": "completed", "conclusion": "failure"}]})
+	two_dir = tmp_path / "two-jobs"
+	two_dir.mkdir()
+	two_staged = _lrs_stage(two_dir, [(_lrs_linked_run(), two_jobs)])
+	bound = _lrs_step_scripts(two_root, two_sha, two_staged, "--linked-scope-json", str(scope_file), "--linked-dir", two_staged["linked_dir"])
+	assert bound["closure"] == ["scripts/memory_helpers.sh", "scripts/ai_memory_lib.py"], bound
 	# End to end: the self-repo render input carries both workflows, both scripts and the linked ref.
 	data = {"crash_file": "", "runs": [f"{SELF_REPO}:{_LRS_PARENT_ID}", linked_scope["runs"][0]["ref"]],
 		"workflow_paths": [_LRS_PARENT_WF, _LRS_LINKED_WF, _LRS_CALLEE_WF], "changed_files": [], "failing_tests": {"names": [], "files": []},
