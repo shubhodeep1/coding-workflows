@@ -1380,6 +1380,58 @@ def test_heal_prompt_allowlists_match_collector():
 	assert f're.fullmatch(r"{kind.group(1)}", heal_kind)' in analyzer_text
 
 
+# ---------- pre-push gate timing passthrough (wfopt-2026-12-31-2, Refs #12731) ----------
+
+_PREPUSH_TIMING_FIELDS = {
+	"prepush_elapsed_secs": 700,
+	"prepush_run1_secs": 600,
+	"prepush_repair_secs": 50,
+	"prepush_run2_secs": 0,
+	"prepush_timeout_secs": 600,
+	"prepush_hit_timeout": True,
+}
+
+
+def test_normalized_run_view_passes_through_prepush_gate_timing():
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, **_PREPUSH_TIMING_FIELDS})
+	assert {key: view[key] for key in _PREPUSH_TIMING_FIELDS} == _PREPUSH_TIMING_FIELDS
+	for bad in (True, False, "5", -1, analyzer.PREPUSH_GATE_TIMING_SECS_MAX + 1, 1.0, None, [1]):
+		bad_view = analyzer._normalized_run_view({"run_id": 1, **dict(_PREPUSH_TIMING_FIELDS, prepush_run1_secs=bad)})
+		assert "prepush_run1_secs" not in bad_view, bad
+		assert bad_view["prepush_run2_secs"] == 0
+	capped = analyzer._normalized_run_view(
+		{"run_id": 1, "prepush_elapsed_secs": analyzer.PREPUSH_GATE_TIMING_SECS_MAX}
+	)
+	assert capped["prepush_elapsed_secs"] == analyzer.PREPUSH_GATE_TIMING_SECS_MAX
+	# prepush_hit_timeout needs a real bool and a valid prepush_timeout_secs.
+	for bad_flag in (1, 0, "true", None):
+		flag_view = analyzer._normalized_run_view({"run_id": 1, **dict(_PREPUSH_TIMING_FIELDS, prepush_hit_timeout=bad_flag)})
+		assert "prepush_hit_timeout" not in flag_view, bad_flag
+	no_timeout = dict(_PREPUSH_TIMING_FIELDS)
+	no_timeout.pop("prepush_timeout_secs")
+	no_timeout_view = analyzer._normalized_run_view({"run_id": 1, **no_timeout})
+	assert "prepush_hit_timeout" not in no_timeout_view
+	bad_timeout_view = analyzer._normalized_run_view({"run_id": 1, **dict(_PREPUSH_TIMING_FIELDS, prepush_timeout_secs="600")})
+	assert "prepush_hit_timeout" not in bad_timeout_view
+	plain = analyzer._normalized_run_view({"run_id": 1})
+	assert not any(key in plain for key in _PREPUSH_TIMING_FIELDS)
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", **_PREPUSH_TIMING_FIELDS}]}}
+	)
+	assert {key: context["failing_runs"][0][key] for key in _PREPUSH_TIMING_FIELDS} == _PREPUSH_TIMING_FIELDS
+
+
+def test_prepush_gate_timing_bound_matches_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	secs_max = re.search(r"^PREPUSH_GATE_TIMING_SECS_MAX = ([0-9_]+)$", collector_text, re.MULTILINE)
+	assert secs_max is not None
+	assert int(secs_max.group(1)) == analyzer.PREPUSH_GATE_TIMING_SECS_MAX
+	for field_name in _PREPUSH_TIMING_FIELDS:
+		assert f'"{field_name}"' in collector_text, field_name
+
+
 # ---------- prepush_unverified_reasons passthrough (Refs #12360) ----------
 
 
