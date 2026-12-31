@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_autopilot.py:2804-2808 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: A dispatch failure sets `state[\"error\"]` (cmd_dispatch, lines 2758-2761 / 2760-2761). `next_state()` then skips copying `state.decisions.decision_issues` into the marker because of the condition `if audit.get(\"completed\") and not state.get(\"error\")`, so the `guard_hold_ids` written this run (lines 2380-2382, 2521) is not saved.\n  WHY: The marker is stale, so the next run treats the hold as legacy state without `guard_hold_ids` and does not release it. The reviewers disagree on severity: openai_gpt-6-luna rated it MAJOR. z-ai_glm-5_3-flash rated it NIT: the same skip already applies to `human_only_ids`, `auto_hash` and `member_qids`, the failure fails closed, and the release is only delayed by one cycle. The higher severity is used here. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 checked the same pass-1 finding and dismissed it as existing fail-closed behaviour.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): agents.d/12671-guard-hold-release.md, line 2, \"Tests:\" list | HARDENING_RISK_SCORE: 1\n  PROBLEM: The list leaves out test_guard_hold_released_in_a_refused_run_keeps_its_origin. It also does not say that a hold released and then held again in a refused or truncated run keeps its guard origin.\n  WHY: Suggested fix: add the test name, plus one clause noting that the re-held hold stays in guard_hold_ids (about 1 line).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_autopilot.py:next_state(), lines 2804-2808; cmd_dispatch(), lines 2758-2761 | severity=MAJOR | confidence=5\n  PROBLEM: A dispatch failure prevents the newly written decision state, including `guard_hold_ids`, from being copied into the status issue marker.\n  WHY: `cmd_dispatch()` sets `state[\"error\"]` on `ReadError`. `next_state()` then skips updating `data[\"decision_issues\"]` because it requires `not state.get(\"error\")`. The stale marker makes a later run treat the hold as legacy state without `guard_hold_ids`, so the hold is not released.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/plan_autopilot.py:next_state() lines 2804-2808 (condition `if audit.get(\"completed\") and not state.get(\"error\")`), interacting with the new `guard_hold_ids` written by `run_decisions`/`_auto_decide_write` (lines 2380-2382, 2521) | severity=NIT | confidence=4\n  PROBLEM: When a later stage sets `state.error` (for example a dispatch failure at lines 2760-2761), `next_state` skips copying `state.decisions.decision_issues`, so this run's `guard_hold_ids` is not saved. The next run sees state without the field and releases nothing. The same skip already applies to `human_only_ids`, `auto_hash` and `member_qids`.\n  WHY: There is no incorrect behaviour: the release is delayed by one cycle and the hold stays sticky, which is the documented fail-closed direction.\n- HARDENING (not a finding): scripts/plan_autopilot.py, next_state() line 2804 | HARDENING_RISK_SCORE: 1\n  PROBLEM: When a run errors, all of this run's decision-issue auto fields are dropped (this predates the PR).\n  WHY: No fix recommended, because changing what gets rolled back would alter the pre-#12598 error contract (0 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "aaee3314eb3f236c545ec4e868aa28ea620d2c24b7c825cf9b9d391a15cedd2d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12687,
+    "run_id": "52925840795",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52925840795",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231081120_d8ccea0885",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12687,
+    "run_id": "52925840795"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T08:11:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
