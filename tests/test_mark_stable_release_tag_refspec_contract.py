@@ -1393,11 +1393,176 @@ def test_full_clone_release_jobs_have_room_for_the_checkout() -> None:
 		for job_name, job in jobs.items():
 			full_clone = any(
 				isinstance(step, dict) and str(step.get("uses", "")).startswith("actions/checkout")
-				and str((step.get("with") or {}).get("fetch-depth")) == "0"
+				# Issue #12640: the release jobs now fetch the requested ref's whole
+				# history (depth 1000000) instead of every branch (depth 0); both
+				# still need room for the clone.
+				and str((step.get("with") or {}).get("fetch-depth")) in {"0", "1000000"}
 				for step in job.get("steps") or []
 			)
 			if full_clone:
 				assert job.get("timeout-minutes", 360) >= 10, f"{name} jobs.{job_name}: a full clone needs timeout-minutes >= 10"
+
+
+# Issue #12640: the promotion, release and rollback checkouts fetch only the
+# requested ref (with its whole history and tags), never every branch.
+RELEASE_PATH_WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
+RELEASE_PATH_PAT_TOKEN = "${{ secrets.GH_PAT || github.token }}"
+RELEASE_PATH_CHECKOUTS = {
+	"promote-main-to-stable.yml": [
+		("promote", "Checkout stable (full history)", "stable", RELEASE_PATH_PAT_TOKEN),
+	],
+	"test-and-mark-stable.yml": [
+		("resolve-version", "Checkout repository", "${{ github.sha }}", None),
+		("validate", "Checkout repository", "${{ github.sha }}", None),
+		("release", "Checkout source branch", "${{ github.sha }}", RELEASE_PATH_PAT_TOKEN),
+	],
+	"mark-stable.yml": [
+		("resolve-version", "Checkout repository", "${{ needs.source.outputs.branch }}", None),
+		("validate", "Checkout repository", "${{ needs.source.outputs.branch }}", None),
+		("release", "Checkout source branch", "${{ github.sha }}", RELEASE_PATH_PAT_TOKEN),
+	],
+	"rollback-stable.yml": [
+		("rollback", "Checkout repository", None, RELEASE_PATH_PAT_TOKEN),
+	],
+}
+RELEASE_PATH_RESOLVE_STEPS = {
+	"promote-main-to-stable.yml": "Resolve version (compute next minor if not provided)",
+	"test-and-mark-stable.yml": "Resolve version tag",
+	"mark-stable.yml": "Resolve version tag",
+}
+RELEASE_PATH_TAG_FETCH = "git fetch --force origin '+refs/tags/*:refs/tags/*'"
+
+
+def test_release_path_checkouts_fetch_only_the_requested_ref() -> None:
+	import yaml
+
+	for name, expected in RELEASE_PATH_CHECKOUTS.items():
+		text = _read(RELEASE_PATH_WORKFLOW_DIR / name)
+		jobs = yaml.safe_load(text)["jobs"]
+		for job_name, job in jobs.items():
+			for step in job.get("steps") or []:
+				if isinstance(step, dict) and str(step.get("uses", "")).startswith("actions/checkout"):
+					assert str((step.get("with") or {}).get("fetch-depth", 1)) != "0", (
+						f"{name} jobs.{job_name} {step.get('name')!r}: fetch-depth 0 fetches every branch (issue #12640)"
+					)
+		for job_name, step_name, ref, token in expected:
+			checkouts = [
+				step for step in jobs[job_name]["steps"]
+				if isinstance(step, dict) and step.get("name") == step_name
+				and str(step.get("uses", "")).startswith("actions/checkout")
+			]
+			assert len(checkouts) == 1, f"{name} jobs.{job_name}: expected one {step_name!r} checkout"
+			step = checkouts[0]
+			with_ = step.get("with") or {}
+			assert with_.get("fetch-depth") == 1000000, f"{name} jobs.{job_name}: fetch-depth must be 1000000"
+			assert with_.get("fetch-tags") is True, f"{name} jobs.{job_name}: fetch-tags must be true"
+			assert step.get("timeout-minutes") == 5, f"{name} jobs.{job_name}: the checkout needs a 5-minute step timeout"
+			assert with_.get("ref") == ref, f"{name} jobs.{job_name}: the checkout ref must not change"
+			assert with_.get("token") == token, f"{name} jobs.{job_name}: the checkout token must not change"
+		commented = re.findall(
+			r"# Issue #12640: never `fetch-depth: 0` here\.[^\n]*(?:\n[ ]*#[^\n]*)*\n[ ]*- name: ([^\n]+)",
+			text,
+		)
+		assert commented == [step_name for _, step_name, _, _ in expected], (
+			f"{name}: every release-path checkout carries the issue #12640 comment"
+		)
+
+
+def test_release_path_tag_fetches_use_an_explicit_tag_refspec() -> None:
+	fetch_command = re.compile(r"^\s*(?:\|\|\s+)?(?:if\s+)?(?:!\s+)?git\s+fetch\b")
+	sources = [RELEASE_PATH_WORKFLOW_DIR / name for name in RELEASE_PATH_CHECKOUTS]
+	sources.append(REPO_ROOT / "scripts" / "rollback_stable.sh")
+	for source in sources:
+		for line_number, line in enumerate(_read(source).splitlines(), start=1):
+			if not fetch_command.match(line):
+				continue
+			if "--tags" in line:
+				assert "refs/tags/*:refs/tags/*" in line, (
+					f"{source.name}:{line_number}: a bare `git fetch --tags` also fetches every branch (issue #12640)"
+				)
+			assert not re.search(r"git\s+fetch\s+(?:--\S+\s+)*origin\s*(?:$|2>|>|;)", line), (
+				f"{source.name}:{line_number}: a git fetch without a refspec fetches every branch (issue #12640)"
+			)
+	for name, step_name in RELEASE_PATH_RESOLVE_STEPS.items():
+		script = _workflow_step_script(_read(RELEASE_PATH_WORKFLOW_DIR / name), step_name)
+		assert RELEASE_PATH_TAG_FETCH in script, f"{name} {step_name!r}: must refresh tags with the explicit tag refspec"
+		assert "fetch_attempt" in script, f"{name} {step_name!r}: keep the bounded tag-fetch retry loop"
+	fetch_main = _workflow_step_script(_read(RELEASE_PATH_WORKFLOW_DIR / "promote-main-to-stable.yml"), "Fetch latest main")
+	assert "git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'" in fetch_main
+	rollback_script = _read(REPO_ROOT / "scripts" / "rollback_stable.sh")
+	assert "git fetch --quiet --force origin '+refs/tags/*:refs/tags/*'" in rollback_script
+
+
+def _release_path_git_env() -> dict[str, str]:
+	return _clean_bash_environment(
+		GIT_CONFIG_GLOBAL=os.devnull,
+		GIT_CONFIG_NOSYSTEM="1",
+		GIT_AUTHOR_NAME="t",
+		GIT_AUTHOR_EMAIL="t@example.invalid",
+		GIT_COMMITTER_NAME="t",
+		GIT_COMMITTER_EMAIL="t@example.invalid",
+		GIT_TERMINAL_PROMPT="0",
+	)
+
+
+def test_requested_ref_clone_resolves_the_same_tags_as_a_full_clone() -> None:
+	env = _release_path_git_env()
+	script = _workflow_step_script(_read(RELEASE_PATH_WORKFLOW_DIR / "test-and-mark-stable.yml"), "Resolve version tag")
+	tag_fetch = re.search(r"git fetch --force origin '\+refs/tags/\*:refs/tags/\*'", script)
+	assert tag_fetch is not None
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+
+		def git(cwd: Path, *args: str) -> str:
+			return subprocess.run(
+				["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True, env=env,
+			).stdout.strip()
+
+		src = root / "src"
+		src.mkdir()
+		git(src, "-c", "init.defaultBranch=main", "init", "-q")
+		for index, tag in enumerate(("v1.0.0", "v1.0.1")):
+			(src / "f.txt").write_text(f"{index}\n", encoding="utf-8")
+			git(src, "add", "-A")
+			git(src, "commit", "-q", "-m", tag)
+			git(src, "tag", "-a", tag, "-m", tag)
+		git(src, "branch", "stable")
+		(src / "f.txt").write_text("main\n", encoding="utf-8")
+		git(src, "commit", "-q", "-am", "main only")
+		git(src, "tag", "-a", "v1.1.0", "-m", "main only")
+		git(src, "checkout", "-q", "--orphan", "ai-memory")
+		(src / "memory.txt").write_text("memory\n", encoding="utf-8")
+		git(src, "add", "-A")
+		git(src, "commit", "-q", "-m", "unrelated")
+		git(src, "checkout", "-q", "main")
+		bare = root / "remote.git"
+		subprocess.run(["git", "clone", "-q", "--bare", str(src), str(bare)], check=True, capture_output=True, env=env)
+		remote_url = bare.resolve().as_uri()
+
+		full = root / "full"
+		subprocess.run(["git", "clone", "-q", remote_url, str(full)], check=True, capture_output=True, env=env)
+		git(full, "checkout", "-q", "stable")
+		full_merged = git(full, "tag", "--merged", "HEAD").splitlines()
+		full_tags = git(full, "tag", "--list").splitlines()
+
+		# What actions/checkout does with ref: stable, fetch-depth: 1000000,
+		# fetch-tags: true (the remote keeps the default +refs/heads/* refspec).
+		clone = root / "clone"
+		clone.mkdir()
+		git(clone, "-c", "init.defaultBranch=main", "init", "-q")
+		git(clone, "remote", "add", "origin", remote_url)
+		git(clone, "fetch", "-q", "--depth=1000000", "origin", "+refs/heads/stable:refs/remotes/origin/stable")
+		git(clone, "checkout", "-q", "-B", "stable", "refs/remotes/origin/stable")
+		subprocess.run(["bash", "-c", tag_fetch.group(0)], cwd=clone, check=True, capture_output=True, env=env)
+
+		assert git(clone, "branch", "-r").split() == ["origin/stable"], "the tag fetch must not bring any branch"
+		assert git(clone, "rev-parse", "--is-shallow-repository") == "false"
+		assert git(clone, "tag", "--merged", "HEAD").splitlines() == full_merged == ["v1.0.0", "v1.0.1"]
+		assert git(clone, "tag", "--list").splitlines() == full_tags, "collision checks need every tag"
+
+		# The bare `--tags` form the issue replaced brings every branch back.
+		subprocess.run(["git", "fetch", "-q", "--tags", "--force", "origin"], cwd=clone, check=True, capture_output=True, env=env)
+		assert "origin/ai-memory" in git(clone, "branch", "-r").split()
 
 
 PREFLIGHT_SCRIPT = REPO_ROOT / "scripts" / "release_tag_preflight.sh"
