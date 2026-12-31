@@ -2432,6 +2432,63 @@ def test_wip_cap_starvation_switches_off_keep_legacy_output() -> None:
 	assert _wip_cap_lines(exempt) == ["PIPELINE_WIP_CAP outcome=skipped issue=123 in_flight=unknown cap=2 reason=priority_exempt"]
 
 
+def test_wip_cap_idle_default_covers_lease_waiters_and_hold_labels() -> None:
+	"""#12676: lease waiters and PRs parked on a hold label are idle by default, after the same wait."""
+	parked = {n: (("ai:merge-lease-wait",) if n % 2 else ("ai:needs-human",)) for n in range(4, 24)}
+	old = _pulls(*range(1, 24), labels=parked, updated_at={n: _hours_ago(48) for n in parked})
+	result = _wip_helper(WIP_CHECK, pulls=old, env={"PIPELINE_WIP_CAP": "5"})
+	assert "rc=1 reason=slot_free in_flight=3 cap=5" in result.stdout, result.stdout
+	assert "PIPELINE_WIP_CAP outcome=pass issue=123 in_flight=3 cap=5 reason=slot_free idle_excluded=20" in result.stdout
+	# The same PRs updated within the idle-hours window still count.
+	recent = _pulls(*range(1, 24), labels=parked, updated_at={n: _hours_ago(1) for n in parked})
+	held = _wip_helper(WIP_CHECK, pulls=recent, env={"PIPELINE_WIP_CAP": "5"})
+	assert "rc=0 reason=cap_reached in_flight=23 cap=5" in held.stdout, held.stdout
+	assert "reason=cap_reached idle_excluded=0" in held.stdout, held.stdout
+	# An explicit label list without the lease label keeps lease waiters counted.
+	custom = _wip_helper(WIP_CHECK, pulls=old, env={"PIPELINE_WIP_CAP": "5", "PIPELINE_WIP_IDLE_PR_LABELS": "ai:review-blocked"})
+	assert "rc=0 reason=cap_reached in_flight=23 cap=5" in custom.stdout, custom.stdout
+	# PIPELINE_WIP_IDLE_PR_HOURS=0 keeps the legacy count and line.
+	off = _wip_helper(WIP_CHECK, pulls=old, env={"PIPELINE_WIP_CAP": "5", "PIPELINE_WIP_IDLE_PR_HOURS": "0"})
+	assert "rc=0 reason=cap_reached in_flight=23 cap=5" in off.stdout, off.stdout
+	assert "idle_excluded=" not in off.stdout
+	# The two hold labels are idle by default too.
+	hold_labels = _pulls(1, 2, 3, labels={2: ("ai:destructive-blocked",), 3: ("ai:scope-blocked",)},
+		updated_at={2: _hours_ago(48), 3: _hours_ago(48)})
+	holds = _wip_helper(WIP_CHECK, pulls=hold_labels)
+	assert "rc=1 reason=slot_free in_flight=1 cap=2" in holds.stdout, holds.stdout
+	assert "reason=slot_free idle_excluded=2" in holds.stdout, holds.stdout
+	# A listing of 100 or more PRs still fails open, labelled or not.
+	many = {n: ("ai:merge-lease-wait",) for n in range(4, 101)}
+	truncated = _wip_helper(WIP_CHECK, pulls=_pulls(*range(1, 101), labels=many,
+		updated_at={n: _hours_ago(48) for n in many}), env={"PIPELINE_WIP_CAP": "5"})
+	assert "rc=1 reason=in_flight_lookup_failed" in truncated.stdout, truncated.stdout
+
+
+def test_wip_cap_hold_comment_names_idle_labels() -> None:
+	"""#12676: the hold comment names the idle labels and window the in-flight count leaves out."""
+	def body(reason: str, env: dict | None = None) -> str:
+		snippet = (f'PIPELINE_WIP_HOLD_REASON={reason} PIPELINE_WIP_HOLD_IN_FLIGHT=2 PIPELINE_WIP_HOLD_CAP=2 '
+			'PIPELINE_WIP_HOLD_QUEUED=1 pipeline_wip_cap_hold_comment owner/repo 123')
+		result = _queue_helper(snippet, graphql=None, pulls=_pulls(1), env={"COMMENTS_RESPONSE": "[]", **(env or {})})
+		return result.stdout + "\n".join(_wip_calls(result))
+
+	for reason, headline in (("cap_reached", "pipeline pull requests are already in review or CI (cap 2)"),
+		("queue_waiting", "plus 1 older held issues fill the cap (2)")):
+		text = body(reason)
+		assert headline in text, (reason, text)
+		assert "`ai:merge-lease-wait`" in text and "`ai:needs-human`" in text and "`ai:scope-blocked`" in text, (reason, text)
+		assert "not updated for 24 hours are not counted." in text, (reason, text)
+		off = body(reason, {"PIPELINE_WIP_IDLE_PR_HOURS": "0"})
+		assert headline in off, (reason, off)
+		assert "ai:merge-lease-wait" not in off and "not updated for" not in off, (reason, off)
+		custom = body(reason, {"PIPELINE_WIP_IDLE_PR_LABELS": "stuck", "PIPELINE_WIP_IDLE_PR_HOURS": "6"})
+		assert "labelled `stuck` and not updated for 6 hours are not counted." in custom, (reason, custom)
+		assert "ai:merge-lease-wait" not in custom, (reason, custom)
+	# Backticks in a configured label cannot leave the code span.
+	quoted = body("cap_reached", {"PIPELINE_WIP_IDLE_PR_LABELS": "a`b"})
+	assert "labelled `ab` and not updated" in quoted, quoted
+
+
 def test_wip_cap_starvation_vars_wired_in_workflows() -> None:
 	names = ("PIPELINE_WIP_IDLE_PR_HOURS", "PIPELINE_WIP_IDLE_PR_LABELS", "PIPELINE_WIP_MAX_HOLD_HOURS",
 		"PIPELINE_WIP_AGED_OVERFLOW")
