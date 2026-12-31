@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan for issue #12653: rewrite the smoke canary\n\n**Planning ref:** `main` at `73d3b40b3332d42dd2df10039514d6496bc662d5`. Integration branch mismatch: `unknown`; there is no integration branch for this issue.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: data-only canary file edit; no workflow depends on this file's content on main\n\n## Functions or modules to implement\n- None. The only change is to the content of one data file.\n- Replace the whole of `tests/e2e_smoke_canary.txt` with exactly these lines, each ending in LF, so the file ends with a newline:\n  1. `status: ok`\n  2. `run_id: alt-52907899689`\n  3. `updated-by: ai-pipeline`\n- The current content is `status: ok` followed by `decompose-run: 41445772297`. Remove the `decompose-run:` line completely.\n\n## Data structures affected\n- None.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Line endings and trailing newline\n- Chosen: LF line endings, and a trailing newline after the last line.\n- Alternatives considered: no trailing newline; CRLF line endings.\n- Why: the sibling template `tests/e2e_smoke_canary_spec.txt` and the current canary both use LF with a trailing newline. That matches the byte-for-byte convention used by the canary contract.\n\n### D2 \u2014 Use the run ID exactly as given\n- Chosen: write `alt-52907899689` exactly as the issue gives it.\n- Alternatives considered: change it to a number-only ID.\n- Why: the issue fully specifies the content. The number-only check in `tests/test_e2e_editor_smoke_canary.py` only runs when `E2E_PHASE_4B_INVOKED=1` is set, which happens in the release-gate phase, not in a normal CI run.\n\n## Security considerations\n- No trust boundary, endpoint, secret or money state is touched. The change is a plain-text test fixture.\n- Abuse case: none. The file is not executed or sourced by anything.\n\n## Potential risks or edge cases\n- Conflict (low risk): the issue's `run_id` is not a number, while the release-gate canary test expects a number-only `E2E_EXPECTED_RUN_ID`. That gate fetches the canary from its own PR, not from this file on `main`, so this edit does not affect it.\n- Do not leave a stray blank line or trailing spaces in the file.\n\n## Testing considerations\n- `tests/test_e2e_editor_smoke_canary.py` skips unless the `E2E_*` environment variables are set, so CI stays green.\n- Check the edit with `cat -A tests/e2e_smoke_canary.txt`. The output should be exactly three lines, each ending in `$`.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: the issue fully specifies one file's exact content and limits changes to that file. There is nothing to expand or reduce: changelog entries, fragments and tests are not needed for a fixture content update.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-31T05:32:09Z newest=2026-12-31T05:31:28Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"data-only canary file edit; no workflow depends on this file's content on main\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "284d35161d2ac4d1b90c9a8814626fdff2524c0d7f15b8bea42c9dda9e13e228",
+  "lineage": {
+    "issue_number": 12653,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52909106765",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52909106765",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12653"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261231053815_592bdfe28b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12653,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52909106765"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #12653",
+  "timestamps": {
+    "created_at": "2026-12-31T05:38:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
