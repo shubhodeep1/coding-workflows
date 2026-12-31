@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #12743 item 2: \"Restore `tests/test_workflow_checkout_credentials.py`\", verified by `python -m pytest tests/test_workflow_checkout_credentials.py`; the changelog fragment names the same file\n  expected_change_site: tests/test_workflow_checkout_credentials.py (or point changelog.d/wfopt-2026-12-31-checkout-credentials-test.md and the acceptance rows at tests/test_workflow_checkout_token_persistence.py)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR diff does not create tests/test_workflow_checkout_credentials.py, and a glob of tests/test_workflow_checkout_*.py finds only test_workflow_checkout_integration_ref_audit.py and test_workflow_checkout_token_persistence.py. The guard behaviour is in tests/test_workflow_checkout_token_persistence.py (widened selector, empty allowlist, floor of 40, offender message). changelog.d/wfopt-2026-12-31-checkout-credentials-test.md line 2 still names the missing path. The pre-push gate reports `tests_file_missing`. Follow-up #12747 tracks this. Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP: Requirement: Issue #12743 item 2 \"Restore `tests/test_workflow_checkout_credentials.py`\", verified by `python -m pytest tests/test_workflow_checkout_credentials.py`; the changelog fragment changelog.d/wfopt-2026-12-31-checkout-credentials-test.md (line 2) names that file.\n  Expected change site: tests/test_workflow_checkout_credentials.py, or point the fragment and acceptance rows at tests/test_workflow_checkout_token_persistence.py.\n  Evidence of absence: The PR diff does not create the file. The guard is in tests/test_workflow_checkout_token_persistence.py (lines 57-67, 99, 103-108, 50, 40, 158, 174). Only the file name and the release note are wrong. Follow-up #12747 tracks it.\n  SEVERITY: NIT, ISSUE_CONFIDENCE: 4\n- HARDENING: tests/test_workflow_checkout_token_persistence.py module docstring, lines 18 and 21\n  Issue: The docstring does not say the match is case-insensitive and accepts the `secrets['GH_PAT']` index form.\n  Suggested fix: On line 18, add \"(case-insensitive; dot or ``secrets['GH_PAT']`` index form)\". About 1 line changed.\n  HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP: Requirement: Issue #12743 item 2 and the acceptance table, \"Restore `tests/test_workflow_checkout_credentials.py`\", verified by `python -m pytest tests/test_workflow_checkout_credentials.py`. The changelog fragment changelog.d/wfopt-2026-12-31-checkout-credentials-test.md also names that file.\n  Expected change site: tests/test_workflow_checkout_credentials.py, or the fragment and acceptance rows pointing at the file that holds the guard.\n  Evidence of absence: The PR diff never creates that file. The guard is in tests/test_workflow_checkout_token_persistence.py. Only the file name and the fragment's reference differ. Follow-up #12747 tracks the fragment wording.\n  SEVERITY: NIT, ISSUE_CONFIDENCE: 4\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: \"Restore `tests/test_workflow_checkout_credentials.py`\" and verify it with `python -m pytest tests/test_workflow_checkout_credentials.py`.\n  Expected change site: tests/test_workflow_checkout_credentials.py and changelog.d/wfopt-2026-12-31-checkout-credentials-test.md.\n  Evidence of absence: The guard is in tests/test_workflow_checkout_token_persistence.py, but the requested test file is not added. The requested pytest command targets a missing file, and the changelog at line 2 still names the missing path.\n  SEVERITY: NIT, ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP (reported as skipped with deferral): Requirement: \"Restore `tests/test_workflow_checkout_credentials.py`\". The guard lives in the renamed tests/test_workflow_checkout_token_persistence.py. Follow-up #12747 already tracks this, and the stale path in changelog.d/wfopt-2026-12-31-checkout-credentials-test.md line 2 is tracked there too. No confidence or severity stated.\n- No other findings. Verification notes: GH_PAT_TOKEN_INDEX_RE (line 44) applied to the lowercased token_text (lines 103-108) is correct. The four persist-credentials: false hunks are unchanged.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "99147829eb8565f67271b836965ca1f0eb18ae9d62c798184cbe61e8ed71214b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12745,
+    "run_id": "53054330795",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53054330795",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231233658_42530071ef",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12745,
+    "run_id": "53054330795"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T23:36:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
