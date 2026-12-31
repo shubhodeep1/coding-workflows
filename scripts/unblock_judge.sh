@@ -139,12 +139,15 @@
 # exactly `<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=<n> -->`), unless a body
 # line routes it `pr_branch` (`<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=<n>
 # route=pr_branch ...`, a must-fix blocker, #12533). An unblock follow-up wins
-# over a findings issue; the instructions are commented on the oldest match
-# and nothing is created. Issue items never take this match.
+# over a findings issue; the instructions are commented on the newest match
+# (the one the review loop keeps appending to) and nothing is created. Issue
+# items never take this match, nor does a follow-up whose op body carries an
+# `Integration branch:` line (#11795: branch readers read the issue body only).
 # Log keys: UNBLOCK_JUDGE item=<n> op=create_issue outcome=deduped|dedupe_comment_failed existing=<m>,
 # UNBLOCK_JUDGE item=<n> op=create_issue outcome=followup_merged_into_existing existing=<m>,
 # UNBLOCK_JUDGE item=<n> op=create_issue outcome=dedupe_comment_failed existing=<m> match=review_findings,
 # UNBLOCK_JUDGE item=<n> op=followup_lookup outcome=none|failed|truncated [reason=login_unknown],
+# UNBLOCK_JUDGE item=<n> op=followup_lookup outcome=review_findings_skipped existing=<m> reason=integration_branch,
 # UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED (default true; #10383; `false` off, any
 # other value off with a warning; also read by scripts/unblock_actions.py):
 # a standalone trusted PR's `descope` / `operator_step` fix-up carries
@@ -2529,7 +2532,8 @@ unblock_send_heal_report()
 # `<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=<n> -->`; both must match exactly,
 # and one routed `pr_branch` (`<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=<n>
 # route=pr_branch ...`, a must-fix blocker held on the PR, #12533) is skipped.
-# An unblock follow-up (marker or legacy first line) takes precedence.
+# An unblock follow-up (marker or legacy first line, oldest) takes precedence;
+# among findings issues the newest wins, as in review_apply_fixes.sh.
 # Prints `<number>\t<unblock|review_findings>`, or nothing when none matched;
 # the number also goes to followup_existing.txt and the kind to
 # followup_existing_kind.txt.
@@ -2562,7 +2566,7 @@ unblock_followup_existing()
 			([$own[] | select(.title == $review_title)
 				| select((.lines | index([$review_marker])) != null)
 				| select(any(.lines[]; startswith($review_pr_branch)) | not)
-				| .number] | min)
+				| .number] | max)
 		else null end) as $review
 		| if $unblock != null then "\($unblock)\tunblock"
 		elif $review != null then "\($review)\treview_findings"
@@ -2729,6 +2733,15 @@ unblock_run_ops()
 					followup_found="${followup_out%%$'\t'*}"
 					followup_match="unblock"
 					[ "${followup_out#*$'\t'}" = "review_findings" ] && followup_match="review_findings"
+					# A follow-up routed to a project integration branch (#11795) keeps
+					# its own issue: the branch readers read only an issue body, never a
+					# comment, so the findings issue would plan it on the default branch.
+					if [ "${followup_rc}" -eq 0 ] && [ "${followup_match}" = "review_findings" ] \
+						&& jq -e --argjson i "${idx}" '(.ops[$i].body // "") | split("\n") | any(.[]; test("^\\s*(-\\s*)?(\\*\\*)?Integration branch:"))' "${ops_file}" >/dev/null 2>&1; then
+						unblock_log "item=${ITEM} op=followup_lookup outcome=review_findings_skipped existing=${followup_found} reason=integration_branch"
+						followup_found=""
+						followup_match="unblock"
+					fi
 					if [ "${followup_rc}" -eq 0 ] && [ "${followup_match}" = "review_findings" ] && [[ "${followup_found}" =~ ^[1-9][0-9]*$ ]]; then
 						# The PR's open review-findings follow-up takes the instructions.
 						if gh api "repos/${REPOSITORY}/issues/${followup_found}/comments" \
