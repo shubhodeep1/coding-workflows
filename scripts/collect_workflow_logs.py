@@ -406,12 +406,17 @@ PREPUSH_RESOLVER_SCOPE_FALLBACK_LINE = re.compile(
 # (PREPUSH_GATE_TIMING_RUN_FIELDS).
 PREPUSH_GATE_TIMING_PREFIX = "PREPUSH_TEST_GATE phase="
 PREPUSH_GATE_TIMING_LINE = re.compile(
-    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?PREPUSH_TEST_GATE "
+    r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z )?PREPUSH_TEST_GATE "
     r"phase=(?!resolver(?:_detail)? )[a-z][a-z0-9_]{0,31} outcome=[a-z_]{1,40} "
     r"(?:[!-~]{1,400} ){0,40}?elapsed_secs=([!-~]{1,32}) run1_secs=([!-~]{1,32}) "
     r"repair_secs=([!-~]{1,32}) run2_secs=([!-~]{1,32}) timeout_secs=([!-~]{1,32})$"
 )
 PREPUSH_GATE_TIMING_VALUE_RE = re.compile(r"[0-9]{1,12}")
+# The gates' repair loop adds every re-run into run2_secs and writes
+# `repair=ran_x<N>` (N turns) on the final line, so run2_secs is one run only
+# when N < 2 (review_autofix_step_prepush_test_gate.sh /
+# implement_step_prepush_test_gate.sh persist loops).
+PREPUSH_GATE_TIMING_REPAIR_TURNS_RE = re.compile(r" repair=ran_x([0-9]{1,6})(?![0-9])")
 PREPUSH_GATE_TIMING_SECS_MAX = 86400
 PREPUSH_GATE_TIMING_MAX_LINE_BYTES = 4096
 PREPUSH_GATE_TIMING_MAX_LINES_PER_RUN = 5000
@@ -1214,11 +1219,14 @@ def _cached_heal_prompt(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return _sanitized_heal_prompt(row.get("heal_prompt"))
 
 
-def _prepush_gate_hit_timeout(fields: dict[str, Any]) -> bool | None:
+def _prepush_gate_hit_timeout(fields: dict[str, Any], run2_single_run: bool = True) -> bool | None:
     """Derive prepush_hit_timeout from sanitized timing ints (Refs #12731).
 
     None when prepush_timeout_secs is missing; True when it is > 0 and a
-    present prepush_run1_secs or prepush_run2_secs is >= it; else False.
+    present prepush_run1_secs (or, when run2_single_run, prepush_run2_secs)
+    is >= it; else False. With the repair loop's two or more turns,
+    run2_secs is the sum of the re-runs, not one run, so it is not compared
+    with the per-run timeout (run2_single_run=False).
     Bash SECONDS granularity can report a run killed at the timeout as
     timeout - 1, which then reads as not timed out; the issue asks for >=.
     """
@@ -1227,21 +1235,26 @@ def _prepush_gate_hit_timeout(fields: dict[str, Any]) -> bool | None:
         return None
     if timeout_secs <= 0:
         return False
-    for run_field in ("prepush_run1_secs", "prepush_run2_secs"):
+    run_fields = ("prepush_run1_secs", "prepush_run2_secs") if run2_single_run else ("prepush_run1_secs",)
+    for run_field in run_fields:
         run_secs = fields.get(run_field)
         if type(run_secs) is int and run_secs >= timeout_secs:
             return True
     return False
 
 
-def _sanitized_prepush_gate_timing(value: Any) -> dict[str, Any] | None:
+def _sanitized_prepush_gate_timing(value: Any, run2_single_run: bool | None = None) -> dict[str, Any] | None:
     """Rebuild the flat pre-push gate timing fields (Refs #12731).
 
     Keeps only PREPUSH_GATE_TIMING_INT_FIELDS whose value is an int (not a
     bool) in 0..PREPUSH_GATE_TIMING_SECS_MAX, and derives prepush_hit_timeout
-    again (a stored bool is never trusted). Other keys are ignored. Returns
-    None when no int field survives. Shared by the log parser and every cache
-    path (cached data is untrusted).
+    again. Other keys are ignored. Returns None when no int field survives.
+    Shared by the log parser and every cache path (cached data is untrusted).
+    The parser passes run2_single_run from the line's `repair=` token. Cache
+    paths (None) cannot see that token, so run2_secs counts only when the
+    stored prepush_hit_timeout is exactly True: a stored bool can lower the
+    flag but never raise it above what the int fields support, and the
+    parser's own output derives to the same value again.
     """
     if not isinstance(value, dict):
         return None
@@ -1252,7 +1265,9 @@ def _sanitized_prepush_gate_timing(value: Any) -> dict[str, Any] | None:
             timing[field_name] = field_value
     if not timing:
         return None
-    hit_timeout = _prepush_gate_hit_timeout(timing)
+    if run2_single_run is None:
+        run2_single_run = value.get("prepush_hit_timeout") is True
+    hit_timeout = _prepush_gate_hit_timeout(timing, run2_single_run)
     if hit_timeout is not None:
         timing["prepush_hit_timeout"] = hit_timeout
     return timing
@@ -5010,7 +5025,10 @@ def _prepush_gate_timing_from_full_logs(full_logs: Any) -> dict[str, Any] | None
             if PREPUSH_GATE_TIMING_VALUE_RE.fullmatch(raw_value) is None:
                 continue
             parsed_timing[field_name] = min(int(raw_value), PREPUSH_GATE_TIMING_SECS_MAX)
-        return _sanitized_prepush_gate_timing(parsed_timing)
+        # run2_secs is one run unless the repair loop ran two or more turns.
+        turns_match = PREPUSH_GATE_TIMING_REPAIR_TURNS_RE.search(last_match.string, 0, last_match.start(1))
+        run2_single_run = turns_match is None or int(turns_match.group(1)) < 2
+        return _sanitized_prepush_gate_timing(parsed_timing, run2_single_run)
     except Exception:  # noqa: BLE001
         return None
 

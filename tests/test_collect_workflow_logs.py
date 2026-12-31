@@ -7145,6 +7145,22 @@ def test_prepush_gate_timing_parsed_from_full_logs():
 	assert _pgt(timed_out_run1) == dict(_PGT_IMPLEMENT_FIELDS, prepush_run1_secs=600, prepush_hit_timeout=True)
 	timed_out_run2 = _PGT_REVIEW.replace("run2_secs=60", "run2_secs=950")
 	assert _pgt(timed_out_run2) == dict(_PGT_REVIEW_FIELDS, prepush_run2_secs=950, prepush_hit_timeout=True)
+	# The repair loop sums its re-runs into run2_secs: with two or more turns
+	# run2_secs is not one run, so it never sets prepush_hit_timeout alone.
+	multi_turn = _PGT_REVIEW.replace("repair=applied_ok", "repair=ran_x2;_no_progress").replace("run2_secs=60", "run2_secs=1000")
+	assert _pgt(multi_turn) == dict(_PGT_REVIEW_FIELDS, prepush_run2_secs=1000, prepush_hit_timeout=False)
+	multi_turn_run1 = multi_turn.replace("run1_secs=200", "run1_secs=900")
+	assert _pgt(multi_turn_run1) == dict(
+		_PGT_REVIEW_FIELDS, prepush_run1_secs=900, prepush_run2_secs=1000, prepush_hit_timeout=True
+	)
+	one_turn = _PGT_REVIEW.replace("repair=applied_ok", "repair=ran_x1").replace("run2_secs=60", "run2_secs=950")
+	assert _pgt(one_turn) == dict(_PGT_REVIEW_FIELDS, prepush_run2_secs=950, prepush_hit_timeout=True)
+	# Cache paths keep the parser's decision: a stored False is not raised by
+	# a summed run2_secs, a stored True still needs run2_secs >= timeout_secs.
+	multi_turn_fields = _pgt(multi_turn)
+	assert collector._cached_prepush_gate_timing(multi_turn_fields) == multi_turn_fields
+	assert collector._cached_prepush_gate_timing(_pgt(timed_out_run2)) == _pgt(timed_out_run2)
+	assert collector._cached_prepush_gate_timing(dict(multi_turn_fields, prepush_hit_timeout="true"))["prepush_hit_timeout"] is False
 	zero_timeout = _PGT_IMPLEMENT.replace("timeout_secs=600", "timeout_secs=0")
 	assert _pgt(zero_timeout) == dict(_PGT_IMPLEMENT_FIELDS, prepush_timeout_secs=0, prepush_hit_timeout=False)
 	legacy = "PREPUSH_TEST_GATE phase=review outcome=pass initial=pass failures=0 inherited=0 mode=repair repair=none selected=3 ran=3 not_run=0"
