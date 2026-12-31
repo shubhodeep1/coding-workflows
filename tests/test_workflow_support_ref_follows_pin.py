@@ -922,3 +922,29 @@ def test_validate_heal_report_support_checkout_is_verified_before_use() -> None:
 	script = str(user["run"])
 	assert "${{" not in script
 	assert '=~ ^[0-9a-f]{40}$ ]]' in script and "git -C .codex-workflow-src rev-parse HEAD" in script and '"${SCRIPT_REF' in script
+
+
+# SEC-001 (Refs #12695): a GH_PAT support checkout must not leave the token in
+# the checkout's .git/config, where later agent or PR-derived steps can read
+# it. Nothing runs network git in these directories (only a local rev-parse),
+# so no step needs the persisted credential.
+_NO_PERSIST_SUPPORT_CHECKOUT_COUNTS = {"clarify.yml": 4, "plan.yml": 4, "implement.yml": 8}
+
+
+@pytest.mark.parametrize("workflow", sorted(_NO_PERSIST_SUPPORT_CHECKOUT_COUNTS))
+def test_support_checkouts_do_not_persist_credentials(workflow: str) -> None:
+	data = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))
+	matched = 0
+	for job_name, job in data["jobs"].items():
+		for step in job.get("steps", []):
+			with_ = step.get("with") or {}
+			if not str(step.get("uses", "")).startswith("actions/checkout@") or with_.get("repository") != SUPPORT_REPO:
+				continue
+			if with_.get("path") not in (".codex-workflow-src", ".codex-workflow-src-main"):
+				continue
+			if "secrets.GH_PAT" not in str(with_.get("token", "")):
+				continue
+			assert with_.get("persist-credentials") is False, (workflow, job_name, step.get("name"))
+			assert "filter" not in with_, (workflow, job_name, step.get("name"))
+			matched += 1
+	assert matched == _NO_PERSIST_SUPPORT_CHECKOUT_COUNTS[workflow], (workflow, matched)
