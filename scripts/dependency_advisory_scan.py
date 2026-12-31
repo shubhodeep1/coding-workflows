@@ -896,7 +896,9 @@ def run_scan(
 	all_findings: list[dict[str, Any]] = []
 	per_lockfile: dict[str, list[dict[str, Any]]] = {}
 	for item in scanned:
-		remaining = RUN_DEADLINE_SECONDS - (clock() - started)
+		# Hold back the GitHub write-phase reserve so a slow registry phase
+		# stops early instead of spending the time the write phase needs.
+		remaining = RUN_DEADLINE_SECONDS - (clock() - started) - GITHUB_PHASE_RESERVE_SECONDS
 		if remaining <= 1:
 			# Keep the one-line-per-lockfile contract on an early stop.
 			for other in scanned:
