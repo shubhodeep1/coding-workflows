@@ -273,6 +273,20 @@
 #                                         (default empty, which rejects a recovery_scan report)
 #   WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_ISSUE  recovery_scan only: that heal issue's number in
 #                                         this repository (default empty, which rejects)
+#                                         rescope_scan (P3, Refs #12667) is set only by the same
+#                                         scan for a held heal issue whose scope verifies; it is
+#                                         accepted only on a `schedule` event, for a workflow_run
+#                                         report, with HEAL_SCOPE_RECOVERY_ENABLED and
+#                                         HEAL_SCOPE_RESCOPE_ENABLED on, and reuses the two
+#                                         EXPECTED_* values above (else reason=rescope_scan_invalid)
+#   HEAL_SCOPE_RESCOPE_ENABLED            default on (P3). Unset, empty or "true" (any letter
+#                                         case) accepts rescope_scan; "false" rejects it, and
+#                                         any other value also rejects it with a warning
+#   HEAL_RESCOPE_PRIORITY_PATHS_FILE      rescope_scan only (default empty, which rejects): a
+#                                         regular, non-symlink file of at most 64 KiB holding a
+#                                         JSON array of 1-50 strings, the held plan's denied
+#                                         paths; they go first in the re-rendered scope, which
+#                                         keeps only paths its own derivation produced
 #   WORKFLOW_HEAL_REPORT_IDENTITY_FILE    0600 file holding the report's OIDC token
 #                                         (default ${RUNTIME_DIR}/report_identity.jwt)
 #   WORKFLOW_HEAL_REPORT_IDENTITY_STATE   present | absent | malformed (default absent),
@@ -394,6 +408,19 @@ case "${SCOPE_RECOVERY_SWITCH,,}" in
 		;;
 esac
 unset SCOPE_RECOVERY_SWITCH
+# Heal plan-hold rescope (P3, Refs #12667): on by default; "false" turns it off
+# and any other value also turns it off with a warning (the value is not
+# echoed). See _heal_scope_rescope_evaluate.
+SCOPE_RESCOPE_SWITCH="${HEAL_SCOPE_RESCOPE_ENABLED-}"
+case "${SCOPE_RESCOPE_SWITCH,,}" in
+	''|true) SCOPE_RESCOPE_ENABLED="true" ;;
+	false) SCOPE_RESCOPE_ENABLED="false" ;;
+	*)
+		SCOPE_RESCOPE_ENABLED="false"
+		echo "::warning::WORKFLOW_HEAL heal_rescope outcome=skip reason=invalid_switch" >&2
+		;;
+esac
+unset SCOPE_RESCOPE_SWITCH
 # Linked-run scope (P1, Refs #12667): on by default; "false" turns it off and
 # any other value also turns it off with a warning (the value is not echoed).
 # See _heal_scope_linked_run_scope.
@@ -585,7 +612,7 @@ case "${REQUIRE_REPORT_AUTH,,}" in
 esac
 REPORT_ORIGIN="${WORKFLOW_HEAL_REPORT_ORIGIN:-${GITHUB_EVENT_NAME:-repository_dispatch}}"
 case "${REPORT_ORIGIN}" in
-	repository_dispatch|workflow_run|workflow_dispatch|recovery_scan) ;;
+	repository_dispatch|workflow_run|workflow_dispatch|recovery_scan|rescope_scan) ;;
 	# Unknown origins take the strictest path.
 	*) REPORT_ORIGIN="repository_dispatch" ;;
 esac
@@ -819,6 +846,11 @@ REPORT_AUTH=""
 # the payload; a schedule event cannot be produced by a dispatch.
 RECOVERY_SCAN_EXPECTED_FP="${WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_FP:-}"
 RECOVERY_SCAN_EXPECTED_ISSUE="${WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_ISSUE:-}"
+# rescope_scan (P3): set only by the origin gate below; HEAL_RESCOPE_ACTIVE only
+# by _heal_scope_rescope_evaluate.
+HEAL_RESCOPE_ORIGIN="false"
+HEAL_RESCOPE_ACTIVE="false"
+HEAL_RESCOPE_PRIORITY_COPY="${RUNTIME_DIR}/rescope_priority_paths.json"
 case "${REPORT_ORIGIN}" in
 	recovery_scan)
 		if [ "${GITHUB_EVENT_NAME:-}" != "schedule" ] || [ "${SCOPE_RECOVERY_ENABLED}" != "true" ] \
@@ -828,6 +860,31 @@ case "${REPORT_ORIGIN}" in
 			_report_auth_reject "recovery_scan_invalid"
 		fi
 		REPORT_AUTH="reconstructed"
+		;;
+	rescope_scan)
+		# Heal plan-hold rescope (P3, Refs #12667): the scan rebuilt this
+		# workflow_run report from the run read through the API for a held,
+		# scope-verified heal issue. The same reconstructed rules apply (the
+		# fingerprint and the duplicate decision must equal the scan's values),
+		# and only _heal_scope_rescope_evaluate may turn it into a replacement.
+		if [ "${GITHUB_EVENT_NAME:-}" != "schedule" ] || [ "${SCOPE_RECOVERY_ENABLED}" != "true" ] \
+			|| [ "${SCOPE_RESCOPE_ENABLED}" != "true" ] \
+			|| ! [[ "${RECOVERY_SCAN_EXPECTED_FP}" =~ ^[0-9a-f]{64}$ ]] \
+			|| ! [[ "${RECOVERY_SCAN_EXPECTED_ISSUE}" =~ ^[1-9][0-9]*$ ]] \
+			|| [ "${SOURCE_KIND}" != "workflow_run" ]; then
+			_report_auth_reject "rescope_scan_invalid"
+		fi
+		# The held paths: a bounded JSON array of strings, copied before use.
+		HEAL_RESCOPE_PRIORITY_SOURCE="${HEAL_RESCOPE_PRIORITY_PATHS_FILE:-}"
+		if [ -z "${HEAL_RESCOPE_PRIORITY_SOURCE}" ] || [ -L "${HEAL_RESCOPE_PRIORITY_SOURCE}" ] || [ ! -f "${HEAL_RESCOPE_PRIORITY_SOURCE}" ] \
+			|| [ "$(wc -c < "${HEAL_RESCOPE_PRIORITY_SOURCE}" 2>/dev/null || echo 65537)" -gt 65536 ] \
+			|| ! jq -c 'if type == "array" and length > 0 and length <= 50 and all(.[]; type == "string" and length > 0 and length <= 400) then . else error("invalid") end' \
+				"${HEAL_RESCOPE_PRIORITY_SOURCE}" > "${HEAL_RESCOPE_PRIORITY_COPY}" 2>/dev/null; then
+			rm -f "${HEAL_RESCOPE_PRIORITY_COPY}"
+			_report_auth_reject "rescope_scan_invalid"
+		fi
+		REPORT_AUTH="reconstructed"
+		HEAL_RESCOPE_ORIGIN="true"
 		;;
 	workflow_run)
 		REPORT_AUTH="event"
@@ -3778,6 +3835,147 @@ _heal_scope_recovery_evaluate()
 	return 0
 }
 
+# --- Heal plan-hold rescope (P3, Refs #12667) ---------------------------------
+# A rescope_scan replay (HEAL_RESCOPE_ORIGIN=true) of a held heal issue whose
+# scope verifies. On eligibility the duplicate decision becomes an open, like
+# heal-scope recovery: the budget re-runs without the original and the
+# HEAL_SCOPE_RECOVERY_* state is set, so the existing replacement helpers
+# (scope guard, dedup-gate exemption, _heal_scope_recovery_finalize) accept it;
+# _open_issue then files the replacement only when every held path is in the
+# re-rendered scope. Every skip logs `heal_rescope issue=<n> outcome=skip
+# reason=<token>` and exits 0 (the scan records the attempt).
+# §14 audit: the heal issue list carries no body edit history, no comments and
+# no token identity, so this adds one GraphQL issue read (with its edit
+# history), one paginated comments read and, only when no earlier /user result
+# exists, one /user read.
+
+# The budget re-run without the original. A copy of the argument filter in
+# _heal_scope_recovery_evaluate (kept in step by a contract test), so the
+# recovery path stays unchanged: --issues-json is swapped, and the cause,
+# red-main and heal-of-heal keys, which are not caps, are dropped.
+_heal_scope_rescope_budget()
+{
+	local rescope_issues="$1" rescope_decision="$2"
+	local rescope_budget_args=() rescope_arg_index=0
+	while [ "${rescope_arg_index}" -lt "${#BUDGET_ARGS[@]}" ]; do
+		if [ "${BUDGET_ARGS[${rescope_arg_index}]}" = "--issues-json" ]; then
+			rescope_budget_args+=(--issues-json "${rescope_issues}")
+			rescope_arg_index=$((rescope_arg_index + 2))
+			continue
+		fi
+		case "${BUDGET_ARGS[${rescope_arg_index}]}" in
+			--cause|--cause-window-days)
+				rescope_arg_index=$((rescope_arg_index + 2))
+				continue
+				;;
+			--red-main-group)
+				rescope_arg_index=$((rescope_arg_index + 2))
+				continue
+				;;
+			--red-main-test-group)
+				rescope_arg_index=$((rescope_arg_index + 2))
+				continue
+				;;
+			--report-issue)
+				rescope_arg_index=$((rescope_arg_index + 2))
+				continue
+				;;
+		esac
+		rescope_budget_args+=("${BUDGET_ARGS[${rescope_arg_index}]}")
+		rescope_arg_index=$((rescope_arg_index + 1))
+	done
+	python3 "${HEAL_PY}" budget "${rescope_budget_args[@]}" > "${rescope_decision}" 2>/dev/null
+}
+
+_heal_rescope_skip()
+{
+	log "heal_rescope issue=${RECOVERY_SCAN_EXPECTED_ISSUE} outcome=skip reason=$1 fp=${FP}"
+	exit 0
+}
+
+_heal_scope_rescope_evaluate()
+{
+	local rescope_issue rescope_repo rescope_url rescope_login rescope_reason rescope_action
+	local rescope_query="${RUNTIME_DIR}/heal_rescope_issue_query.graphql"
+	local rescope_raw="${RUNTIME_DIR}/heal_rescope_issue_raw.json"
+	local rescope_record="${RUNTIME_DIR}/heal_rescope_issue.json"
+	local rescope_comments="${RUNTIME_DIR}/heal_rescope_comments.json"
+	local rescope_check="${RUNTIME_DIR}/heal_rescope_check.json"
+	local rescope_issues="${RUNTIME_DIR}/heal_issues_rescope.json"
+	local rescope_decision="${RUNTIME_DIR}/decision_rescope.json"
+	if [ "${SCOPE_RECOVERY_ENABLED,,}" != "true" ] || [ "${SCOPE_RESCOPE_ENABLED,,}" != "true" ]; then
+		_heal_rescope_skip "rescope_disabled"
+	fi
+	[ "${ACTION}" = "duplicate" ] || _heal_rescope_skip "decision_mismatch"
+	# The same match preconditions as _heal_scope_recovery_evaluate: only a
+	# fingerprint match on the issue itself may be replaced.
+	case "$(jq -r '.match // ""' "${DECISION_FILE}")" in
+		reissue|cause|heal_source|red_main_group) _heal_rescope_skip "decision_mismatch" ;;
+	esac
+	rescope_issue="$(jq -r '.existing_issue // ""' "${DECISION_FILE}")"
+	rescope_repo="$(jq -r '.existing_repo // ""' "${DECISION_FILE}")"
+	[ -n "${rescope_repo}" ] || rescope_repo="${SELF_REPO}"
+	rescope_url="$(jq -r '.existing_url // ""' "${DECISION_FILE}")"
+	if ! [[ "${rescope_issue}" =~ ^[1-9][0-9]*$ ]] || [ "${rescope_issue}" != "${RECOVERY_SCAN_EXPECTED_ISSUE}" ] || [ "${rescope_repo}" != "${SELF_REPO}" ]; then
+		_heal_rescope_skip "decision_mismatch"
+	fi
+	if ! jq -e --argjson n "${rescope_issue}" --arg r "${rescope_repo}" \
+		'[.[] | select(.number == $n and (.repository // "") == $r)] | first | type == "object"' "${ISSUES_FILE}" >/dev/null 2>&1; then
+		_heal_rescope_skip "issue_record_missing"
+	fi
+	# Every candidate below is a /user result for the intake's own token.
+	rescope_login="${PROVENANCE_LOGIN:-}"
+	[ -n "${rescope_login}" ] || rescope_login="${HEAL_TRUSTED_AUTHOR:-}"
+	if [ -z "${rescope_login}" ]; then
+		rescope_login="$(gh_retry gh api --method GET user --jq '.login // empty' 2>/dev/null || true)"
+	fi
+	[ -n "${rescope_login}" ] || _heal_rescope_skip "identity_unavailable"
+	# shellcheck disable=SC2016  # GraphQL variables, not shell expansions.
+	printf '%s\n' 'query HealRescopeIssue($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){state body lastEditedAt author{login} labels(first:100){nodes{name}} userContentEdits(first:100){totalCount pageInfo{hasNextPage} nodes{editor{login} deletedAt diff}}}}}' > "${rescope_query}"
+	if ! gh_retry gh api graphql -F query=@"${rescope_query}" -f owner="${rescope_repo%%/*}" -f name="${rescope_repo#*/}" -F number="${rescope_issue}" > "${rescope_raw}" 2>/dev/null \
+		|| ! jq -e '.data.repository.issue | type == "object"' "${rescope_raw}" >/dev/null 2>&1; then
+		_heal_rescope_skip "issue_unavailable"
+	fi
+	jq --argjson n "${rescope_issue}" '.data.repository.issue as $i | {number: $n, state: ($i.state // ""), body: ($i.body // ""),
+		author: ($i.author.login // ""), last_edited_at: $i.lastEditedAt, labels: [($i.labels.nodes // [])[] | .name? | strings],
+		edits: $i.userContentEdits.nodes, edits_total: $i.userContentEdits.totalCount, edits_has_next_page: $i.userContentEdits.pageInfo.hasNextPage}' \
+		"${rescope_raw}" > "${rescope_record}"
+	if ! gh_retry gh api --method GET --paginate "repos/${rescope_repo}/issues/${rescope_issue}/comments" -F per_page=100 \
+		--jq '.[] | {id, body: (.body // ""), user: (.user // {})}' 2>/dev/null \
+		| jq -s '.' > "${rescope_comments}" 2>/dev/null \
+		|| ! jq -e 'type == "array"' "${rescope_comments}" >/dev/null 2>&1; then
+		_heal_rescope_skip "comments_unavailable"
+	fi
+	if ! python3 "${HEAL_PY}" heal-scope-rescope check --issue-json "${rescope_record}" --comments-json "${rescope_comments}" \
+		--pipeline-login "${rescope_login}" > "${rescope_check}" 2>/dev/null; then
+		_heal_rescope_skip "check_failed"
+	fi
+	if [ "$(jq -r '.eligible // false' "${rescope_check}")" != "true" ]; then
+		rescope_reason="$(jq -r '.reason // "unknown"' "${rescope_check}" | tr -cd 'a-z_' | head -c 40)"
+		_heal_rescope_skip "${rescope_reason:-unknown}"
+	fi
+	jq --argjson n "${rescope_issue}" --arg r "${rescope_repo}" \
+		'[.[] | select((.number == $n and (.repository // "") == $r) | not)]' "${ISSUES_FILE}" > "${rescope_issues}"
+	_heal_scope_rescope_budget "${rescope_issues}" "${rescope_decision}" || _heal_rescope_skip "budget_failed"
+	rescope_action="$(jq -r '.action // "unknown"' "${rescope_decision}" | tr -cd 'a-z_' | head -c 40)"
+	[ "${rescope_action}" = "open" ] || _heal_rescope_skip "budget_${rescope_action:-unknown}"
+	DECISION_FILE="${rescope_decision}"
+	ACTION="open"
+	GEN="$(jq -r '.gen // 1' "${DECISION_FILE}")"
+	ROOT="$(jq -r '.root // ""' "${DECISION_FILE}")"
+	[ -n "${ROOT}" ] || ROOT="${FP}"
+	HEAL_SCOPE_RECOVERY_ACTIVE="true"
+	HEAL_SCOPE_RECOVERY_ISSUE="${rescope_issue}"
+	HEAL_SCOPE_RECOVERY_REPO="${rescope_repo}"
+	HEAL_SCOPE_RECOVERY_URL="${rescope_url:-https://github.com/${rescope_repo}/issues/${rescope_issue}}"
+	HEAL_RESCOPE_ACTIVE="true"
+	log "heal_rescope issue=${rescope_issue} outcome=eligible reason=check_passed fp=${FP} gen=${GEN}"
+	return 0
+}
+
+if [ "${HEAL_RESCOPE_ORIGIN}" = "true" ]; then
+	_heal_scope_rescope_evaluate
+fi
 _heal_scope_recovery_evaluate
 
 if [ "${NON_RETRYABLE_RECOVERY_DEFERRED}" = "true" ] && [ "${HEAL_SCOPE_RECOVERY_ACTIVE}" != "true" ]; then
@@ -6625,7 +6823,24 @@ _heal_scope_recovery_finalize()
 	if [ -n "${finalize_number}" ]; then
 		finalize_marker="$(python3 "${HEAL_PY}" heal-scope-recovery marker --replaced-by "${finalize_number}" --repo "${finalize_repo}" 2>/dev/null || true)"
 	fi
-	if [ -n "${finalize_marker}" ]; then
+	if [ -n "${finalize_marker}" ] && [ "${HEAL_RESCOPE_ACTIVE:-false}" = "true" ]; then
+		# Heal plan-hold rescope (P3): the rescope marker second to last, the
+		# recovery marker last (heal_scope_recovery_check reads the last line).
+		local finalize_run_id="${GITHUB_RUN_ID:-0}" finalize_rescope_marker=""
+		[[ "${finalize_run_id}" =~ ^[0-9]{1,20}$ ]] || finalize_run_id=0
+		finalize_rescope_marker="$(python3 "${HEAL_PY}" heal-scope-rescope marker --outcome replaced --reason denied_covered \
+			--paths-file "${HEAL_RESCOPE_PRIORITY_COPY}" --run-id "${finalize_run_id}" 2>/dev/null || true)"
+		{
+			echo "Workflow failure heal re-issued this held heal issue as ${finalize_url}: its plan was held because it changes files outside this issue's frozen scope, and the scope rendered again from the verified run now includes every one of them. This issue is closed as not planned."
+			echo
+			echo "Heal intake run: ${RUN_URL}"
+			echo
+			if [ -n "${finalize_rescope_marker}" ]; then
+				echo "${finalize_rescope_marker}"
+			fi
+			echo "${finalize_marker}"
+		} > "${finalize_comment}"
+	elif [ -n "${finalize_marker}" ]; then
 		{
 			echo "Workflow failure heal replaced this issue with ${finalize_url}: this issue has no verifiable \`ai:workflow-heal-scope:v1\` marker, so the implement step cannot run it. The replacement was filed from an authenticated failure report with a freshly rendered scope."
 			echo
@@ -6633,6 +6848,8 @@ _heal_scope_recovery_finalize()
 			echo
 			echo "${finalize_marker}"
 		} > "${finalize_comment}"
+	fi
+	if [ -n "${finalize_marker}" ]; then
 		if gh_retry gh api "repos/${HEAL_SCOPE_RECOVERY_REPO}/issues/${HEAL_SCOPE_RECOVERY_ISSUE}/comments" -F body=@"${finalize_comment}" >/dev/null 2>&1; then
 			finalize_comment_state="posted"
 		fi
@@ -6641,6 +6858,9 @@ _heal_scope_recovery_finalize()
 		finalize_close_state="done"
 	fi
 	log "heal_scope_recovery outcome=replaced issue=${HEAL_SCOPE_RECOVERY_ISSUE} repo=${HEAL_SCOPE_RECOVERY_REPO} replacement=${finalize_number:-unknown} replacement_repo=${finalize_repo} comment=${finalize_comment_state} close=${finalize_close_state} fp=${FP}"
+	if [ "${HEAL_RESCOPE_ACTIVE:-false}" = "true" ]; then
+		log "heal_rescope issue=${HEAL_SCOPE_RECOVERY_ISSUE} outcome=replaced reason=denied_covered replacement=${finalize_number:-unknown} comment=${finalize_comment_state} close=${finalize_close_state} fp=${FP}"
+	fi
 	if [ "${finalize_comment_state}" != "posted" ] || [ "${finalize_close_state}" != "done" ]; then
 		tg_send_msg "Workflow failure heal replaced ${HEAL_SCOPE_RECOVERY_URL} (no scope marker) with ${finalize_url}, but could not finish on the original (comment=${finalize_comment_state}, close=${finalize_close_state}). Close it by hand if it is still open."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
 	fi
@@ -7184,6 +7404,54 @@ _heal_dedup_gate_apply()
 	return 0
 }
 
+# Heal plan-hold rescope (P3, Refs #12667): called by _open_issue after the
+# scope render and the marker guard. Returns 0 when every held path is in the
+# rendered marker (exact membership; a glob or directory is always outside).
+# Otherwise a person decides: one needs_human comment (the outside paths, the
+# ai:heal-rescope:v1 marker last) on the held issue, one WARNING, exit 0 with
+# nothing filed. An unusable marker or helper result skips (exit 0); the scan
+# records that attempt.
+_heal_rescope_apply_coverage()
+{
+	local rescope_marker_file="$1" rescope_covers="${RUNTIME_DIR}/heal_rescope_covers.json"
+	local rescope_comment="${RUNTIME_DIR}/heal_rescope_needs_human.md" rescope_marker="" rescope_outside_count=0
+	local rescope_run_id="${GITHUB_RUN_ID:-0}"
+	[[ "${rescope_run_id}" =~ ^[0-9]{1,20}$ ]] || rescope_run_id=0
+	if [ ! -s "${rescope_marker_file}" ] || ! python3 "${HEAL_PY}" heal-scope-rescope covers --marker-file "${rescope_marker_file}" \
+		--paths-file "${HEAL_RESCOPE_PRIORITY_COPY}" > "${rescope_covers}" 2>/dev/null \
+		|| ! jq -e '(.covered | type == "boolean") and (.outside | type == "array")' "${rescope_covers}" >/dev/null 2>&1; then
+		_heal_rescope_skip "scope_unresolved"
+	fi
+	if [ "$(jq -r '.covered' "${rescope_covers}")" = "true" ]; then
+		log "heal_rescope issue=${HEAL_SCOPE_RECOVERY_ISSUE} outcome=covered reason=denied_covered fp=${FP}"
+		return 0
+	fi
+	rescope_outside_count="$(jq -r '.outside | length' "${rescope_covers}")"
+	rescope_marker="$(python3 "${HEAL_PY}" heal-scope-rescope marker --outcome needs_human --reason outside_scope \
+		--paths-file "${HEAL_RESCOPE_PRIORITY_COPY}" --run-id "${rescope_run_id}" 2>/dev/null || true)"
+	if [ -z "${rescope_marker}" ]; then
+		_heal_rescope_skip "marker_unavailable"
+	fi
+	{
+		echo "Workflow failure heal could not re-issue this held heal issue with a wider scope: the scope rendered again from the verified run does not include every path the held plan changes. A maintainer decides whether those paths belong to this fix."
+		echo
+		echo "Paths outside the re-rendered scope:"
+		echo
+		# Only path-shaped strings are quoted; anything else is counted, not shown.
+		jq -r '.outside[] | if test("^[A-Za-z0-9._/*?\\[\\]-]{1,400}$") then "- `" + . + "`" else "- (a path with unsupported characters)" end' "${rescope_covers}"
+		echo
+		echo "Heal intake run: ${RUN_URL}"
+		echo
+		echo "${rescope_marker}"
+	} > "${rescope_comment}"
+	if ! gh_retry gh api "repos/${HEAL_SCOPE_RECOVERY_REPO}/issues/${HEAL_SCOPE_RECOVERY_ISSUE}/comments" -F body=@"${rescope_comment}" >/dev/null 2>&1; then
+		_heal_rescope_skip "needs_human_comment_failed"
+	fi
+	tg_send_msg "Workflow failure heal: held heal issue ${HEAL_SCOPE_RECOVERY_URL} changes ${rescope_outside_count} path(s) outside its re-rendered scope, so it was not re-issued; a maintainer decides."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+	log "heal_rescope issue=${HEAL_SCOPE_RECOVERY_ISSUE} outcome=needs_human reason=outside_scope outside=${rescope_outside_count} fp=${FP}"
+	exit 0
+}
+
 _open_issue()
 {
 	local repo="$1" target_branch="$2" integration_branch="${3:-}"
@@ -7232,6 +7500,13 @@ _open_issue()
 			+ (if $key == "self_workflows" and ((.step_scripts // []) | length) > 0 then {step_scripts: .step_scripts} else {} end)
 			+ (if $key == "self_workflows" and ((.closure_paths // []) | length) > 0 then {closure_paths: .closure_paths, closure_reserve: (.closure_reserve // 0)} else {} end)' \
 			"${SCOPE_INPUTS_FROZEN}" > "${RUNTIME_DIR}/scope_inputs.json"
+		# Heal plan-hold rescope (P3): the held paths go first; render keeps only
+		# paths the derivation above produced, so they never widen the scope.
+		if [ "${HEAL_RESCOPE_ACTIVE:-false}" = "true" ] && [ "${scope_workflows_key}" = self_workflows ]; then
+			jq --slurpfile rescope_priority "${HEAL_RESCOPE_PRIORITY_COPY}" '. + {priority_paths: $rescope_priority[0]}' \
+				"${RUNTIME_DIR}/scope_inputs.json" > "${RUNTIME_DIR}/scope_inputs.json.rescope" \
+				&& mv "${RUNTIME_DIR}/scope_inputs.json.rescope" "${RUNTIME_DIR}/scope_inputs.json"
+		fi
 		python3 "${HEAL_PY}" heal-scope render --input-json "${RUNTIME_DIR}/scope_inputs.json" --checkout "${scope_checkout}" --ref "${scope_ref}" > "${scope_marker_file}" || : > "${scope_marker_file}"
 	fi
 	log "scope paths=$(grep -o 'paths=[^ ]*' "${scope_marker_file}" | tr ',' '\n' | wc -l | tr -d ' ') runs=${SUMMARY_COUNT} outcome=$([ -s "${scope_marker_file}" ] && grep -q '<!--' "${scope_marker_file}" && echo written || echo unresolved)"
@@ -7260,6 +7535,9 @@ _open_issue()
 				fi
 				;;
 		esac
+	fi
+	if [ "${HEAL_RESCOPE_ACTIVE:-false}" = "true" ]; then
+		_heal_rescope_apply_coverage "${scope_marker_file}"
 	fi
 	rm -f "${title_file}" "${body_file}"
 	local compose_payload_file
@@ -7339,6 +7617,11 @@ _open_issue()
 		log "error issue_compose_failed repo=${repo} fp=${FP} source=${SOURCE_LABEL}"
 		tg_send_msg "Workflow failure heal FAILED to compose a safe issue in ${repo} for ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}')."$'\n'"Run: ${RUN_URL}" "CRITICAL" >/dev/null 2>&1 || true
 		return 1
+	fi
+	if [ "${HEAL_RESCOPE_ACTIVE:-false}" = "true" ]; then
+		# Appended after compose-issue validated the body: its routing guards
+		# refuse any `Re-issued from #` in composed text. No closing keyword.
+		printf '\nRe-issued from #%s (heal rescope)\n' "${HEAL_SCOPE_RECOVERY_ISSUE}" >> "${body_file}"
 	fi
 	local title
 	title="$(head -1 "${title_file}")"

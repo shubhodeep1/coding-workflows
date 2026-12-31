@@ -5588,7 +5588,7 @@ HEAL_LINKED_SCOPE_CONCLUSIONS = ("failure", "cancelled", "timed_out")
 HEAL_LINKED_SCOPE_MAX_RUNS = 3
 
 
-def render_heal_scope_marker(*, crash_file: str | None, workflow_paths: Iterable[str], changed_files: Iterable[str], exists: Any, runs: Iterable[str] = (), test_subjects: Iterable[str] = (), suspect_files: Iterable[str] = (), step_scripts: Iterable[str] = (), closure_paths: Iterable[str] = (), closure_reserve: int = 0) -> str:
+def render_heal_scope_marker(*, crash_file: str | None, priority_paths: Iterable[str] = (), workflow_paths: Iterable[str], changed_files: Iterable[str], exists: Any, runs: Iterable[str] = (), test_subjects: Iterable[str] = (), suspect_files: Iterable[str] = (), step_scripts: Iterable[str] = (), closure_paths: Iterable[str] = (), closure_reserve: int = 0) -> str:
 	paths = []
 	dropped = 0
 	# Test files are already covered by the trailing ``tests/**`` glob, so only
@@ -5611,7 +5611,20 @@ def render_heal_scope_marker(*, crash_file: str | None, workflow_paths: Iterable
 	# globs, and an empty list leaves the order, and so the marker, byte-identical.
 	workflow_list = list(workflow_paths)
 	steps = [path for path in step_scripts if isinstance(path, str)][:HEAL_SCOPE_STEP_SCRIPTS_MAX]
-	step_start = 1 + len(workflow_list)
+	changed_list = list(changed_files)
+	# Heal plan-hold rescope (P3, Refs #12667): the held plan's denied paths go
+	# right after the crash file, but only those the derivation below already
+	# produced (workflow, step, closure, subject, suspect or changed paths) and
+	# never a glob, so a hold can reorder the scope and never widen it. An empty
+	# list leaves the order, and so the marker, byte-identical.
+	closure_source = list(closure_paths)
+	derived_paths = {path for path in (*workflow_list, *steps, *closure_source, *subjects, *suspects, *changed_list) if isinstance(path, str)}
+	priority: list[str] = []
+	for path in () if isinstance(priority_paths, (str, bytes)) else priority_paths:
+		if (isinstance(path, str) and path in derived_paths and path not in priority and len(priority) < HEAL_RESCOPE_MAX_PATHS
+			and not any(c in path for c in "*?[") and not _HEAL_SCOPE_STEP_GLOB_RE.fullmatch(path)):
+			priority.append(path)
+	step_start = 1 + len(priority) + len(workflow_list)
 	step_end = step_start + len(steps)
 	steps_kept = 0
 	# Script closure (#12242): each closure path is listed twice, right after
@@ -5621,12 +5634,12 @@ def render_heal_scope_marker(*, crash_file: str | None, workflow_paths: Iterable
 	# (today's step-script slots never shrink); in the tail it only fills a free
 	# slot below 20. Neither copy counts as dropped, neither is a step glob, and
 	# an empty list leaves the order, and so the marker, byte-identical.
-	closure = [path for path in closure_paths if isinstance(path, str)][:HEAL_SCOPE_CLOSURE_MAX_PATHS]
+	closure = [path for path in closure_source if isinstance(path, str)][:HEAL_SCOPE_CLOSURE_MAX_PATHS]
 	reserve = closure_reserve if isinstance(closure_reserve, int) and not isinstance(closure_reserve, bool) else 0
 	reserve = min(max(reserve, 0), HEAL_SCOPE_CLOSURE_MAX_PATHS)
 	closure_head_end = step_end + len(closure)
 	closure_head_kept = 0
-	ordered = [crash_file, *workflow_list, *steps, *closure, *subjects[:HEAL_SCOPE_SUBJECT_RESERVE], *suspects, *changed_files, *subjects[HEAL_SCOPE_SUBJECT_RESERVE:]]
+	ordered = [crash_file, *priority, *workflow_list, *steps, *closure, *subjects[:HEAL_SCOPE_SUBJECT_RESERVE], *suspects, *changed_list, *subjects[HEAL_SCOPE_SUBJECT_RESERVE:]]
 	closure_tail_start = len(ordered)
 	ordered += closure
 	for index, path in enumerate(ordered):
@@ -6073,6 +6086,301 @@ def reconstruct_recovery_payload(
 		repeated_failure_reason=repeated,
 	)
 	return {"status": "ok", "payload": payload, "expected_fp": fp, "expected_issue": number, "expected_repo": self_repo}
+
+
+# --- Heal plan-hold rescope (P3, Refs #12667) --------------------------------
+# A heal issue's scope marker never changes once it is filed, so when the plan
+# gate (files_touched_scope_guard.py, reason heal_scope_plan_out_of_scope)
+# holds its plan, nothing re-issues it, even when a wider scope (linked runs,
+# P1; the script closure, P2) would now cover the denied paths. The hourly
+# recovery scan lists such issues (heal_scope_rescope_candidates), rebuilds
+# the workflow_run report from the run read through the API
+# (reconstruct_rescope_payload) and runs the unchanged intake with origin
+# rescope_scan. The intake re-renders the scope with the denied paths first
+# (render_heal_scope_marker priority_paths, which can never add a path) and
+# files a replacement only when every denied path is in it
+# (heal_rescope_covers); otherwise a person decides (needs_human).
+# Each attempt leaves one ai:heal-rescope:v1 marker (token login, whole line):
+# replaced / needs_human stop the scan for that denied set and render version,
+# and HEAL_SCOPE_RECOVERY_SCAN_MAX_ATTEMPTS failed markers do too. A new
+# render version (heal_scope_render_version) re-arms the issue. A marker
+# without render= (none is written today) reads as render 0.
+HEAL_RESCOPE_MARKER_RE = re.compile(
+	r"<!-- ai:heal-rescope:v1 outcome=(replaced|needs_human|failed) reason=([a-z][a-z0-9_]{0,59}) "
+	r"denied=([0-9a-f]{12})(?: render=([0-9]{1,3}))? run=([0-9]{1,20}) -->")
+# The plan gate's hold marker, as plan.yml writes it (one line of its comment).
+HEAL_RESCOPE_HOLD_RE = re.compile(
+	r"<!-- ai:automation-path-plan-hold:v1 issue=([0-9]+) reason=heal_scope_plan_out_of_scope source=plan "
+	r"paths=([A-Za-z0-9+/=]*) -->")
+HEAL_RESCOPE_PLAN_MARKER = "<!-- ai:plan-proposal:v1 -->"
+# plan.yml's heal-scope re-file (#12597) marker; a re-filed heal is never rescoped.
+HEAL_RESCOPE_REFILE_RE = re.compile(r"<!-- ai:heal-scope-refile:v1 heal=([0-9]+)(?=[\s>])")
+HEAL_RESCOPE_HOLD_MIN_AGE_SECONDS = 3600
+HEAL_RESCOPE_MAX_PATHS = 50
+HEAL_RESCOPE_OUTCOMES = ("replaced", "needs_human", "failed")
+
+
+def _heal_rescope_switch_on(value: Any) -> bool:
+	"""Unset, empty or "true" (any letter case) is on; anything else is off."""
+	return value is None or (isinstance(value, str) and value.strip().lower() in ("", "true"))
+
+
+def heal_scope_render_version(env: Any = None) -> int:
+	"""Scope render version ``1 + L + 2*C`` of this helper, computed at run time.
+
+	L is 1 when the linked-run scope (``heal_linked_scope_runs``, P1) exists and
+	WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED is on; C is 1 when the script closure
+	(``heal_scope_script_closure``, P2, run inside ``heal-scope step-scripts``)
+	exists and WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED is on. ``env`` lets tests
+	inject the switches (default os.environ).
+	"""
+	source = os.environ if env is None else env
+	get = source.get if hasattr(source, "get") else (lambda _key: None)
+	linked = callable(globals().get("heal_linked_scope_runs")) and _heal_rescope_switch_on(get("WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED"))
+	closure = callable(globals().get("heal_scope_script_closure")) and _heal_rescope_switch_on(get("WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED"))
+	return 1 + int(linked) + 2 * int(closure)
+
+
+def heal_rescope_denied_hash(paths: Iterable[Any]) -> str:
+	"""First 12 hex characters of sha256 over the sorted, de-duplicated paths."""
+	unique = sorted({path for path in paths if isinstance(path, str)})
+	return hashlib.sha256("\n".join(unique).encode("utf-8")).hexdigest()[:12]
+
+
+def render_heal_rescope_marker(outcome: Any, reason: Any, denied_paths: Any, render: Any, run_id: Any) -> str:
+	token = str(reason or "")
+	run = str(run_id or "")
+	paths = [path for path in denied_paths if isinstance(path, str) and path] if isinstance(denied_paths, (list, tuple)) else []
+	if (outcome not in HEAL_RESCOPE_OUTCOMES or not re.fullmatch(r"[a-z][a-z0-9_]{0,59}", token)
+		or not re.fullmatch(r"[0-9]{1,20}", run) or not paths
+		or not isinstance(render, int) or isinstance(render, bool) or not 0 <= render <= 999):
+		raise ValueError("invalid heal rescope marker fields")
+	return f"<!-- ai:heal-rescope:v1 outcome={outcome} reason={token} denied={heal_rescope_denied_hash(paths)} render={render} run={run} -->"
+
+
+def _heal_rescope_time(value: Any) -> datetime | None:
+	if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z", value):
+		return None
+	try:
+		return datetime.fromisoformat(value[:19]).replace(tzinfo=timezone.utc)
+	except ValueError:
+		return None
+
+
+def _heal_rescope_lines(body: Any) -> list[str]:
+	return [line.strip() for line in body.splitlines()] if isinstance(body, str) else []
+
+
+def heal_rescope_decode_paths(paths_b64: Any) -> list[str] | None:
+	"""Decode a hold's ``paths=`` (base64 JSON array) like plan_superseded_merged_pr.py.
+
+	Returns the de-duplicated non-empty strings (1 to HEAL_RESCOPE_MAX_PATHS), or
+	None when the value is malformed, empty, holds a non-string or is too long.
+	"""
+	if not isinstance(paths_b64, str) or not paths_b64:
+		return None
+	try:
+		decoded = json.loads(base64.b64decode(paths_b64, validate=True).decode("utf-8"))
+	except (ValueError, UnicodeDecodeError):
+		return None
+	if not isinstance(decoded, list) or not decoded or len(decoded) > HEAL_RESCOPE_MAX_PATHS:
+		return None
+	if any(not isinstance(path, str) or not path or len(path) > 400 for path in decoded):
+		return None
+	unique: list[str] = []
+	for path in decoded:
+		if path not in unique:
+			unique.append(path)
+	return unique
+
+
+def heal_scope_rescope_candidates(nodes: Any, *, login: str, max_attempts: int, now: datetime | None = None, render: int | None = None) -> list[dict[str, Any]]:
+	"""Held heal issues the rescope scan may try (pure: no I/O, no API call).
+
+	``nodes`` are the recovery scan's GraphQL issue nodes (the list query
+	already filters open ``ai:workflow-heal`` issues created by ``login``):
+	``number body author{login} comments{nodes{body author{login} createdAt
+	databaseId}} timelineItems{nodes{source{state}}}``. An issue is kept when
+	its author is ``login`` and its body has a scope marker; the newest
+	``login``-authored plan-gate hold (``heal_scope_plan_out_of_scope``,
+	``source=plan``, for this issue) is newer, by (createdAt, databaseId), than
+	the newest ``login``-authored plan comment and at least
+	HEAL_RESCOPE_HOLD_MIN_AGE_SECONDS old; its paths decode; no open pull
+	request cross-references it (a missing or unreadable timeline excludes it);
+	no ``login``-authored re-file marker names it; no ``replaced`` /
+	``needs_human`` rescope marker has the same ``denied=`` and the current
+	``render=``; and fewer than ``max_attempts`` ``failed`` markers do.
+	"""
+	login_cf = login.strip().casefold() if isinstance(login, str) else ""
+	if not login_cf or not isinstance(nodes, list):
+		return []
+	attempts_cap = max_attempts if isinstance(max_attempts, int) and not isinstance(max_attempts, bool) and max_attempts > 0 else 1
+	current = heal_scope_render_version() if render is None else render
+	moment = now or _utc_now()
+	found: list[dict[str, Any]] = []
+	for node in nodes:
+		if not isinstance(node, dict):
+			continue
+		number = node.get("number")
+		if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
+			continue
+		if isinstance(node.get("state"), str) and node["state"].upper() != "OPEN":
+			continue
+		if _comment_author_login(node).casefold() != login_cf:
+			continue
+		body = node.get("body")
+		if not isinstance(body, str) or "ai:workflow-heal-scope" not in body:
+			continue
+		comments_block = node.get("comments")
+		comments = comments_block.get("nodes") if isinstance(comments_block, dict) else None
+		timeline_block = node.get("timelineItems")
+		timeline = timeline_block.get("nodes") if isinstance(timeline_block, dict) else None
+		if not isinstance(comments, list) or not isinstance(timeline, list):
+			continue
+		if any(not isinstance(item, dict) or not isinstance(item.get("source"), dict) for item in timeline):
+			continue
+		if any(item["source"].get("state") == "OPEN" for item in timeline):
+			continue
+		hold: tuple[tuple[datetime, int], str] | None = None
+		plan_key: tuple[datetime, int] | None = None
+		markers: list[tuple[str, str, int]] = []
+		refiled = unordered = False
+		for comment in comments:
+			if not isinstance(comment, dict) or _comment_author_login(comment).casefold() != login_cf:
+				continue
+			lines = _heal_rescope_lines(comment.get("body"))
+			created = _heal_rescope_time(comment.get("createdAt"))
+			database_id = comment.get("databaseId")
+			key = (created, database_id if isinstance(database_id, int) and not isinstance(database_id, bool) else 0) if created else None
+			if any(int(match.group(1)) == number for match in HEAL_RESCOPE_REFILE_RE.finditer(comment.get("body") or "")):
+				refiled = True
+			for line in lines:
+				marker = HEAL_RESCOPE_MARKER_RE.fullmatch(line)
+				if marker:
+					markers.append((marker.group(1), marker.group(3), int(marker.group(4) or 0)))
+			if HEAL_RESCOPE_PLAN_MARKER in lines:
+				if key is None:
+					unordered = True
+				elif plan_key is None or key > plan_key:
+					plan_key = key
+			holds = [match for match in (HEAL_RESCOPE_HOLD_RE.fullmatch(line) for line in lines) if match and int(match.group(1)) == number]
+			if holds:
+				if key is None:
+					unordered = True
+				elif hold is None or key > hold[0]:
+					hold = (key, holds[-1].group(2))
+		if refiled or unordered or hold is None or (plan_key is not None and hold[0] <= plan_key):
+			continue
+		if (moment - hold[0][0]).total_seconds() < HEAL_RESCOPE_HOLD_MIN_AGE_SECONDS:
+			continue
+		paths = heal_rescope_decode_paths(hold[1])
+		if paths is None:
+			continue
+		denied = heal_rescope_denied_hash(paths)
+		same = [outcome for outcome, marker_denied, marker_render in markers if marker_denied == denied and marker_render == current]
+		if "replaced" in same or "needs_human" in same or same.count("failed") >= attempts_cap:
+			continue
+		found.append({"number": number, "denied": denied, "render": current,
+			"paths_b64": base64.b64encode(json.dumps(paths).encode("utf-8")).decode("ascii")})
+	return found
+
+
+def heal_scope_rescope_check(*, issue: dict[str, Any], comments: Iterable[Any], pipeline_login: str) -> dict[str, Any]:
+	"""Decide whether a held heal issue with a verified scope may be rescoped.
+
+	Eligible only when the issue is open, authored by ``pipeline_login``, its
+	scope verifies (unedited, or edited only by ``pipeline_login`` with the
+	identical marker: verify_heal_scope_pipeline_edits over the ``edits``,
+	``edits_total`` and ``edits_has_next_page`` fields), and no comment by that
+	login carries the recovery marker on its last line (``already_replaced``) or
+	a re-file marker for it (``already_refiled``). Fails closed on an unknown
+	identity. heal_scope_recovery_check (markerless issues) is unchanged.
+	"""
+	issue = issue if isinstance(issue, dict) else {}
+	login = pipeline_login.strip() if isinstance(pipeline_login, str) else ""
+	if str(issue.get("state") or "").lower() != "open":
+		return {"eligible": False, "reason": "issue_closed", "scope_status": "unknown"}
+	if not login:
+		return {"eligible": False, "reason": "identity_unavailable", "scope_status": "unknown"}
+	author = _comment_author_login(issue)
+	if author.casefold() != login.casefold():
+		return {"eligible": False, "reason": "untrusted_issue_author", "scope_status": "unknown"}
+	body = issue.get("body") if isinstance(issue.get("body"), str) else ""
+	labels = [label.get("name") if isinstance(label, dict) else label for label in issue.get("labels") or []] if isinstance(issue.get("labels"), list) else []
+	labels = [label for label in labels if isinstance(label, str)]
+	edited = issue.get("last_edited_at", issue.get("lastEditedAt"))
+	if edited in (None, ""):
+		scope = verify_heal_scope(body=body, author_login=author, last_edited_at=None, labels=labels, pipeline_login=login)
+	else:
+		scope = verify_heal_scope_pipeline_edits(body=body, author_login=author, labels=labels, pipeline_login=login,
+			edits=issue.get("edits"), edits_total=issue.get("edits_total"), edits_has_next_page=issue.get("edits_has_next_page"))
+	if scope.get("status") != "verified":
+		return {"eligible": False, "reason": f"scope_{scope.get('status')}", "scope_status": scope.get("status")}
+	number = issue.get("number")
+	for comment in comments if isinstance(comments, (list, tuple)) else []:
+		comment_body = comment.get("body") if isinstance(comment, dict) else None
+		if not isinstance(comment_body, str) or _comment_author_login(comment).casefold() != login.casefold():
+			continue
+		anchored = HEAL_SCOPE_RECOVERY_RE.fullmatch(comment_body.rstrip().rsplit("\n", 1)[-1].strip())
+		if anchored is not None:
+			return {"eligible": False, "reason": "already_replaced", "scope_status": "verified",
+				"replaced_by": int(anchored.group(1)), "replaced_repo": anchored.group(2)}
+		if any(isinstance(number, int) and int(match.group(1)) == number for match in HEAL_RESCOPE_REFILE_RE.finditer(comment_body)):
+			return {"eligible": False, "reason": "already_refiled", "scope_status": "verified"}
+	return {"eligible": True, "reason": "eligible", "scope_status": "verified", "marker": scope.get("marker", "")}
+
+
+def reconstruct_rescope_payload(*, issue: dict[str, Any], pipeline_login: str, self_repo: str, run: Any = None) -> dict[str, Any]:
+	"""Rebuild the workflow_run report of a held, scope-verified heal issue.
+
+	The body supplies only pipeline-written pointers: the ``source=<self>#run``
+	and ``fp`` markers, the first ``Failed run`` of the context block, the
+	``Head SHA`` line and the ``Target branch`` line. With ``run`` None the
+	result is ``{"status": "run_needed", "run_id"}``; with the run read through
+	the API (``GET actions/runs/<id>``) its id and head SHA must match, and the
+	payload is built from that run (build_workflow_run_payload), never from the
+	body. The intake re-verifies it (binding, provenance, fingerprint equality).
+	"""
+	issue = issue if isinstance(issue, dict) else {}
+	check = heal_scope_rescope_check(issue=issue, comments=[], pipeline_login=pipeline_login)
+	if not check.get("eligible"):
+		return {"status": "skip", "reason": str(check.get("reason") or "not_eligible")}
+	number = _positive_int(issue.get("number"))
+	if number is None or not is_valid_repo_slug(self_repo):
+		return {"status": "skip", "reason": "issue_invalid"}
+	body = issue.get("body") if isinstance(issue.get("body"), str) else ""
+	markers = parse_heal_markers(body)
+	fp = markers.get("fp", "")
+	run_ids = heal_stale_recorded_runs({"body": body})
+	head = _RECOVERY_HEAD_SHA_RE.search(body)
+	branch_match = _HEAL_TARGET_BRANCH_RE.search(body)
+	branch = (branch_match.group(1) or branch_match.group(2) or "").strip() if branch_match else ""
+	if markers.get("source") != f"{self_repo}#run" or not _FP_HEX_RE.match(fp) or not run_ids or head is None or not is_valid_branch(branch):
+		return {"status": "skip", "reason": "markers_missing"}
+	run_id = run_ids[0]
+	if run is None:
+		return {"status": "run_needed", "run_id": run_id}
+	if not isinstance(run, dict) or str(run.get("id")) != run_id or str(run.get("head_sha") or "").lower() != head.group(1):
+		return {"status": "skip", "reason": "source_mismatch"}
+	repository = run.get("repository")
+	if isinstance(repository, dict) and "full_name" in repository and repository.get("full_name") != self_repo:
+		return {"status": "skip", "reason": "source_mismatch"}
+	payload = build_workflow_run_payload(repo=self_repo, workflow_run=run)
+	return {"status": "ok", "payload": payload, "expected_fp": fp, "expected_issue": number, "expected_repo": self_repo}
+
+
+def heal_rescope_covers(marker_text: Any, denied: Any) -> dict[str, Any]:
+	"""Whether every denied path is literally in the rendered scope marker's paths=.
+
+	A glob or directory (trailing ``/``) entry always counts as outside, and so
+	does everything when the marker or the denied list is missing (fail closed).
+	"""
+	match = HEAL_SCOPE_RE.search(marker_text) if isinstance(marker_text, str) else None
+	scope_paths = set(match.group(1).split(",")) if match else set()
+	paths = [path for path in denied if isinstance(path, str)] if isinstance(denied, (list, tuple)) else []
+	outside = [path for path in paths if path.endswith("/") or any(c in path for c in "*?[") or path not in scope_paths]
+	return {"covered": bool(match) and bool(paths) and not outside, "outside": outside}
+
 
 def carry_heal_scope(*, child_body: str, parent_verification: dict[str, Any]) -> str:
 	clean = strip_heal_scope_markers(child_body).rstrip()
@@ -14300,7 +14608,10 @@ def _cmd_heal_scope(args: argparse.Namespace) -> int:
 		if not isinstance(closure_reserve, int) or isinstance(closure_reserve, bool):
 			closure_reserve = 0
 		closure_reserve = min(max(closure_reserve, 0), HEAL_SCOPE_CLOSURE_MAX_PATHS)
-		marker = render_heal_scope_marker(crash_file=data.get("crash_file"), workflow_paths=data.get("workflow_paths", []), changed_files=data.get("changed_files", []), runs=data.get("runs", []), exists=exists, test_subjects=subjects, suspect_files=suspect_files, step_scripts=step_scripts, closure_paths=closure_paths, closure_reserve=closure_reserve)
+		# priority_paths (P3 rescope, Refs #12667) is present only in a rescope_scan
+		# intake's inputs; render_heal_scope_marker keeps only derived paths.
+		priority_paths = [path for path in (data.get("priority_paths") or []) if isinstance(path, str)][:HEAL_RESCOPE_MAX_PATHS]
+		marker = render_heal_scope_marker(crash_file=data.get("crash_file"), priority_paths=priority_paths, workflow_paths=data.get("workflow_paths", []), changed_files=data.get("changed_files", []), runs=data.get("runs", []), exists=exists, test_subjects=subjects, suspect_files=suspect_files, step_scripts=step_scripts, closure_paths=closure_paths, closure_reserve=closure_reserve)
 		sys.stdout.write(marker + "\n")
 	elif args.operation == "failing-tests":
 		merged: dict[str, list[str]] = {"names": [], "files": [], "pairs": [], "nodes": []}
@@ -14336,6 +14647,19 @@ def _cmd_heal_scope(args: argparse.Namespace) -> int:
 		except Exception:  # noqa: BLE001 - never block the scope freeze
 			linked_scope_result = {"schema": HEAL_LINKED_SCOPE_SCHEMA, "runs": []}
 		_write_json(linked_scope_result)
+	elif args.operation == "rescope-candidates":
+		# Heal plan-hold rescope (P3, Refs #12667): JSONL candidates, no API
+		# call; any internal error prints nothing (no candidate).
+		try:
+			now = _heal_rescope_time(args.now) if args.now else None
+			if args.now and now is None:
+				raise ValueError("invalid --now")
+			found = heal_scope_rescope_candidates(_load_json_file(args.nodes), login=args.login, max_attempts=int(args.max_attempts), now=now)
+			text = "".join(json.dumps(item, sort_keys=True) + "\n" for item in found)
+		except Exception:  # noqa: BLE001 - a malformed listing is no candidate
+			text = ""
+		sys.stdout.write(text)
+		return 0
 	elif args.operation == "check-marker":
 		result = check_heal_scope_marker_file(args.marker_file)
 		_write_json(result)
@@ -14382,6 +14706,10 @@ def _cmd_heal_scope_recovery(args: argparse.Namespace) -> int:
 	comments = _load_json_file(args.comments_json) if args.comments_json else []
 	issue = issue if isinstance(issue, dict) else {}
 	comments = comments if isinstance(comments, list) else []
+	if args.operation == "rescope":
+		run = _load_json_file(args.run_json) if args.run_json else None
+		_write_json(reconstruct_rescope_payload(issue=issue, pipeline_login=args.pipeline_login, self_repo=args.self_repo, run=run))
+		return 0
 	if args.operation == "reconstruct":
 		pull = _load_json_file(args.pull_json) if args.pull_json else None
 		pull_comments = _load_json_file(args.pull_comments_json) if args.pull_comments_json else []
@@ -14392,6 +14720,23 @@ def _cmd_heal_scope_recovery(args: argparse.Namespace) -> int:
 	result = heal_scope_recovery_check(issue=issue, comments=comments, pipeline_login=args.pipeline_login)
 	result["scan_attempts"] = count_heal_scope_recovery_scan_attempts(comments, args.pipeline_login)
 	_write_json(result)
+	return 0
+
+
+def _cmd_heal_scope_rescope(args: argparse.Namespace) -> int:
+	"""Heal plan-hold rescope (P3, Refs #12667): check, marker or covers."""
+	if args.operation == "marker":
+		paths = _load_json_file(args.paths_file)
+		sys.stdout.write(render_heal_rescope_marker(args.outcome, args.reason, paths if isinstance(paths, list) else [], heal_scope_render_version(), args.run_id) + "\n")
+		return 0
+	if args.operation == "covers":
+		paths = _load_json_file(args.paths_file)
+		marker_text = Path(args.marker_file).read_text(encoding="utf-8", errors="replace") if args.marker_file else ""
+		_write_json(heal_rescope_covers(marker_text, paths if isinstance(paths, list) else []))
+		return 0
+	issue = _load_json_file(args.issue_json)
+	comments = _load_json_file(args.comments_json) if args.comments_json else []
+	_write_json(heal_scope_rescope_check(issue=issue if isinstance(issue, dict) else {}, comments=comments if isinstance(comments, list) else [], pipeline_login=args.pipeline_login))
 	return 0
 
 
@@ -16816,8 +17161,13 @@ def build_parser() -> argparse.ArgumentParser:
 	p.set_defaults(func=_cmd_heal_queue)
 
 	p = sub.add_parser("heal-scope")
-	p.add_argument("operation", choices=("render", "verify", "verify-edits", "carry", "strip", "failing-tests", "check-marker", "linked-workflow-paths", "step-scripts", "linked-scope"))
+	p.add_argument("operation", choices=("render", "verify", "verify-edits", "carry", "strip", "failing-tests", "check-marker", "linked-workflow-paths", "step-scripts", "linked-scope", "rescope-candidates"))
 	p.add_argument("--log-files", nargs="*")
+	# rescope-candidates (P3, Refs #12667): the recovery scan's listing nodes.
+	p.add_argument("--nodes", default="")
+	p.add_argument("--login", default="")
+	p.add_argument("--max-attempts", default="3")
+	p.add_argument("--now", default="")
 	# linked-workflow-paths (issue #8360): cached linked run / jobs JSON pairs.
 	p.add_argument("--run-json", action="append", default=[])
 	p.add_argument("--jobs-json", action="append", default=[])
@@ -16871,7 +17221,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.set_defaults(func=_cmd_heal_port)
 
 	p = sub.add_parser("heal-scope-recovery", help="Decide whether a markerless heal issue may be replaced (check), print the recovery marker (marker) or scan marker (scan-marker), or rebuild its report for the recovery scan (reconstruct)")
-	p.add_argument("operation", choices=("check", "marker", "reconstruct", "scan-marker"))
+	p.add_argument("operation", choices=("check", "marker", "reconstruct", "scan-marker", "rescope"))
 	p.add_argument("--issue-json", default="")
 	p.add_argument("--comments-json", default="")
 	p.add_argument("--pipeline-login", default="")
@@ -16882,7 +17232,21 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--self-repo", default="")
 	p.add_argument("--reason", default="")
 	p.add_argument("--run-id", default="")
+	# rescope (P3, Refs #12667): the source run read through the API.
+	p.add_argument("--run-json", default="")
 	p.set_defaults(func=_cmd_heal_scope_recovery)
+
+	p = sub.add_parser("heal-scope-rescope", help="Heal plan-hold rescope: decide whether a held, scope-verified heal issue may be rescoped (check), print the ai:heal-rescope:v1 marker (marker), or test whether a rendered scope covers the denied paths (covers)")
+	p.add_argument("operation", choices=("check", "marker", "covers"))
+	p.add_argument("--issue-json", default="")
+	p.add_argument("--comments-json", default="")
+	p.add_argument("--pipeline-login", default="")
+	p.add_argument("--outcome", default="")
+	p.add_argument("--reason", default="")
+	p.add_argument("--paths-file", default="")
+	p.add_argument("--run-id", default="")
+	p.add_argument("--marker-file", default="")
+	p.set_defaults(func=_cmd_heal_scope_rescope)
 
 	p = sub.add_parser("verify-phase-provenance", help="Verify a phase failure report against GitHub-read run, job and comment evidence")
 	p.add_argument("--payload-json", required=True)

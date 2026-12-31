@@ -5,6 +5,7 @@ The scan runs against a fake `gh` and a stub intake; the real intake's
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -65,12 +66,19 @@ if rest and rest[0] == "graphql" and any("issue(number" in a for a in args):
 		fail()
 	issue = state.get("fresh", {}).get(str(number), {})
 	out({"data": {"repository": {"issue": {"state": issue.get("state", "OPEN"), "body": issue.get("body", node["body"]),
-		"lastEditedAt": issue.get("lastEditedAt", node.get("lastEditedAt"))}}}})
+		"lastEditedAt": issue.get("lastEditedAt", node.get("lastEditedAt")), "author": node.get("author"),
+		"labels": {"nodes": [{"name": "ai:workflow-heal"}]},
+		"userContentEdits": {"totalCount": 0, "pageInfo": {"hasNextPage": False}, "nodes": []}}}}})
 if rest and rest[0] == "graphql":
 	if state.get("list_fail"):
 		fail()
 	out({"data": {"repository": {"issues": {"nodes": state.get("nodes", [])}}}})
 path = next((a for a in rest if a.startswith("repos/")), "")
+if "/actions/runs/" in path:
+	run = state.get("run_details", {}).get(path.rsplit("/", 1)[-1])
+	if run is None:
+		fail()
+	out(run)
 if path.endswith("/actions/workflows/workflow-failure-heal-intake.yml/runs"):
 	if state.get("runs_fail"):
 		fail()
@@ -96,7 +104,7 @@ fail()
 
 STUB_INTAKE = r'''#!/usr/bin/env bash
 set -euo pipefail
-env | grep -E '^(WORKFLOW_HEAL_REPORT_ORIGIN|WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_FP|WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_ISSUE|WORKFLOW_HEAL_PAYLOAD_FILE|RUNTIME_DIR|WORKFLOW_HEAL_REPORT_IDENTITY_STATE)=' > "${STUB_INTAKE_ENV}"
+env | grep -E '^(WORKFLOW_HEAL_REPORT_ORIGIN|WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_FP|WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_ISSUE|WORKFLOW_HEAL_PAYLOAD_FILE|RUNTIME_DIR|WORKFLOW_HEAL_REPORT_IDENTITY_STATE|HEAL_RESCOPE_PRIORITY_PATHS_FILE)=' > "${STUB_INTAKE_ENV}"
 cp "${WORKFLOW_HEAL_PAYLOAD_FILE}" "${STUB_INTAKE_ENV}.payload"
 printf '%s\n' "${STUB_INTAKE_OUTPUT}"
 exit "${STUB_INTAKE_RC:-0}"
@@ -414,3 +422,147 @@ def test_scan_warns_when_neither_the_close_nor_the_attempt_marker_lands() -> Non
 		assert "attempt_failed reason=close_failed issue=31 attempts=1 max=3 marker=failed" in result.stdout
 		warnings = [line for line in tg_log.read_text(encoding="utf-8").splitlines() if line.startswith("WARNING\t")]
 		assert len(warnings) == 1 and "close it by hand" in warnings[0]
+
+
+# ---------------------------------------------------------------------------
+# Heal plan-hold rescope (P3, Refs #12667)
+# ---------------------------------------------------------------------------
+
+RS_PATHS = [".github/workflows/test-and-mark-stable.yml"]
+RS_SCOPE = "<!-- ai:workflow-heal-scope:v1 paths=scripts/safe.py,tests/**,changelog.d/*.md runs=o/r:1 -->"
+
+
+def _rs_run() -> dict:
+	return {"id": 500, "name": "Mark Stable Release", "conclusion": "failure", "head_sha": SHA_B, "head_branch": "main",
+		"html_url": f"https://github.com/{SELF_REPO}/actions/runs/500", "display_title": "Mark Stable Release",
+		"path": ".github/workflows/test-and-mark-stable.yml", "repository": {"full_name": SELF_REPO}}
+
+
+def _rs_held_issue(number: int = 31, *, extra_comments: list | None = None) -> dict:
+	run = _rs_run()
+	payload = heal.build_workflow_run_payload(repo=SELF_REPO, workflow_run=run)
+	fp = "d" * 64
+	body = heal.compose_issue_body(payload=payload, diagnosis="## Classification\nworkflow-defect\n", fp=fp, gen=1, root=fp, classification="workflow-defect",
+		target_branch="main", max_depth=3, intake_run_url=f"https://github.com/{SELF_REPO}/actions/runs/1",
+		run_summaries=[{"url": run["html_url"], "workflow_name": run["name"], "failing_step": "Tag"}]) + "\n" + RS_SCOPE + "\n"
+	paths_b64 = base64.b64encode(json.dumps(RS_PATHS).encode()).decode()
+	comments = [
+		{"body": "Implementation Plan\n<!-- ai:plan-proposal:v1 -->", "author": {"login": LOGIN}, "createdAt": "2026-01-01T08:00:00Z", "databaseId": 1},
+		{"body": f"Held.\n\n<!-- ai:automation-path-plan-hold:v1 issue={number} reason=heal_scope_plan_out_of_scope source=plan paths={paths_b64} -->",
+			"author": {"login": LOGIN}, "createdAt": "2026-01-01T09:00:00Z", "databaseId": 2},
+		*(extra_comments or []),
+	]
+	return {"number": number, "title": "Workflow heal: Mark Stable Release failed", "body": body, "lastEditedAt": None,
+		"url": f"https://github.com/{SELF_REPO}/issues/{number}", "author": {"login": LOGIN},
+		"comments": {"nodes": comments}, "timelineItems": {"nodes": []}}
+
+
+def _rs_state(nodes: list) -> dict:
+	state = _state(nodes)
+	state["run_details"] = {"500": _rs_run()}
+	return state
+
+
+def _rs_marker_node(outcome: str, render: int = 4) -> dict:
+	marker = heal.render_heal_rescope_marker(outcome, "outside_scope", RS_PATHS, render, "9")
+	return {"body": "attempt\n\n" + marker, "author": {"login": LOGIN}, "createdAt": "2026-01-01T10:00:00Z", "databaseId": 3}
+
+
+def test_rescope_list_only_counts_held_heal_issues() -> None:
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-list-") as tmp_name:
+		result, state, output, intake_env, _ = _run(Path(tmp_name), _rs_state([_rs_held_issue(31)]), args=("--list-only",))
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert output.read_text(encoding="utf-8") == "count=1\n"
+		assert "heal_scope_recovery outcome=scan reason=listed count=1 rescope=1" in result.stdout
+		assert not intake_env.exists()
+		# One list query carries the comment order and the cross-references.
+		query = next(a for call in state["calls"] for a in call if "issues(first:50" in a)
+		assert "createdAt databaseId" in query and "timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:20)" in query
+	# With the switch off the count and the log line are today's.
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-list-off-") as tmp_name:
+		result, _, output, _, _ = _run(Path(tmp_name), _rs_state([_rs_held_issue(31)]), args=("--list-only",), env={"HEAL_SCOPE_RESCOPE_ENABLED": "false"})
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert output.read_text(encoding="utf-8") == "count=0\n"
+		assert "heal_scope_recovery outcome=scan reason=listed count=0\n" in result.stdout + "\n" and "rescope=" not in result.stdout
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-list-invalid-") as tmp_name:
+		result, _, output, _, _ = _run(Path(tmp_name), _rs_state([_rs_held_issue(31)]), args=("--list-only",), env={"HEAL_SCOPE_RESCOPE_ENABLED": "maybe"})
+		assert output.read_text(encoding="utf-8") == "count=0\n"
+		assert "::warning::WORKFLOW_HEAL heal_rescope outcome=skip reason=invalid_switch" in result.stderr and "maybe" not in result.stderr
+	# A needs_human marker for the same held paths and scope version is not retried.
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-list-done-") as tmp_name:
+		state = _rs_state([_rs_held_issue(31, extra_comments=[_rs_marker_node("needs_human")])])
+		result, _, output, _, _ = _run(Path(tmp_name), state, args=("--list-only",))
+		assert output.read_text(encoding="utf-8") == "count=0\n" and "rescope=0" in result.stdout
+	# ...until the scope version changes.
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-list-rearm-") as tmp_name:
+		state = _rs_state([_rs_held_issue(31, extra_comments=[_rs_marker_node("needs_human", render=2)])])
+		result, _, output, _, _ = _run(Path(tmp_name), state, args=("--list-only",))
+		assert output.read_text(encoding="utf-8") == "count=1\n"
+
+
+def test_rescope_scan_runs_the_intake_and_stops_on_its_outcome() -> None:
+	for outcome in ("replaced", "needs_human"):
+		with tempfile.TemporaryDirectory(prefix="heal-rescope-run-") as tmp_name:
+			result, state, _, intake_env, tg_log = _run(Path(tmp_name), _rs_state([_rs_held_issue(31)]),
+				intake_output=f"WORKFLOW_HEAL heal_rescope issue=31 outcome={outcome} reason=x fp=y")
+			assert result.returncode == 0, result.stderr + result.stdout
+			env = dict(line.split("=", 1) for line in intake_env.read_text(encoding="utf-8").splitlines())
+			assert env["WORKFLOW_HEAL_REPORT_ORIGIN"] == "rescope_scan"
+			assert env["WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_FP"] == "d" * 64 and env["WORKFLOW_HEAL_RECOVERY_SCAN_EXPECTED_ISSUE"] == "31"
+			assert "WORKFLOW_HEAL_REPORT_IDENTITY_STATE" not in env
+			assert json.loads(Path(env["HEAL_RESCOPE_PRIORITY_PATHS_FILE"]).read_text(encoding="utf-8")) == RS_PATHS
+			payload = json.loads(Path(f"{intake_env}.payload").read_text(encoding="utf-8"))
+			assert payload["source_kind"] == "workflow_run" and payload["head_sha"] == SHA_B and payload["run_refs"][0]["run_id"] == "500"
+			assert f"heal_scope_recovery outcome=scan reason=rescope_{outcome} issue=31" in result.stdout
+			assert "posted" not in state and not tg_log.exists()
+			# One GraphQL issue read and one run GET for the candidate.
+			assert len([call for call in state["calls"] if any(a.endswith("/actions/runs/500") for a in call)]) == 1
+
+
+def test_rescope_scan_records_failed_attempts_and_defers_transient_reasons() -> None:
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-fp-") as tmp_name:
+		result, state, _, _, _ = _run(Path(tmp_name), _rs_state([_rs_held_issue(31)]),
+			intake_output="WORKFLOW_HEAL heal_scope_recovery outcome=skip reason=fingerprint_mismatch issue=31 fp=x expected_fp=y")
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert len(state["posted"]) == 1 and state["posted"][0]["path"] == f"repos/{SELF_REPO}/issues/31/comments"
+		marker = heal.HEAL_RESCOPE_MARKER_RE.fullmatch(state["posted"][0]["body"].rstrip().split("\n")[-1])
+		assert marker and marker.group(1) == "failed" and marker.group(2) == "fingerprint_mismatch"
+		assert marker.group(3) == heal.heal_rescope_denied_hash(RS_PATHS) and marker.group(4) == "4" and marker.group(5) == "4242"
+		assert "heal_rescope issue=31 outcome=failed reason=fingerprint_mismatch marker=posted" in result.stdout
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-defer-") as tmp_name:
+		result, state, _, _, _ = _run(Path(tmp_name), _rs_state([_rs_held_issue(31)]),
+			intake_output="WORKFLOW_HEAL heal_rescope issue=31 outcome=skip reason=issue_unavailable fp=x")
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert "heal_scope_recovery outcome=deferred reason=issue_unavailable issue=31 rescope=true" in result.stdout and "posted" not in state
+	# A failed run read is transient: no intake, no marker.
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-run-fail-") as tmp_name:
+		state = _rs_state([_rs_held_issue(31)])
+		state["run_details"] = {}
+		result, state, _, intake_env, _ = _run(Path(tmp_name), state)
+		assert "heal_rescope issue=31 outcome=skip reason=run_unavailable" in result.stdout and not intake_env.exists() and "posted" not in state
+	# A run that no longer matches the body is a permanent skip: one failed marker.
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-mismatch-") as tmp_name:
+		state = _rs_state([_rs_held_issue(31)])
+		state["run_details"]["500"]["head_sha"] = "a" * 40
+		result, state, _, intake_env, _ = _run(Path(tmp_name), state)
+		assert "heal_rescope issue=31 outcome=skip reason=source_mismatch" in result.stdout and not intake_env.exists()
+		assert len(state["posted"]) == 1 and "reason=source_mismatch" in state["posted"][0]["body"]
+	# Three failed markers for the same paths and scope version retire the issue.
+	failed = [dict(_rs_marker_node("failed"), databaseId=10 + i) for i in range(3)]
+	failed = [dict(node, body=node["body"].replace("outcome=failed reason=outside_scope", "outcome=failed reason=fingerprint_mismatch")) for node in failed]
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-cap-") as tmp_name:
+		result, _, output, _, _ = _run(Path(tmp_name), _rs_state([_rs_held_issue(31, extra_comments=failed)]), args=("--list-only",))
+		assert output.read_text(encoding="utf-8") == "count=0\n"
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-below-cap-") as tmp_name:
+		result, _, output, _, _ = _run(Path(tmp_name), _rs_state([_rs_held_issue(31, extra_comments=failed[:2])]), args=("--list-only",))
+		assert output.read_text(encoding="utf-8") == "count=1\n"
+
+
+def test_rescope_shares_the_per_tick_cap_with_recovery() -> None:
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-tick-") as tmp_name:
+		result, _, _, intake_env, _ = _run(Path(tmp_name), _rs_state([_heal_issue(30), _rs_held_issue(31)]),
+			intake_output="WORKFLOW_HEAL heal_scope_recovery outcome=replaced issue=30 repo=x replacement=901")
+		assert result.returncode == 0, result.stderr + result.stdout
+		# The markerless issue took the tick's one slot; the held one waits.
+		assert "WORKFLOW_HEAL_REPORT_ORIGIN=recovery_scan" in intake_env.read_text(encoding="utf-8")
+		assert "processed=1 " in result.stdout and "rescope_" not in result.stdout
