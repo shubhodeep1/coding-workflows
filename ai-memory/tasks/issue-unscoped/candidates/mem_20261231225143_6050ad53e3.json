@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/wfopt-2026-12-31-checkout-credentials-test.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment cites `tests/test_workflow_checkout_credentials.py`, which does not exist. The guard lives in `tests/test_workflow_checkout_token_persistence.py`, and the two sibling fragments already name that file.\n  WHY: No runtime impact, but the release notes point readers to a missing file and contradict the sibling fragments. Reviewers rated it NIT (mapped to low). Follow-up #12747 already tracks it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Restore `tests/test_workflow_checkout_credentials.py`\" (issue #12743, Required change item 2), verified with `python -m pytest tests/test_workflow_checkout_credentials.py`, plus the acceptance rows that target that file.\n  expected_change_site: tests/test_workflow_checkout_credentials.py\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The file is absent from the PR head and from the PR diff, and the pre-push gate reports `tests_file_missing` for the acceptance tests. The guard behaviour is delivered in tests/test_workflow_checkout_token_persistence.py. Severity disagreement: openai_gpt-6-luna rated it MAJOR, and the others rated it NIT. The two Anthropic reviewers say the fix is to retarget the acceptance rows and PR description, not to add a duplicate module.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/wfopt-2026-12-31-checkout-credentials-test.md:2 | severity=NIT | confidence=4\n  PROBLEM: The fragment names `tests/test_workflow_checkout_credentials.py`, which is not in the tree. The sibling fragments name tests/test_workflow_checkout_token_persistence.py.\n  WHY: Nothing breaks at runtime. The folded changelog would name two different files for the same guard, and one of them does not exist. Follow-up #12747 tracks it.\n- TASK_GAP: Requirement: \"Restore `tests/test_workflow_checkout_credentials.py`\" (issue #12743, Required change item 2), plus the acceptance rows targeting it.\n  Expected change site: tests/test_workflow_checkout_credentials.py\n  Evidence of absence: The file does not exist on the PR head, and no PR diff hunk creates it. The behaviour is in tests/test_workflow_checkout_token_persistence.py. The pre-push gate reports tests_file_missing, yet the PR body marks two acceptance rows \"met\". The fix is to retarget the acceptance rows and PR description.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING: tests/test_workflow_checkout_token_persistence.py:98, a case-sensitive GH_PAT marker match. Suggested fix: compare in lower case. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/wfopt-2026-12-31-checkout-credentials-test.md:2 | severity=NIT | confidence=4\n  PROBLEM: The fragment names a test file that is not in the PR's changed-files list or the checkout. The guard lives in tests/test_workflow_checkout_token_persistence.py.\n  WHY: Nothing breaks at runtime. The release notes point to a missing file. It is already tracked in follow-up #12747.\n- TASK_GAP: Requirement: \"Restore `tests/test_workflow_checkout_credentials.py`\" (issue #12743, Required change item 2), plus the acceptance rows targeting it.\n  Expected change site: tests/test_workflow_checkout_credentials.py\n  Evidence of absence: The PR diff has no hunk for the path, and the pre-push gate reports `tests_file_missing`. The guard is delivered in tests/test_workflow_checkout_token_persistence.py. This is a path-only deviation, and adding a second file would duplicate the guard.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING: tests/test_workflow_checkout_token_persistence.py:~98, a case-sensitive GH_PAT marker match. Suggested fix: lowercase both sides. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: \"Restore `tests/test_workflow_checkout_credentials.py`\" and verify it with `python -m pytest tests/test_workflow_checkout_credentials.py`.\n  Expected change site: tests/test_workflow_checkout_credentials.py\n  Evidence of absence: The file is absent from the PR changed-files list and the checkout. The guard is in tests/test_workflow_checkout_token_persistence.py. The required pytest command targets a missing file, and the pre-push gate reports `tests_file_missing`.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/wfopt-2026-12-31-checkout-credentials-test.md:2 | severity=NIT | confidence=5\n  PROBLEM: The fragment cites `tests/test_workflow_checkout_credentials.py`, which does not exist at this head. The guard lives in `tests/test_workflow_checkout_token_persistence.py`. `analysis/recommendation-processing-report.md:2719` records the deliberate rename. The sibling fragment `changelog.d/12747-checkout-path-dot-slash.md` was corrected, so the two entries now disagree.\n  WHY: This is release-note accuracy only, with no runtime failure. It is tracked in follow-up #12747, and the autofix editor marks the file unreachable.\n- HARDENING: tests/test_workflow_checkout_token_persistence.py:98, a case-sensitive GH_PAT marker match. Suggested fix: compare case-insensitively. HARDENING_RISK_SCORE: 1. No current workflow uses a lowercase spelling.\n- NOTE: No TASK_GAP was emitted. The reviewer judged the requirement delivered under the deliberate rename to tests/test_workflow_checkout_token_persistence.py.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3af43ec529739b64c88f0ce337211b20506ec0f051a91cd9841a5e0dca58fecf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12745,
+    "run_id": "53049437236",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53049437236",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231225143_6050ad53e3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12745,
+    "run_id": "53049437236"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T22:51:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
