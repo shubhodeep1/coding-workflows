@@ -624,6 +624,10 @@ jobs:
       GITHUB_REPOSITORY: ${{ github.repository }}
       WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
       HEAL_SCOPE_RECOVERY_ENABLED: ${{ vars.HEAL_SCOPE_RECOVERY_ENABLED || 'true' }}
+      # Heal plan-hold rescope (P3, Refs #12667): 'false' stops listing held heal
+      # issues; the closure switch keeps render= the same as in recovery-scan.
+      HEAL_SCOPE_RESCOPE_ENABLED: ${{ vars.HEAL_SCOPE_RESCOPE_ENABLED || 'true' }}
+      WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED: ${{ vars.WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED || 'true' }}
       WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED: ${{ vars.WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED || 'true' }}
       HEAL_INTAKE_QUEUE_ENABLED: ${{ vars.HEAL_INTAKE_QUEUE_ENABLED || 'true' }}
     steps:
@@ -696,6 +700,9 @@ jobs:
       HEAL_INTAKE_SCOPE_GUARD_ENABLED: ${{ vars.HEAL_INTAKE_SCOPE_GUARD_ENABLED || 'true' }}
       HEAL_SCOPE_RECOVERY_ENABLED: ${{ vars.HEAL_SCOPE_RECOVERY_ENABLED || 'true' }}
       WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED: ${{ vars.WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED || 'true' }}
+      # Heal plan-hold rescope (P3, Refs #12667): re-issue a held heal whose wider
+      # scope now covers the held paths; 'false' turns only the rescope off.
+      HEAL_SCOPE_RESCOPE_ENABLED: ${{ vars.HEAL_SCOPE_RESCOPE_ENABLED || 'true' }}
       HEAL_SCOPE_RECOVERY_SCAN_MAX_PER_TICK: ${{ vars.HEAL_SCOPE_RECOVERY_SCAN_MAX_PER_TICK || '1' }}
       HEAL_SCOPE_RECOVERY_SCAN_MAX_ATTEMPTS: ${{ vars.HEAL_SCOPE_RECOVERY_SCAN_MAX_ATTEMPTS || '3' }}
       HEAL_REISSUE_DEDUPE_ENABLED: ${{ vars.HEAL_REISSUE_DEDUPE_ENABLED || 'true' }}
