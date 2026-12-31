@@ -368,7 +368,12 @@ jobs:
           # `jq -s 'add // []'` to merge them into one snapshot before
           # filtering. Mirrors the established repo pattern (e.g.
           # implement.yml:786, gh_helpers.sh:916).
-          prs_json="$(GH_TOKEN="${READ_TOKEN}" gh api --paginate -X GET "repos/${REPOSITORY}/pulls" \
+          # Classified retry (workflow-optimization-2026-12-31 BUG-001): one
+          # transient 5xx or secondary rate limit no longer costs a 30-minute
+          # tick. gh_api_retry --paginate buffers each attempt and prints only
+          # a successful attempt's body, so no partial pages reach `jq -s`; a
+          # final failure still fails the step under `set -euo pipefail`.
+          prs_json="$(GH_TOKEN="${READ_TOKEN}" gh_api_retry --idempotent --paginate -X GET "repos/${REPOSITORY}/pulls" \
             -f state=open -f per_page=100 \
             | jq -s '(add // []) | map(select(.draft == false) | {
               number,
@@ -870,7 +875,7 @@ jobs:
               continue
             fi
 
-            if [ -n "${HEAD_REF_FILTER}" ] && ! printf '%s' "${head_ref}" | grep -qF "${HEAD_REF_FILTER}"; then
+            if [ -n "${HEAD_REF_FILTER}" ] && ! printf '%s' "${head_ref}" | grep -qF -- "${HEAD_REF_FILTER}"; then
               skipped_filter=$((skipped_filter + 1))
               continue
             fi
