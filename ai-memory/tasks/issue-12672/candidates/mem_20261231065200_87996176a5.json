@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: When a clean audit finds that a follow-up's cited path has not changed since the audited head, what should happen to that finding, given there is no base-branch route and the merge-side guard blocks its PR?\nChoices:\nA) Keep the follow-up issue open but point it at the default branch: rewrite or drop its `Integration branch:` line and reset its pipeline labels so it is re-planned against main. Close its branch-targeted PR with a comment, because the guard refuses it anyway. A consolidated issue stays whole if any of its cited paths is unchanged.\nB) Keep the follow-up issue and its PR open, as the plan's test cases describe, and post a \"finding still applies\" comment. The PR stays refused by the merge-side guard, and the issue stays tied to the PR branch until someone acts on it by hand.\nC) Retire the branch follow-up and its PR as today, with a comment. In the same step, open a new pipeline-authored `ai:security` issue against the default branch (no `Integration branch:` line) that carries only the findings whose cited path is unchanged. Skip it if an open issue already has the same `ai:security-finding:<id>` marker. When the comparison cannot be made, keep the old follow-up open instead (fail closed). (RECOMMENDED)\nD) Build nothing; close this issue as not planned. The clean-audit retirement was by design (#9479), and dropped findings were accepted.",
+  "fingerprint": "27e77ae2f4b8cab0cf37fd5381ff1fa34b5178227fdc2ee673744b58e425fcc9",
+  "lineage": {
+    "issue_number": 12672,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52918334608",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52918334608",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261231065200_87996176a5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12672,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52918334608"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #12672 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-31T06:52:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
