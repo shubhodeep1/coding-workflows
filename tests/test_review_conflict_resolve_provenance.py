@@ -1273,3 +1273,38 @@ def test_prompts_state_verbatim_rule():
 	assert "keep that merged line" not in prelude
 	assert "escalates for review" in prelude
 	assert "keep that merged line" not in _build_retry_prompt_source()
+
+
+def test_prepush_gate_result_file_is_set_on_every_return():
+	"""Issue #12670: the budget-only classifier reads only the newest gate result."""
+	body = _function("_resolver_prepush_test_gate")
+	reset = body.index('_resolver_prepush_gate_result_file=""')
+	assert reset < body.index("return 0")
+	assert body.index("_resolver_prepush_gate_status=skipped") < reset
+	detail = body.index('_resolver_prepush_gate_detail_log "${gate_dir}/run${gate_cur}/result.json" || true')
+	assigned = body.index('_resolver_prepush_gate_result_file="${gate_dir}/run${gate_cur}/result.json"')
+	assert detail < assigned < body.rindex("return 0")
+	guard = body[detail:assigned]
+	assert '[ -f "${gate_dir}/run${gate_cur}/result.json" ] && [ ! -L "${gate_dir}/run${gate_cur}/result.json" ]' in guard
+	assert body.count("_resolver_prepush_gate_result_file=") == 2
+	# The new reason is allow-listed for the terminal record.
+	assert "prepush_unverified|prepush_budget_only|reverify_failed)" in _src()
+	assert "prepush_unverified|prepush_budget_only|reverify_failed|commit_msg_failed|combined_other|foreign_hunks) ;;" in _src()
+	gate = _function("_resolver_combined_resolution_gate")
+	assert '"${RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED:-true}"' in gate
+	assert '_resolver_combined_gate_budget_only "${_resolver_prepush_gate_result_file:-}"' in gate
+	text = REVIEW_WORKFLOW.read_text(encoding="utf-8")
+	assert "RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED: ${{ vars.RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED || 'true' }}" in text
+	idx = text.index("RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED:")
+	assert text.rindex("RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET:", 0, idx) > text.rindex("env:", 0, idx)
+
+
+def test_prepush_gate_result_file_skips_a_stale_repair_result():
+	"""Issue #12670: a kept repair whose re-run was skipped publishes no result file."""
+	body = _function("_resolver_prepush_test_gate")
+	assert body.count("gate_result_stale=true") == 1
+	skipped = body.index('gate_last="re-run skipped: step time budget" gate_stop=budget')
+	assert skipped < body.index("gate_result_stale=true") < body.index('gate_repair="ran x${gate_turn}"')
+	assigned = body.index('_resolver_prepush_gate_result_file="${gate_dir}/run${gate_cur}/result.json"')
+	guard = body.rindex("if ", 0, assigned)
+	assert '[ "${gate_result_stale}" != true ]' in body[guard:assigned]

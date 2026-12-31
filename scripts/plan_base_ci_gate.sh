@@ -380,8 +380,10 @@ red_base_approval_hold_comment()
 #                                   one ::warning::.
 #   PIPELINE_WIP_IDLE_PR_LABELS     comma-separated PR labels that mark a stuck
 #                                   PR, default
-#                                   `ai:review-blocked,ai:blocked,ai:needs-human`
-#                                   when blank (#12602).
+#                                   `ai:review-blocked,ai:blocked,ai:needs-human,
+#                                   ai:merge-lease-wait,ai:destructive-blocked,
+#                                   ai:scope-blocked` when blank (#12602;
+#                                   lease-wait and hold labels added by #12676).
 #   PIPELINE_WIP_MAX_HOLD_HOURS     non-negative integer hours, default 72 when
 #                                   unset or empty; 0 turns aged release off
 #                                   (#12602). Any other value uses 72 with one
@@ -400,7 +402,10 @@ red_base_approval_hold_comment()
 # or future `updated_at` keeps the PR counting (fail safe toward the legacy
 # count). Idle PRs stay in PIPELINE_WIP_OPEN_PR_CACHE, so the #11356 and
 # #12469 follow-up exemptions still see them, and an issue whose own PR is
-# idle still passes as already_in_flight.
+# idle still passes as already_in_flight. A lease waiter
+# (ai:merge-lease-wait) or a PR parked on a hold label keeps counting until it
+# has gone the idle-hours window without an update (#12676). The hold comment
+# names the idle labels and the window when idle-PR exclusion is on.
 #
 # Aged holds (#12602): when in-flight has reached the cap, the oldest entry of
 # the held queue (the first `.queue` entry not in flight) whose hold time
@@ -554,7 +559,9 @@ PIPELINE_WIP_STALE_PLAN_MAX_AGE="${PIPELINE_WIP_STALE_PLAN_DEFAULT_MAX_AGE}"
 PIPELINE_WIP_STALE_PLAN_WARNED=""
 # Issue #12602: idle-PR exclusion and aged-hold release defaults.
 PIPELINE_WIP_IDLE_PR_DEFAULT_HOURS=24
-PIPELINE_WIP_IDLE_PR_DEFAULT_LABELS="ai:review-blocked,ai:blocked,ai:needs-human"
+# #12676: lease waiters and PRs parked on a hold label are idle too (after the
+# same PIPELINE_WIP_IDLE_PR_HOURS wait).
+PIPELINE_WIP_IDLE_PR_DEFAULT_LABELS="ai:review-blocked,ai:blocked,ai:needs-human,ai:merge-lease-wait,ai:destructive-blocked,ai:scope-blocked"
 PIPELINE_WIP_MAX_HOLD_DEFAULT_HOURS=72
 PIPELINE_WIP_AGED_OVERFLOW_DEFAULT=2
 # Idle PR count from the in-flight read ("" = not computed or switch off), the
@@ -1573,6 +1580,7 @@ pipeline_wip_cap_hold_comment()
 	local wip_comment_marker="${PIPELINE_WIP_CAP_HOLD_MARKER}" wip_comments_json="" wip_duplicate="false" wip_hold_body=""
 	local wip_comment_in_flight="${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown}" wip_comment_cap="${PIPELINE_WIP_HOLD_CAP:-0}"
 	local wip_comment_queued="${PIPELINE_WIP_HOLD_QUEUED:-0}" wip_comments_ok="false"
+	local wip_comment_idle_hours="" wip_comment_idle_labels="" wip_comment_idle_note=""
 	if ! [[ "${wip_comment_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
 		|| ! [[ "${wip_comment_issue}" =~ ^[1-9][0-9]{0,9}$ ]] \
 		|| ! [[ "${wip_comment_in_flight}" =~ ^[0-9]+$ ]] || ! [[ "${wip_comment_cap}" =~ ^[1-9][0-9]*$ ]]; then
@@ -1601,11 +1609,28 @@ pipeline_wip_cap_hold_comment()
 		echo "Work-in-progress cap hold already reported for issue #${wip_comment_issue}; not posting another comment."
 		return 0
 	fi
+	# #12676: name the idle labels the in-flight count leaves out, from the same
+	# resolved settings the loader uses (the comment may be built in a later
+	# process than the check). Backticks, CR and LF are dropped from each label
+	# so a variable value cannot leave its code span or add lines.
+	_pipeline_wip_cap_int_setting PIPELINE_WIP_IDLE_PR_HOURS "${PIPELINE_WIP_IDLE_PR_DEFAULT_HOURS}" 6
+	wip_comment_idle_hours="${PIPELINE_WIP_INT_SETTING_VALUE}"
+	[[ "${wip_comment_idle_hours}" =~ ^[0-9]+$ ]] || wip_comment_idle_hours="0"
+	if [ "${wip_comment_idle_hours}" -gt 0 ]; then
+		wip_comment_idle_labels="$(_pipeline_wip_cap_idle_labels_json | jq -r '
+			if type != "array" then error("bad") else . end
+			| map(strings | gsub("[`\r\n]"; "")) | map(select(. != "")) | map("`" + . + "`") | join(", ")' 2>/dev/null)" || wip_comment_idle_labels=""
+		if [ -n "${wip_comment_idle_labels}" ]; then
+			wip_comment_idle_note="Open pipeline pull requests labelled ${wip_comment_idle_labels} and not updated for ${wip_comment_idle_hours} hours are not counted."$'\n\n'
+		fi
+	fi
 	if [ "${PIPELINE_WIP_HOLD_REASON:-}" = "queue_waiting" ]; then
 		wip_hold_body="**Automatic approval held: ${wip_comment_in_flight} pipeline pull requests in review or CI plus ${wip_comment_queued} older held issues fill the cap (${wip_comment_cap}).**"$'\n\n'
+		wip_hold_body+="${wip_comment_idle_note}"
 		wip_hold_body+="The plan is ready. Each pull request in flight costs a reviewer panel, a security audit and a full CI run per head, so no automatic \`/approved\` was posted while the free slots go to older holds."$'\n\n'
 	else
 		wip_hold_body="**Automatic approval held: ${wip_comment_in_flight} pipeline pull requests are already in review or CI (cap ${wip_comment_cap}).**"$'\n\n'
+		wip_hold_body+="${wip_comment_idle_note}"
 		wip_hold_body+="The plan is ready. Each pull request in flight costs a reviewer panel, a security audit and a full CI run per head, so no automatic \`/approved\` was posted while the cap is reached."$'\n\n'
 	fi
 	if [ "${PIPELINE_WIP_HOLD_REASON:-}" = "queue_waiting" ]; then

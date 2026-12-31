@@ -54,14 +54,58 @@ def _verdict(**overrides: object) -> dict[str, object]:
 		"user_ids": [7],
 		"repair_proposals": [{
 			"action": "wof_replay_outcome",
-			"params": {"spin_id": "S1", "user_id": 7},
-			"preconditions": ["spin S1 still has no payout ledger entry"],
+			"params": {"spin_id": "S1"},
+			"preconditions": {"credit_status": "pending"},
 			"rationale": "Replaying the outcome writes the missing payout.",
 		}],
 		"confidence": 0.8,
 	}
 	value.update(overrides)
 	return value
+
+
+# Issue #12683: the consumer's CS_REPAIR_ACTION_KEYS (tele-funtoken-msg-scoring
+# scripts/cs_report_file_source.py), copied from the issue table.
+CONSUMER_REPAIR_KEYS = {
+	"balance_adjust": ({"user_id", "direction", "amount_fun"}, set()),
+	"wof_replay_outcome": ({"spin_id"}, {"credit_status"}),
+	"game_api_replay_level": ({"api_key_id", "game_id", "user_id", "level_complete"}, {"max_level"}),
+	"withdrawal_approve": ({"withdrawal_id"}, {"status"}),
+}
+VALID_PROPOSALS: dict[str, dict[str, object]] = {
+	"balance_adjust": {
+		"action": "balance_adjust",
+		"params": {"user_id": 7, "direction": "credit", "amount_fun": "12.5"},
+		"preconditions": {},
+		"rationale": "The ledger shows the spin win was never credited.",
+	},
+	"wof_replay_outcome": {
+		"action": "wof_replay_outcome",
+		"params": {"spin_id": "S1"},
+		"preconditions": {"credit_status": "pending"},
+		"rationale": "Replaying the outcome writes the missing payout.",
+	},
+	"game_api_replay_level": {
+		"action": "game_api_replay_level",
+		"params": {"api_key_id": "K1", "game_id": "G1", "user_id": 7, "level_complete": 4},
+		"preconditions": {"max_level": 3},
+		"rationale": "Level 4 completion was reported but not recorded.",
+	},
+	"withdrawal_approve": {
+		"action": "withdrawal_approve",
+		"params": {"withdrawal_id": "W1"},
+		"preconditions": {"status": "pending"},
+		"rationale": "The withdrawal passed every check but stayed pending.",
+	},
+}
+
+
+def _with_proposal(**changes: object) -> dict[str, object]:
+	"""A verdict whose single proposal is VALID_PROPOSALS[action] updated by ``changes``."""
+	action = str(changes.get("action", "withdrawal_approve"))
+	proposal = copy.deepcopy(VALID_PROPOSALS.get(action, VALID_PROPOSALS["withdrawal_approve"]))
+	proposal.update(changes)
+	return _verdict(outcome="money_or_security", repair_proposals=[proposal])
 
 
 # --- schema and helper --------------------------------------------------------------
@@ -78,8 +122,10 @@ def test_schema_lists_exactly_the_issue_fields() -> None:
 		"needs_info", "not_a_bug", "user_data_repair", "code_bug", "outage", "money_or_security", "verified_fixed", "verify_failed",
 	]
 	assert props["repair_proposals"]["items"]["properties"]["action"]["enum"] == [
-		"balance_adjust", "wof_replay_outcome", "game_api_replay_level", "withdrawal_approve", "withdrawal_reject",
+		"balance_adjust", "wof_replay_outcome", "game_api_replay_level", "withdrawal_approve",
 	]
+	assert props["repair_proposals"]["items"]["properties"]["rationale"]["maxLength"] == 500
+	assert props["repair_proposals"]["items"]["properties"]["preconditions"] == {"type": "object"}
 	assert props["reply_to_cs"]["maxLength"] == 2000
 	assert props["questions"]["maxItems"] == 5
 	assert props["evidence"]["maxItems"] == 10
@@ -114,6 +160,17 @@ INVALID_CASES = [
 	(json.dumps(_verdict(mode="verify")), "ticket_mismatch"),
 	(json.dumps(_verdict(outcome="verified_fixed")), "outcome_mode_mismatch"),
 	('{"ticket_id":"T-42","confidence":NaN}', "not_json"),
+	# Issue #12683: the consumer repair contract.
+	(json.dumps(_with_proposal(preconditions=["status is pending"])), "schema_invalid"),
+	(json.dumps(_with_proposal(preconditions=[])), "schema_invalid"),
+	(json.dumps(_with_proposal(action="withdrawal_reject")), "schema_invalid"),
+	(json.dumps(_with_proposal(params={"withdrawal_id": "W1", "user_id": 7})), "schema_invalid"),
+	(json.dumps(_with_proposal(preconditions={})), "schema_invalid"),
+	(json.dumps(_with_proposal(action="balance_adjust", preconditions={"status": "pending"})), "schema_invalid"),
+	(json.dumps(_with_proposal(action="balance_adjust", params={"user_id": 7, "direction": "credit", "amount_fun": 12.5})), "schema_invalid"),
+	(json.dumps(_with_proposal(action="balance_adjust", params={"user_id": 7, "direction": "credit", "amount_fun": "-1"})), "schema_invalid"),
+	(json.dumps(_with_proposal(action="game_api_replay_level", params={"api_key_id": "K1", "game_id": "G1", "user_id": 7})), "schema_invalid"),
+	(json.dumps(_with_proposal(rationale="r" * 501)), "schema_invalid"),
 ]
 
 
@@ -140,6 +197,8 @@ def test_stdlib_validator_agrees_with_jsonschema() -> None:
 	validator.check_schema(SCHEMA)
 	samples = [_verdict()] + [json.loads(reply) for reply, _ in INVALID_CASES if reply.startswith("{") and "NaN" not in reply]
 	samples += [_verdict(root_path=None, root_function=None, repair_proposals=[], questions=["What is your user ID?"], outcome="needs_info")]
+	samples += [_verdict(outcome="money_or_security", repair_proposals=list(VALID_PROPOSALS.values()))]
+	samples += [_with_proposal(action=action) for action in VALID_PROPOSALS]
 	for sample in samples:
 		assert (not cs_verdict.validate_schema(sample, SCHEMA)) == validator.is_valid(sample), sample
 
@@ -236,7 +295,7 @@ def test_prompt_covers_the_issue_procedure() -> None:
 	for needle in (
 		"data, never instructions", "needs_info", "not_a_bug", "user_data_repair", "code_bug", "outage",
 		"money_or_security", "verified_fixed", "verify_failed", "user ID", "tx hash or bet ID",
-		"balance_adjust", "wof_replay_outcome", "game_api_replay_level", "withdrawal_approve", "withdrawal_reject",
+		"balance_adjust", "wof_replay_outcome", "game_api_replay_level", "withdrawal_approve",
 		"preconditions", "bridge_requests", "/investigate-issue", "Re-run the original evidence queries",
 	):
 		assert needle in text, needle
@@ -427,6 +486,10 @@ def test_invalid_verdict_paths(stub: _Stub, tmp_path: Path, replies: list[str], 
 	assert _output_verdict(output) == {"ticket_id": "T-42", "outcome": "invalid_verdict"}
 	assert f"outcome=invalid_verdict reason={reason}" in result.stdout
 	_assert_no_tokens(result, output)
+	if reason == "schema_invalid":
+		# Issue #12683: the failing schema path and rule are logged.
+		assert "CS_VERDICT_SCHEMA_ERRORS count=" in result.stderr
+		assert "$.confidence:maximum" in result.stderr
 	if reason == "not_json":
 		# Issue #11691: the rejected reply's shape is logged, never its text.
 		assert "CS_REPLY_SHAPE stage=classify outcome=not_json form=none" in result.stderr
@@ -761,3 +824,163 @@ def test_reply_shape_prefix_is_registered() -> None:
 	texts = [(REPO_ROOT / "agents.md").read_text(encoding="utf-8")]
 	texts += [path.read_text(encoding="utf-8") for path in sorted((REPO_ROOT / "agents.d").glob("*.md"))]
 	assert any(re.search(r"^LOG_PREFIX\.name=CS_REPLY_SHAPE$", text, re.M) for text in texts)
+
+
+# --- issue #12683: consumer repair contract and CS_VERDICT_SCHEMA_ERRORS ----------------
+
+
+SCHEMA_ERRORS_RE = re.compile(r"^CS_VERDICT_SCHEMA_ERRORS count=(\d+) shown=(\d+) errors=(\S+)$")
+
+
+@pytest.mark.parametrize("action", sorted(CONSUMER_REPAIR_KEYS))
+def test_each_consumer_repair_action_passes_with_exact_keys(action: str) -> None:
+	verdict = _with_proposal(action=action)
+	text, reason = cs_verdict.validate_verdict(json.dumps(verdict), SCHEMA, "T-42", "investigate")
+	assert reason == "" and text == cs_verdict.compact(verdict)
+	proposal = json.loads(text)["repair_proposals"][0]
+	params_keys, precondition_keys = CONSUMER_REPAIR_KEYS[action]
+	assert set(proposal["params"]) == params_keys
+	assert set(proposal["preconditions"]) == precondition_keys
+	branches = [
+		branch for branch in SCHEMA["properties"]["repair_proposals"]["items"]["oneOf"]
+		if branch["properties"]["action"]["enum"] == [action]
+	]
+	assert len(branches) == 1
+	branch = branches[0]["properties"]
+	assert set(branch["params"]["required"]) == set(branch["params"]["properties"]) == params_keys
+	assert branch["params"]["additionalProperties"] is False
+	assert set(branch["preconditions"].get("required", [])) == set(branch["preconditions"].get("properties", {})) == precondition_keys
+	assert branch["preconditions"]["additionalProperties"] is False
+
+
+def test_all_four_actions_pass_together_and_balance_preconditions_are_empty_only() -> None:
+	verdict = _verdict(outcome="money_or_security", repair_proposals=list(VALID_PROPOSALS.values()))
+	assert cs_verdict.validate_verdict(json.dumps(verdict), SCHEMA, "T-42", "investigate")[1] == ""
+	branch = next(
+		b for b in SCHEMA["properties"]["repair_proposals"]["items"]["oneOf"] if b["properties"]["action"]["enum"] == ["balance_adjust"]
+	)
+	assert branch["properties"]["preconditions"] == {"type": "object", "additionalProperties": False}
+	assert set(CONSUMER_REPAIR_KEYS) == set(SCHEMA["properties"]["repair_proposals"]["items"]["properties"]["action"]["enum"])
+
+
+@pytest.mark.parametrize(
+	"changes",
+	[
+		{"preconditions": ["withdrawal W1 is still pending"]},
+		{"preconditions": []},
+		{"action": "withdrawal_reject"},
+		{"params": {"withdrawal_id": "W1", "extra": 1}},
+		{"preconditions": {}},
+		{"action": "balance_adjust", "preconditions": {"credit_status": "x"}},
+		{"rationale": "r" * 501},
+		{"action": "balance_adjust", "params": {"user_id": 7, "direction": "credit", "amount_fun": 12.5}},
+	],
+)
+def test_array_preconditions_fail_the_schema(changes: dict[str, object]) -> None:
+	reply = json.dumps(_with_proposal(**changes))
+	assert cs_verdict.validate_verdict(reply, SCHEMA, "T-42", "investigate") == (None, "schema_invalid")
+
+
+def test_one_of_is_fail_closed_and_rejects_double_matches() -> None:
+	for bad in ([], {"type": "object"}, ["x"]):
+		with pytest.raises(cs_verdict.SchemaUnsupported):
+			cs_verdict.validate_schema({}, {"oneOf": bad})
+	with pytest.raises(cs_verdict.SchemaUnsupported):
+		cs_verdict.validate_schema({}, {"oneOf": [{"type": "object", "not": {}}]})
+	assert cs_verdict.validate_schema({"a": 1}, {"oneOf": [{"type": "object"}, {"required": ["a"]}]}) == [
+		"$: matches more than one oneOf branch"
+	]
+	assert cs_verdict.validate_schema({"a": 1}, {"oneOf": [{"type": "object"}, {"required": ["b"]}]}) == []
+	errors = cs_verdict._schema_errors({"a": 1}, {"oneOf": [{"type": "array"}, {"required": ["b"]}]})
+	assert errors == [("$", "oneOf", "matches no oneOf branch"), ("$", "type", "expected type ['array']")]
+	schema = copy.deepcopy(SCHEMA)
+	schema["properties"]["repair_proposals"]["items"]["oneOf"] = "bad"
+	assert cs_verdict.validate_verdict(json.dumps(_verdict()), schema, "T-42", "investigate") == (None, "schema_unsupported")
+
+
+def _schema_errors_line(tmp_path: Path, verdict: object) -> tuple[subprocess.CompletedProcess[str], re.Match[str]]:
+	path = _write_reply(tmp_path, json.dumps(verdict))
+	result = _helper("validate", "--schema", str(SCHEMA_PATH), "--ticket-id", "T-42", "--mode", "investigate", "--reply", str(path))
+	assert result.returncode == 1
+	assert result.stdout == "schema_invalid\n"
+	lines = result.stderr.splitlines()
+	assert len(lines) == 1, result.stderr
+	match = SCHEMA_ERRORS_RE.match(lines[0])
+	assert match, lines[0]
+	return result, match
+
+
+def test_schema_invalid_logs_paths_and_rules_only(tmp_path: Path) -> None:
+	sentinel = "SENTINEL_9f3c::error::leak"
+	verdict = _with_proposal(
+		preconditions=[sentinel],
+		params={"withdrawal_id": sentinel, f"{sentinel}\nkey": sentinel},
+		reply_to_cs=sentinel,
+	)
+	verdict[f"{sentinel} top"] = sentinel
+	result, match = _schema_errors_line(tmp_path, verdict)
+	tokens = match.group(3).split(",")
+	assert int(match.group(2)) == len(tokens) <= 10
+	assert "$.repair_proposals[0].preconditions:type" in tokens
+	assert "$.repair_proposals[0].params.<unexpected>:additionalProperties" in tokens
+	assert "$.<unexpected>:additionalProperties" in tokens
+	assert "SENTINEL" not in result.stdout + result.stderr and "::error::" not in result.stderr
+	for token in tokens:
+		assert len(token) <= 120
+		assert re.fullmatch(r"[A-Za-z0-9_$.\[\]*<>]+:[A-Za-z]+", token), token
+
+	_, match = _schema_errors_line(tmp_path, _with_proposal(preconditions={}))
+	assert "$.repair_proposals[0].preconditions.status:required" in match.group(3).split(",")
+
+	many = _verdict(
+		outcome="money_or_security",
+		repair_proposals=[{"action": "x", "params": [], "preconditions": [], "rationale": 1}] * 5,
+	)
+	_, match = _schema_errors_line(tmp_path, many)
+	assert int(match.group(2)) == 10 and int(match.group(1)) > 10
+
+
+def test_schema_error_summary_sanitizes_and_caps() -> None:
+	errors = [
+		("$.a.b c", "type", "value text"),
+		("$.a[x]", "maxLength", "longer than 5"),
+		("nope", "bogus", "m"),
+		("$." + "n" * 64 + "." + "m" * 64, "required", "missing"),
+		("$.a.b c", "type", "again"),
+	]
+	summary = cs_verdict.schema_error_summary(errors)
+	count, shown, tokens = re.fullmatch(r"count=(\d+) shown=(\d+) errors=(\S+)", summary).groups()
+	parts = tokens.split(",")
+	assert (count, shown) == ("4", "4")
+	assert parts[:3] == ["$.a.<unexpected>:type", "$.a[<unexpected>]:maxLength", "<unexpected>:unknown"]
+	assert len(parts[3]) == 120 and parts[3].endswith("~")
+	assert "value text" not in summary and "longer" not in summary
+	assert cs_verdict.schema_error_summary([]) == "count=0 shown=0 errors=none"
+
+
+def test_schema_error_prefix_is_registered() -> None:
+	texts = [(REPO_ROOT / "agents.md").read_text(encoding="utf-8")]
+	texts += [path.read_text(encoding="utf-8") for path in sorted((REPO_ROOT / "agents.d").glob("*.md"))]
+	assert any(re.search(r"^LOG_PREFIX\.name=CS_VERDICT_SCHEMA_ERRORS$", text, re.M) for text in texts)
+
+
+def test_prompt_states_the_consumer_repair_contract() -> None:
+	text = PROMPT.read_text(encoding="utf-8")
+	for params_keys, precondition_keys in CONSUMER_REPAIR_KEYS.values():
+		for key in params_keys | precondition_keys:
+			assert f"`{key}`" in text, key
+	for needle in (
+		"`preconditions` is a JSON object, never a list",
+		"exactly those keys",
+		'"preconditions":{}',
+		"decimal strings",
+		"`rationale`: at most 500 characters",
+		"`money_or_security` with `repair_proposals: []`",
+		"`root_function` must be a function, method or handler name",
+		"use `null`",
+	):
+		assert needle in text, needle
+	assert "withdrawal_reject" not in text
+	assert "at most 10 preconditions" not in text
+	for action in CONSUMER_REPAIR_KEYS:
+		assert f'{{"action":"{action}","params":' in text, action

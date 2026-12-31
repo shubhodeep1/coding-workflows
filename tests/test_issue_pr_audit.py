@@ -819,6 +819,117 @@ def test_duplicate_title_reissue_line_untrusted_or_unrelated_keeps_flag() -> Non
 	assert "duplicate_title" in ipa.waste_signals(follow_b, None, [follow_b, follow_a], settings)
 
 
+
+OWN_PR_TITLE = "Scheduled review jobs do not reach a runner"
+
+
+def _own_pair(**pr_fields) -> tuple[dict, dict]:
+	issue = _item(number=11508, title=OWN_PR_TITLE, created_at=_iso(30))
+	pr_fields.setdefault("body", "Implements the fix.\n\nRefs #11508")
+	pr = _item(number=11509, pr=True, title=OWN_PR_TITLE, created_at=_iso(5), **pr_fields)
+	return issue, pr
+
+
+def _flagged(item: dict, peers: list[dict], settings: dict) -> bool:
+	return "duplicate_title" in ipa.waste_signals(item, None, [item, *peers], settings)
+
+
+def test_duplicate_title_skips_issue_and_its_own_pr() -> None:
+	# AUD-006 (#12675): #11508 and #11509 ("Refs #11508", head not ai/issue-<n>).
+	settings = _settings()
+	issue, pr = _own_pair(head={"ref": "ai/scheduled-review-jobs-do-runner"})
+	assert not _flagged(pr, [issue], settings)
+	assert not _flagged(issue, [pr], settings)
+	# Every linking keyword counts, in any case.
+	for keyword in ("Closes", "fixes", "RESOLVES", "Refs:"):
+		issue, pr = _own_pair(body=f"Body.\n{keyword} #11508")
+		assert not _flagged(pr, [issue], settings)
+		assert not _flagged(issue, [pr], settings)
+	# An ai/issue-<n> head with a plain body counts, from the row ...
+	issue, pr = _own_pair(body="plain body", head={"ref": "ai/issue-11508"})
+	assert not _flagged(pr, [issue], settings)
+	assert not _flagged(issue, [pr], settings)
+	# ... from the detail, and through peer_head_refs when the peer is the PR.
+	issue, pr = _own_pair(body="plain body")
+	assert "duplicate_title" not in ipa.waste_signals(pr, {"head_ref": "ai/issue-11508"}, [pr, issue], settings)
+	head_settings = _settings(peer_head_refs={11509: "ai/issue-11508"})
+	assert not _flagged(issue, [pr], head_settings)
+	assert _flagged(issue, [pr], settings)
+	# A link line past the BODY_MAX * 2 cut still counts (parsed from the uncut body).
+	issue, pr = _own_pair(body="x" * (ipa.BODY_MAX * 2 + 100) + "\nRefs #11508")
+	assert "Refs #11508" not in pr["body"]
+	assert pr["pr_issue_links"] == [11508]
+	assert not _flagged(pr, [issue], settings)
+	assert not _flagged(issue, [pr], settings)
+	# The link cap keeps body order: the implemented (largest) number linked first
+	# survives many smaller links after it; a link past the cap is dropped.
+	older = "".join(f"\nRefs #{n}" for n in range(100, 100 + ipa.AUDIT_PR_ISSUE_LINKS_MAX + 5))
+	issue, pr = _own_pair(body="Refs #11508" + older)
+	assert 11508 in pr["pr_issue_links"]
+	assert len(pr["pr_issue_links"]) == ipa.AUDIT_PR_ISSUE_LINKS_MAX
+	assert pr["pr_issue_links"] == sorted(pr["pr_issue_links"])
+	assert not _flagged(pr, [issue], settings)
+	issue, pr = _own_pair(body=older.lstrip() + "\nRefs #11508")
+	assert 11508 not in pr["pr_issue_links"]
+	# The pipeline login is trusted whatever its association, once configured.
+	issue, pr = _own_pair(author="pipeline-bot", association="NONE")
+	bot_settings = _settings(pipeline_login="pipeline-bot")
+	assert not _flagged(pr, [issue], bot_settings)
+	assert not _flagged(issue, [pr], bot_settings)
+	assert _flagged(pr, [issue], settings)
+	# A dict built without normalize_item falls back to the body.
+	issue, pr = _own_pair()
+	pr.pop("pr_issue_links")
+	assert not _flagged(pr, [issue], settings)
+
+
+def test_duplicate_title_own_pr_link_untrusted_or_wrong_shape_keeps_flag() -> None:
+	settings = _settings()
+	# An untrusted PR author's body link or ai/issue-<n> head does not count.
+	issue, pr = _own_pair(author="mallory", association="NONE")
+	assert _flagged(pr, [issue], settings)
+	assert _flagged(issue, [pr], settings)
+	issue, pr = _own_pair(author="mallory", association="NONE", body="plain body", head={"ref": "ai/issue-11508"})
+	assert _flagged(pr, [issue], settings)
+	assert _flagged(issue, [pr], settings)
+	# Two PRs with the same title stay flagged even when one links the other.
+	pr_a = _item(number=20, pr=True, title=OWN_PR_TITLE, created_at=_iso(30))
+	pr_b = _item(number=21, pr=True, title=OWN_PR_TITLE, created_at=_iso(5), body="Refs #20", head={"ref": "ai/issue-20"})
+	assert _flagged(pr_b, [pr_a], settings)
+	assert _flagged(pr_a, [pr_b], settings)
+	# Two issues stay flagged too.
+	issue_a = _item(number=22, title=OWN_PR_TITLE, created_at=_iso(30))
+	issue_b = _item(number=23, title=OWN_PR_TITLE, created_at=_iso(5), body="Refs #22")
+	assert _flagged(issue_b, [issue_a], settings)
+	# An issue body linking the PR is not the PR linking the issue.
+	issue = _item(number=11508, title=OWN_PR_TITLE, created_at=_iso(30), body="Refs #11509")
+	pr = _item(number=11509, pr=True, title=OWN_PR_TITLE, created_at=_iso(5), body="plain body")
+	assert _flagged(pr, [issue], settings)
+	assert _flagged(issue, [pr], settings)
+	# A different number, a cross-repo reference, or a prefix of the number does not count.
+	for body in ("Refs #99", "Refs owner/repo#11508", "Refs #1150", "Refs #115080"):
+		issue, pr = _own_pair(body=body)
+		assert _flagged(pr, [issue], settings), body
+	assert _own_pair(body="Refs #12")[1]["pr_issue_links"] == [12]
+	# Issues carry no links.
+	assert _item(number=5, body="Refs #11508")["pr_issue_links"] == []
+	# A redacted repository's bodies are not read (D7); a trusted ai/issue-<n> head still counts.
+	redacted_settings = _settings(redacted_repo=True)
+	issue, pr = _own_pair()
+	assert _flagged(pr, [issue], redacted_settings)
+	assert _flagged(issue, [pr], redacted_settings)
+	issue, pr = _own_pair(head={"ref": "ai/issue-11508"})
+	assert not _flagged(pr, [issue], redacted_settings)
+	assert not _flagged(issue, [pr], redacted_settings)
+	# A state peer (title hash only) is never exempted.
+	issue, pr = _own_pair(head={"ref": "ai/issue-11508"})
+	state_peer = {"created_at": _iso(30), "number": 11508, "title_hash": ipa.title_hash(ipa.normalize_title(OWN_PR_TITLE))}
+	assert _flagged(pr, [state_peer], settings)
+	# The orchestrator integration head is not an implement head.
+	issue, pr = _own_pair(body="plain body", head={"ref": "orchestrator/project-11508"})
+	assert _flagged(pr, [issue], settings)
+
+
 def test_creator_attribution() -> None:
 	assert ipa.creating_automation(_item(), {"head_ref": "ai/issue-12"}) == "ai-implement"
 	assert ipa.creating_automation(_item(), {"head_ref": "auto/workflow-log-analysis-report-1-1"}) == "auto:workflow-log-analysis-report"

@@ -320,7 +320,11 @@ Output: one JSON line `{"ops": [...]}`. Operations:
       UNBLOCK_FOLLOWUP_DEDUPE_ENABLED is on, the executor comments the body
       on the oldest open pipeline-authored follow-up of item n, matched by
       `<!-- ai:unblock-followup:v1 item=n -->` or the legacy first line,
-      instead of creating another issue)
+      instead of creating another issue; #12673: for a pull request item
+      with no such follow-up it reuses the newest open review-findings
+      follow-up of the PR instead, matched by the exact title and the
+      `AI_REVIEW_UNREACHABLE_FOLLOWUP pr=n` line, unless it is routed
+      `pr_branch` or the body carries an `Integration branch:` line)
   {"op": "edit_files_touched", "issue": n, "paths": [s]}
   {"op": "operator_step", "key": s, "source": s, "steps": [...]}
       (issue #11213: an `operator_step` verdict with `no_code_change: true`

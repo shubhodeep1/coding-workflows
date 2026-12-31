@@ -1,0 +1,6 @@
+<!-- changelog: fixed -->
+- **The stable-to-main forward-merge no longer opens a PR just because `docs/INVENTORY.md` conflicts.** The merge now joins both branches' inventory rows and pushes directly when the result is safe.
+
+Most PRs on both `main` and `stable` add rows to `docs/INVENTORY.md`, so nearly every forward-merge stopped on a conflict in it. Each conflict opened a fallback PR, which costs a full review panel, security passes and a merge-lease slot. All 8 forward-merge PRs in the 2026-12-18 audit window conflicted on it, and 4 conflicted on nothing else. The "Attempt direct merge into main" step of `.github/workflows/forward-merge-stable-to-main.yml` now merges a conflicting inventory as a line union of `main` and `stable`, together with any folded fragments it carries, and commits the merge. It still opens the fallback PR when the same path has two different rows, when the union would bring back a row one side removed, or when any other file conflicts. Each case logs `FORWARD_MERGE_FRAGMENT_CARRY fragment=docs/INVENTORY.md outcome=carried|fallback`.
+
+What this means for operators: about half of the forward-merge PRs should become direct merges. Set the repository variable `FORWARD_MERGE_INVENTORY_CARRY_ENABLED=false` to go back to the old behaviour.

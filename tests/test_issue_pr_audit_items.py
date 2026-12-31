@@ -211,6 +211,58 @@ def test_fix_that_is_the_item_itself_places_no_hold(tmp_path: Path) -> None:
 		assert any("outcome=skipped reason=fix_is_item" in line for line in lines), cause
 
 
+class _FileStubTransport:
+	"""Answers ``act.file_issues``: the label exists and every create is issue #88."""
+
+	def __init__(self) -> None:
+		self.created: list[dict] = []
+
+	def rest(self, endpoint: str):
+		if "/labels/" in endpoint:
+			return {"name": ipa.AUDIT_FIX_LABEL}
+		raise ApiError("gh_api_failed status=404")
+
+	def graphql(self, query: str):
+		return {"data": {"repository": {}}}
+
+	def post(self, endpoint: str, payload: dict):
+		self.created.append(payload)
+		return {"number": 88, "html_url": f"https://github.com/{HOST}/issues/88"}
+
+
+def test_fix_issue_for_a_self_tracked_plan_holds_on_the_filed_issue(tmp_path: Path) -> None:
+	"""#12669: a plan whose Existing tracking names its own evidence item is filed, and the hold names the new issue."""
+	entry = _entry(7)
+	item_url = f"https://github.com/{HOST}/issues/7"
+	report = "\n".join([
+		"## Fix Plans",
+		"### AUD-001: Stop the combined gate",
+		f"- **Evidence:** {item_url}",
+		"- **Change:** x",
+		f"- **Existing tracking:** {item_url} covers only scoping the gate",
+		"",
+	])
+	today = "issue-pr-audit-2026-12-03.md"
+	report_path = tmp_path / "plan-report.md"
+	report_path.write_text(report, encoding="utf-8")
+	stub = _FileStubTransport()
+	filed = items.act.file_issues(stub, [{"name": today, "path": report_path, "processed": False}],
+		{"audit_fix_listing_ok": True, "audit_fix_markers": {}}, host=HOST, login=LOGIN, run_url="", cap=10,
+		log=lambda line: None, today_name=today)
+	row = filed["issues"][f"{today}|AUD-001"]
+	assert row["outcome"] == "filed" and row["number"] == 88 and len(stub.created) == 1
+	act_issues = {"issues": filed["issues"], "complete_reports": filed["complete_reports"]}
+	work = _workdir(tmp_path, [entry], [_action(entry, cause="AUD-001")], act_issues=act_issues, report=report)
+	transport = FakeTransport()
+	lines, result = _run(work, transport)
+	assert len(transport.posts) == 1
+	endpoint, payload = transport.posts[0]
+	assert endpoint == f"repos/{HOST}/issues/7/comments"
+	assert payload["body"].rstrip().splitlines()[-1] == f"<!-- ai:audit-hold:v1 item=7 fix={HOST}#88 cycle=1 -->"
+	assert result["items"][0]["outcome"] == "placed"
+	assert not any("reason=fix_is_item" in line for line in lines)
+
+
 def test_an_open_hold_on_the_item_itself_is_ended_without_a_read(tmp_path: Path) -> None:
 	entry = _entry(7, comments=[_hold_comment(7, fix=f"{HOST}#7")], actionable=False)
 	work = _workdir(tmp_path, [entry])
