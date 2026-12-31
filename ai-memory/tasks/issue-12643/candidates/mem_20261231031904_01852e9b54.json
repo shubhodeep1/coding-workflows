@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nI've written the plan below. It changes only `tests/e2e_smoke_canary.txt`, as the issue asks. Nothing was edited or tested here, because the planning phase only produces the plan.\n\nPlanning ref: `main` @ `961831a72c81cfdd4c8914a80055aade5466a2ee`. Integration branch mismatch: unknown (no integration branch metadata).\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: data-only canary file change with no post-merge workflow dependency\n\n## Functions or modules to implement\nNone. Replace the whole content of `tests/e2e_smoke_canary.txt` with these bytes: `status: ok\\nrun_id: 52889413603\\nupdated-by: ai-pipeline\\n`. That is exactly three lines, ending with a newline, with no other content.\n\nThe file currently reads:\n```\nstatus: ok\ndecompose-run: 41445772297\n```\n\n## Data structures affected\nOnly the plain-text canary file.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Overwrite the file in full\n- Chosen: replace the whole file with the three lines from the issue.\n- Alternatives considered: editing only the changed lines.\n- Why: the issue asks for exact content, and a full overwrite guarantees the result has no leftover lines.\n\n## Security considerations\nNo trust boundary, endpoint or external input is touched. The file contains no secrets. Abuse cases: none.\n\n## Potential risks or edge cases\n- `tests/test_e2e_editor_smoke_canary.py` checks a canary file that the release gate fetches from a pull request branch (the path in `E2E_CANARY_FILE`), against the template in `tests/e2e_smoke_canary_spec.txt`. When `E2E_PHASE_4B_INVOKED` is not set and the canary variables are missing, the test skips. So in normal CI it does not check this file's content.\n- Several other tests mention `e2e_smoke_canary` by name. None was found to assert the old `decompose-run` line, but this was not fully checked; CI is the backstop.\n- The file must not lose its final newline or gain a carriage return.\n\n## Testing considerations\n- Check the bytes: `printf 'status: ok\\nrun_id: 52889413603\\nupdated-by: ai-pipeline\\n' | cmp - tests/e2e_smoke_canary.txt` should report no difference.\n- Normal CI should stay green.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies one file and its exact content and forbids touching any other file. Nothing is added beyond that.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-31T03:13:06Z newest=2026-12-31T03:10:41Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"data-only canary file change with no post-merge workflow dependency\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "603121e809fee23005cad5fb955a5daed14f839cc445b0a7e89e2a13a5fbf502",
+  "lineage": {
+    "issue_number": 12643,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52891829615",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52891829615",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12643"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261231031904_01852e9b54",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12643,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52891829615"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #12643",
+  "timestamps": {
+    "created_at": "2026-12-31T03:19:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
