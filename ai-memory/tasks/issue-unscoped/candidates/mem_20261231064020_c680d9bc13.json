@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_mark_stable_release_tag_refspec_contract.py:1479 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The fetch scan's `line.lstrip().startswith((\"#\", \"echo\"))` skip exempts every line that starts with `echo`, including lines that run `git fetch` through command substitution (for example `echo \"$(git fetch origin)\"`); a mid-line `# git fetch origin` after executable text is exempted the same way.\n  WHY: The contract test enforces issue #12640, so a bare fetch hidden inside an echo command substitution would bring back the fetch-all download in the release path while the test still passes. Both reviewers rated it NIT, mapped here to low. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 judged it hypothetical, since no current line has this form, and listed it only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not reported as a finding): tests/test_mark_stable_release_tag_refspec_contract.py, test_release_path_tag_fetches_use_an_explicit_tag_refspec, the line-skip condition (`line.lstrip().startswith((\"#\", \"echo\"))`). An echo line that runs a fetch through command substitution, for example `echo \"$(git fetch origin)\"`, is skipped. Suggested fix: skip only `#` lines, or `echo` lines with no `$(` or backtick. Estimated lines changed: 1-2. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not reported as a finding): tests/test_mark_stable_release_tag_refspec_contract.py, `test_release_path_tag_fetches_use_an_explicit_tag_refspec`, the `startswith((\"#\", \"echo\"))` skip (lines 1478-1480). A future line such as `echo \"$(git fetch origin)\"` would be skipped, and no current line has this form. Suggested fix: skip an `echo` line only when it has no `$(` or backtick. Estimated lines changed: 1-2. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_mark_stable_release_tag_refspec_contract.py:1479, `line.lstrip().startswith((\"#\", \"echo\"))` | severity=NIT | confidence=5\n  PROBLEM: The fetch scan skips every line beginning with `echo`, including lines that execute `git fetch` through command substitution.\n  WHY: If a workflow line contains `echo \"$(git fetch origin)\"`, the shell runs the fetch, but this contract test skips the line and passes to the fetch-all regression.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_mark_stable_release_tag_refspec_contract.py:line 1479 (`if line.lstrip().startswith((\"#\", \"echo\")) or not fetch_command.search(line):`) | severity=NIT | confidence=4\n  PROBLEM: The echo skip covers the whole line without condition, so an `echo` line that embeds an executed command substitution (`echo \"$(git fetch origin)\"`, `echo result=$(git fetch --tags origin)`) is skipped. The skip was added for the warning lines at mark-stable.yml:193, promote-main-to-stable.yml:801 and test-and-mark-stable.yml:463. A mid-line `# git fetch origin` after executable text is skipped the same way.\n  WHY: The contract test enforces issue #12640; if a future edit moves a bare fetch inside an echo command substitution, the fetch-all download returns in the release path and the test still passes.\n- HARDENING_SUGGESTION: line 1479. Strip the leading `echo` payload only for the known warning shape, or scan for a `$( *git fetch` / backtick-wrapped fetch before skipping. Estimated lines changed: 2-3. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fb4a07b80bf9b0f7d033f6654cdab3e79fb1d1f47d5fbbd74dd105a091558a2a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12652,
+    "run_id": "52915539757",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52915539757",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231064020_c680d9bc13",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12652,
+    "run_id": "52915539757"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T06:40:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
