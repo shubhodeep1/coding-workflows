@@ -38,47 +38,27 @@
     {
       "github_issue": 12737,
       "head_branch": "ai/issue-12737",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53000894215",
-      "issue_status": "done",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53011640546",
+      "issue_status": "merged",
       "local_id": "checkout-credentials-test",
-      "phase": "ai:done",
-      "run_id": 53000894215,
+      "phase": "ai:merged",
+      "run_id": 53011640546,
       "run_status": "in_progress",
-      "started_at": "2026-12-31T16:36:36Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 10,
-        "output": 4050,
-        "total": 4060
-      },
+      "started_at": "2026-12-31T17:50:24Z",
       "tracking_issue": 12690,
       "wave": 3,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12737,
-      "head_branch": "ai/issue-12737",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53004028688",
-      "issue_status": "done",
-      "local_id": "checkout-credentials-test",
-      "phase": "ai:done",
-      "run_id": 53004028688,
-      "run_status": "in_progress",
-      "started_at": "2026-12-31T16:58:09Z",
-      "tracking_issue": 12690,
-      "wave": 3,
-      "workflow": "CI [pr:12738] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-31T17:42:47Z",
+  "tick_at": "2026-12-31T17:59:07Z",
   "totals": {
     "deferred": 0,
-    "running": 4,
+    "running": 3,
     "tokens": {
-      "input": 14,
-      "output": 6314,
-      "total": 6328
+      "input": 4,
+      "output": 2264,
+      "total": 2268
     },
     "tracking_issues": 3
   },
@@ -106,13 +86,13 @@
     },
     {
       "current_wave": 3,
-      "integration_ahead_by": "10",
+      "integration_ahead_by": "11",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 0,
+        "merged": 1,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -120,10 +100,10 @@
       },
       "number": 12690,
       "project_complete": false,
-      "status": "in-progress",
+      "status": "waiting",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-31.md",
       "total_waves": 4,
-      "wave_complete": false
+      "wave_complete": true
     },
     {
       "current_wave": 0,
