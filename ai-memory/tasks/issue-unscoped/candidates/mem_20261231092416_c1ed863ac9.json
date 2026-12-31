@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_single_issue_security_pass.sh:1343-1349, 1368 (single_pass_retire_followups) | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: Before re-filing, the new check compares the cited file with the PR's merge base (`retire_base`), not with the current default-branch tip at `refs/remotes/origin/<DEFAULT_BRANCH>`. The re-filed issue body, the header comment and the changelog still say the code is \"the same on the default branch\".\n  WHY: If the default branch changed or fixed the cited file after the PR branched, the script still re-files a stale `ai:security` finding against main and closes the existing follow-up, and the new issue's body makes a false claim. Severity disagreement: anthropic_claude-opus-5_5 rated NIT (low impact, wasted pipeline cycles) and openai_gpt-6-luna rated MAJOR. The highest rating is used here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_single_issue_security_pass.sh:single_pass_retire_followups, second check `git diff --quiet ... \"${retire_base}\" \"${retire_sha}\" -- \"${retire_path}\"`; `retire_base` from `SECURITY_AUDIT_DIFF_BASE` or `git merge-base \"${retire_sha}\" \"refs/remotes/origin/${DEFAULT_BRANCH}\"` | severity=NIT | confidence=3\n  PROBLEM: The new check compares the cited file with the PR's merge base, not with the current tip of the default branch. The re-filed body (\"...is the same on the default branch.\"), the header comment (\"identical at the PR's merge base\") and the changelog line present this as a fact about the default branch.\n  WHY: If the default branch changed the file after the PR branched, a stale issue goes into clarify, plan and implement against main with a false claim in its body. This wastes pipeline cycles but loses no finding. Suggested fixes: reword the body to \"the same at the PR's merge base\", or add a local `git diff --quiet \"${retire_base}\" \"refs/remotes/origin/${DEFAULT_BRANCH}\" -- \"${retire_path}\"` before re-filing.\n- HARDENING_SUGGESTION: scripts/review_single_issue_security_pass.sh, single_pass_retire_followups, the re-file body text built in jq. Reword it to \"is the same at the PR's merge base with the default branch\", or add a local base-vs-`refs/remotes/origin/${DEFAULT_BRANCH}` diff and do not re-file when that diff exits non-zero. Estimated change: 1-6 lines. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_single_issue_security_pass.sh:1343-1349, 1368 | severity=MAJOR | confidence=4\n  PROBLEM: Re-filing compares the cited file against the merge base, not the current default-branch tip fetched into `refs/remotes/origin/<DEFAULT_BRANCH>`.\n  WHY: If the default branch fixes the finding after the branch diverges, the file can still match the merge base and the clean head. The script then re-files the stale finding and closes the existing follow-up, even though the finding is no longer in the current default-branch code.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "23b9b1d3c607e244503fd82e01283ff9c94dc537e6463a871da97adde9bc21d4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12706,
+    "run_id": "52936456077",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52936456077",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231092416_c1ed863ac9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12706,
+    "run_id": "52936456077"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T09:24:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
