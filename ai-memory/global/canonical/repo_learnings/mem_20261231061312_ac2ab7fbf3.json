@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Gates and heal logic for plan, review autofix and orchestrate live in scripts that the workflow calls, with tests in tests/. When planning a new gate or heal rule, put the body in a script and keep only the `name:`, `id:`, `if:` and `env:` in the workflow. Workflow files like review_autofix.yml are close to the 480,000-byte guard.",
+  "fingerprint": "40011e1f29bb419122e7a615d7ceed3feffa71e755f547184c93a5dd8f8fc3bf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52913384511",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52913384511",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12597",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12631",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12633",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12635",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12637",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12612",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12632",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12634",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12636",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12638"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261231061312_ac2ab7fbf3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Large workflow logic is moved into scripts/ (for example review_autofix_step_*.sh, plan_base_ci_gate.sh and plan_superseded_merged_pr.py) so the workflow YAML stays under the size limit and the logic can be unit tested.",
+  "timestamps": {
+    "created_at": "2026-12-31T06:13:12Z",
+    "promoted_at": "2026-12-31T06:13:52Z",
+    "superseded_at": null
+  }
+}
