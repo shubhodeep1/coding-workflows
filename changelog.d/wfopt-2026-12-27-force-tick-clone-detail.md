@@ -1,4 +1,0 @@
-<!-- changelog: changed -->
-- **A failed force-tick clone of the ai-memory branch now says why.** `memory_force_tick_get` and `memory_force_tick_put` in `scripts/memory_helpers.sh` threw away all of the clone's stderr, so every validate force-tick failed open with only `stderr_category:"clone_failed"` and the cause could not be seen. The clone's stderr is now captured in a temporary file, classified by the new `_memory_clone_detail_category`, and the file is removed on every path. The two `clone_failed` telemetry payloads gain a trailing `"clone_detail"` key holding one fixed token: `none`, `auth`, `not_found`, `network`, `disk`, `shallow`, `other`, or `unavailable` when the capture file could not be created. The stderr text itself is never printed to the log or the telemetry, because it can carry token-bearing remote URLs. Existing keys, their order, the warning text, the stdout JSON and the return code are unchanged.
-
-Refs #12532

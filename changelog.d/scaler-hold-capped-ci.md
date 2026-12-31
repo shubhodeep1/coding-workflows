@@ -1,2 +1,0 @@
-<!-- changelog: changed -->
-- **Final CI waits for droplet room instead of joining a full GitHub-hosted queue.** A final CI run the droplet cap has no room for was always cancelled and re-run on GitHub-hosted runners. On 28 December four runs went there within 10 minutes and still had jobs queued more than an hour later. The runner scaler now holds such a run for up to 20 minutes, while the hosted queue is slow or another capped run went there in the last 45 minutes. Takes effect when the runner scaler is redeployed.

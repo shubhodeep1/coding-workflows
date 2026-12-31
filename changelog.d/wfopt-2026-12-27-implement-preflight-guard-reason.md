@@ -1,4 +1,0 @@
-<!-- changelog: changed -->
-- **The implement preflight guard now says why it stopped a run.** Runs 52055742939 and 52055542720 failed in the "Preflight destructive-commit guard" step and left no machine-readable reason. `scripts/implement_step_preflight_destructive_guard.sh` now prints one stdout line, `IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=<token>`, immediately before each of its 10 non-zero exits. The 9 tokens are `canonical_delete`, `bulk_delete`, `ledger_missing`, `base_missing` (used twice), `ledger_invalid`, `automation_path`, `heal_scope_empty`, `out_of_scope` and `heal_scope_error`. An audit of the script found no non-zero exit outside these branches, so no other token was added; implicit `set -e` aborts are not explicit exits and print no reason line. Behaviour, exit codes, `::error::` text, `GITHUB_OUTPUT` keys and the `IMPLEMENT_AUTOMATION_PATH_GUARD` line are unchanged, and no env var is added.
-
-Refs #12503

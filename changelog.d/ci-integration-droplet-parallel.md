@@ -1,2 +1,0 @@
-<!-- changelog: fixed -->
-- **CI for project branches on droplets now runs all its test shards at once.** These runs kept the limits meant for GitHub-hosted runners (8 test shards at a time) while GitHub listed every shard as waiting, so droplets started for shards that could not run. On 28 December one run took over 75 minutes and 42 of its droplets were removed unused, while pull requests waited for droplet room. Runs on GitHub-hosted runners keep their limits.

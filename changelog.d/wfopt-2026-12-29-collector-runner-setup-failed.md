@@ -1,2 +1,0 @@
-<!-- changelog: changed -->
-- **Failed runs whose runner "Set up job" step failed now get a root failure class in the workflow log report.** For a failed trusted run with extracted logs, when no log marker yields a class and the failing step is GitHub's "Set up job" step, the workflow log collector now records `runner_setup_failed`. Marker-derived classes keep precedence, cancelled and untrusted-origin runs keep no class, there are no new API calls, and there is nothing to configure. Refs #12507.

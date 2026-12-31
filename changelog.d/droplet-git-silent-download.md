@@ -1,2 +1,0 @@
-<!-- changelog: fixed -->
-- **A repository download on a droplet that gets no data at all now ends after 2 to 3 minutes instead of 15.** On 28 December one hung from its first second and used up the 5 minutes its checkout step allows, so the CI run failed. Git now fails early enough for the checkout step to try again. A slow download, or one whose server is still preparing data, keeps the longer limit.

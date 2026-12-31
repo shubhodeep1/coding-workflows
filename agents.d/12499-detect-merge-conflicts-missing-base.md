@@ -1,2 +1,0 @@
-<!-- agents: section="Stable log prefixes (contractual)" -->
-- `AUTOFIX_MERGE_CONFLICT_SKIPPED` gains `reason=base_branch_missing base_branch=<name>` (`scripts/review_autofix_step_detect_merge_conflicts.sh`; new value only, no rename; issue #12499): the base fetch failed and git reported `couldn't find remote ref`, or `git ls-remote --exit-code` returned 2, so the PR's base branch was deleted or retargeted mid-run; detection is skipped with `MERGE_CONFLICT=false` and one `::warning::`, and any other fetch failure still fails the step with an `::error::`.

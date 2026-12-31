@@ -1,4 +1,0 @@
-<!-- changelog: changed -->
-- **The workflow log collector now classifies implement preflight guard rejections.** `scripts/collect_workflow_logs.py` reads the last valid `IMPLEMENT_PREFLIGHT_GUARD outcome=rejected reason=<token>` line of a trusted failed run (printed by `scripts/implement_step_preflight_destructive_guard.sh` before each failing exit) and sets the run's `root_failure_class` to `implement_preflight_<token>`, for the nine documented tokens (`canonical_delete`, `bulk_delete`, `ledger_missing`, `base_missing`, `ledger_invalid`, `automation_path`, `heal_scope_empty`, `heal_scope_error`, `out_of_scope`). It is a fallback after the `REVIEW_AUTOFIX_RUN_SUMMARY_V1` and `IMPLEMENT_RUN_RESULT` failure classes, so a failed implementation step still reports its own reason. Unknown tokens, extra or duplicate keys and malformed lines are ignored. There are no new log lines, API calls or settings.
-
-Refs #12546

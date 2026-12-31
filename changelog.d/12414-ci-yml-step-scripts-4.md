@@ -1,2 +1,0 @@
-<!-- changelog: changed -->
-- **A fourth batch of `ci.yml` step bodies moved into scripts.** The sharding tails of "Workflow failure heal contract and driver tests" (and its moved parts 2 and 3), "Validation self-test unit tests", "Promote cycle and blocked-verdict unit tests" and "Promote cycle unit tests (moved part 1)" to "(moved part 4)" moved verbatim into seven `scripts/ci_*.sh` files that each step sources after its inline module list. Step names, `if:`, `env:`, log lines and behaviour are unchanged; `ci.yml` drops from 404,446 to 372,910 bytes. Refs #12414.

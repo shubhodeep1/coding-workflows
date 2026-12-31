@@ -1,3 +1,0 @@
-<!-- agents: section="Stable log prefixes (contractual)" -->
-- `COLLECT_SLOW_JOBS` (`scripts/collect_workflow_logs.py`: `fetched=<n> failed=<n> max=<n> candidates=<n> reason=ok|disabled|pat_budget`, one line to stderr per collection; the bounded post-pass that calls the jobs API for at most `--slow-jobs-max` (default 20) of the slowest successful trusted runs so they carry `slowest_step` and runner-wait data; `failed` counts fetches that left the row `jobs_fetch_status=failure` with a `jobs:` diagnostic reason and an `errors` entry; `reason=disabled` when `--slow-jobs-max 0`, `reason=pat_budget` when `--pat-budget-day` is set, in both cases with no extra call)
-LOG_PREFIX.name=COLLECT_SLOW_JOBS

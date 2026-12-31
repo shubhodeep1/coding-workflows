@@ -1,2 +1,0 @@
-<!-- changelog: fixed -->
-- **The pre-push gate's hard-end git test now passes when temp directories are mounted noexec.** `test_git_call_that_hangs_ends_the_run_unverified_at_the_hard_end` in `tests/test_prepush_affected_tests.py` no longer writes and runs a fake `git` script from `tmp_path`; it makes timed git calls raise `subprocess.TimeoutExpired` instead, so the hook's real hard-end handling is still exercised. Test-only change.
