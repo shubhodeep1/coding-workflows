@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\n\nRATIONALE:\nQ1: #12602 has merged (GITHUB FACTS: closed, completed). It added the mechanism the audit plan asks for. In `scripts/plan_base_ci_gate.sh`, `PIPELINE_WIP_IDLE_PR_LABELS` has the default `ai:review-blocked,ai:blocked,ai:needs-human` (line 557). `PIPELINE_WIP_IDLE_PR_HOURS` defaults to 24 hours (line 556). The in-flight load (lines 972-991) already moves labelled PRs whose `updated_at` is old enough into `idle`, using the same open-pulls read, so no new API call is needed. `ai:needs-human` is already covered. What is missing is `ai:merge-lease-wait`, and the two hold labels. The hold text at lines 1605 and 1608 still says every counted PR is \"in review or CI\". Option C would add a second, competing variable for the same job, which goes against \"extend existing mechanisms\" (\u00a79) and adds a new identifier. Option D adds a hard-coded exception that skips the wait. Lease waiters are green PRs about to take the lease and run final CI, so dropping them from the count at once could start more implement runs than the lease can drain. That would bring back the lease starvation that #11331 fixed. Option A ships nothing, and lease waiters stay counted by default. Option B is the smallest reversible change that fixes the default: an operator who wants the old behaviour sets `PIPELINE_WIP_IDLE_PR_LABELS` or `PIPELINE_WIP_IDLE_PR_HOURS=0`.\n\nExecution plan for Q1 (option B):\n- **Default list:** in `scripts/plan_base_ci_gate.sh`, change `PIPELINE_WIP_IDLE_PR_DEFAULT_LABELS` (line 557) to `ai:review-blocked,ai:blocked,ai:needs-human,ai:merge-lease-wait,ai:destructive-blocked,ai:scope-blocked`. Update the contract comment at lines 381-384 to list the new default and cite this issue.\n- **Keep everything else:** leave the 24-hour wait, the `updated_at` fail-safe, the `idle_excluded=` log field and the `PIPELINE_WIP_OPEN_PR_CACHE` behaviour unchanged. Add no new variable and no new API call.\n- **Hold comment:** in the hold comment builder (around lines 1604-1610), add one sentence after the headline in both branches. It says that open pipeline PRs carrying one of the idle labels and not updated for the idle-hours window are not counted, and names the labels. Build the label text from the resolved `_pipeline_wip_cap_idle_labels_json` list, and print it only when `PIPELINE_WIP_IDLE_PR_HOURS` is above 0. Keep the existing headline wording, which existing tests may match.\n- **Tests:** in `tests/test_plan_base_ci_gate.py`, add or extend cases that cover:\n  - With the default list, 23 `ai/issue-*` PRs, 20 of them labelled `ai:merge-lease-wait` (some `ai:needs-human`) with `updated_at` more than 24 hours old, give in_flight=3 and the plan passes.\n  - The same PRs updated less than 24 hours ago still count.\n  - Setting `PIPELINE_WIP_IDLE_PR_LABELS=ai:review-blocked` keeps lease waiters counted.\n  - Setting `PIPELINE_WIP_IDLE_PR_HOURS=0` keeps today's count.\n  - The hold comment names the excluded labels.\n  - Update any test that hard-codes the old default string.\n- **README:** in `README.md`, update the `PIPELINE_WIP_IDLE_PR_LABELS` row in the Variables table to the new default.\n- **agents.d fragment:** add `agents.d/<issue-number>-wip-idle-lease-labels.md` with an `<!-- agents: section=\"Workflow architecture\" -->` block describing the widened default. No new log prefix is needed.\n- **Workflows:** change no workflow file, because unset means the new default.\n- **If someone disagrees later:** an operator restores the old behaviour by setting the repository variable `PIPELINE_WIP_IDLE_PR_LABELS=ai:review-blocked,ai:blocked,ai:needs-human`, or turns idle exclusion off with `PIPELINE_WIP_IDLE_PR_HOURS=0`. No code revert is needed.",
+  "fingerprint": "feda5c3aeb8ebf834d06e788be7260ab7dae1e7299cfa744291b620855575f6a",
+  "lineage": {
+    "issue_number": 12676,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52919189391",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52919189391",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12676"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261231071223_67ae1ee9ca",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12676,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52919189391"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12676",
+  "timestamps": {
+    "created_at": "2026-12-31T07:12:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
