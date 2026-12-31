@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:415-418, 5028 and tests/test_collect_workflow_logs.py:7148-7149 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Comments still describe the old rule (\"run2_secs is one run only when N < 2\", \"never sets prepush_hit_timeout alone\"). The updated parser counts `re-run_skipped` as N-1 re-runs and sets `prepush_hit_timeout` when summed `run2_secs` >= `rerun_count * timeout_secs`.\n  WHY: This is documentation drift only, with no runtime failure. A maintainer who trusts the comments could restore the old rule and bring back the false negative. All four reviewers rated it NIT (mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_collect_workflow_logs.py:7148-7149 (also scripts/collect_workflow_logs.py:415-418, 5028) | severity=NIT | confidence=4\n  PROBLEM: Comments contradict the last run's change. `ran_x<N>` with `re-run_skipped` now counts as N-1 re-runs, and summed `run2_secs` >= `rerun_count * timeout_secs` now sets `prepush_hit_timeout=True`. The tests `multi_turn_bound` (line 7157) and `skipped_rerun` (line 7162) assert this.\n  WHY: Documentation drift only. A maintainer could restore the old rule and reintroduce the false negative.\n- The reviewer verified the `_prepush_gate_timing_from_full_logs` logic as correct and found no other issues. It reported no task gaps.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py:416, 5028; tests/test_collect_workflow_logs.py:7149 | severity=NIT | confidence=4\n  PROBLEM: The comments were not updated when `_prepush_gate_timing_from_full_logs` changed. The function now counts `ran_x<N>;_re-run_skipped` as N-1 re-runs and sets the flag from summed `run2_secs` >= `rerun_count * timeout_secs`. The test comment \"never sets prepush_hit_timeout alone\" is now false, as the tests at 7156-7165 show.\n  WHY: Documentation drift only. Behavior is correct and the tests agree with the code.\n- It reported no task gaps.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:415-418, 5028; tests/test_collect_workflow_logs.py:7148-7149 | severity=NIT | confidence=4\n  PROBLEM: The comments say `run2_secs` is one run only when fewer than two turns ran and never determines `prepush_hit_timeout` by itself. The updated parser accounts for a skipped re-run and can set the flag when the summed time reaches `rerun_count * timeout_secs`.\n  WHY: Parser behavior is unaffected, but the contradictory comments misstate the timeout logic and could lead a maintainer to restore the false-negative behavior.\n- It reported no task gaps.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_collect_workflow_logs.py:7148-7149; scripts/collect_workflow_logs.py:415-417, 5028 | severity=NIT | confidence=4\n  PROBLEM: Three comments state the opposite of the code in `_prepush_gate_timing_from_full_logs` (scripts/collect_workflow_logs.py:5028-5045). The code counts `ran_x<N>;_re-run_skipped` as N-1 re-runs and sets `prepush_hit_timeout=True` when summed `run2_secs` >= `rerun_count * timeout_secs`. The test comment says \"never sets prepush_hit_timeout alone\", but `multi_turn_bound` and `skipped_rerun` assert True. The two collector comments say \"one run only when N < 2\" and \"one run unless the repair loop ran two or more turns\".\n  WHY: No runtime failure, because behavior is correct and covered by tests. A maintainer trusting the comments could revert to the old rule and reintroduce the false negative.\n- It reported no task gaps. It verified that the N \u00d7 timeout lower bound, the direct `timing[\"prepush_timeout_secs\"]` indexing and the cache path are sound.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0d67bff9bb79d1215d2f54d2dbe8c2675afd775a6f032fb56e8a1e1cbb3ed651",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12732,
+    "run_id": "52974915249",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52974915249",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231135754_6d71e87a84",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12732,
+    "run_id": "52974915249"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T13:57:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
