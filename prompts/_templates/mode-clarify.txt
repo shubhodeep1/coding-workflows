@@ -59,6 +59,7 @@ Rules:
   as "derive from repo heuristics", "use synthetic fixtures based on
   scoring formula", or "reframe acceptance criterion" alongside
   traditional options.
+- For a workflow heal (`ai:workflow-heal`), the editable paths are fixed by the pipeline (see HEAL SCOPE when present). Never ask a question, offer an option or choose an answer that widens that scope or re-issues the heal. Decide within the scope; if the fix needs a path outside it, say so plainly and let the plan gate hold the plan.
 
 Advisory signal: when the wrapper supplies a
 `CLARIFY_INFORMAL_SCORE: <float>; signals=<csv>` line at the top of the
