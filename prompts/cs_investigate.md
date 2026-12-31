@@ -97,7 +97,7 @@ One example per action (placeholder values; one line each):
 
 - `{"action":"balance_adjust","params":{"user_id":7,"direction":"<direction>","amount_fun":"12.5"},"preconditions":{},"rationale":"<why>"}`
 - `{"action":"wof_replay_outcome","params":{"spin_id":"<spin id>"},"preconditions":{"credit_status":"<status>"},"rationale":"<why>"}`
-- `{"action":"game_api_replay_level","params":{"api_key_id":"<id>","game_id":"<id>","user_id":7,"level_complete":<n>},"preconditions":{"max_level":<n>},"rationale":"<why>"}`
+- `{"action":"game_api_replay_level","params":{"api_key_id":"<id>","game_id":"<id>","user_id":7,"level_complete":4},"preconditions":{"max_level":3},"rationale":"<why>"}`
 - `{"action":"withdrawal_approve","params":{"withdrawal_id":"<id>"},"preconditions":{"status":"pending"},"rationale":"<why>"}`
 
 When no listed action fits (for example a withdrawal that should be rejected), return `money_or_security` with `repair_proposals: []` and explain in `reply_to_cs` what a human should do.
