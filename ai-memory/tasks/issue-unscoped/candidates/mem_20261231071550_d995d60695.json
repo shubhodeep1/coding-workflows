@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_mark_stable_release_tag_refspec_contract.py:1481-1483 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The `text_only_echo` skip treats an `echo` line that chains a shell command as plain text, so a line like `echo start && git fetch origin`, which has neither `$(` nor a backtick, is skipped and its fetch is never checked.\n  WHY: If a bare fetch is added to a scanned release-path file this way, the shell runs it and can fetch every branch, but the contract test still passes; the source gave severity NIT, mapped here to low. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 raised the same gap only as an advisory HARDENING_SUGGESTION, not as a finding, and found no such line in the scanned files today.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): tests/test_mark_stable_release_tag_refspec_contract.py | location: test_release_path_tag_fetches_use_an_explicit_tag_refspec, the `text_only_echo` assignment\n  PROBLEM: An `echo` line that chains a real command with `;`, `&&` or `||` and has no `$(` or backtick is still skipped. For example, `echo start; git fetch origin` would bring back the all-branch fetch without failing the test.\n  WHY: No such line exists in the scanned files today, so this is an advisory gap only. Suggested fix: add `and not re.search(r\";|&&|\\|\\|\", line)` to the `text_only_echo` expression (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): tests/test_mark_stable_release_tag_refspec_contract.py | location: `text_only_echo` in `test_release_path_tag_fetches_use_an_explicit_tag_refspec`\n  PROBLEM: An `echo` line that chains a real command with `;`, `&&` or `||` and has no `$(` or backtick is still skipped.\n  WHY: Suggested fix: also require `not re.search(r\";|&&|\\|\\|\", line)` before skipping the line (1 line). HARDENING_RISK_SCORE: 1\n- NOTE (not a task gap; reviewer reported NONE): The gate's `test_collect_workflow_logs.py` and `test_codex_isolated_workspace.py` failures were left alone. This PR touches neither file, so the reviewer could not tie them to this change. The gate left 97 tests unverified.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_mark_stable_release_tag_refspec_contract.py:1481-1483 | severity=NIT | confidence=5\n  PROBLEM: An `echo` line containing a shell command chain is treated as text and skipped. For example, `echo start && git fetch origin` has neither `$(` nor a backtick, so the contract test never checks its fetch.\n  WHY: If a bare fetch is added to a scanned release-path file this way, the shell executes it and can fetch every branch, but this test passes instead of catching the regression.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3ad299147ba71ac418803a1eda09629e27e564871ca1f966ccf2e116fd3d4a27",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12652,
+    "run_id": "52918819558",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52918819558",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231071550_d995d60695",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12652,
+    "run_id": "52918819558"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-31T07:15:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
