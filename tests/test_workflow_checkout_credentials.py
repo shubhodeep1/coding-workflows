@@ -16,11 +16,14 @@ Scope (by design): only steps whose ``uses`` starts with ``actions/checkout@``,
 whose ``with.path`` is ``.codex-workflow-src`` or starts with
 ``.codex-workflow-src-`` (for example the ``.codex-workflow-src-main``
 snapshots, issue #12743) and whose ``with.token`` contains ``secrets.GH_PAT``.
+``with.path`` is compared after normalisation (``./`` prefix, trailing ``/``
+and repeated separators removed), so equivalent spellings are selected too.
 Checkouts using only ``github.token`` and other paths are not selected.
 """
 
 from __future__ import annotations
 
+import posixpath
 from pathlib import Path
 from typing import Any
 
@@ -44,10 +47,20 @@ GH_PAT_TOKEN_MARKER = "secrets.GH_PAT"
 PERSIST_CREDENTIALS_ALLOWLIST: dict[tuple[str, str], str] = {}
 
 
+# actions/checkout resolves `path` relative to $GITHUB_WORKSPACE, so `./x`,
+# `x/` and `x` all name the same directory. The guard must select every one of
+# these forms, or a GH_PAT checkout spelled `./.codex-workflow-src-main` would
+# escape it (review finding iss_31d77b6efda7e6a1, PR #12745).
 def _is_support_source_path(value: Any) -> bool:
-	return isinstance(value, str) and (
-		value == SUPPORT_SOURCE_CHECKOUT_PATH
-		or value.startswith(SUPPORT_SOURCE_SNAPSHOT_PREFIX)
+	if not isinstance(value, str):
+		return False
+	stripped = value.strip()
+	if not stripped:
+		return False
+	normalized = posixpath.normpath(stripped)
+	return (
+		normalized == SUPPORT_SOURCE_CHECKOUT_PATH
+		or normalized.startswith(SUPPORT_SOURCE_SNAPSHOT_PREFIX)
 	)
 
 
@@ -94,6 +107,35 @@ def _gh_pat_support_checkouts() -> list[tuple[str, str, str, dict[str, Any]]]:
 def _persist_credentials_disabled(value: Any) -> bool:
 	# Fail closed: an unset key means actions/checkout persists the token.
 	return value is False or value == "false"
+
+
+def test_is_support_source_path_normalizes_equivalent_forms() -> None:
+	selected_forms = [
+		".codex-workflow-src",
+		"./.codex-workflow-src",
+		".codex-workflow-src/",
+		"./.codex-workflow-src-main",
+		"././.codex-workflow-src-main/",
+		".//.codex-workflow-src-main",
+	]
+	for form in selected_forms:
+		assert _is_support_source_path(form), (
+			f"{form!r} names the support-source checkout directory and must be selected"
+		)
+	rejected_forms: list[Any] = [
+		None,
+		123,
+		"",
+		".",
+		"./",
+		".codex-workflow-srcX",
+		"other/.codex-workflow-src",
+		".codex-workflow-src/sub",
+	]
+	for form in rejected_forms:
+		assert not _is_support_source_path(form), (
+			f"{form!r} is not a support-source checkout path and must not be selected"
+		)
 
 
 def test_selector_finds_gh_pat_support_checkouts() -> None:
