@@ -29,12 +29,14 @@ try:
 		aggregate_run_cost_telemetry,
 		sanitize_semble_fallback_reasons,
 		sanitize_semble_fallback_targets,
+		sanitize_semble_bootstrap_failed_stages,
 	)
 except ModuleNotFoundError:
 	from scripts.cost_audit import (
 		aggregate_run_cost_telemetry,
 		sanitize_semble_fallback_reasons,
 		sanitize_semble_fallback_targets,
+		sanitize_semble_bootstrap_failed_stages,
 	)
 
 DEFAULT_OUTPUT_DIR = "analysis"
@@ -95,16 +97,16 @@ IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
 AUTO_MERGE_WAIT_WAITED_S_MAX = 86400
 MERGE_DETECT_RESULT_RC_MAX = 255
 MERGE_DETECT_RESULT_LINE_MAX = 100000
-# Mirrors PREPUSH_ELAPSED_SECS_MAX in scripts/collect_workflow_logs.py (same
-# reason as above; parity test in tests/test_analyze_workflow_logs.py,
-# wfopt-2026-12-31 Speed 1).
-PREPUSH_ELAPSED_SECS_MAX = 86400
 # Mirror HEAL_PROMPT_BYTES_MAX and HEAL_PROMPT_RUNS_MAX in
 # scripts/collect_workflow_logs.py (same reason as above; parity test in
 # tests/test_analyze_workflow_logs.py, workflow-optimization-2026-12-23-3 C1,
 # Refs #11898).
 HEAL_PROMPT_BYTES_MAX = 999_999_999_999
 HEAL_PROMPT_RUNS_MAX = 9999
+# Mirrors PREPUSH_GATE_TIMING_SECS_MAX in scripts/collect_workflow_logs.py
+# (same reason as above; parity test in tests/test_analyze_workflow_logs.py,
+# Refs #12731).
+PREPUSH_GATE_TIMING_SECS_MAX = 86400
 # Mirrors VALIDATION_DURATIONS_PHASE_MAX_KEYS in scripts/collect_workflow_logs.py
 # (same reason as above; parity test in tests/test_analyze_workflow_logs.py,
 # Refs #12583).
@@ -361,6 +363,17 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 				cost_telemetry_view["semble_fallback_targets"] = sanitized_semble_targets
 			else:
 				cost_telemetry_view.pop("semble_fallback_targets", None)
+		# semble_bootstrap_failed_stages ({stage: lazy-bootstrap failure count})
+		# comes from the same untrusted cached rows; keep only allowlisted stage
+		# tokens and drop it when nothing valid is left.
+		if "semble_bootstrap_failed_stages" in cost_telemetry_view:
+			sanitized_semble_failed_stages = sanitize_semble_bootstrap_failed_stages(
+				cost_telemetry_view["semble_bootstrap_failed_stages"]
+			)
+			if sanitized_semble_failed_stages:
+				cost_telemetry_view["semble_bootstrap_failed_stages"] = sanitized_semble_failed_stages
+			else:
+				cost_telemetry_view.pop("semble_bootstrap_failed_stages", None)
 		view["cost_telemetry"] = cost_telemetry_view
 	reviewer_findings = run.get("reviewer_findings")
 	if isinstance(reviewer_findings, list) and reviewer_findings:
@@ -570,13 +583,6 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		and 0 <= unattributed_seconds <= view["slowest_step"]["seconds"]
 	):
 		view["slowest_step_unattributed_s"] = unattributed_seconds
-	# wfopt-2026-12-31 Speed 1: the collector's prepush_elapsed_secs (the
-	# review pre-push gate's elapsed_secs from its final line). Cached rows are
-	# untrusted, so keep it only as a real int (not bool) in
-	# 0..PREPUSH_ELAPSED_SECS_MAX.
-	prepush_elapsed_secs = run.get("prepush_elapsed_secs")
-	if type(prepush_elapsed_secs) is int and 0 <= prepush_elapsed_secs <= PREPUSH_ELAPSED_SECS_MAX:
-		view["prepush_elapsed_secs"] = prepush_elapsed_secs
 	# workflow-optimization-2026-12-30 C1 (Refs #12635): the collector's
 	# claude_cost_by_step map ({step: {claude_cost_usd, claude_num_turns,
 	# claude_duration_ms}}, top CLAUDE_COST_BY_STEP_MAX_STEPS by cost). Cached
@@ -646,6 +652,29 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 			heal_prompt_view["kind"] = heal_kind
 		if heal_prompt_view:
 			view["heal_prompt"] = heal_prompt_view
+	# Refs #12731: the collector's flat pre-push gate timing fields
+	# (_sanitized_prepush_gate_timing). Cached rows are untrusted, so each int
+	# field passes only as a real int (not bool) in
+	# 0..PREPUSH_GATE_TIMING_SECS_MAX, and prepush_hit_timeout only as a real
+	# bool next to a valid prepush_timeout_secs.
+	for prepush_timing_field in (
+		"prepush_elapsed_secs",
+		"prepush_run1_secs",
+		"prepush_repair_secs",
+		"prepush_run2_secs",
+		"prepush_timeout_secs",
+	):
+		prepush_timing_value = run.get(prepush_timing_field)
+		if type(prepush_timing_value) is int and 0 <= prepush_timing_value <= PREPUSH_GATE_TIMING_SECS_MAX:
+			view[prepush_timing_field] = prepush_timing_value
+	prepush_hit_timeout = run.get("prepush_hit_timeout")
+	if type(prepush_hit_timeout) is bool and "prepush_timeout_secs" in view:
+		# A stored True passes only when the int fields support it.
+		prepush_timeout_limit = view["prepush_timeout_secs"]
+		view["prepush_hit_timeout"] = prepush_hit_timeout and prepush_timeout_limit > 0 and (
+			view.get("prepush_run1_secs", -1) >= prepush_timeout_limit
+			or view.get("prepush_run2_secs", -1) >= prepush_timeout_limit
+		)
 	# Additive diagnostic fields so the analysis can tell a missing/404 log
 	# archive or an unknown duration apart from a genuine 0s run.
 	for field_name in RUN_DIAGNOSTIC_STATUS_FIELDS:

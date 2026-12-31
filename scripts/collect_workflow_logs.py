@@ -391,19 +391,44 @@ PREPUSH_RESOLVER_SCOPE_FALLBACK_LINE = re.compile(
     r"outcome=warning reason=(scope_selected_none|scope_inherited) fallback=unverified "
     r"status=(?:skipped|pass) inherited=[0-9]{1,6}$"
 )
-# Review gate's final outcome line (scripts/review_autofix_step_prepush_test_gate.sh
-# review_prepush_test_gate_main), which ends with ` elapsed_secs=<int>` since
-# wfopt-2026-12-31 Speed 1. Only the line carrying ` initial=` is the final
-# one; the non-final repair_reverted / skipped lines and every phase=resolver*
-# line are not. Anchored at both ends, ASCII-only and bounded; the optional
-# prefix is the GitHub Actions log timestamp, as in PREPUSH_RESOLVER_DETAIL_LINE.
-# The run's last final line is stored as prepush_elapsed_secs.
-PREPUSH_REVIEW_GATE_FINAL_PREFIX = "PREPUSH_TEST_GATE phase=review outcome="
-PREPUSH_REVIEW_GATE_FINAL_LINE = re.compile(
-    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?PREPUSH_TEST_GATE phase=review "
-    r"outcome=[a-z_]{1,32} initial=[a-z_]{1,32} [ -~]{0,600}? elapsed_secs=([0-9]{1,7})$"
+# Final pre-push gate line timing keys (#12711 / PR #12723 added them to
+# scripts/review_autofix_step_prepush_test_gate.sh and
+# scripts/implement_step_prepush_test_gate.sh; collector parsing Refs #12731):
+# `PREPUSH_TEST_GATE phase=<p> outcome=<o> ... elapsed_secs=<n> run1_secs=<n>
+# repair_secs=<n> run2_secs=<n> timeout_secs=<n>`. Anchored at both ends and
+# ASCII-only; the optional prefix is the GitHub Actions log timestamp, as in
+# the resolver regexes above. phase=resolver and phase=resolver_detail lines
+# never match (negative lookahead). Middle tokens hold no spaces, so
+# backtracking stays bounded. The five values are captured loosely so a bad
+# value is dropped on its own (PREPUSH_GATE_TIMING_VALUE_RE); legacy lines
+# without the keys do not match and give no fields. The run's last matching
+# line decides; its values are stored as flat per-run keys
+# (PREPUSH_GATE_TIMING_RUN_FIELDS).
+PREPUSH_GATE_TIMING_PREFIX = "PREPUSH_TEST_GATE phase="
+PREPUSH_GATE_TIMING_LINE = re.compile(
+    r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z )?PREPUSH_TEST_GATE "
+    r"phase=(?!resolver(?:_detail)? )[a-z][a-z0-9_]{0,31} outcome=[a-z_]{1,40} "
+    r"(?:[!-~]{1,400} ){0,40}?elapsed_secs=([!-~]{1,32}) run1_secs=([!-~]{1,32}) "
+    r"repair_secs=([!-~]{1,32}) run2_secs=([!-~]{1,32}) timeout_secs=([!-~]{1,32})$"
 )
-PREPUSH_ELAPSED_SECS_MAX = 86400
+PREPUSH_GATE_TIMING_VALUE_RE = re.compile(r"[0-9]{1,12}")
+# The gates' repair loop adds every re-run into run2_secs and writes
+# `repair=ran_x<N>` (N turns) on the final line, so run2_secs is one run only
+# when N < 2 (review_autofix_step_prepush_test_gate.sh /
+# implement_step_prepush_test_gate.sh persist loops).
+PREPUSH_GATE_TIMING_REPAIR_TURNS_RE = re.compile(r" repair=ran_x([0-9]{1,6})(?![0-9])")
+PREPUSH_GATE_TIMING_SECS_MAX = 86400
+PREPUSH_GATE_TIMING_MAX_LINE_BYTES = 4096
+PREPUSH_GATE_TIMING_MAX_LINES_PER_RUN = 5000
+# Same order as the PREPUSH_GATE_TIMING_LINE value groups.
+PREPUSH_GATE_TIMING_INT_FIELDS = (
+    "prepush_elapsed_secs",
+    "prepush_run1_secs",
+    "prepush_repair_secs",
+    "prepush_run2_secs",
+    "prepush_timeout_secs",
+)
+PREPUSH_GATE_TIMING_RUN_FIELDS = (*PREPUSH_GATE_TIMING_INT_FIELDS, "prepush_hit_timeout")
 # Same-head prior-failure inputs of the resolver's combined gate
 # (scripts/review_conflict_resolve.sh _resolver_combined_resolution_gate,
 # `RESOLVER_PROVENANCE_COMBINED_PRIOR reason=<token|none> count=<int>`, printed
@@ -1129,22 +1154,6 @@ def _cached_auto_merge_wait(row: dict[str, Any] | None) -> dict[str, Any] | None
     return _sanitized_auto_merge_wait(row.get("auto_merge_wait"))
 
 
-def _sanitized_prepush_elapsed_secs(value: Any) -> int | None:
-    """Return value when it is an int (not a bool) in
-    0..PREPUSH_ELAPSED_SECS_MAX, else None (wfopt-2026-12-31 Speed 1).
-    Shared by the log parser and every cache path (cached data is untrusted)."""
-    if type(value) is not int or not 0 <= value <= PREPUSH_ELAPSED_SECS_MAX:
-        return None
-    return value
-
-
-def _cached_prepush_elapsed_secs(row: dict[str, Any] | None) -> int | None:
-    """Re-validate a cached row's prepush_elapsed_secs (int or None)."""
-    if not isinstance(row, dict):
-        return None
-    return _sanitized_prepush_elapsed_secs(row.get("prepush_elapsed_secs"))
-
-
 def _sanitized_merge_detect_result(value: Any) -> dict[str, Any] | None:
     """Rebuild a merge_detect_result dict holding only outcome, rc and line
     (Refs #12628). outcome must fullmatch AUTO_MERGE_WAIT_TOKEN_RE; rc must be
@@ -1208,6 +1217,84 @@ def _cached_heal_prompt(row: dict[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return None
     return _sanitized_heal_prompt(row.get("heal_prompt"))
+
+
+def _prepush_gate_hit_timeout(fields: dict[str, Any], run2_single_run: bool = True) -> bool | None:
+    """Derive prepush_hit_timeout from sanitized timing ints (Refs #12731).
+
+    None when prepush_timeout_secs is missing; True when it is > 0 and a
+    present prepush_run1_secs (or, when run2_single_run, prepush_run2_secs)
+    is >= it; else False. With the repair loop's two or more turns,
+    run2_secs is the sum of the re-runs, not one run, so it is not compared
+    with the per-run timeout (run2_single_run=False).
+    Bash SECONDS granularity can report a run killed at the timeout as
+    timeout - 1, which then reads as not timed out; the issue asks for >=.
+    """
+    timeout_secs = fields.get("prepush_timeout_secs")
+    if type(timeout_secs) is not int:
+        return None
+    if timeout_secs <= 0:
+        return False
+    run_fields = ("prepush_run1_secs", "prepush_run2_secs") if run2_single_run else ("prepush_run1_secs",)
+    for run_field in run_fields:
+        run_secs = fields.get(run_field)
+        if type(run_secs) is int and run_secs >= timeout_secs:
+            return True
+    return False
+
+
+def _sanitized_prepush_gate_timing(value: Any, run2_single_run: bool | None = None) -> dict[str, Any] | None:
+    """Rebuild the flat pre-push gate timing fields (Refs #12731).
+
+    Keeps only PREPUSH_GATE_TIMING_INT_FIELDS whose value is an int (not a
+    bool) in 0..PREPUSH_GATE_TIMING_SECS_MAX, and derives prepush_hit_timeout
+    again. Other keys are ignored. Returns None when no int field survives.
+    Shared by the log parser and every cache path (cached data is untrusted).
+    The parser passes run2_single_run from the line's `repair=` token. Cache
+    paths (None) cannot see that token, so run2_secs counts only when the
+    stored prepush_hit_timeout is exactly True: a stored False only stops
+    run2_secs from being compared (run1_secs >= timeout_secs > 0 still
+    derives True, which the parser would already have written), and a stored
+    True survives only when run1_secs or run2_secs is >= timeout_secs. The
+    analyzer (scripts/analyze_workflow_logs.py) keeps a stored False as False,
+    so the two can differ only on a hand-edited row. A hand-edited True whose run2_secs is really a summed
+    multi-turn total can therefore stay True (accepted: the flag feeds only
+    analysis output). The parser's own output derives to the same value again.
+    """
+    if not isinstance(value, dict):
+        return None
+    timing: dict[str, Any] = {}
+    for field_name in PREPUSH_GATE_TIMING_INT_FIELDS:
+        field_value = value.get(field_name)
+        if type(field_value) is int and 0 <= field_value <= PREPUSH_GATE_TIMING_SECS_MAX:
+            timing[field_name] = field_value
+    if not timing:
+        return None
+    if run2_single_run is None:
+        run2_single_run = value.get("prepush_hit_timeout") is True
+    hit_timeout = _prepush_gate_hit_timeout(timing, run2_single_run)
+    if hit_timeout is not None:
+        timing["prepush_hit_timeout"] = hit_timeout
+    return timing
+
+
+def _cached_prepush_gate_timing(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Re-validate a cached row's flat pre-push gate timing fields (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_prepush_gate_timing(row)
+
+
+def _copy_prepush_gate_timing_fields(source: dict[str, Any], target: dict[str, Any]) -> None:
+    """Replace target's pre-push gate timing fields with source's sanitized ones.
+
+    Safe when source is target: the sanitized copy is taken before the pop.
+    """
+    sanitized_timing = _sanitized_prepush_gate_timing(source)
+    for field_name in PREPUSH_GATE_TIMING_RUN_FIELDS:
+        target.pop(field_name, None)
+    if sanitized_timing is not None:
+        target.update(sanitized_timing)
 
 
 def _copy_ai_memory(summary: dict[str, Any]) -> dict[str, Any]:
@@ -2067,7 +2154,10 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "auto_merge_wait", "merge_detect_result", "validation_durations", "slowest_step_unattributed_s", "claude_cost_by_step", "prepush_elapsed_secs"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "auto_merge_wait", "merge_detect_result", "validation_durations", "slowest_step_unattributed_s", "claude_cost_by_step"):
+        row.pop(key, None)
+    # Refs #12731: flat pre-push gate timing fields are log-derived too.
+    for key in PREPUSH_GATE_TIMING_RUN_FIELDS:
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -2426,15 +2516,15 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
     carried_auto_merge_wait = _cached_auto_merge_wait(cached_row)
     if carried_auto_merge_wait is not None:
         row["auto_merge_wait"] = carried_auto_merge_wait
-    carried_prepush_elapsed_secs = _cached_prepush_elapsed_secs(cached_row)
-    if carried_prepush_elapsed_secs is not None:
-        row["prepush_elapsed_secs"] = carried_prepush_elapsed_secs
     carried_merge_detect_result = _cached_merge_detect_result(cached_row)
     if carried_merge_detect_result is not None:
         row["merge_detect_result"] = carried_merge_detect_result
     carried_heal_prompt = _cached_heal_prompt(cached_row)
     if carried_heal_prompt is not None:
         row["heal_prompt"] = carried_heal_prompt
+    carried_prepush_gate_timing = _cached_prepush_gate_timing(cached_row)
+    if carried_prepush_gate_timing is not None:
+        row.update(carried_prepush_gate_timing)
     row["root_failure_class"] = _root_failure_class_from_value(cached_row.get("root_failure_class"))
     # workflow-optimization-2026-12-22 R4: the logs are not downloaded again,
     # so keep a valid cached failing_test when the rebuilt failure_point still
@@ -4809,59 +4899,6 @@ def _apply_auto_merge_wait_from_full_logs(run: dict[str, Any], full_logs: list[d
         run.pop("auto_merge_wait", None)
 
 
-def _prepush_elapsed_secs_from_full_logs(full_logs: Any) -> int | None:
-    """Parse elapsed_secs from the LAST review pre-push gate final line
-    (wfopt-2026-12-31 Speed 1).
-
-    The final line is a `PREPUSH_TEST_GATE phase=review outcome=` line (after
-    the optional timestamp and warning annotation) that carries ` initial=`.
-    The last such line decides: when it has no valid elapsed_secs (an older
-    script) the result is None, and an older line is never used. Fails open:
-    any error yields None.
-    """
-    try:
-        if not isinstance(full_logs, list):
-            return None
-        last_line = None
-        for step in full_logs:
-            if not isinstance(step, dict):
-                continue
-            content = step.get("content")
-            if not isinstance(content, str) or PREPUSH_REVIEW_GATE_FINAL_PREFIX not in content:
-                continue
-            for line in content.splitlines():
-                stripped = line.rstrip()
-                head = MARKER_LINE_HEAD_RE.match(stripped)
-                if (
-                    head is not None
-                    and stripped.startswith(PREPUSH_REVIEW_GATE_FINAL_PREFIX, head.end())
-                    and " initial=" in stripped
-                ):
-                    last_line = stripped
-        if last_line is None:
-            return None
-        match = PREPUSH_REVIEW_GATE_FINAL_LINE.fullmatch(last_line)
-        if match is None:
-            return None
-        return _sanitized_prepush_elapsed_secs(int(match.group(1)))
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _apply_prepush_elapsed_secs_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
-    """Set run["prepush_elapsed_secs"] for a trusted-origin run with a valid last final line; otherwise drop the key."""
-    elapsed_result: int | None = None
-    if (
-        run.get("origin_trust", "trusted") == "trusted"
-        and run.get("log_download_status") != "excluded_untrusted_origin"
-    ):
-        elapsed_result = _prepush_elapsed_secs_from_full_logs(full_logs)
-    if elapsed_result is not None:
-        run["prepush_elapsed_secs"] = elapsed_result
-    else:
-        run.pop("prepush_elapsed_secs", None)
-
-
 def _apply_merge_detect_result_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
     """Set run["merge_detect_result"] for a trusted-origin run with a valid last line; otherwise drop the key."""
     detect_result: dict[str, Any] | None = None
@@ -4945,6 +4982,87 @@ def _apply_heal_prompt_from_full_logs(run: dict[str, Any], full_logs: list[dict[
         run["heal_prompt"] = heal_prompt_result
     else:
         run.pop("heal_prompt", None)
+
+
+def _prepush_gate_timing_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
+    """Parse the final pre-push gate line's timing keys (Refs #12731).
+
+    The run's last line matching PREPUSH_GATE_TIMING_LINE decides; values of
+    older lines are never merged in. Lines that do not match (resolver lines,
+    legacy lines without the keys, `+ echo` traces, `::warning::` lines) are
+    ignored. Each value that fullmatches PREPUSH_GATE_TIMING_VALUE_RE is kept
+    as min(int, PREPUSH_GATE_TIMING_SECS_MAX); any other value drops only its
+    own field. Only lines holding PREPUSH_GATE_TIMING_PREFIX count toward
+    PREPUSH_GATE_TIMING_MAX_LINES_PER_RUN (across all steps); lines over
+    PREPUSH_GATE_TIMING_MAX_LINE_BYTES are skipped. Returns a fresh dict of
+    flat fields, or None when nothing valid is left. Fails open: any other
+    error yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        last_match: re.Match[str] | None = None
+        scanned = 0
+        for step in full_logs:
+            if scanned >= PREPUSH_GATE_TIMING_MAX_LINES_PER_RUN:
+                break
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or PREPUSH_GATE_TIMING_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                if PREPUSH_GATE_TIMING_PREFIX not in line:
+                    continue
+                if scanned >= PREPUSH_GATE_TIMING_MAX_LINES_PER_RUN:
+                    break
+                scanned += 1
+                if len(line.rstrip("\r\n").encode("utf-8", errors="replace")) > PREPUSH_GATE_TIMING_MAX_LINE_BYTES:
+                    continue
+                match = PREPUSH_GATE_TIMING_LINE.fullmatch(line.rstrip())
+                if match is not None:
+                    last_match = match
+        if last_match is None:
+            return None
+        parsed_timing: dict[str, Any] = {}
+        for group_index, field_name in enumerate(PREPUSH_GATE_TIMING_INT_FIELDS, start=1):
+            raw_value = last_match.group(group_index)
+            if PREPUSH_GATE_TIMING_VALUE_RE.fullmatch(raw_value) is None:
+                continue
+            parsed_timing[field_name] = min(int(raw_value), PREPUSH_GATE_TIMING_SECS_MAX)
+        # run2_secs is one run unless the repair loop ran two or more turns.
+        turns_match = PREPUSH_GATE_TIMING_REPAIR_TURNS_RE.search(last_match.string, 0, last_match.start(1))
+        rerun_count = 1
+        if turns_match is not None:
+            # The gates count a turn before the step-budget break, so
+            # `ran_x<N>;_re-run_skipped:...` summed only N - 1 re-runs.
+            repair_token = last_match.string[turns_match.end():last_match.start(1)].split(" ", 1)[0]
+            rerun_count = int(turns_match.group(1)) - (1 if "re-run_skipped" in repair_token else 0)
+        run2_single_run = rerun_count < 2
+        timing = _sanitized_prepush_gate_timing(parsed_timing, run2_single_run)
+        # N summed re-runs totalling >= N * timeout_secs means at least one
+        # reached the timeout, so this lower bound never gives a false True.
+        if (
+            timing is not None and not run2_single_run and timing.get("prepush_hit_timeout") is False
+            and timing["prepush_timeout_secs"] > 0 and timing.get("prepush_run2_secs", -1) >= rerun_count * timing["prepush_timeout_secs"]
+        ):
+            timing["prepush_hit_timeout"] = True
+        return timing
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_prepush_gate_timing_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set the flat pre-push gate timing fields for a trusted-origin run; otherwise drop them."""
+    for field_name in PREPUSH_GATE_TIMING_RUN_FIELDS:
+        run.pop(field_name, None)
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        timing_result = _prepush_gate_timing_from_full_logs(full_logs)
+        if timing_result is not None:
+            run.update(timing_result)
 
 
 def _sanitize_path_component(value: str, fallback: str) -> str:
@@ -5191,9 +5309,9 @@ def export_categorized_logs(
                 _apply_claude_cost_by_step_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
                 _apply_auto_merge_wait_from_full_logs(run, full_logs)
-                _apply_prepush_elapsed_secs_from_full_logs(run, full_logs)
                 _apply_merge_detect_result_from_full_logs(run, full_logs)
                 _apply_heal_prompt_from_full_logs(run, full_logs)
+                _apply_prepush_gate_timing_from_full_logs(run, full_logs)
         except Exception as exc:  # noqa: BLE001
             _apply_log_download_exception(run, exc)
             _append_log_error(errors, repository, run_id, exc)
@@ -5593,11 +5711,6 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["auto_merge_wait"] = reused_auto_merge_wait
                 else:
                     row_copy.pop("auto_merge_wait", None)
-                reused_prepush_elapsed_secs = _cached_prepush_elapsed_secs(row_copy)
-                if reused_prepush_elapsed_secs is not None:
-                    row_copy["prepush_elapsed_secs"] = reused_prepush_elapsed_secs
-                else:
-                    row_copy.pop("prepush_elapsed_secs", None)
                 reused_merge_detect_result = _cached_merge_detect_result(row_copy)
                 if reused_merge_detect_result is not None:
                     row_copy["merge_detect_result"] = reused_merge_detect_result
@@ -5613,6 +5726,7 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["heal_prompt"] = reused_heal_prompt
                 else:
                     row_copy.pop("heal_prompt", None)
+                _copy_prepush_gate_timing_fields(row_copy, row_copy)
                 # Re-stamp origin from the live run, never from the cached row,
                 # so a fork row cached before #6637 cannot re-emit its excerpts.
                 _stamp_run_origin(row_copy, run, repo)
@@ -5841,15 +5955,15 @@ def main(argv: list[str] | None = None) -> int:
                     cached_auto_merge_wait = _cached_auto_merge_wait(cached_row)
                     if cached_auto_merge_wait is not None:
                         run["auto_merge_wait"] = dict(cached_auto_merge_wait)
-                    cached_prepush_elapsed_secs = _cached_prepush_elapsed_secs(cached_row)
-                    if cached_prepush_elapsed_secs is not None:
-                        run["prepush_elapsed_secs"] = cached_prepush_elapsed_secs
                     cached_merge_detect_result = _cached_merge_detect_result(cached_row)
                     if cached_merge_detect_result is not None:
                         run["merge_detect_result"] = dict(cached_merge_detect_result)
                     cached_heal_prompt = _cached_heal_prompt(cached_row)
                     if cached_heal_prompt is not None:
                         run["heal_prompt"] = dict(cached_heal_prompt)
+                    cached_prepush_gate_timing = _cached_prepush_gate_timing(cached_row)
+                    if cached_prepush_gate_timing is not None:
+                        run.update(cached_prepush_gate_timing)
                     run["log_download_status"] = "cached"
                     _set_diagnostic_failure_reason(run, "logs", None)
                     identity = (repository, run_id)
@@ -5876,12 +5990,12 @@ def main(argv: list[str] | None = None) -> int:
                             canonical["implement_commit"] = dict(cached_implement_commit)
                         if cached_auto_merge_wait is not None:
                             canonical["auto_merge_wait"] = dict(cached_auto_merge_wait)
-                        if cached_prepush_elapsed_secs is not None:
-                            canonical["prepush_elapsed_secs"] = cached_prepush_elapsed_secs
                         if cached_merge_detect_result is not None:
                             canonical["merge_detect_result"] = dict(cached_merge_detect_result)
                         if cached_heal_prompt is not None:
                             canonical["heal_prompt"] = dict(cached_heal_prompt)
+                        if cached_prepush_gate_timing is not None:
+                            canonical.update(cached_prepush_gate_timing)
                         canonical["log_download_status"] = "cached"
                         _set_diagnostic_failure_reason(canonical, "logs", None)
                     continue
@@ -5903,9 +6017,9 @@ def main(argv: list[str] | None = None) -> int:
                 _apply_claude_cost_by_step_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
                 _apply_auto_merge_wait_from_full_logs(run, full_logs)
-                _apply_prepush_elapsed_secs_from_full_logs(run, full_logs)
                 _apply_merge_detect_result_from_full_logs(run, full_logs)
                 _apply_heal_prompt_from_full_logs(run, full_logs)
+                _apply_prepush_gate_timing_from_full_logs(run, full_logs)
                 run["log_excerpts"] = log_excerpts
             else:
                 run.pop("log_excerpts", None)
@@ -5919,9 +6033,10 @@ def main(argv: list[str] | None = None) -> int:
                 run.pop("claude_cost_by_step", None)
                 run.pop("implement_commit", None)
                 run.pop("auto_merge_wait", None)
-                run.pop("prepush_elapsed_secs", None)
                 run.pop("merge_detect_result", None)
                 run.pop("heal_prompt", None)
+                for prepush_timing_field in PREPUSH_GATE_TIMING_RUN_FIELDS:
+                    run.pop(prepush_timing_field, None)
             identity = (repository, run_id)
             canonical = run_rows_by_identity.get(identity)
             if canonical is not None:
@@ -5975,15 +6090,11 @@ def main(argv: list[str] | None = None) -> int:
                         canonical[log_signal_key] = dict(run[log_signal_key])
                     else:
                         canonical.pop(log_signal_key, None)
-                synced_prepush_elapsed_secs = _sanitized_prepush_elapsed_secs(run.get("prepush_elapsed_secs"))
-                if synced_prepush_elapsed_secs is not None:
-                    canonical["prepush_elapsed_secs"] = synced_prepush_elapsed_secs
-                else:
-                    canonical.pop("prepush_elapsed_secs", None)
                 if "heal_prompt" in run:
                     canonical["heal_prompt"] = dict(run["heal_prompt"])
                 else:
                     canonical.pop("heal_prompt", None)
+                _copy_prepush_gate_timing_fields(run, canonical)
 
             if isinstance(repo_cache, dict) and run["log_download_status"] == "success":
                 logs_seen_set = _touch_seen_set(_normalize_seen_set(repo_cache.get("logs_seen_set")), run_id)
@@ -6038,15 +6149,11 @@ def main(argv: list[str] | None = None) -> int:
                                 merged_row[merged_signal_key] = dict(run[merged_signal_key])
                             else:
                                 merged_row.pop(merged_signal_key, None)
-                        merged_prepush_elapsed_secs = _sanitized_prepush_elapsed_secs(run.get("prepush_elapsed_secs"))
-                        if merged_prepush_elapsed_secs is not None:
-                            merged_row["prepush_elapsed_secs"] = merged_prepush_elapsed_secs
-                        else:
-                            merged_row.pop("prepush_elapsed_secs", None)
                         if "heal_prompt" in run:
                             merged_row["heal_prompt"] = dict(run["heal_prompt"])
                         else:
                             merged_row.pop("heal_prompt", None)
+                        _copy_prepush_gate_timing_fields(run, merged_row)
                         updated_rows.append(merged_row)
                         replaced = True
                     else:

@@ -224,6 +224,25 @@ SEMBLE_FALLBACK_REASON_COUNT_MAX = 1_000_000
 # doubled or trailing `-` such as `a--b` or `a-`) is dropped.
 SEMBLE_FALLBACK_TARGET_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SEMBLE_FALLBACK_TARGET_MAX_LEN = 64
+# Closed `stage=` token set that semble_ensure_ready (scripts/semble_helpers.sh)
+# appends to its lazy-bootstrap failure lines (SEMBLE_BOOTSTRAP state=failed and
+# SEMBLE_FALLBACK reason=lazy-bootstrap-failed). Any other parsed value counts
+# as SEMBLE_BOOTSTRAP_FAILED_STAGE_UNKNOWN; lines with no `stage=` are skipped.
+SEMBLE_BOOTSTRAP_FAILED_STAGE_UNKNOWN = "unknown"
+SEMBLE_BOOTSTRAP_FAILED_STAGES = frozenset({
+    "lock_timeout",
+    "install_missing",
+    "deadline",
+    "install_timeout",
+    "install_failed",
+    "install_unavailable",
+    "build_missing",
+    "build_failed",
+    "index_empty",
+    "wrapper_missing",
+    "state_write_failed",
+    SEMBLE_BOOTSTRAP_FAILED_STAGE_UNKNOWN,
+})
 # Line-start anchor for the BREAK_GLASS / CONTEXT_BUDGET_WARN markers: the
 # marker must be the first token of the line, after only an optional UTF-8 BOM,
 # an optional `<job>\t<step>\t` prefix (the two tab-separated fields
@@ -303,6 +322,11 @@ RUN_COST_TELEMETRY_FIELDS = (
     # AGGREGATABLE_COST_FIELDS and not in FALLBACK_REASON_MAP_FIELDS: the
     # per-workflow semble_targets aggregate already covers targets.
     "semble_fallback_targets",
+    # semble_bootstrap_failed_stages: {stage: count} map of runtime Semble lazy
+    # bootstrap failures per `stage=` token
+    # (sanitize_semble_bootstrap_failed_stages). Not in AGGREGATABLE_COST_FIELDS
+    # and not in FALLBACK_REASON_MAP_FIELDS, like semble_fallback_targets.
+    "semble_bootstrap_failed_stages",
     "cache_hit_rate",
     "claude_cache_hit_rate",
     "wall_clock_p50_ms",
@@ -558,6 +582,42 @@ def sanitize_semble_fallback_targets(value: Any) -> dict[str, int]:
             continue
         sanitized[key] = min(count, SEMBLE_FALLBACK_REASON_COUNT_MAX)
     return sanitized
+
+
+def sanitize_semble_bootstrap_failed_stages(value: Any) -> dict[str, int]:
+    """A bounded copy of a semble_bootstrap_failed_stages map, or {} for non-dicts.
+
+    A key is kept only when it is a str in SEMBLE_BOOTSTRAP_FAILED_STAGES.
+    Values must be ints greater than 0 (bool excluded; zero entries are
+    omitted) and are lowered to SEMBLE_FALLBACK_REASON_COUNT_MAX. Input order
+    is kept, so at most len(SEMBLE_BOOTSTRAP_FAILED_STAGES) keys remain. The
+    input is never modified.
+    """
+    if not isinstance(value, dict):
+        return {}
+    sanitized: dict[str, int] = {}
+    for key, count in value.items():
+        if not isinstance(key, str) or key not in SEMBLE_BOOTSTRAP_FAILED_STAGES:
+            continue
+        if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+            continue
+        sanitized[key] = min(count, SEMBLE_FALLBACK_REASON_COUNT_MAX)
+    return sanitized
+
+
+def _semble_bootstrap_failed_stage_class(line: str) -> Optional[str]:
+    """Allowlisted `stage=` token of a Semble bootstrap failure line, or None.
+
+    None when the line has no `stage=` field (older refs, the builder's own
+    SEMBLE_BOOTSTRAP line); any value outside SEMBLE_BOOTSTRAP_FAILED_STAGES
+    becomes SEMBLE_BOOTSTRAP_FAILED_STAGE_UNKNOWN.
+    """
+    raw = _extract_log_field(line, "stage")
+    if raw is None:
+        return None
+    if raw in SEMBLE_BOOTSTRAP_FAILED_STAGES:
+        return raw
+    return SEMBLE_BOOTSTRAP_FAILED_STAGE_UNKNOWN
 
 
 def _merge_fallback_reason_map(bucket: Dict[str, int], value: Any) -> None:
@@ -885,6 +945,9 @@ def build_run_cost_telemetry(log: str, *, fallback_wall_clock_ms: int | None = N
     telemetry["semble_fallback_targets"] = sanitize_semble_fallback_targets(
         parsed["semble_fallback_targets"]
     )
+    telemetry["semble_bootstrap_failed_stages"] = sanitize_semble_bootstrap_failed_stages(
+        parsed["semble_bootstrap_failed_stages"]
+    )
     telemetry["log_parsed"] = True
     return telemetry
 
@@ -1054,6 +1117,11 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
         "wall_clock_p99_ms": None,
     }
     wall_clock_samples_ms: list[int] = []
+    # Staged Semble lazy-bootstrap failures, counted per source and merged per
+    # stage with max() below: each failure emits at most one staged
+    # SEMBLE_BOOTSTRAP line and exactly one staged SEMBLE_FALLBACK line.
+    bootstrap_failed_stage_counts: Dict[str, int] = defaultdict(int)
+    fallback_failed_stage_counts: Dict[str, int] = defaultdict(int)
 
     for m in CODEX_TOKENS_RE.finditer(log):
         try:
@@ -1141,6 +1209,10 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
         elif validated_mcp_event == ("SEMBLE", "bootstrap"):
             out["semble_bootstraps"] += 1
             out["semble_bootstraps_failed"] += int(_extract_log_field(line, "state") == "failed")
+            if _extract_log_field(line, "state") == "failed" and not _is_contract_test_semble_line(line):
+                bootstrap_stage_class = _semble_bootstrap_failed_stage_class(line)
+                if bootstrap_stage_class is not None:
+                    bootstrap_failed_stage_counts[bootstrap_stage_class] += 1
             out["semble_bootstrap_ms_total"] += _to_int(_extract_log_field(line, "install_ms") or "0") + _to_int(_extract_log_field(line, "index_ms") or "0")
         elif validated_mcp_event == ("SEMBLE", "fallback"):
             target = _extract_log_field(line, "target") or "unknown"
@@ -1164,6 +1236,10 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
             else:
                 semble_reason_class = _fallback_reason_class(line)
                 _bump_fallback_reason(out["semble_fallback_reasons"], semble_reason_class)
+                if semble_reason_class == "lazy-bootstrap-failed":
+                    fallback_stage_class = _semble_bootstrap_failed_stage_class(line)
+                    if fallback_stage_class is not None:
+                        fallback_failed_stage_counts[fallback_stage_class] += 1
                 # semble_query_block reports a switched-off Semble as
                 # `reason=binary-unavailable cause=disabled` (scripts/semble_helpers.sh,
                 # issue #11163), so the additive cause= field also marks it disabled.
@@ -1252,6 +1328,15 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
         for t, v in out["semble_targets"].items()
         if v.get("runtime_fallbacks", 0) > 0
     }
+    # Runtime only (contract-test lines are skipped above); zero entries omitted.
+    out["semble_bootstrap_failed_stages"] = {}
+    for failed_stage in list(bootstrap_failed_stage_counts) + list(fallback_failed_stage_counts):
+        failed_stage_count = max(
+            bootstrap_failed_stage_counts.get(failed_stage, 0),
+            fallback_failed_stage_counts.get(failed_stage, 0),
+        )
+        if failed_stage_count > 0:
+            out["semble_bootstrap_failed_stages"][failed_stage] = failed_stage_count
     out["serena_targets"] = {p: dict(v) for p, v in out["serena_targets"].items()}
     out["serena_tools"] = {p: dict(v) for p, v in out["serena_tools"].items()}
     out["semble_fallback_reasons"] = dict(out["semble_fallback_reasons"])
@@ -1494,6 +1579,7 @@ def main() -> int:
                 "semble_fallback_reasons": parsed["semble_fallback_reasons"],
                 "serena_fallback_reasons": parsed["serena_fallback_reasons"],
                 "semble_fallback_causes": parsed["semble_fallback_causes"],
+                "semble_bootstrap_failed_stages": parsed["semble_bootstrap_failed_stages"],
                 "other_mcp": parsed["other_mcp"],
             })
             sys.stderr.write(
