@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/wfopt-2026-12-31-sec001-checkouts-d.md:2 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The changelog parenthetical \"(job `poll`, including its two `.codex-workflow-src-main` snapshots)\" scopes orchestrate_poll.yml coverage to job `poll` only, but the covered set also includes the `plan_autopilot` job's support checkout (job at line ~3954, checkout at ~3982), which is counted in the test's pinned 7.\n  WHY: The review_autofix.yml parenthetical names all five jobs, so the orchestrate_poll list under-reports by one. The reviewer rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/wfopt-2026-12-31-sec001-checkouts-d.md:2 | severity=low | confidence=4\n  PROBLEM: The changelog scopes orchestrate_poll.yml coverage to \"job `poll`\" only, but the covered checkout set includes the `plan_autopilot` job's support checkout (`.github/workflows/orchestrate_poll.yml`, job defined at line ~3954, checkout at ~3982), which was already `persist-credentials: false` and is counted in the test's pinned 7.\n  WHY: The review_autofix.yml parenthetical names all five jobs, so the orchestrate_poll list under-reports by one. The reviewer's stated severity was NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "afef20391f3af39f42fc0827f3ecbdbe79ef277a468b88ba17aa152a28667848",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12733,
+    "run_id": "52978435395",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52978435395",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231142238_572b4ffce6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12733,
+    "run_id": "52978435395"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-31T14:22:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
