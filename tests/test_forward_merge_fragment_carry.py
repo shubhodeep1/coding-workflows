@@ -336,13 +336,6 @@ def test_switch_off_keeps_todays_conflict_path() -> None:
 		assert _git(clone, "status", "--porcelain") == ""
 
 
-def _inventory_editor(text: str):
-	def edit(work: Path) -> None:
-		_write(work, INVENTORY_REL, text)
-
-	return edit
-
-
 def _inventory_origin(tmp: Path, main_text: str, stable_text: str, *, fragments=None, stable_extra=None, main_extra=None) -> Path:
 	def stable_edit(work: Path) -> None:
 		_write(work, INVENTORY_REL, stable_text)
@@ -361,7 +354,7 @@ INVENTORY_MAIN_ADDS = INVENTORY_HEAD + INVENTORY_ROW_A + INVENTORY_ROW_B + INVEN
 INVENTORY_STABLE_ADDS = INVENTORY_HEAD + INVENTORY_ROW_A + INVENTORY_ROW_B + INVENTORY_ROW_S1 + INVENTORY_ROW_Z
 
 
-def _assert_fell_back(tmp: Path, origin: Path, main_before: str, proc, outputs, clone) -> None:
+def _assert_fell_back(origin: Path, main_before: str, proc, outputs, clone) -> None:
 	assert proc.returncode == 0, proc.stdout + proc.stderr
 	assert outputs.get("merge_status") == "conflict", proc.stdout + proc.stderr
 	assert INVENTORY_REL in outputs.get("conflict_files", "").split()
@@ -423,7 +416,7 @@ def test_inventory_row_conflict_falls_back() -> None:
 		origin = _inventory_origin(tmp, main_text, stable_text)
 		main_before = _git(origin, "rev-parse", "main")
 		proc, outputs, clone = _run(tmp, origin)
-		_assert_fell_back(tmp, origin, main_before, proc, outputs, clone)
+		_assert_fell_back(origin, main_before, proc, outputs, clone)
 		assert _carry_lines(proc) == [
 			f"FORWARD_MERGE_FRAGMENT_CARRY fragment={INVENTORY_REL} outcome=fallback reason=inventory_row_conflict"
 		]
@@ -441,7 +434,7 @@ def test_inventory_with_code_conflict_falls_back() -> None:
 		)
 		main_before = _git(origin, "rev-parse", "main")
 		proc, outputs, clone = _run(tmp, origin)
-		_assert_fell_back(tmp, origin, main_before, proc, outputs, clone)
+		_assert_fell_back(origin, main_before, proc, outputs, clone)
 		assert sorted(outputs.get("conflict_files", "").split()) == sorted([INVENTORY_REL, "f.txt"])
 		assert _carry_lines(proc) == [f"FORWARD_MERGE_FRAGMENT_CARRY fragment={INVENTORY_REL} outcome=fallback reason=other_conflicts"]
 
@@ -453,9 +446,23 @@ def test_inventory_row_removed_by_one_side_falls_back() -> None:
 		origin = _inventory_origin(tmp, main_text, INVENTORY_STABLE_ADDS)
 		main_before = _git(origin, "rev-parse", "main")
 		proc, outputs, clone = _run(tmp, origin)
-		_assert_fell_back(tmp, origin, main_before, proc, outputs, clone)
+		_assert_fell_back(origin, main_before, proc, outputs, clone)
 		assert _carry_lines(proc) == [
 			f"FORWARD_MERGE_FRAGMENT_CARRY fragment={INVENTORY_REL} outcome=fallback reason=inventory_row_removed"
+		]
+
+
+def test_inventory_heading_edited_on_both_sides_falls_back() -> None:
+	main_text = INVENTORY_MAIN_ADDS.replace("## Scripts\n", "## Scripts (main)\n")
+	stable_text = INVENTORY_STABLE_ADDS.replace("## Scripts\n", "## Scripts (stable)\n")
+	with tempfile.TemporaryDirectory() as raw:
+		tmp = Path(raw)
+		origin = _inventory_origin(tmp, main_text, stable_text)
+		main_before = _git(origin, "rev-parse", "main")
+		proc, outputs, clone = _run(tmp, origin)
+		_assert_fell_back(origin, main_before, proc, outputs, clone)
+		assert _carry_lines(proc) == [
+			f"FORWARD_MERGE_FRAGMENT_CARRY fragment={INVENTORY_REL} outcome=fallback reason=inventory_line_conflict"
 		]
 
 
@@ -503,7 +510,7 @@ def test_inventory_fragment_failure_rolls_back_inventory() -> None:
 		)
 		main_before = _git(origin, "rev-parse", "main")
 		proc, outputs, clone = _run(tmp, origin)
-		_assert_fell_back(tmp, origin, main_before, proc, outputs, clone)
+		_assert_fell_back(origin, main_before, proc, outputs, clone)
 		assert _carry_lines(proc) == [
 			f"FORWARD_MERGE_FRAGMENT_CARRY fragment={rel} outcome=fallback reason=body_not_found",
 			f"FORWARD_MERGE_FRAGMENT_CARRY fragment={INVENTORY_REL} outcome=fallback reason=sibling_fallback",
@@ -516,5 +523,5 @@ def test_inventory_switch_off_keeps_todays_conflict_path() -> None:
 		origin = _inventory_origin(tmp, INVENTORY_MAIN_ADDS, INVENTORY_STABLE_ADDS)
 		main_before = _git(origin, "rev-parse", "main")
 		proc, outputs, clone = _run(tmp, origin, inventory_enabled="false")
-		_assert_fell_back(tmp, origin, main_before, proc, outputs, clone)
+		_assert_fell_back(origin, main_before, proc, outputs, clone)
 		assert _carry_lines(proc) == []

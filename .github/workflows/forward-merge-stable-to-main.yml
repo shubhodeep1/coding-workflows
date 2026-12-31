@@ -225,8 +225,9 @@ jobs:
           # so nearly every forward-merge conflicted on it and opened a
           # fallback PR. When it is unmerged, the carry merges it as a line
           # union of main and stable and accepts the result only when no
-          # row path appears with two different texts and no row that one
-          # side removed comes back. Independent of the fragment switch.
+          # row path appears with two different texts, no row that one
+          # side removed comes back, and the headings and prose match one
+          # side. Independent of the fragment switch.
           _fmc_inv_enabled="$(printf '%s' "${FORWARD_MERGE_INVENTORY_CARRY_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
           case "${_fmc_inv_enabled}" in
             ""|true) _fmc_inv_enabled=true ;;
@@ -320,7 +321,7 @@ jobs:
                 _fmc_inv_rc=0
                 PYTHONDONTWRITEBYTECODE=1 python3 - "${_fmc_dir}/inv-base.md" "${_fmc_dir}/inv-main.md" \
                   "${_fmc_dir}/inv-stable.md" "${_fmc_dir}/inv-union.md" "${_fmc_dir}/inv-carried.md" \
-                  > "${_fmc_dir}/inv-check.out" 2>/dev/null <<'FMC_INVENTORY_CHECK' || _fmc_inv_rc=$?
+                  > "${_fmc_dir}/inv-check.out" 2> "${_fmc_dir}/inv-check.err" <<'FMC_INVENTORY_CHECK' || _fmc_inv_rc=$?
           import sys
 
           PREFIX = "- `"
@@ -359,6 +360,15 @@ jobs:
               if key in rows_base and (key not in rows_main or key not in rows_stable):
                   print("reason=inventory_row_removed")
                   sys.exit(2)
+          # Headings and prose are not rows: the union keeps both sides of a
+          # conflicting hunk, so accept them only when they match one side.
+          def prose(lines):
+              return [text for key, text in map(key_of, lines) if not key and text.strip()]
+
+
+          if prose(union) not in (prose(main), prose(stable)):
+              print("reason=inventory_line_conflict")
+              sys.exit(2)
           # Collapse a row both sides added identically: keep a key only as
           # many times as the side that has it most often.
           allowed = {
@@ -386,6 +396,7 @@ jobs:
                   _fmc_reason="${_fmc_reason:-inventory_check_failed}"
                 else
                   _fmc_reason=inventory_check_failed
+                  tail -n 5 "${_fmc_dir}/inv-check.err" >&2 2>/dev/null || true
                 fi
               fi
               if [ -n "${_fmc_reason}" ]; then
