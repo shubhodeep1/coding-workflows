@@ -734,8 +734,13 @@ def normalize_item(repo: str, row: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _pr_issue_links(body: str) -> list[int]:
-	"""Sorted distinct issue numbers linked by ``AUDIT_PR_ISSUE_LINK_RE``, at most ``AUDIT_PR_ISSUE_LINKS_MAX`` (AUD-006, #12675)."""
-	return sorted({int(number) for number in AUDIT_PR_ISSUE_LINK_RE.findall(body or "")})[:AUDIT_PR_ISSUE_LINKS_MAX]
+	"""The first ``AUDIT_PR_ISSUE_LINKS_MAX`` distinct issue numbers linked by ``AUDIT_PR_ISSUE_LINK_RE``, in body order, then sorted (AUD-006, #12675).
+
+	The cap is applied in body order, not numeric order, so a long list of
+	older links cannot push out the (usually newest, largest) implemented issue.
+	"""
+	distinct = dict.fromkeys(int(number) for number in AUDIT_PR_ISSUE_LINK_RE.findall(body or ""))
+	return sorted(list(distinct)[:AUDIT_PR_ISSUE_LINKS_MAX])
 
 
 def _single_plan_decision_plan(body: str) -> str:

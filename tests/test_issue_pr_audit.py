@@ -861,6 +861,16 @@ def test_duplicate_title_skips_issue_and_its_own_pr() -> None:
 	assert pr["pr_issue_links"] == [11508]
 	assert not _flagged(pr, [issue], settings)
 	assert not _flagged(issue, [pr], settings)
+	# The link cap keeps body order: the implemented (largest) number linked first
+	# survives many smaller links after it; a link past the cap is dropped.
+	older = "".join(f"\nRefs #{n}" for n in range(100, 100 + ipa.AUDIT_PR_ISSUE_LINKS_MAX + 5))
+	issue, pr = _own_pair(body="Refs #11508" + older)
+	assert 11508 in pr["pr_issue_links"]
+	assert len(pr["pr_issue_links"]) == ipa.AUDIT_PR_ISSUE_LINKS_MAX
+	assert pr["pr_issue_links"] == sorted(pr["pr_issue_links"])
+	assert not _flagged(pr, [issue], settings)
+	issue, pr = _own_pair(body=older.lstrip() + "\nRefs #11508")
+	assert 11508 not in pr["pr_issue_links"]
 	# The pipeline login is trusted whatever its association, once configured.
 	issue, pr = _own_pair(author="pipeline-bot", association="NONE")
 	bot_settings = _settings(pipeline_login="pipeline-bot")
