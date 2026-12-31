@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Workflow-failure heals reach dispatched child runs and the scripts the failing step runs (plan: heal-scope-linked-runs-script-closure)\",\"issues\":[{\"id\":\"p1-linked-run-scope\",\"title\":\"Heal scope: qualify linked child runs by provenance and add their workflows to the scope marker (plan P1)\",\"priority\":1},{\"id\":\"p3-plan-hold-rescope\",\"title\":\"Heal scope: hourly re-check replaces heals held only for paths inside the recomputed scope (plan P3)\",\"priority\":2},{\"id\":\"p4-clarify-scope-facts\",\"title\":\"Clarify: HEAL SCOPE facts block and a rule against offering heal scope changes (plan P4)\",\"priority\":3}],\"dependency_edges\":[{\"from\":\"p1-linked-run-scope\",\"to\":\"p3-plan-hold-rescope\"},{\"from\":\"p1-linked-run-scope\",\"to\":\"p4-clarify-scope-facts\"},{\"from\":\"p3-plan-hold-rescope\",\"to\":\"p4-clarify-scope-facts\"}]}",
+  "fingerprint": "a0ee1b3b7576f75134b4920df2271683c66bbd80d5a5da2711529d4e0381984f",
+  "lineage": {
+    "issue_number": 12667,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52916679132",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52916679132",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261231064018_6d1842bf32",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12667,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52916679132"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Workflow-failure heals reach dispatched child runs and the scripts the failing step runs (plan: heal-scope-linked-runs-script-closure)' into 3 issues (tracking #12667)",
+  "timestamps": {
+    "created_at": "2026-12-31T06:40:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
