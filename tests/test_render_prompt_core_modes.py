@@ -186,6 +186,37 @@ def test_clarify_prompts_state_the_no_work_option_sentence() -> None:
 	assert NO_WORK_OPTION_SENTENCE in inline_proc.stdout
 
 
+DB_CONTRACT_SCOPE_RULE = "db/contracts/<collection>.yml"
+
+
+def test_orchestrate_files_touched_rule_names_db_contracts() -> None:
+	# Issue #12721: a decomposed issue that newly reads or writes a collection
+	# must list that collection's contract in files_touched, because
+	# scripts/files_touched_scope_guard.py never adds db/contracts/ paths to an
+	# orchestrator sub-issue's scope by itself and planning stops for a human.
+	rule_start_marker = "For every issue, populate `files_touched`"
+	rule_end_marker = "Two sibling issues in the SAME wave"
+
+	def _assert_rule_placed(text: str, label: str) -> None:
+		assert DB_CONTRACT_SCOPE_RULE in text, label
+		start = text.index(rule_start_marker)
+		end = text.index(rule_end_marker, start)
+		rule_at = text.index(DB_CONTRACT_SCOPE_RULE, start)
+		assert start < rule_at < end, label
+
+	for prompt_file in (
+		REPO_ROOT / "prompts" / "_templates" / "mode-orchestrate.txt",
+		REPO_ROOT / "prompts" / "mode-orchestrate.txt",
+	):
+		_assert_rule_placed(prompt_file.read_text(encoding="utf-8"), str(prompt_file))
+
+	proc = _run_render_prompt(REPO_ROOT / "prompts" / "mode-orchestrate.txt")
+	assert proc.returncode == 0, proc.stderr
+	_assert_rule_placed(proc.stdout, "rendered mode-orchestrate")
+	# The prompt wraps prose at ~72 columns, so compare with whitespace collapsed.
+	assert "not only against the plan's file table" in " ".join(proc.stdout.split())
+
+
 def _clarify_inline_prompt_body() -> str:
 	lines = CLARIFY_WORKFLOW.read_text(encoding="utf-8").splitlines(keepends=True)
 	opener = 'cat > "${PROMPT_TEMPLATE_FILE}" <<\'PROMPT\''
@@ -202,6 +233,7 @@ def main() -> int:
 	test_zero_placeholder_core_mode_contract_rejects_forbidden_placeholder()
 	test_render_prompt_sh_enforces_core_mode_contracts_in_production_path()
 	test_clarify_prompts_state_the_no_work_option_sentence()
+	test_orchestrate_files_touched_rule_names_db_contracts()
 	print("OK: core mode prompt contracts render as expected")
 	return 0
 

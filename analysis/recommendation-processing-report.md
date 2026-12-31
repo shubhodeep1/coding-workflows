@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (155)
+## Processed source docs (156)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -160,6 +160,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-28.md`
 - `analysis/workflow-optimization-2026-12-29.md`
 - `analysis/workflow-optimization-2026-12-30.md`
+- `analysis/workflow-optimization-2026-12-31-2.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2704,3 +2705,22 @@ Source commit: `05347d63c57058c2383d18d53ae7ecfba1c91d6a`
 | No-change sections (pre-push gate timing, Semble/Serena, AI Memory Health, GH API Call Audit, Prompt Cache, Orchestrator Health, Pipeline Flow, Per-Repo restatements, Reviewer Findings, data gaps) | rejected | The doc proposes no change. |
 | Doc-dropped "already fixed on this ref" (poller fetch hang via the issue 12514 per-attempt limits; zombie queued-run guard; `consolidator_missing` detail already printed as `warnings=` in `scripts/review_findings_record.py`) | already-implemented | Already on the ref, per the doc's own notes. |
 | Doc-dropped "previously decided" (fun-token dependency audit gate; CI runner queue and re-sharding; Semble bootstrap and index cache; memory push contention; poller `process_tracking` calls; skipped-run fan-out; prompt-cache layout) | rejected | Decided earlier, as the doc itself records. |
+
+### `analysis/workflow-optimization-2026-12-31-2.md`
+Source doc: `analysis/workflow-optimization-2026-12-31-2.md`
+Processed: 2026-12-31
+Source commit: `8ac36aedd939ccf58080c3e6e7f17b911fb35423`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| Reliability 1 (`stage=` on the Semble lazy-bootstrap `SEMBLE_BOOTSTRAP ... state=failed` and `SEMBLE_FALLBACK ... reason=lazy-bootstrap-failed` lines) | applied | `semble_ensure_ready` in `scripts/semble_helpers.sh` sets a fixed `fail_stage` token at each exit and appends `stage=`. Changelog `changelog.d/wfopt-2026-12-31-2-semble-bootstrap-stage.md`; no agents fragment. Merged as PR 12720 (issue 12710). |
+| Reliability 1 (`semble_bootstrap_failed_stages` aggregate) | applied | Per-run `{stage: count}` map in `scripts/cost_audit.py`, re-sanitized from cached rows by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-31-2-semble-bootstrap-stage.md`; no agents fragment. Merged as PR 12720 (issue 12710). |
+| Speed 1 (`elapsed_secs`/`run1_secs`/`repair_secs`/`run2_secs`/`timeout_secs` on the final pre-push gate line) | applied | Keys appended to the final line of `scripts/review_autofix_step_prepush_test_gate.sh` and `scripts/implement_step_prepush_test_gate.sh`. Changelog `changelog.d/wfopt-2026-12-31-2-prepush-gate-timing.md`, fragment `agents.d/wfopt-2026-12-31-2-prepush-gate-timing.md`. Merged as PR 12723 (issue 12711). |
+| Speed 1 (collector parsing of `prepush_*_secs`) | applied | `PREPUSH_GATE_TIMING_INT_FIELDS` (`prepush_elapsed_secs`, `prepush_run1_secs`, `prepush_repair_secs`, `prepush_run2_secs`, `prepush_timeout_secs`) plus `prepush_hit_timeout` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-31-2-collector-prepush-timing.md`; no agents fragment. Merged as PR 12732 (issue 12731). |
+| Reliability 2 observations (fun-token-multi-chain "Enforce dependency audit gate"; tele-funtoken "Run the repo tests" cancellations; validate `Path Validation Error` cache warning) | rejected | The first two are consumer-owned. The third is a collection gap: the doc proposes no change and there are no step logs to find which `actions/cache` step caused it. |
+| Reliability 3 (set `ZOMBIE_RUN_REAPER_ENABLED=true`) | rejected | An operator repository-variable change, not an in-repo code change. Changing the `false` default in `scripts/review_autofix_sweep_reaper.sh` would turn on run cancellation for every consumer without opt-in. The zombie guard is already implemented (2026-12-30 row above). |
+| Speed "Dropped" items (hosted-runner and CI queue waits; CI shard length) | rejected | Decided earlier, as the doc records. |
+| Cost Optimizations | rejected | The doc proposes no change. |
+| No-change sections (Executive Summary restatements, AI Memory Health, GH API Call Audit, Prompt Cache & Memory System, Orchestrator Health indicators, Pipeline Flow restatements, Per-Repo restatements, Metrics Appendix, Reviewer Findings, data gaps) | rejected | The doc proposes no separate change. |
+| Doc-dropped "already fixed on this ref" (closed-PR review exit, PR 12522; Semble contract-test/runtime fallback split) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (dependency audit gate; CI/hosted-runner queue and re-sharding; Semble bootstrap time and index cache; clarify/orchestrate prompt-cache layout; `process_tracking`; skipped-run fan-out; memory push contention; `promote-cycle-frozen` 404; auto-heal reconcile starvation; promote/stable lag) | rejected | Decided earlier, as the doc itself records. |

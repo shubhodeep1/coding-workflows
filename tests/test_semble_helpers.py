@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -536,6 +537,278 @@ def test_install_semble_fails_open_and_marks_unavailable_on_install_error() -> N
 		assert result.stdout == ""
 		assert "SEMBLE_AVAILABLE=false\n" in github_env.read_text(encoding="utf-8")
 		assert "pip install failed for semble==0.1.3: simulated pip failure" in result.stderr
+
+
+
+# ---------- stage= token on lazy-bootstrap failure lines (Refs #12710) ------
+
+_STAGE_INSTALL_AVAILABLE = "#!/bin/bash\nprintf 'available\\n' > \"${SEMBLE_INSTALL_RESULT_FILE}\"\n"
+
+
+def _run_lazy_bootstrap_stage(
+	root: Path,
+	*,
+	install: str | None = None,
+	builder: str | None = None,
+	prelude: str = "",
+	shims: dict[str, str] | None = None,
+	extra_env: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess, list[str], list[str]]:
+	"""Run semble_ensure_ready once; return the result, bootstrap lines and fallback lines."""
+	helpers_dir = root / "helpers"
+	helpers_dir.mkdir()
+	(helpers_dir / "semble_helpers.sh").write_bytes(HELPERS.read_bytes())
+	if install is not None:
+		_write_executable(helpers_dir / "install_semble.sh", install)
+	if builder is not None:
+		_write_executable(helpers_dir / "build_semble_wrapper.sh", builder)
+	env = {
+		"RUNTIME_DIR": str(root),
+		"SEMBLE_ENABLED": "true",
+		"SEMBLE_BOOTSTRAP_MODE": "lazy",
+		"SEMBLE_BOOTSTRAP_STATE_FILE": str(root / "bootstrap.state"),
+	}
+	if shims:
+		shim_dir = root / "shims"
+		shim_dir.mkdir()
+		for name, content in shims.items():
+			_write_executable(shim_dir / name, content)
+		env["PATH"] = f"{shim_dir}:{os.environ.get('PATH', '')}"
+	if extra_env:
+		env.update(extra_env)
+	script = f"source '{helpers_dir}/semble_helpers.sh'\n{prelude}semble_ensure_ready stage-check\necho rc=$?\n"
+	result = _run_bash(script, root, env)
+	lines = result.stderr.splitlines()
+	bootstrap_lines = [line for line in lines if line.startswith("SEMBLE_BOOTSTRAP ")]
+	fallback_lines = [line for line in lines if line.startswith("SEMBLE_FALLBACK ")]
+	return result, bootstrap_lines, fallback_lines
+
+
+def _assert_lazy_failure_stage(
+	root: Path,
+	result: subprocess.CompletedProcess,
+	bootstrap_lines: list[str],
+	fallback_lines: list[str],
+	stage: str,
+	*,
+	expect_bootstrap_line: bool = True,
+	expect_state_failed: bool = True,
+) -> None:
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.strip().endswith("rc=1"), result.stdout
+	assert len(fallback_lines) == 1, result.stderr
+	assert fallback_lines[0].startswith(
+		f"SEMBLE_FALLBACK target=stage-check reason=lazy-bootstrap-failed stage={stage} "
+	), fallback_lines
+	if expect_bootstrap_line:
+		assert len(bootstrap_lines) == 1, result.stderr
+		assert bootstrap_lines[0].startswith("SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms="), bootstrap_lines
+		assert f" reason=lazy-bootstrap-failed stage={stage}" in bootstrap_lines[0], bootstrap_lines
+	else:
+		assert bootstrap_lines == [], result.stderr
+	state_file = root / "bootstrap.state"
+	if expect_state_failed:
+		assert state_file.read_text().startswith("state=failed\n")
+	else:
+		assert not state_file.exists()
+
+
+def _date_shim(root: Path, fixed_calls: int) -> str:
+	"""A `date` shim: `+%s` prints 1000 for the first calls, then 5000 (deadline passed)."""
+	real_date = shutil.which("date") or "/usr/bin/date"
+	counter = root / "date-calls"
+	return f"""#!/bin/bash
+if [ "$#" -eq 1 ] && [ "$1" = "+%s" ]; then
+	n=$(cat '{counter}' 2>/dev/null || echo 0)
+	n=$((n + 1))
+	printf '%s\\n' "$n" > '{counter}'
+	if [ "$n" -le {fixed_calls} ]; then echo 1000; else echo 5000; fi
+	exit 0
+fi
+exec '{real_date}' "$@"
+"""
+
+
+def test_lazy_stage_lock_timeout() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		prelude = f"exec 9>'{root / 'bootstrap.state'}.lock'\nflock 9\n"
+		result, boot, fall = _run_lazy_bootstrap_stage(
+			root,
+			install=_STAGE_INSTALL_AVAILABLE,
+			prelude=prelude,
+			extra_env={"SEMBLE_LAZY_BOOTSTRAP_TIMEOUT_SECS": "1"},
+		)
+		_assert_lazy_failure_stage(root, result, boot, fall, "lock_timeout", expect_bootstrap_line=False, expect_state_failed=False)
+
+
+def test_lazy_stage_install_missing() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		result, boot, fall = _run_lazy_bootstrap_stage(root)
+		_assert_lazy_failure_stage(root, result, boot, fall, "install_missing")
+
+
+def test_lazy_stage_deadline_before_install() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		result, boot, fall = _run_lazy_bootstrap_stage(
+			root,
+			install="#!/bin/bash\nprintf 'install\\n' >> \"${RUNTIME_DIR}/installs\"\n" + _STAGE_INSTALL_AVAILABLE.split("\n", 1)[1],
+			shims={"date": _date_shim(root, 1)},
+		)
+		_assert_lazy_failure_stage(root, result, boot, fall, "deadline")
+		assert not (root / "installs").exists()
+
+
+def test_lazy_stage_deadline_before_build() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		result, boot, fall = _run_lazy_bootstrap_stage(
+			root,
+			install=_STAGE_INSTALL_AVAILABLE,
+			builder="#!/bin/bash\nprintf 'build\\n' >> \"${RUNTIME_DIR}/builds\"\n",
+			shims={"date": _date_shim(root, 2)},
+		)
+		_assert_lazy_failure_stage(root, result, boot, fall, "deadline")
+		assert not (root / "builds").exists()
+
+
+def test_lazy_stage_install_timeout() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		# A 3s budget so the install always starts (1s can hit `deadline` first).
+		result, boot, fall = _run_lazy_bootstrap_stage(
+			root,
+			install="#!/bin/bash\nsleep 6\n",
+			extra_env={"SEMBLE_LAZY_BOOTSTRAP_TIMEOUT_SECS": "3"},
+		)
+		_assert_lazy_failure_stage(root, result, boot, fall, "install_timeout")
+
+
+def test_lazy_stage_install_failed() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		result, boot, fall = _run_lazy_bootstrap_stage(root, install="#!/bin/bash\nexit 3\n")
+		_assert_lazy_failure_stage(root, result, boot, fall, "install_failed")
+
+
+def test_lazy_stage_install_unavailable() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		result, boot, fall = _run_lazy_bootstrap_stage(
+			root,
+			install="#!/bin/bash\nprintf 'unavailable\\n' > \"${SEMBLE_INSTALL_RESULT_FILE}\"\n",
+		)
+		_assert_lazy_failure_stage(root, result, boot, fall, "install_unavailable")
+
+
+def test_lazy_stage_build_missing() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		result, boot, fall = _run_lazy_bootstrap_stage(root, install=_STAGE_INSTALL_AVAILABLE)
+		_assert_lazy_failure_stage(root, result, boot, fall, "build_missing")
+
+
+def test_lazy_stage_build_failed_silent_builder() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		result, boot, fall = _run_lazy_bootstrap_stage(root, install=_STAGE_INSTALL_AVAILABLE, builder="#!/bin/bash\nexit 1\n")
+		_assert_lazy_failure_stage(root, result, boot, fall, "build_failed")
+
+
+def test_lazy_stage_deadline_when_builder_times_out() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		# timeout(1) kills the slow builder at the deadline (exit 124): deadline, not build_failed.
+		result, boot, fall = _run_lazy_bootstrap_stage(
+			root,
+			install=_STAGE_INSTALL_AVAILABLE,
+			builder="#!/bin/bash\nsleep 8\n",
+			extra_env={"SEMBLE_LAZY_BOOTSTRAP_TIMEOUT_SECS": "3"},
+		)
+		_assert_lazy_failure_stage(root, result, boot, fall, "deadline")
+
+
+def test_lazy_stage_build_failed_builder_line_suppresses_helper_line() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		result, boot, fall = _run_lazy_bootstrap_stage(
+			root,
+			install=_STAGE_INSTALL_AVAILABLE,
+			builder="#!/bin/bash\necho 'SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=0' >&2\nexit 1\n",
+		)
+		assert result.returncode == 0, result.stderr
+		assert result.stdout.strip().endswith("rc=1"), result.stdout
+		# Only the builder's own (unstaged) line; the helper does not duplicate it.
+		assert boot == ["SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=0"], result.stderr
+		assert len(fall) == 1
+		assert fall[0].startswith("SEMBLE_FALLBACK target=stage-check reason=lazy-bootstrap-failed stage=build_failed "), fall
+		assert (root / "bootstrap.state").read_text().startswith("state=failed\n")
+
+
+def test_lazy_stage_build_failed_fail_soft_builder() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		# The real builder is fail-soft: mark_unavailable prints its own failed
+		# line, removes the index and exits 0. That is build_failed, not index_empty.
+		result, boot, fall = _run_lazy_bootstrap_stage(
+			root,
+			install=_STAGE_INSTALL_AVAILABLE,
+			builder="#!/bin/bash\necho 'SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=3 reason=bm25s-missing' >&2\nexit 0\n",
+		)
+		assert result.returncode == 0, result.stderr
+		assert result.stdout.strip().endswith("rc=1"), result.stdout
+		assert boot == ["SEMBLE_BOOTSTRAP mode=lazy state=failed install_ms=0 index_ms=3 reason=bm25s-missing"], result.stderr
+		assert len(fall) == 1
+		assert fall[0].startswith("SEMBLE_FALLBACK target=stage-check reason=lazy-bootstrap-failed stage=build_failed "), fall
+		assert (root / "bootstrap.state").read_text().startswith("state=failed\n")
+
+
+def test_lazy_stage_index_empty() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		result, boot, fall = _run_lazy_bootstrap_stage(root, install=_STAGE_INSTALL_AVAILABLE, builder="#!/bin/bash\nexit 0\n")
+		_assert_lazy_failure_stage(root, result, boot, fall, "index_empty")
+
+
+def test_lazy_stage_wrapper_missing() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		builder = """#!/bin/bash
+mkdir -p "${RUNTIME_DIR}/semble/bin"
+printf 'index' > "${SEMBLE_INDEX_PATH}"
+printf '#!/bin/bash\\n' > "${RUNTIME_DIR}/semble/bin/semble"
+chmod -x "${RUNTIME_DIR}/semble/bin/semble"
+"""
+		result, boot, fall = _run_lazy_bootstrap_stage(root, install=_STAGE_INSTALL_AVAILABLE, builder=builder)
+		_assert_lazy_failure_stage(root, result, boot, fall, "wrapper_missing")
+
+
+def test_lazy_stage_state_write_failed() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		real_mktemp = shutil.which("mktemp") or "/usr/bin/mktemp"
+		mktemp_shim = f"""#!/bin/bash
+case "$*" in
+	*bootstrap.state.*) exit 1 ;;
+esac
+exec '{real_mktemp}' "$@"
+"""
+		builder = """#!/bin/bash
+mkdir -p "${RUNTIME_DIR}/semble/bin"
+printf 'index' > "${SEMBLE_INDEX_PATH}"
+printf '#!/bin/bash\\n' > "${RUNTIME_DIR}/semble/bin/semble"
+chmod +x "${RUNTIME_DIR}/semble/bin/semble"
+"""
+		result, boot, fall = _run_lazy_bootstrap_stage(
+			root,
+			install=_STAGE_INSTALL_AVAILABLE,
+			builder=builder,
+			shims={"mktemp": mktemp_shim},
+		)
+		# The failed-state write uses the same mktemp, so no state file is left (as before).
+		_assert_lazy_failure_stage(root, result, boot, fall, "state_write_failed", expect_state_failed=False)
 
 
 def main() -> int:

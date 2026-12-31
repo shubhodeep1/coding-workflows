@@ -7100,6 +7100,234 @@ def test_main_heal_prompt_on_trusted_run_only():
 	assert report["runs"][0]["heal_prompt"] == expected
 
 
+# ---------- pre-push gate timing (wfopt-2026-12-31-2, Refs #12731) ----------
+
+_PGT_REVIEW = (
+	"PREPUSH_TEST_GATE phase=review outcome=pass initial=fail failures=0 inherited=0 mode=repair "
+	"repair=applied_ok reason=repair_reverted_review_edit selected=12 ran=12 not_run=0 "
+	"elapsed_secs=420 run1_secs=200 repair_secs=150 run2_secs=60 timeout_secs=900"
+)
+_PGT_IMPLEMENT = (
+	"PREPUSH_TEST_GATE phase=implement outcome=fail initial=fail failures=2 inherited=0 mode=repair "
+	"repair=none selected=4 ran=4 not_run=0 "
+	"elapsed_secs=30 run1_secs=25 repair_secs=0 run2_secs=0 timeout_secs=600"
+)
+_PGT_REVIEW_FIELDS = {
+	"prepush_elapsed_secs": 420,
+	"prepush_run1_secs": 200,
+	"prepush_repair_secs": 150,
+	"prepush_run2_secs": 60,
+	"prepush_timeout_secs": 900,
+	"prepush_hit_timeout": False,
+}
+_PGT_IMPLEMENT_FIELDS = {
+	"prepush_elapsed_secs": 30,
+	"prepush_run1_secs": 25,
+	"prepush_repair_secs": 0,
+	"prepush_run2_secs": 0,
+	"prepush_timeout_secs": 600,
+	"prepush_hit_timeout": False,
+}
+
+
+def _pgt(content: str):
+	return collector._prepush_gate_timing_from_full_logs([{"step_name": "s", "content": content}])
+
+
+def test_prepush_gate_timing_parsed_from_full_logs():
+	assert _pgt(_PGT_REVIEW) == _PGT_REVIEW_FIELDS
+	assert _pgt(f"before\n{_PGT_IMPLEMENT}\nafter\n") == _PGT_IMPLEMENT_FIELDS
+	assert _pgt(f"2026-12-31T10:00:00.0000000Z {_PGT_REVIEW}\n") == _PGT_REVIEW_FIELDS
+	assert _pgt(f"2026-12-31T10:00:00Z {_PGT_IMPLEMENT}\r\n") == _PGT_IMPLEMENT_FIELDS
+	heal_line = _PGT_REVIEW.replace("phase=review", "phase=heal")
+	assert _pgt(heal_line) == _PGT_REVIEW_FIELDS
+	timed_out_run1 = _PGT_IMPLEMENT.replace("run1_secs=25", "run1_secs=600")
+	assert _pgt(timed_out_run1) == dict(_PGT_IMPLEMENT_FIELDS, prepush_run1_secs=600, prepush_hit_timeout=True)
+	timed_out_run2 = _PGT_REVIEW.replace("run2_secs=60", "run2_secs=950")
+	assert _pgt(timed_out_run2) == dict(_PGT_REVIEW_FIELDS, prepush_run2_secs=950, prepush_hit_timeout=True)
+	# The repair loop sums its re-runs into run2_secs: with two or more turns
+	# run2_secs is not one run, so it never sets prepush_hit_timeout alone.
+	multi_turn = _PGT_REVIEW.replace("repair=applied_ok", "repair=ran_x2;_no_progress").replace("run2_secs=60", "run2_secs=1000")
+	assert _pgt(multi_turn) == dict(_PGT_REVIEW_FIELDS, prepush_run2_secs=1000, prepush_hit_timeout=False)
+	multi_turn_run1 = multi_turn.replace("run1_secs=200", "run1_secs=900")
+	assert _pgt(multi_turn_run1) == dict(
+		_PGT_REVIEW_FIELDS, prepush_run1_secs=900, prepush_run2_secs=1000, prepush_hit_timeout=True
+	)
+	# N summed re-runs at or above N * timeout_secs: one of them hit it.
+	multi_turn_bound = multi_turn.replace("run2_secs=1000", "run2_secs=1800")
+	assert _pgt(multi_turn_bound) == dict(_PGT_REVIEW_FIELDS, prepush_run2_secs=1800, prepush_hit_timeout=True)
+	assert collector._cached_prepush_gate_timing(_pgt(multi_turn_bound)) == _pgt(multi_turn_bound)
+	# The step-budget break comes after the turn count: ran_x2 with a skipped
+	# re-run summed one re-run, so run2_secs is compared directly.
+	skipped_rerun = multi_turn.replace("repair=ran_x2;_no_progress", "repair=ran_x2;_re-run_skipped:_step_time_budget")
+	assert _pgt(skipped_rerun) == dict(_PGT_REVIEW_FIELDS, prepush_run2_secs=1000, prepush_hit_timeout=True)
+	skipped_rerun_x3 = multi_turn.replace("repair=ran_x2;_no_progress", "repair=ran_x3;_re-run_skipped:_step_time_budget")
+	assert _pgt(skipped_rerun_x3)["prepush_hit_timeout"] is False
+	one_turn = _PGT_REVIEW.replace("repair=applied_ok", "repair=ran_x1").replace("run2_secs=60", "run2_secs=950")
+	assert _pgt(one_turn) == dict(_PGT_REVIEW_FIELDS, prepush_run2_secs=950, prepush_hit_timeout=True)
+	# Cache paths keep the parser's decision: a stored False is not raised by
+	# a summed run2_secs, a stored True still needs run2_secs >= timeout_secs.
+	multi_turn_fields = _pgt(multi_turn)
+	assert collector._cached_prepush_gate_timing(multi_turn_fields) == multi_turn_fields
+	assert collector._cached_prepush_gate_timing(_pgt(timed_out_run2)) == _pgt(timed_out_run2)
+	assert collector._cached_prepush_gate_timing(dict(multi_turn_fields, prepush_hit_timeout="true"))["prepush_hit_timeout"] is False
+	zero_timeout = _PGT_IMPLEMENT.replace("timeout_secs=600", "timeout_secs=0")
+	assert _pgt(zero_timeout) == dict(_PGT_IMPLEMENT_FIELDS, prepush_timeout_secs=0, prepush_hit_timeout=False)
+	legacy = "PREPUSH_TEST_GATE phase=review outcome=pass initial=pass failures=0 inherited=0 mode=repair repair=none selected=3 ran=3 not_run=0"
+	assert _pgt(legacy) is None
+	assert _pgt("nothing\n") is None
+
+
+def test_prepush_gate_timing_last_line_wins_and_skips_resolver_and_malformed():
+	legacy = "PREPUSH_TEST_GATE phase=review outcome=pass initial=pass failures=0 inherited=0 mode=repair repair=none selected=3 ran=3 not_run=0"
+	resolver = _PGT_REVIEW.replace("phase=review", "phase=resolver")
+	resolver_detail = _PGT_REVIEW.replace("phase=review", "phase=resolver_detail")
+	assert _pgt(f"{_PGT_REVIEW}\n{_PGT_IMPLEMENT}\n") == _PGT_IMPLEMENT_FIELDS
+	assert _pgt(f"{_PGT_IMPLEMENT}\n{_PGT_REVIEW}\n{legacy}\n{resolver}\n{resolver_detail}\n") == _PGT_REVIEW_FIELDS
+	multi_step = [
+		{"step_name": "a", "content": _PGT_REVIEW},
+		{"step_name": "b", "content": _PGT_IMPLEMENT},
+		{"step_name": "c", "content": resolver},
+	]
+	assert collector._prepush_gate_timing_from_full_logs(multi_step) == _PGT_IMPLEMENT_FIELDS
+	assert _pgt(resolver) is None
+	assert _pgt(resolver_detail) is None
+	assert _pgt(f"2026-12-31T10:00:00Z {resolver}\n") is None
+	# A malformed value drops only its own field; the last line is never
+	# merged with an older valid one.
+	for bad in ("-5", "abc", "1.5", "unknown", "1e3", "0x10", "1234567890123"):
+		bad_run1 = _PGT_REVIEW.replace("run1_secs=200", f"run1_secs={bad}")
+		want = dict(_PGT_REVIEW_FIELDS)
+		want.pop("prepush_run1_secs")
+		assert _pgt(f"{_PGT_IMPLEMENT}\n{bad_run1}\n") == want, bad
+	all_bad = (
+		"PREPUSH_TEST_GATE phase=review outcome=pass not_run=0 "
+		"elapsed_secs=-1 run1_secs=abc repair_secs=1.5 run2_secs=unknown timeout_secs=x"
+	)
+	assert _pgt(all_bad) is None
+	assert _pgt(f"{_PGT_REVIEW}\n{all_bad}\n") is None
+	capped = _PGT_REVIEW.replace("elapsed_secs=420", "elapsed_secs=999999")
+	assert _pgt(capped)["prepush_elapsed_secs"] == collector.PREPUSH_GATE_TIMING_SECS_MAX
+	no_timeout = _PGT_REVIEW.replace("timeout_secs=900", "timeout_secs=bad")
+	no_timeout_fields = _pgt(no_timeout)
+	assert "prepush_timeout_secs" not in no_timeout_fields
+	assert "prepush_hit_timeout" not in no_timeout_fields
+	assert no_timeout_fields["prepush_run1_secs"] == 200
+	# Trace and annotation copies, and anything after the final key, do not match.
+	assert _pgt(f"+ echo '{_PGT_REVIEW}'") is None
+	assert _pgt(f"::warning::{_PGT_REVIEW}") is None
+	assert _pgt(f"{_PGT_REVIEW} extra=1") is None
+	assert _pgt(_PGT_REVIEW.replace("PREPUSH_TEST_GATE", "PREPUSH_TEST_GATE ", 1)) is None
+	assert _pgt(_PGT_REVIEW.replace("outcome=pass", "outcome=PASS")) is None
+	# Byte cap: an over-long line is skipped.
+	padded = _PGT_REVIEW.replace("not_run=0", "not_run=0 " + ("x=" + "y" * 300 + " ") * 14)
+	assert len(padded.encode()) > collector.PREPUSH_GATE_TIMING_MAX_LINE_BYTES
+	assert _pgt(padded) is None
+	# Line flood cap: only prefix lines count, and the cap stops the scan.
+	flood = "\n".join(["PREPUSH_TEST_GATE phase=review outcome=x"] * collector.PREPUSH_GATE_TIMING_MAX_LINES_PER_RUN)
+	assert _pgt(f"{flood}\n{_PGT_REVIEW}\n") is None
+	assert _pgt("unrelated\n" * 10 + _PGT_REVIEW) == _PGT_REVIEW_FIELDS
+	assert collector._prepush_gate_timing_from_full_logs(None) is None
+	assert collector._prepush_gate_timing_from_full_logs("junk") is None
+	assert collector._prepush_gate_timing_from_full_logs(["junk", {"content": 5}]) is None
+
+
+def test_apply_prepush_gate_timing_trust_and_cache():
+	full_logs = [{"step_name": "s", "content": _PGT_REVIEW}]
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_prepush_gate_timing_from_full_logs(trusted, full_logs)
+	assert {key: trusted[key] for key in collector.PREPUSH_GATE_TIMING_RUN_FIELDS} == _PGT_REVIEW_FIELDS
+	fork = {"origin_trust": "fork", **_PGT_REVIEW_FIELDS}
+	collector._apply_prepush_gate_timing_from_full_logs(fork, full_logs)
+	assert not any(key in fork for key in collector.PREPUSH_GATE_TIMING_RUN_FIELDS)
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin", **_PGT_REVIEW_FIELDS}
+	collector._apply_prepush_gate_timing_from_full_logs(excluded, full_logs)
+	assert not any(key in excluded for key in collector.PREPUSH_GATE_TIMING_RUN_FIELDS)
+	quiet = {"origin_trust": "trusted", **_PGT_REVIEW_FIELDS}
+	collector._apply_prepush_gate_timing_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert not any(key in quiet for key in collector.PREPUSH_GATE_TIMING_RUN_FIELDS)
+	row = {"origin_trust": "fork", **_PGT_REVIEW_FIELDS}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert not any(key in row for key in collector.PREPUSH_GATE_TIMING_RUN_FIELDS)
+	# Cached rows are untrusted: bad values are dropped one by one, extra keys
+	# are ignored and a stored prepush_hit_timeout is derived again.
+	cached_source = dict(_PGT_REVIEW_FIELDS, prepush_hit_timeout=True, extra="dropped")
+	cached = collector._cached_prepush_gate_timing(cached_source)
+	assert cached == _PGT_REVIEW_FIELDS
+	assert "extra" not in cached
+	for poisoned_value in (True, False, "5", -1, collector.PREPUSH_GATE_TIMING_SECS_MAX + 1, 1.0, 1e9, None, [5]):
+		poisoned = dict(_PGT_REVIEW_FIELDS, prepush_run1_secs=poisoned_value)
+		want = dict(_PGT_REVIEW_FIELDS)
+		want.pop("prepush_run1_secs")
+		assert collector._cached_prepush_gate_timing(poisoned) == want, poisoned_value
+	assert collector._cached_prepush_gate_timing({"prepush_hit_timeout": True}) is None
+	assert collector._cached_prepush_gate_timing({"prepush_run1_secs": 5}) == {"prepush_run1_secs": 5}
+	assert collector._cached_prepush_gate_timing(None) is None
+	assert collector._cached_prepush_gate_timing({}) is None
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(backfill_row, cached_source)
+	assert {key: backfill_row[key] for key in collector.PREPUSH_GATE_TIMING_RUN_FIELDS} == _PGT_REVIEW_FIELDS
+	assert "extra" not in backfill_row
+	poisoned_backfill: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(poisoned_backfill, {"prepush_run1_secs": True})
+	assert not any(key in poisoned_backfill for key in collector.PREPUSH_GATE_TIMING_RUN_FIELDS)
+	# The copy helper replaces the target's fields, also when source is target.
+	target = {"prepush_run2_secs": 7, "prepush_hit_timeout": True}
+	collector._copy_prepush_gate_timing_fields({"prepush_run1_secs": 3}, target)
+	assert target == {"prepush_run1_secs": 3}
+	self_row = dict(_PGT_REVIEW_FIELDS, prepush_repair_secs=-1, prepush_hit_timeout=True)
+	collector._copy_prepush_gate_timing_fields(self_row, self_row)
+	want_self = dict(_PGT_REVIEW_FIELDS)
+	want_self.pop("prepush_repair_secs")
+	assert self_row == want_self
+
+
+def test_main_prepush_gate_timing_on_trusted_run_only():
+	log_text = f"2026-12-31T10:00:00.0000000Z {_PGT_IMPLEMENT}\n2026-12-31T10:00:01.0000000Z {_PGT_REVIEW}\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert {key: report["runs"][0].get(key) for key in collector.PREPUSH_GATE_TIMING_RUN_FIELDS} == _PGT_REVIEW_FIELDS
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert not any(key in report["runs"][0] for key in collector.PREPUSH_GATE_TIMING_RUN_FIELDS)
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert not any(key in report["runs"][0] for key in collector.PREPUSH_GATE_TIMING_RUN_FIELDS)
+	# Cache carry-forward: a cached trusted row keeps its re-validated fields
+	# without a new log download; a poisoned field is dropped and the stored
+	# prepush_hit_timeout is derived again.
+	trusted_run = _api_run(9, "push", None)
+	cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+	cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+	cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+	cached_row.update(_PGT_REVIEW_FIELDS)
+	cached_row["prepush_repair_secs"] = "x" * 200
+	cached_row["prepush_hit_timeout"] = True
+	cache_payload = {
+		"schema_version": "v1",
+		"repositories": {
+			"owner/repo": {
+				"jobs_seen_set": [9],
+				"cancelled_failure_point_version": 1,
+				"logs_seen_set": [9],
+				"rows_snapshot": [cached_row],
+			}
+		},
+	}
+	rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+	assert rc == 0
+	assert fetched == []
+	want = dict(_PGT_REVIEW_FIELDS)
+	want.pop("prepush_repair_secs")
+	got = {key: report["runs"][0][key] for key in collector.PREPUSH_GATE_TIMING_RUN_FIELDS if key in report["runs"][0]}
+	assert got == want
+
+
 def _runner_wait_run(family: str = "ci", conclusion: str = "failure") -> dict:
 	return {
 		"id": 4242,
