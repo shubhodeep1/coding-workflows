@@ -238,6 +238,17 @@ FORWARD_MERGE_REF_RE = re.compile(r"^auto/forward-merge-stable-")
 # footer line (optional bold/italic markers and the warning sign before it) so
 # prose or a ">" quote that only mentions the phrase does not count.
 AUDIT_REISSUE_FROM_RE = re.compile(r"^[ \t]*(?:[*_]{1,2})?(?:\u26a0\ufe0f?[ \t]*)?Re-issued from\s+#([1-9][0-9]{0,9})\b", re.MULTILINE)
+# AUD-006 (#12675): an issue and the PR that implements it share a title. A PR
+# body line "Refs|Closes|Fixes|Resolves #<n>" links issue <n>; only a bare "#<n>"
+# counts (whitespace must come right before "#", so "owner/repo#<n>" does not
+# match), and the trailing \b keeps "#12" from matching inside "#123".
+AUDIT_PR_ISSUE_LINK_RE = re.compile(r"\b(?:refs|closes|fixes|resolves)[ \t]*:?[ \t]+#([1-9][0-9]{0,9})\b", re.IGNORECASE)
+# AUD-006 (#12675): the implement PR head for issue <n>, matched as the whole ref.
+# Not RELEASE_GATE_PR_HEAD_RE: that also accepts orchestrator/project-<n>, whose
+# number is a tracking issue, not the implemented issue.
+AUDIT_PR_ISSUE_HEAD_RE = re.compile(r"^ai/issue-([1-9][0-9]{0,9})$")
+# Upper bound on the body links kept per PR (AUD-006, #12675).
+AUDIT_PR_ISSUE_LINKS_MAX = 20
 # Eager orchestrator integration PR heads (AUD-004 of issue-pr-audit-2026-12-06, #12102).
 ORCHESTRATOR_INTEGRATION_REF_RE = re.compile(r"^orchestrator/project-[0-9]{1,10}$")
 # Release-gate E2E fixtures (AUD-005, #10729), created under the pipeline token
@@ -714,7 +725,22 @@ def normalize_item(repo: str, row: dict[str, Any]) -> dict[str, Any] | None:
 		# cut of a long implement PR body, so it is parsed from the uncut body;
 		# honoured only by _acceptance_unmet_exempt.
 		"prepush_caused_failures": _caused_failure_count(body),
+		# AUD-006 (#12675): issue numbers a PR body links (Refs/Closes/Fixes/Resolves
+		# #<n>), parsed from the uncut body because the link line of a long implement
+		# PR body can sit past the BODY_MAX * 2 cut; [] for issues. Honoured only
+		# by _own_pr_issue_numbers (trusted author, not a redacted repository).
+		"pr_issue_links": _pr_issue_links(body) if is_pr else [],
 	}
+
+
+def _pr_issue_links(body: str) -> list[int]:
+	"""The first ``AUDIT_PR_ISSUE_LINKS_MAX`` distinct issue numbers linked by ``AUDIT_PR_ISSUE_LINK_RE``, in body order, then sorted (AUD-006, #12675).
+
+	The cap is applied in body order, not numeric order, so a long list of
+	older links cannot push out the (usually newest, largest) implemented issue.
+	"""
+	distinct = dict.fromkeys(int(number) for number in AUDIT_PR_ISSUE_LINK_RE.findall(body or ""))
+	return sorted(list(distinct)[:AUDIT_PR_ISSUE_LINKS_MAX])
 
 
 def _single_plan_decision_plan(body: str) -> str:
@@ -1280,6 +1306,38 @@ def _reissue_source_numbers(entry: dict[str, Any], settings: dict[str, Any]) -> 
 	return frozenset(int(number) for number in AUDIT_REISSUE_FROM_RE.findall(str(entry.get("body") or "")))
 
 
+def _own_pr_issue_numbers(entry: dict[str, Any], head: str, settings: dict[str, Any]) -> frozenset[int]:
+	"""Issue numbers a trusted PR implements (AUD-006, #12675).
+
+	State peers (no ``title`` key), issues and untrusted authors return the
+	empty set; the trust check is the one ``_reissue_source_numbers`` uses and
+	it covers the head ref too, because a forked PR can name its branch
+	``ai/issue-<n>``. A head ref of exactly ``ai/issue-<n>`` adds ``<n>``. Body
+	links (``Refs|Closes|Fixes|Resolves #<n>``) add their numbers unless the
+	repository is redacted (D7); the head ref is not body text, so it still
+	counts there.
+	"""
+	if not isinstance(entry, dict) or "title" not in entry:
+		return frozenset()
+	if not entry.get("is_pr"):
+		return frozenset()
+	if not is_trusted_author(entry.get("author", ""), entry.get("author_association", ""), settings.get("pipeline_login") or ""):
+		return frozenset()
+	numbers: set[int] = set()
+	head_match = AUDIT_PR_ISSUE_HEAD_RE.match(head if isinstance(head, str) else "")
+	if head_match:
+		numbers.add(int(head_match.group(1)))
+	# D7: body-derived facts about a redacted (private) item stay out of the public report.
+	if not settings.get("redacted_repo"):
+		if "pr_issue_links" in entry:
+			links = entry.get("pr_issue_links")
+			links = links if isinstance(links, list) else []
+		else:
+			links = _pr_issue_links(str(entry.get("body") or ""))
+		numbers.update(number for number in links if isinstance(number, int) and not isinstance(number, bool))
+	return frozenset(numbers)
+
+
 def _forward_merge_overlap(item: dict[str, Any], peer: dict[str, Any]) -> bool:
 	"""Whether two PRs' open intervals ``[created, merged or closed)`` overlap (AUD-007).
 
@@ -1395,6 +1453,20 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				if same and item_fixed_session and peer.get("is_pr") and normalize_title(peer.get("title", "")) in FIXED_SESSION_TITLE_KEYS \
 					and peer_head and peer_head != item_head:
 					same = False
+				# AUD-006 (#12675): an issue and the PR that implements it share a
+				# title (#11508 and #11509, "Refs #11508"). The link comes from the
+				# PR body as well as an ai/issue-<n> head, because #11509's head was
+				# ai/scheduled-review-jobs-do-runner. Only a trusted PR author's
+				# link counts (_own_pr_issue_numbers), and only for one issue plus
+				# one PR, both listed: a PR missing from the window or open lists is
+				# only a state peer (no body, no head ref) and is never exempted.
+				if same and "title" in peer and bool(item["is_pr"]) != bool(peer.get("is_pr")):
+					if item["is_pr"]:
+						own_pr, own_pr_head, own_issue = item, item_head, peer
+					else:
+						own_pr, own_pr_head, own_issue = peer, peer_head, item
+					if own_issue.get("number") in _own_pr_issue_numbers(own_pr, own_pr_head, settings):
+						same = False
 			# AUD-004 (#11991): trusted stall/no-op re-issues repeat the original's
 			# title on purpose; untrusted bodies never count. Either side naming the
 			# other's number exempts the pair. Coverage limit: normalize_item keeps
