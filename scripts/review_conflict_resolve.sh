@@ -539,7 +539,7 @@ _resolver_terminal_capture_refs() {
 # can exceed the collector's 20-character token width. Always returns 0.
 _resolver_terminal_combined_prov_reason() {
   case "${1:-}" in
-    prepush_fail|prepush_skipped|prepush_unverified|reverify_failed) RESOLVER_TERMINAL_PROV_REASON="$1" ;;
+    prepush_fail|prepush_skipped|prepush_unverified|prepush_budget_only|reverify_failed) RESOLVER_TERMINAL_PROV_REASON="$1" ;;
     commit_message_failed) RESOLVER_TERMINAL_PROV_REASON="commit_msg_failed" ;;
     *) RESOLVER_TERMINAL_PROV_REASON="combined_other" ;;
   esac
@@ -598,7 +598,7 @@ _resolver_terminal_emit_record() {
   # and for every exit whose class is not provenance.
   _rt_prov_reason="${RESOLVER_TERMINAL_PROV_REASON:-none}"
   case "${_rt_prov_reason}" in
-    prepush_retry|prepush_fail|prepush_skipped|prepush_unverified|reverify_failed|commit_msg_failed|combined_other|foreign_hunks) ;;
+    prepush_retry|prepush_fail|prepush_skipped|prepush_unverified|prepush_budget_only|reverify_failed|commit_msg_failed|combined_other|foreign_hunks) ;;
     *) _rt_prov_reason="none" ;;
   esac
   [ "${_rt_class}" = "provenance" ] || _rt_prov_reason="none"
@@ -1721,6 +1721,9 @@ _resolver_prepush_test_gate()
   # unchanged; both unverified exits log a PREPUSH_TEST_GATE skipped line
   # (reason=step_budget or reason=gate_dir).
   _resolver_prepush_gate_status=skipped
+  # Issue #12670: the newest result.json, read by the combined gate's
+  # budget-only classifier. Empty on every early return (fails closed there).
+  _resolver_prepush_gate_result_file=""
   if [ ! -f "${gate_step}" ] || [ -L "${gate_step}" ]; then
     echo "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=module_absent" >&2
     return 0
@@ -1737,6 +1740,9 @@ _resolver_prepush_test_gate()
   local gate_persist_on=false gate_max_turns=1 gate_turn=0 gate_cur=1 gate_stop="" gate_last=""
   local gate_eff=0 gate_prev_eff="" gate_pr_n=0 gate_acc_on=false gate_acc_in="" gate_acc_count=0
   local gate_acc_state=none gate_acc_extra=0 gate_accept_args=()
+  # Issue #12670: true when a kept repair's re-run was skipped for step time,
+  # so the newest result.json predates the staged repair edits.
+  local gate_result_stale=false
   if [ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ]; then
     read -r gate_persist_on gate_max_turns < <(bash "${gate_step}" persist-config 2>/dev/null) || true
     if [ "${gate_persist_on}" != true ] || ! [[ "${gate_max_turns}" =~ ^[1-5]$ ]]; then
@@ -1972,6 +1978,7 @@ _resolver_prepush_test_gate()
       if [ "${gate_repair}" = ran ] && [ $(( gate_budget_end - SECONDS )) -lt "${gate_wall}" ]; then
         gate_repair="ran (re-run skipped: step time budget)"
         gate_last="re-run skipped: step time budget" gate_stop=budget
+        gate_result_stale=true
       fi
       if [ "${gate_repair}" = ran ]; then
         gate_prev_eff="${gate_eff}"
@@ -2011,6 +2018,13 @@ _resolver_prepush_test_gate()
   fi
   echo "PREPUSH_TEST_GATE phase=resolver outcome=${gate_status:-unverified} failures=${gate_pr:-0} inherited=${gate_inh:-0} mode=${gate_mode} repair=$(printf '%s' "${gate_repair}" | tr ' ()' '_  ' | tr -d ' ')" >&2
   _resolver_prepush_gate_detail_log "${gate_dir}/run${gate_cur}/result.json" || true
+  # Issue #12670: only a regular, non-symlink file; a scope recheck that fell
+  # back to unverified removed it, so the classifier then fails closed. A kept
+  # repair whose re-run was skipped leaves a result that never saw the repair
+  # edits, so it is not published either (fails closed).
+  if [ "${gate_result_stale}" != true ] && [ -f "${gate_dir}/run${gate_cur}/result.json" ] && [ ! -L "${gate_dir}/run${gate_cur}/result.json" ]; then
+    _resolver_prepush_gate_result_file="${gate_dir}/run${gate_cur}/result.json"
+  fi
   case "${gate_status:-unverified}" in
     pass|fail|skipped) _resolver_prepush_gate_status="${gate_status}" ;;
     *) _resolver_prepush_gate_status=unverified ;;
@@ -2089,6 +2103,104 @@ try:
 except Exception:
 	pass
 ' "${detail_result}" >&2 2>/dev/null || true
+  return 0
+}
+
+# Issue #12670: is an `unverified` resolver gate result "budget-only"? The
+# pre-push gate's time budget runs out on large selections (hub-script
+# changes) and ends `unverified` with reason `timeout` even when no test
+# failed. Per the Q1 A+C decision, a result counts as budget-only only when
+# every one of these holds, and anything else (an unreadable file, a missing
+# key, an unexpected type) fails closed:
+#   - schema prepush_test_gate.v1 and status `unverified`;
+#   - `failures` is an empty list;
+#   - `unverified` is a non-empty list of {item: str, reason: "timeout"};
+#   - `timeout_direct` is present and an empty list (a test the PR directly
+#     touches finished; the wrapper's synthetic container_rc_*/result_invalid
+#     results carry no such key, so they never pass);
+#   - no timed-out or inherited item is a static or registry check (the
+#     issue requires those units to have passed): BUDGET_EXEMPT_IDS is a
+#     copy of the hook's SUMMARY_CHECK_IDS
+#     (workflow-templates/.claude/hooks/prepush_affected_tests.py) and a
+#     parity test keeps the two in line;
+#   - at least one test unit passed: `ran` minus failed, inherited, exempt and
+#     unverified ids is not empty (the hook's _summary_check_lines derives a
+#     unit's outcome the same way; result.json has no per-unit status).
+# The file must be a regular, non-symlink file of at most 1 MiB (same checks
+# as _resolver_prepush_gate_detail_log). On a budget-only result it prints
+# `<selected> <not_run>` (non-negative integers or `unknown`, never item
+# names) and returns 0; otherwise it prints nothing and returns 1.
+_resolver_combined_gate_budget_only()
+{
+  local budget_result="${1:-}"
+  [ -n "${budget_result}" ] && [ -f "${budget_result}" ] && [ ! -L "${budget_result}" ] || return 1
+  PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c '
+import json, math, os, stat, sys
+BUDGET_EXEMPT_IDS = frozenset(("ruff", "shellcheck", "tests/inventory_parity.py", "tests/test_ci_wires_every_test_file.py", "tests/test_claude_template_live_parity.py", "tests/test_workflow_file_size_limit.py", "generate-check", "assemble_agents"))
+def count(value):
+	if isinstance(value, bool) or not isinstance(value, (int, float)):
+		return "unknown"
+	try:
+		if not math.isfinite(float(value)) or value < 0:
+			return "unknown"
+		return str(int(value))
+	except (OverflowError, ValueError):
+		return "unknown"
+def test_ids(values):
+	if not isinstance(values, list):
+		raise ValueError("shape")
+	out = set()
+	for entry in values:
+		if not isinstance(entry, dict) or not isinstance(entry.get("test"), str):
+			raise ValueError("shape")
+		out.add(entry["test"])
+	return out
+try:
+	fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW)
+	with os.fdopen(fd, "rb") as handle:
+		info = os.fstat(handle.fileno())
+		if not stat.S_ISREG(info.st_mode) or info.st_size > 1048576:
+			raise ValueError("unsafe")
+		raw = handle.read(1048577)
+	if len(raw) > 1048576:
+		raise ValueError("oversize")
+	data = json.loads(raw.decode("utf-8"))
+	if not isinstance(data, dict):
+		raise ValueError("shape")
+	if data.get("schema") != "prepush_test_gate.v1" or data.get("status") != "unverified":
+		raise ValueError("status")
+	failures = data.get("failures")
+	if not isinstance(failures, list) or failures:
+		raise ValueError("failures")
+	direct = data.get("timeout_direct")
+	if not isinstance(direct, list) or direct:
+		raise ValueError("timeout_direct")
+	units = data.get("unverified")
+	if not isinstance(units, list) or not units:
+		raise ValueError("unverified")
+	timed_out = set()
+	for entry in units:
+		if not isinstance(entry, dict) or not isinstance(entry.get("item"), str) or entry.get("reason") != "timeout":
+			raise ValueError("reason")
+		if entry["item"] in BUDGET_EXEMPT_IDS:
+			raise ValueError("exempt")
+		timed_out.add(entry["item"])
+	ran = data.get("ran")
+	if not isinstance(ran, list):
+		raise ValueError("ran")
+	inherited = data.get("inherited", [])
+	if not all(isinstance(item, str) for item in ran):
+		raise ValueError("ran")
+	if test_ids(inherited) & BUDGET_EXEMPT_IDS:
+		raise ValueError("exempt_inherited")
+	passed = set(ran)
+	passed -= test_ids(failures) | test_ids(inherited) | BUDGET_EXEMPT_IDS | timed_out
+	if not passed:
+		raise ValueError("no_pass")
+	sys.stdout.write("%s %s\n" % (count(data.get("selected")), count(data.get("not_run"))))
+except Exception:
+	sys.exit(1)
+' "${budget_result}" 2>/dev/null || return 1
   return 0
 }
 
@@ -5081,6 +5193,13 @@ _resolver_provenance_retry_line()
 # carries that reason (GATE_FINGERPRINT_CAP_REASON / _COUNT, forwarded from
 # the gate job; unset means no prior failure) the head parks. Any other miss
 # parks the PR and exits 1. Without combined regions it is a no-op.
+# Issue #12670: an `unverified` gate whose result.json is budget-only (see
+# _resolver_combined_gate_budget_only: timeouts only, no failure, no direct
+# timeout, no timed-out static/registry check, at least one passed test)
+# continues like `pass` (same re-check) while
+# RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED is on (default true; only
+# `false` turns it off), and logs `reason=prepush_budget_only selected=<n>
+# not_run=<n>` on the accepted line.
 _resolver_combined_resolution_gate()
 {
   local _cg_reason="" _cg_status="${_resolver_prepush_gate_status:-skipped}" _cg_regions _cg_new
@@ -5090,6 +5209,7 @@ _resolver_combined_resolution_gate()
   local _cg_prior_count="${GATE_FINGERPRINT_CAP_COUNT:-0}"
   local _cg_skipped_digests="${_provenance_verify_skipped_digests:-}" _cg_digest _cg_newly_skipped=false
   local _cg_prior_reason="none"
+  local _cg_budget_only=false _cg_budget_counts="" _cg_budget_switch _cg_budget_selected _cg_budget_not_run
   _resolver_combined_commit_msg_ready=false
   [[ "${_cg_skipped}" =~ ^[0-9]+$ ]] || _cg_skipped=0
   [[ "${_cg_prior_count}" =~ ^[0-9]+$ ]] || _cg_prior_count=0
@@ -5104,6 +5224,26 @@ _resolver_combined_resolution_gate()
     fail|skipped|unverified) _cg_reason="prepush_${_cg_status}" ;;
     *) _cg_reason="prepush_unverified" ;;
   esac
+  # Issue #12670: a budget-only `unverified` gate (exact status only; an
+  # unknown status never reaches the classifier) continues like `pass`.
+  if [ "${_cg_status}" = "unverified" ]; then
+    _cg_budget_switch="$(printf '%s' "${RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    case "${_cg_budget_switch}" in
+      true|false) ;;
+      *)
+        echo "::warning::RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED is neither true nor false; budget-only acceptance stays on."
+        _cg_budget_switch=true
+        ;;
+    esac
+    if [ "${_cg_budget_switch}" = "true" ] \
+      && _cg_budget_counts="$(_resolver_combined_gate_budget_only "${_resolver_prepush_gate_result_file:-}")"; then
+      read -r _cg_budget_selected _cg_budget_not_run <<< "${_cg_budget_counts}" || true
+      [[ "${_cg_budget_selected:-}" =~ ^([0-9]+|unknown)$ ]] || _cg_budget_selected=unknown
+      [[ "${_cg_budget_not_run:-}" =~ ^([0-9]+|unknown)$ ]] || _cg_budget_not_run=unknown
+      _cg_budget_only=true
+      _cg_reason=""
+    fi
+  fi
   if [ -z "${_cg_reason}" ]; then
     # The check reads no stdin. The redirect also keeps this call textually
     # distinct from the attempt loop's soft-validation provenance check.
@@ -5134,6 +5274,9 @@ _resolver_combined_resolution_gate()
         _cg_reason="reverify_failed"
       elif [ "${_provenance_combined_count:-0}" -le 0 ]; then
         echo "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=${_cg_regions} new_lines=${_cg_new} reason=reverify_strict"
+        if [ "${_cg_budget_only}" = "true" ]; then
+          echo "RESOLVER_PROVENANCE_COMBINED outcome=accepted regions=${_cg_regions} new_lines=${_cg_new} reason=prepush_budget_only selected=${_cg_budget_selected} not_run=${_cg_budget_not_run}"
+        fi
         return 0
       fi
     fi
@@ -5143,6 +5286,9 @@ _resolver_combined_resolution_gate()
   fi
   if [ -z "${_cg_reason}" ]; then
     _resolver_combined_commit_msg_ready=true
+    if [ "${_cg_budget_only}" = "true" ]; then
+      echo "RESOLVER_PROVENANCE_COMBINED outcome=accepted regions=${_cg_regions} new_lines=${_cg_new} reason=prepush_budget_only selected=${_cg_budget_selected} not_run=${_cg_budget_not_run}"
+    fi
     return 0
   fi
   echo "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=${_cg_regions} new_lines=${_cg_new} reason=${_cg_reason}"
