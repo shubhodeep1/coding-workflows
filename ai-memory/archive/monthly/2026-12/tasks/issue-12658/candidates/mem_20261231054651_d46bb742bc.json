@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan for issue #12658\n\nPlanning ref: `73d3b40b3332d42dd2df10039514d6496bc662d5` (branch `main`).\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\n\nACCEPTANCE: check CI\nACCEPTANCE: post-merge none: this is a canary data file and no workflow depends on it after merge\n\n## Functions or modules to implement\n- None. Replace the whole contents of `tests/e2e_smoke_canary.txt` with exactly these three lines, ending with one trailing newline:\n  - `status: ok`\n  - `run_id: 52907899689`\n  - `updated-by: ai-pipeline`\n- The result must be byte-for-byte what `printf 'status: ok\\nrun_id: 52907899689\\nupdated-by: ai-pipeline\\n'` produces. That is 55 bytes, with no carriage returns, no leading BOM and no extra blank line.\n\n## Data structures affected\n- None.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Replace the file rather than edit it\n- Chosen: overwrite the whole file with the three specified lines.\n- Alternatives considered: changing only the lines that differ from the current contents.\n- Why: the issue asks for an exact final content. Overwriting guarantees it no matter what the file holds now.\n\n## Security considerations\n- No trust boundary, endpoint, secret or external input is involved. The run ID is a public number taken from the issue body.\n\n## Potential risks or edge cases\n- A missing or doubled trailing newline, or CRLF line endings, would break the exact-content check. Check with `od -c` or `wc -c`; the expected size is 55 bytes.\n- No other file may change. `git diff --stat` must show only `tests/e2e_smoke_canary.txt`.\n- No changelog fragment is needed, because the issue says to modify only this one file.\n\n## Testing considerations\n- After writing, run `cat -A tests/e2e_smoke_canary.txt`. It should show three lines, each ending in a plain `$` (Unix line endings).\n- No new tests are needed.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: the issue fully specifies a one-file content replacement. This plan does exactly that, with no extra scope and no new code, so \u00a76 priorities are met at minimal risk.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-31T05:42:42Z newest=2026-12-31T05:39:35Z -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "6d02f34966b5434156145d836d591eb9167c52cc5dd86050fbea10b4c425302e",
+  "lineage": {
+    "issue_number": 12658,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52910063962",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52910063962",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12658"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261231054651_d46bb742bc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12658,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52910063962"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #12658",
+  "timestamps": {
+    "created_at": "2026-12-31T05:46:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

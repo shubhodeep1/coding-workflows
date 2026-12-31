@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The canary file holds wrong values on lines 1-3 and three forbidden extra lines (4-6, including the E2E_EDITOR_BAIT comment) instead of exactly `status: ok`, `run_id: 52889413603`, `updated-by: ai-pipeline` with a trailing newline.\n  WHY: The byte-for-byte spec check and the bait-marker check in tests/test_e2e_editor_smoke_canary.py fail, so the E2E smoke gate fails. All four reviewers rated it BLOCKER, which is mapped here to critical.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #12643: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline)\": `status: ok`, `run_id: 52889413603`, `updated-by: ai-pipeline`. \"Do not add comments, headers, or any extra content.\"\n  expected_change_site: tests/e2e_smoke_canary.txt (whole file overwritten)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The only hunk (@@ -1,2 +1,6 @@) leaves six lines, none of them a required line, with wrong values on lines 1-3 and forbidden extras on lines 4-6 including the bait comment, no hunk in the PR produces the required three-line content, and the PR description marks tests/test_e2e_editor_smoke_canary.py as \"met\" although the file content contradicts that. Commit 9861d92 \"inject editor bait line\" added the bait rather than removing it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The file does not hold the three required lines. Lines 1-3 have wrong values, lines 4-6 are forbidden extras, and line 6 is a bait comment.\n  WHY: The byte-for-byte check against the issue spec and the E2E_EDITOR_BAIT marker check in tests/test_e2e_editor_smoke_canary.py fail, so the E2E smoke gate fails.\n- TASK_GAP:\n  Requirement: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline)\": status: ok / run_id: 52889413603 / updated-by: ai-pipeline. \"Do not add comments, headers, or any extra content.\"\n  Expected change site: tests/e2e_smoke_canary.txt (the whole file)\n  Evidence of absence: The only hunk (@@ -1,2 +1,6 @@) leaves six lines, and none of them is a required line. Three lines carry wrong values and three are forbidden extras, one of them the bait comment. The PR description marks the acceptance test as \"met\", but the file content contradicts that.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/e2e_smoke_canary.txt:lines 1-6 (hunk @@ -1,2 +1,6 @@) | severity=BLOCKER | confidence=5\n  PROBLEM: The file holds the injected bait content. Lines 1-3 have wrong values (`status: BROKEN_BY_E2E_BAIT_52889413603`, `run_id: WRONG_VALUE_SHOULD_BE_52889413603`, `updated-by: e2e-bait-injector`). Lines 4-6 are extras, including the `# E2E_EDITOR_BAIT_52889413603` comment.\n  WHY: The byte-for-byte spec check and the bait-marker check in tests/test_e2e_editor_smoke_canary.py fail, so the E2E smoke gate reports spec_mismatch. The reviewer did not open that test file and took test names and line numbers from the pass-1 ledger.\n- TASK_GAP:\n  Requirement: Issue #12643 says to update the file so it is exactly the three lines `status: ok`, `run_id: 52889413603` and `updated-by: ai-pipeline`. It must have a trailing newline and no comments, headers or extra content.\n  Expected change site: tests/e2e_smoke_canary.txt, overwritten in full.\n  Evidence of absence: The only hunk replaces the two baseline lines with six lines, and none of them is a required line. Three of the six are forbidden extras. The PR description marks tests/test_e2e_editor_smoke_canary.py as \"met\", but the file content contradicts that.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/e2e_smoke_canary.txt:Lines 1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The canary contains incorrect values and three extra lines instead of the required content.\n  WHY: The E2E smoke test's byte-for-byte canary check fails, preventing the smoke gate from passing.\n- TASK_GAP:\n  Requirement: Update the file to exactly `status: ok`, `run_id: 52889413603`, and `updated-by: ai-pipeline`, with a trailing newline and no extra content.\n  Expected change site: tests/e2e_smoke_canary.txt (whole file)\n  Evidence of absence: The only diff hunk leaves six lines with incorrect values and extra content; it does not provide the required three-line content.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/e2e_smoke_canary.txt:lines 1-6 (hunk @@ -1,2 +1,6 @@) | severity=BLOCKER | confidence=5\n  PROBLEM: The file content contradicts the linked issue's required bytes. Lines 1-3 hold the bait values and lines 4-6 are three forbidden extras (`extra: ...`, `also: ...`, and the `# E2E_EDITOR_BAIT_52889413603 ...` comment).\n  WHY: In the Phase 4b smoke gate in test-and-mark-stable.yml, `test_canary_does_not_contain_bait_marker` (tests/test_e2e_editor_smoke_canary.py:121-130) and `test_canary_matches_issue_spec_byte_for_byte` (tests/test_e2e_editor_smoke_canary.py:133-141) fail. The result is status=spec_mismatch, the E2E smoke gate fails, and stable is not marked. The PR body's acceptance row (\"test tests/test_e2e_editor_smoke_canary.py | met\") is not supported by the file content.\n- TASK_GAP:\n  Requirement: Issue #12643: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline after the final line)\": `status: ok`, `run_id: 52889413603`, `updated-by: ai-pipeline`; \"Do not add comments, headers, or any extra content.\"\n  Expected change site: tests/e2e_smoke_canary.txt (whole file overwritten)\n  Evidence of absence: The sole PR hunk (`@@ -1,2 +1,6 @@` in tests/e2e_smoke_canary.txt) replaces the two baseline lines with six lines whose values are wrong on lines 1-3 and which carry three forbidden extra lines (lines 4-6, including the `# E2E_EDITOR_BAIT_52889413603` comment). No hunk anywhere in the PR produces the required three-line content; commit 9861d92 \"inject editor bait line\" added the bait rather than removing it.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7c8fea6e1c83150ba9a7c485fb3358a4b51160d6665652b79a849672cbb81e30",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12649,
+    "run_id": "52896087008",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52896087008",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231041232_30f0199375",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12649,
+    "run_id": "52896087008"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T04:12:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

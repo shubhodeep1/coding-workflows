@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12640,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12640\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12652\",\"pr_number\":12652,\"branch\":\"ai/issue-12640\",\"run_id\":\"52892363943\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52892363943\",\"changed_files\":[\".github/workflows/mark-stable.yml\",\".github/workflows/promote-main-to-stable.yml\",\".github/workflows/rollback-stable.yml\",\".github/workflows/test-and-mark-stable.yml\",\"agents.d/12640-release-checkout-requested-ref-only.md\",\"changelog.d/12640-release-checkout-requested-ref-only.md\",\"scripts/rollback_stable.sh\",\"tests/test_mark_stable_release_tag_refspec_contract.py\",\"tests/test_promote_main_cycle.py\",\"tests/test_rollback_stable.py\"]}",
+  "fingerprint": "613d9e406ec803f3c907821ede76a81bb6dd573fec5702ac7d11d9530ef05b80",
+  "lineage": {
+    "issue_number": 12640,
+    "parent_ids": [],
+    "pr_number": 12652,
+    "run_id": "52892363943",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52892363943",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12652"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261231052146_4eddfa7093",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12640,
+    "level": "run",
+    "pr_number": 12652,
+    "run_id": "52892363943"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12640: https://github.com/shubhodeep1/coding-workflows/pull/12652",
+  "timestamps": {
+    "created_at": "2026-12-31T05:21:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

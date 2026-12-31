@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the repository should this issue improve?\nChoices:\nA: The issue \u2192 PR pipeline phases (clarify, plan, implement, review/autofix workflows and their prompts).\nB: The orchestrator (orchestrate_poll, waves, integration sync, stall recovery).\nC: Documentation (README.md, docs/how-it-works.md, agents.md fragments).\nD: CI cost and speed (runner concurrency, fewer jobs, workflow file size).\nE: Build nothing; close this issue as not planned. The request had no actionable scope. (RECOMMENDED)\nQ2: If you chose A\u2013D in Q1, what concrete problem should be solved, and how will we know it is solved?\nChoices:\nA: A specific failure or bug (link the failing run, issue or PR and describe the expected behaviour). (RECOMMENDED)\nB: A measurable improvement (name the metric, e.g. runtime, API calls, cost, and the target value).\nC: A specific feature request (describe what it should do in 2\u20133 sentences).\n**Note:** ignore Q2 if you chose Q1:E.",
+  "fingerprint": "2f54ef01ee6fc616ac933ee84fa996490e86e80b226175d464ba733b15dc5ff0",
+  "lineage": {
+    "issue_number": 12654,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52908515037",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52908515037",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261231053556_9364535815",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12654,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52908515037"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12654 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-31T05:35:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
