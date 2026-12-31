@@ -20126,7 +20126,13 @@ def _rs_intake(paths: list, *, extra_env: dict | None = None, expected_fp: str |
 		"state": issue["state"], "body": issue["body"], "lastEditedAt": issue.get("last_edited_at"), "author": {"login": issue["author"]},
 		"labels": {"nodes": [{"name": name} for name in issue["labels"]]},
 		"userContentEdits": {"totalCount": 0, "pageInfo": {"hasNextPage": False}, "nodes": []}}}}})
-	state["comments"][f"repos/{SELF_REPO}/issues/31/comments"] = comments or []
+	# The intake re-runs the candidate filter over the fresh comments, so the
+	# plan comment and the plan-gate hold for these paths come first.
+	held_comments = [
+		{"id": 1, "body": _rs_plan_comment()["body"], "user": {"login": RS_LOGIN}, "created_at": "2020-01-01T08:00:00Z"},
+		{"id": 2, "body": _rs_hold_body(31, paths), "user": {"login": RS_LOGIN}, "created_at": "2020-01-01T09:00:00Z"},
+	]
+	state["comments"][f"repos/{SELF_REPO}/issues/31/comments"] = held_comments + list(comments or [])
 	with tempfile.TemporaryDirectory(prefix="heal-rescope-paths-") as tmp_name:
 		paths_file = Path(tmp_name) / "paths.json"
 		paths_file.write_text(json.dumps(paths), encoding="utf-8")
@@ -20241,3 +20247,47 @@ def test_heal_scope_rescope_workflow_wiring() -> None:
 		assert env["WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED"] == "${{ vars.WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED || 'true' }}", job
 		assert env["WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED"] == "${{ vars.WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED || 'true' }}", job
 	assert len(INTAKE_WORKFLOW.read_bytes()) < 480000
+
+
+def test_heal_scope_rescope_candidates_exclude_a_cut_timeline() -> None:
+	# More cross-references than the listing returned may hide an open PR.
+	node = _rs_node()
+	node["timelineItems"] = {"totalCount": 21, "nodes": [{"source": {"state": "MERGED"}}] * 20}
+	assert _rs_candidates([node]) == []
+	node["timelineItems"] = {"totalCount": 1, "nodes": [{"source": {"state": "MERGED"}}]}
+	assert len(_rs_candidates([node])) == 1
+	node["timelineItems"] = {"totalCount": "1", "nodes": [{"source": {"state": "MERGED"}}]}
+	assert _rs_candidates([node]) == []
+
+
+def test_render_heal_scope_marker_priority_paths_ignore_closure_paths_over_the_cap() -> None:
+	def exists(_path: str) -> bool:
+		return True
+
+	closure = [f"scripts/c{i}.py" for i in range(heal.HEAL_SCOPE_CLOSURE_MAX_PATHS + 1)]
+	kwargs = {"crash_file": None, "workflow_paths": [".github/workflows/a.yml"], "changed_files": [], "exists": exists, "runs": ["o/r:1"], "closure_paths": closure}
+	over_cap = closure[-1]
+	assert over_cap not in heal.HEAL_SCOPE_RE.search(heal.render_heal_scope_marker(**kwargs)).group(1).split(",")
+	marker = heal.render_heal_scope_marker(**kwargs, priority_paths=[over_cap])
+	assert over_cap not in heal.HEAL_SCOPE_RE.search(marker).group(1).split(",")
+
+
+def test_heal_scope_render_version_does_not_strip_padded_switches() -> None:
+	# The shell parsers do not strip, so a padded value is off on both sides.
+	assert heal.heal_scope_render_version({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": " true", "WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED": "true "}) == 1
+
+
+def test_intake_rescope_scan_skips_a_hold_superseded_after_listing() -> None:
+	denied = [".github/workflows/test-and-mark-stable.yml"]
+	newer_plan = {"id": 3, "body": _rs_plan_comment()["body"], "user": {"login": RS_LOGIN}, "created_at": "2020-01-01T10:00:00Z"}
+	marker = heal.render_heal_rescope_marker("needs_human", "outside_scope", denied, heal.heal_scope_render_version(), "9")
+	marker_comment = {"id": 4, "body": "attempt\n\n" + marker, "user": {"login": RS_LOGIN}, "created_at": "2020-01-01T10:00:00Z"}
+	for comments in ([newer_plan], [marker_comment]):
+		result, state, _ = _rs_intake(denied, comments=comments)
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert "WORKFLOW_HEAL heal_rescope issue=31 outcome=skip reason=hold_superseded" in result.stdout, result.stdout
+		assert _api_writes(state) == [] and "issues_closed" not in state and "issues_created" not in state
+	# Held paths that differ from the scan's also skip.
+	result, state, _ = _rs_intake(denied, comments=[{"id": 5, "body": _rs_hold_body(31, ["scripts/other.py"]), "user": {"login": RS_LOGIN}, "created_at": "2020-01-01T11:00:00Z"}])
+	assert "WORKFLOW_HEAL heal_rescope issue=31 outcome=skip reason=hold_superseded" in result.stdout, result.stdout
+	assert _api_writes(state) == []

@@ -3903,6 +3903,9 @@ _heal_scope_rescope_evaluate()
 	local rescope_check="${RUNTIME_DIR}/heal_rescope_check.json"
 	local rescope_issues="${RUNTIME_DIR}/heal_issues_rescope.json"
 	local rescope_decision="${RUNTIME_DIR}/decision_rescope.json"
+	local rescope_node="${RUNTIME_DIR}/heal_rescope_node.json"
+	local rescope_recheck="${RUNTIME_DIR}/heal_rescope_recheck.jsonl"
+	local rescope_max_attempts="${HEAL_SCOPE_RECOVERY_SCAN_MAX_ATTEMPTS:-3}"
 	if [ "${SCOPE_RECOVERY_ENABLED,,}" != "true" ] || [ "${SCOPE_RESCOPE_ENABLED,,}" != "true" ]; then
 		_heal_rescope_skip "rescope_disabled"
 	fi
@@ -3941,7 +3944,7 @@ _heal_scope_rescope_evaluate()
 		edits: $i.userContentEdits.nodes, edits_total: $i.userContentEdits.totalCount, edits_has_next_page: $i.userContentEdits.pageInfo.hasNextPage}' \
 		"${rescope_raw}" > "${rescope_record}"
 	if ! gh_retry gh api --method GET --paginate "repos/${rescope_repo}/issues/${rescope_issue}/comments" -F per_page=100 \
-		--jq '.[] | {id, body: (.body // ""), user: (.user // {})}' 2>/dev/null \
+		--jq '.[] | {id, body: (.body // ""), user: (.user // {}), created_at}' 2>/dev/null \
 		| jq -s '.' > "${rescope_comments}" 2>/dev/null \
 		|| ! jq -e 'type == "array"' "${rescope_comments}" >/dev/null 2>&1; then
 		_heal_rescope_skip "comments_unavailable"
@@ -3953,6 +3956,22 @@ _heal_scope_rescope_evaluate()
 	if [ "$(jq -r '.eligible // false' "${rescope_check}")" != "true" ]; then
 		rescope_reason="$(jq -r '.reason // "unknown"' "${rescope_check}" | tr -cd 'a-z_' | head -c 40)"
 		_heal_rescope_skip "${rescope_reason:-unknown}"
+	fi
+	# The scan listed this issue from a snapshot taken before the intake ran:
+	# re-run the same candidate filter over the fresh comments, so a newer plan
+	# comment, a rescope marker posted meanwhile or other held paths skip it.
+	[[ "${rescope_max_attempts}" =~ ^[1-9][0-9]{0,2}$ ]] || rescope_max_attempts=3
+	if ! jq -n --slurpfile rescope_rec "${rescope_record}" --slurpfile rescope_c "${rescope_comments}" \
+		'[{number: $rescope_rec[0].number, state: "OPEN", body: $rescope_rec[0].body, author: {login: $rescope_rec[0].author},
+		comments: {nodes: [$rescope_c[0][] | {body: (.body // ""), author: {login: (.user.login // "")}, createdAt: .created_at, databaseId: .id}]},
+		timelineItems: {totalCount: 0, nodes: []}}]' > "${rescope_node}" 2>/dev/null; then
+		_heal_rescope_skip "check_failed"
+	fi
+	python3 "${HEAL_PY}" heal-scope rescope-candidates --nodes "${rescope_node}" --login "${rescope_login}" \
+		--max-attempts "${rescope_max_attempts}" > "${rescope_recheck}" 2>/dev/null || : > "${rescope_recheck}"
+	if ! jq -e -s --argjson n "${rescope_issue}" --slurpfile rescope_p "${HEAL_RESCOPE_PRIORITY_COPY}" \
+		'any(.[]; .number == $n and ((.paths_b64 | @base64d | fromjson | unique) == ($rescope_p[0] | unique)))' "${rescope_recheck}" >/dev/null 2>&1; then
+		_heal_rescope_skip "hold_superseded"
 	fi
 	jq --argjson n "${rescope_issue}" --arg r "${rescope_repo}" \
 		'[.[] | select((.number == $n and (.repository // "") == $r) | not)]' "${ISSUES_FILE}" > "${rescope_issues}"
@@ -6862,7 +6881,9 @@ _heal_scope_recovery_finalize()
 		log "heal_rescope issue=${HEAL_SCOPE_RECOVERY_ISSUE} outcome=replaced reason=denied_covered replacement=${finalize_number:-unknown} comment=${finalize_comment_state} close=${finalize_close_state} fp=${FP}"
 	fi
 	if [ "${finalize_comment_state}" != "posted" ] || [ "${finalize_close_state}" != "done" ]; then
-		tg_send_msg "Workflow failure heal replaced ${HEAL_SCOPE_RECOVERY_URL} (no scope marker) with ${finalize_url}, but could not finish on the original (comment=${finalize_comment_state}, close=${finalize_close_state}). Close it by hand if it is still open."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+		local finalize_reason_text="no scope marker"
+		[ "${HEAL_RESCOPE_ACTIVE:-false}" != "true" ] || finalize_reason_text="plan held, re-issued with a wider scope"
+		tg_send_msg "Workflow failure heal replaced ${HEAL_SCOPE_RECOVERY_URL} (${finalize_reason_text}) with ${finalize_url}, but could not finish on the original (comment=${finalize_comment_state}, close=${finalize_close_state}). Close it by hand if it is still open."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
 	fi
 	return 0
 }

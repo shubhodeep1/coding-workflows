@@ -192,7 +192,7 @@ NODES_FILE="${RUNTIME_DIR}/recovery_scan_nodes.json"
 # below still decides.
 LIST_MAX_PAGES=4
 # shellcheck disable=SC2016  # GraphQL variables, not shell expansions.
-LIST_QUERY='query($owner:String!,$name:String!,$login:String!,$after:String){repository(owner:$owner,name:$name){issues(first:50,after:$after,states:OPEN,labels:["ai:workflow-heal"],filterBy:{createdBy:$login},orderBy:{field:CREATED_AT,direction:ASC}){pageInfo{hasNextPage endCursor} nodes{number title body lastEditedAt url author{login} comments(last:30){nodes{body author{login} createdAt databaseId}} timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:20){nodes{... on CrossReferencedEvent{source{... on PullRequest{state}}}}}}}}}'
+LIST_QUERY='query($owner:String!,$name:String!,$login:String!,$after:String){repository(owner:$owner,name:$name){issues(first:50,after:$after,states:OPEN,labels:["ai:workflow-heal"],filterBy:{createdBy:$login},orderBy:{field:CREATED_AT,direction:ASC}){pageInfo{hasNextPage endCursor} nodes{number title body lastEditedAt url author{login} comments(last:30){nodes{body author{login} createdAt databaseId}} timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:20){totalCount nodes{... on CrossReferencedEvent{source{... on PullRequest{state}}}}}}}}}'
 printf '[]' > "${NODES_FILE}"
 LIST_CURSOR=""
 LIST_PAGE=0
@@ -482,6 +482,12 @@ RESCOPE_ISSUE_QUERY='query($owner:String!,$name:String!,$number:Int!){repository
 
 _rescope_permanent_reason()
 {
+	# heal_scope_rescope_check's deterministic reasons (an edited or bad scope,
+	# a foreign author, an invalid issue) never clear on a later tick, so they
+	# record an attempt and the attempt cap retires the issue.
+	case "$1" in
+		scope_*|untrusted_issue_author|issue_invalid) return 0 ;;
+	esac
 	python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import workflow_failure_heal as h; sys.exit(0 if sys.argv[2] in h.HEAL_SCOPE_RECOVERY_SCAN_PERMANENT_REASONS else 1)' \
 		"$(dirname "${HEAL_PY}")" "$1" 2>/dev/null
 }

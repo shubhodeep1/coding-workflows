@@ -5618,7 +5618,10 @@ def render_heal_scope_marker(*, crash_file: str | None, priority_paths: Iterable
 	# never a glob, so a hold can reorder the scope and never widen it. An empty
 	# list leaves the order, and so the marker, byte-identical.
 	closure_source = list(closure_paths)
-	derived_paths = {path for path in (*workflow_list, *steps, *closure_source, *subjects, *suspects, *changed_list) if isinstance(path, str)}
+	# Only the capped closure counts as derived, so a promoted path is always
+	# one the same render without priority_paths could also list.
+	closure = [path for path in closure_source if isinstance(path, str)][:HEAL_SCOPE_CLOSURE_MAX_PATHS]
+	derived_paths = {path for path in (*workflow_list, *steps, *closure, *subjects, *suspects, *changed_list) if isinstance(path, str)}
 	priority: list[str] = []
 	for path in () if isinstance(priority_paths, (str, bytes)) else priority_paths:
 		if (isinstance(path, str) and path in derived_paths and path not in priority and len(priority) < HEAL_RESCOPE_MAX_PATHS
@@ -5634,7 +5637,6 @@ def render_heal_scope_marker(*, crash_file: str | None, priority_paths: Iterable
 	# (today's step-script slots never shrink); in the tail it only fills a free
 	# slot below 20. Neither copy counts as dropped, neither is a step glob, and
 	# an empty list leaves the order, and so the marker, byte-identical.
-	closure = [path for path in closure_source if isinstance(path, str)][:HEAL_SCOPE_CLOSURE_MAX_PATHS]
 	reserve = closure_reserve if isinstance(closure_reserve, int) and not isinstance(closure_reserve, bool) else 0
 	reserve = min(max(reserve, 0), HEAL_SCOPE_CLOSURE_MAX_PATHS)
 	closure_head_end = step_end + len(closure)
@@ -6122,7 +6124,7 @@ HEAL_RESCOPE_OUTCOMES = ("replaced", "needs_human", "failed")
 
 def _heal_rescope_switch_on(value: Any) -> bool:
 	"""Unset, empty or "true" (any letter case) is on; anything else is off."""
-	return value is None or (isinstance(value, str) and value.strip().lower() in ("", "true"))
+	return value is None or (isinstance(value, str) and value.lower() in ("", "true"))
 
 
 def heal_scope_render_version(env: Any = None) -> int:
@@ -6240,6 +6242,11 @@ def heal_scope_rescope_candidates(nodes: Any, *, login: str, max_attempts: int, 
 		if any(not isinstance(item, dict) or not isinstance(item.get("source"), dict) for item in timeline):
 			continue
 		if any(item["source"].get("state") == "OPEN" for item in timeline):
+			continue
+		# A cut timeline (more cross-references than the listing returned) may
+		# hide an open pull request, so it excludes the issue (fail closed).
+		total = timeline_block.get("totalCount", len(timeline))
+		if not isinstance(total, int) or isinstance(total, bool) or total > len(timeline):
 			continue
 		hold: tuple[tuple[datetime, int], str] | None = None
 		plan_key: tuple[datetime, int] | None = None

@@ -566,3 +566,17 @@ def test_rescope_shares_the_per_tick_cap_with_recovery() -> None:
 		# The markerless issue took the tick's one slot; the held one waits.
 		assert "WORKFLOW_HEAL_REPORT_ORIGIN=recovery_scan" in intake_env.read_text(encoding="utf-8")
 		assert "processed=1 " in result.stdout and "rescope_" not in result.stdout
+
+
+def test_rescope_scan_records_a_failed_attempt_for_an_edited_scope() -> None:
+	# A deterministic check reason (a person edited the held body) is permanent:
+	# one failed marker, so the attempt cap retires the issue.
+	with tempfile.TemporaryDirectory(prefix="heal-rescope-edited-") as tmp_name:
+		state = _rs_state([_rs_held_issue(31)])
+		state["fresh"] = {"31": {"lastEditedAt": "2026-01-01T12:00:00Z"}}
+		result, state, _, intake_env, _ = _run(Path(tmp_name), state)
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert "heal_rescope issue=31 outcome=skip reason=scope_edited" in result.stdout and not intake_env.exists()
+		assert len(state["posted"]) == 1
+		marker = heal.HEAL_RESCOPE_MARKER_RE.fullmatch(state["posted"][0]["body"].rstrip().split("\n")[-1])
+		assert marker and marker.group(1) == "failed" and marker.group(2) == "scope_edited"
