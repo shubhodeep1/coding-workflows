@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:9485 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The \"Not-run counts (issue #11935)\" bullet says the review final line ends at `not_run=<n|unknown>`, but scripts/review_autofix_step_prepush_test_gate.sh:1690 now appends ` elapsed_secs=<int>`, and no `agents.d/` fragment documents it.\n  WHY: A parser or heal rule written from the documented contract would anchor on `not_run=...$` and miss every new review final line; all three reviewers rated it NIT (mapped to low) and nothing breaks in the repo today.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.md:9485 | severity=NIT | confidence=3\n  PROBLEM: The \"Not-run counts (issue #11935)\" bullet is stale. The review final line now ends with ` elapsed_secs=<int>` after `not_run=` (scripts/review_autofix_step_prepush_test_gate.sh:1690), and no `agents.d/*` fragment was added. The resolver, heal and implement lines still end at `not_run=`.\n  WHY: Nothing breaks today. A future log parser or heal rule written from the documented contract would anchor on `not_run=<n|unknown>$` and skip every review final line written after this PR.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.md:9485 | severity=NIT | confidence=3\n  PROBLEM: The documented log contract for the review gate final line is stale. The line now ends with ` elapsed_secs=<int>` (scripts/review_autofix_step_prepush_test_gate.sh:1690), and the PR adds no `agents.d/` fragment correcting it.\n  WHY: Nothing fails today. A parser or heal rule written from the documented contract would miss every review final line written after this PR.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:9485 | severity=NIT | confidence=3\n  PROBLEM: The documented line-ending contract for the review gate final line is stale after ` elapsed_secs=<int>` was appended (scripts/review_autofix_step_prepush_test_gate.sh:1690), and no `agents.d/` fragment accompanies the change.\n  WHY: A doc-derived parser or heal rule anchored at the old ending would miss the review gate's final outcome line. No in-repo Python parser anchors that ending, so this is contract-drift severity only.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "496ddbeab1ccb7e242491d0efb2b7f001d1e8b60a4d766fb004615c61232dcb6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12714,
+    "run_id": "52931374867",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52931374867",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231085513_e05af0e9fb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12714,
+    "run_id": "52931374867"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T08:55:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
