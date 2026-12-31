@@ -6383,6 +6383,23 @@ def test_judge_prompts_describe_the_operator_step_resume() -> None:
 		assert "`recorded_operator_step_placeholders`) is refused" in text, path
 
 
+def test_unblock_prompts_route_evidence_only_blocks_away_from_code_fixups() -> None:
+	# Issue #12674 (AUD-005): a block that only lacks evidence (a log line or
+	# run URL) goes to `wait` or a no-code operator step, never to a fix-up
+	# that waits for the evidence before any code may change (#11143).
+	for path in ("prompts/mode-judge-unblock.txt", "prompts/_templates/mode-judge-unblock.txt"):
+		text = (ROOT / path).read_text(encoding="utf-8")
+		rule_lines = [line for line in text.splitlines() if line.startswith("- When the only missing input is evidence")]
+		assert len(rule_lines) == 1, path
+		assert "rather than a value a person must configure" in rule_lines[0], path
+		assert "never choose an `operator_step` whose fix-up waits for that evidence" in rule_lines[0], path
+		assert "`no_code_change` set to `true`" in rule_lines[0], path
+		assert "missing evidence follows the evidence rule above" in text, path
+		assert "If one is missing, the verdict is `operator_step` with an `_UNSET_OPERATOR_STEP` placeholder." not in text, path
+		schema_lines = [line for line in text.splitlines() if line.strip().startswith('"no_code_change":')]
+		assert len(schema_lines) == 1 and "evidence" in schema_lines[0], path
+
+
 def test_operator_escalation_ends_on_a_resume_command(tmp_path: Path) -> None:
 	retry = {"verdict": "retry_budget", "reason": "r", "instructions": "i"}
 	resume = _comment("/reclarify\nPinned by hand.", "owner", "2026-10-04T11:30:00Z")
