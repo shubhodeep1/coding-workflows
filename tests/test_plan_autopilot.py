@@ -3021,3 +3021,23 @@ def test_gate_closes_conflicting_pr_with_pipeline_update_branch_merge(tmp_path: 
 		monkeypatch.setattr(pa, "gh_api", fake)
 		out = pa.run_gate("o/r", _workdir(tmp_path / f"foreign{index}"), 24, NOW)
 		assert (out["reason"], out["save_marker"]) == ("maintenance_pr_open", True) and _writes(fake) == [], foreign
+
+
+def test_gate_does_not_close_when_pr_changes_during_conflict_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# Issue #12704: the PR is read again right before the close; a push or a
+	# review comment that landed after the listings closes nothing.
+	for index, changed in enumerate(({"head": {"sha": "f" * 40}}, {"state": "closed"}, {"review_comments": 1})):
+		reads: list[int] = []
+
+		def detail(_path: str, _body: Any, changed: dict[str, Any] = changed, reads: list[int] = reads) -> dict[str, Any]:
+			reads.append(1)
+			base = {"number": 9, "mergeable": False, "head": {"sha": PR_HEAD}, "state": "open", "review_comments": 0}
+			return dict(base, **changed) if len(reads) > 1 else base
+
+		routes = _conflict_routes(False, prior=_observed(20))
+		routes["GET repos/o/r/pulls/9"] = detail
+		fake = FakeGh(routes)
+		monkeypatch.setattr(pa, "gh_api", fake)
+		out = pa.run_gate("o/r", _workdir(tmp_path / f"changed{index}"), 24, NOW)
+		assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "maintenance_pr_open", False), changed
+		assert _writes(fake) == [] and len(reads) == 2

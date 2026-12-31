@@ -1536,6 +1536,17 @@ def _maintenance_pr_conflict(repo: str, pr: dict[str, Any], prior_state: dict[st
 			continue
 		print(f"::notice::plan autopilot maintenance PR #{number} conflicts but has a review comment by a person; waiting for a person")
 		return wait_daily
+	# Re-read the PR right before the close so a push or a review comment that
+	# landed after the reads above is not missed: a moved head, a closed PR or
+	# more review comments than were checked closes nothing (the next tick
+	# observes again). The remaining window is the PATCH call itself.
+	again = gh_api(f"repos/{repo}/pulls/{number}")
+	if not isinstance(again, dict):
+		raise ReadError(f"GET repos/{repo}/pulls/{number}: not an object")
+	again_head = str((again.get("head") or {}).get("sha") or "") if isinstance(again.get("head"), dict) else ""
+	if again_head != head_sha or str(again.get("state") or "open") != "open" or _as_int(again.get("review_comments")) > len(comments):
+		print(f"::notice::plan autopilot maintenance PR #{number} changed during the conflict check; not closing it")
+		return {"close": False, "save_marker": False}
 	gh_api(f"repos/{repo}/pulls/{number}", "PATCH", {"state": "closed"})
 	body = (
 		f"The plan autopilot closed this maintenance pull request. GitHub has reported it as not mergeable since {_iso(first_seen)} "
