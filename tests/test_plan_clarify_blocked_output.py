@@ -1688,6 +1688,8 @@ def test_plan_prompts_route_run_time_credentials_to_setup_required() -> None:
 			assert phrase in text, (source, phrase)
 		# The existing BLOCKED rule is narrowed, not removed.
 		assert "emit exactly `BLOCKED: <short reason>`" in text
+		# Issue #12702: the live heredoc and both prompt files say not to write "BLOCKED: none".
+		assert "Leave the `BLOCKED:` line out when nothing blocks the plan; never write `BLOCKED: none`." in text, source
 
 
 def test_clear_plan_with_setup_required_block_stays_clear() -> None:
