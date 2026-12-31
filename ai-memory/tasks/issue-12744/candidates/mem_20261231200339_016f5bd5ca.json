@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12744,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12744\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12746\",\"pr_number\":12746,\"branch\":\"ai/issue-12744\",\"run_id\":\"53025952797\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/53025952797\",\"changed_files\":[\".github/workflows/orchestrate_clarify_respond.yml\",\"agents.d/heal-clarify-scope-facts.md\",\"changelog.d/heal-clarify-scope-facts.md\",\"prompts/_templates/mode-clarify-respond.txt\",\"prompts/_templates/mode-clarify.txt\",\"prompts/mode-clarify-respond.txt\",\"prompts/mode-clarify.txt\",\"scripts/clarify_github_facts.py\",\"tests/test_clarify_github_facts.py\",\"tests/test_clarify_respond_standalone.py\"]}",
+  "fingerprint": "7887d75fbec096ea58efbc60e5e4164c664bf4202ee958fdd387ad627d364a3f",
+  "lineage": {
+    "issue_number": 12744,
+    "parent_ids": [],
+    "pr_number": 12746,
+    "run_id": "53025952797",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53025952797",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12746"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261231200339_016f5bd5ca",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12744,
+    "level": "run",
+    "pr_number": 12746,
+    "run_id": "53025952797"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12744: https://github.com/shubhodeep1/coding-workflows/pull/12746",
+  "timestamps": {
+    "created_at": "2026-12-31T20:03:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
