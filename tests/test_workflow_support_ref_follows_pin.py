@@ -948,3 +948,29 @@ def test_support_checkouts_do_not_persist_credentials(workflow: str) -> None:
 			assert "filter" not in with_, (workflow, job_name, step.get("name"))
 			matched += 1
 	assert matched == _NO_PERSIST_SUPPORT_CHECKOUT_COUNTS[workflow], (workflow, matched)
+
+
+# SEC-001 batch d (Refs #12729): the `.codex-workflow-src` GH_PAT support
+# checkouts of orchestrate_poll.yml and review_autofix.yml, and the
+# orchestrate_poll `.codex-workflow-src-main` snapshots (only read locally,
+# then removed), do not persist the token either.
+_NO_PERSIST_CODEX_SRC_CHECKOUT_COUNTS = {"orchestrate_poll.yml": 7, "review_autofix.yml": 6}
+
+
+@pytest.mark.parametrize("workflow", sorted(_NO_PERSIST_CODEX_SRC_CHECKOUT_COUNTS))
+def test_codex_src_support_checkouts_do_not_persist_credentials(workflow: str) -> None:
+	data = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))
+	matched = 0
+	for job_name, job in data["jobs"].items():
+		for step in job.get("steps", []):
+			with_ = step.get("with") or {}
+			if not str(step.get("uses", "")).startswith("actions/checkout@") or with_.get("repository") != SUPPORT_REPO:
+				continue
+			if with_.get("path") not in (".codex-workflow-src", ".codex-workflow-src-main"):
+				continue
+			if "secrets.GH_PAT" not in str(with_.get("token", "")):
+				continue
+			assert with_.get("persist-credentials") is False, (workflow, job_name, step.get("name"))
+			assert "filter" not in with_, (workflow, job_name, step.get("name"))
+			matched += 1
+	assert matched == _NO_PERSIST_CODEX_SRC_CHECKOUT_COUNTS[workflow], (workflow, matched)

@@ -641,6 +641,7 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
           fetch-depth: 1
+          persist-credentials: false
           sparse-checkout: scripts/workflow_failure_heal.py
           sparse-checkout-cone-mode: false
 
@@ -1050,6 +1051,7 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Verify workflow support source
         env:
@@ -1146,6 +1148,7 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Verify workflow support source
         env:
@@ -1642,6 +1645,7 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
           fetch-depth: 1
+          persist-credentials: false
           sparse-checkout: |
             scripts/gh_helpers.sh
             scripts/label_helpers.sh
@@ -1661,6 +1665,7 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
           fetch-depth: 1
+          persist-credentials: false
           sparse-checkout: |
             scripts/gh_helpers.sh
             scripts/label_helpers.sh
@@ -2093,6 +2098,7 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Ensure workflow support source checkout
         run: |
