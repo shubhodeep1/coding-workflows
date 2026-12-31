@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Replace the line-number anchors at lines 83-85 with step names or issue/PR references that stay valid. Keep the historical examples' meaning.\"\n  expected_change_site: historical examples in prompts/mode-workflow-audit.txt (lines 83-84) and prompts/_templates/mode-workflow-audit.txt (lines 76-77)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: the two `review_autofix.yml` bullets give neither a step name nor an issue/PR reference, the third bullet names only the workflow and the extracted script (scripts/orchestrate_poll_process.sh), the new test only checks that the stale anchors are absent and not that a durable reference is present (tests/test_render_prompt_validate_analytics_modes.py, test_workflow_audit_prompt_states_repository_file_size_limits, lines 226-244). All reviewers rated it NIT. Sonnet_5_5 did not count it as a gap, at confidence 2. Opus rated it NIT at confidence 3, glm at 4 and luna at 5.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n\nTASK_GAP\nRequirement: \"Replace the line-number anchors at lines 83-85 with step names or issue/PR references that stay valid. Keep the historical examples' meaning.\"\nExpected change site: the historical expression-limit examples at prompts/mode-workflow-audit.txt lines 83-84, and the matching prompts/_templates/mode-workflow-audit.txt lines 76-77.\nEvidence of absence: the stale line numbers are gone and the examples keep their meaning. The first two bullets give neither a step name nor an issue/PR reference. The third bullet names the source workflow and the extracted script (scripts/orchestrate_poll_process.sh). The new test only checks that the stale anchors are absent. The prompt's guidance does not depend on these bullets, so this is not a runtime defect.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP\nRequirement: \"Replace the line-number anchors at lines 83-85 with step names or issue/PR references that stay valid. Keep the historical examples' meaning.\"\nExpected change site: the historical examples in `prompts/mode-workflow-audit.txt` and `prompts/_templates/mode-workflow-audit.txt`.\nEvidence of absence: the reviewer does not count this as a gap. Both `review_autofix.yml` bullets name the workflow file and keep the original meaning. The `orchestrate_poll.yml` bullet names the extracted script. The line numbers are gone, and the issue's \"Minimal line edits\" and \"keep the prompt prefix stable\" constraints rule out inventing step names.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n\nTASK_GAP\nRequirement: \"Replace the line-number anchors at lines 83-85 with step names or issue/PR references that stay valid.\"\nExpected change site: Historical examples in `prompts/mode-workflow-audit.txt` and `prompts/_templates/mode-workflow-audit.txt`.\nEvidence of absence: At lines 83-84 and 76-77 respectively, the two `review_autofix.yml` examples use generic descriptions (\"a step was split\" and \"a prompt heredoc was moved\") without naming a step or citing an issue/PR. The regression test only checks that the stale anchors are absent.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nTASK_GAP\nRequirement: \"Replace the line-number anchors at lines 83-85 with step names or issue/PR references that stay valid. Keep the historical examples' meaning.\"\nExpected change site: The three historical-example bullets in prompts/mode-workflow-audit.txt (lines 76-78) and prompts/_templates/mode-workflow-audit.txt (lines 76-78).\nEvidence of absence: the replacement bullets drop the stale line numbers but none of the three names the step involved or cites an issue/PR reference. The third names only the workflow and the extracted script. The regression test in tests/test_render_prompt_validate_analytics_modes.py (test_workflow_audit_prompt_states_repository_file_size_limits, lines 226-244) asserts only that the stale anchors are absent and that the size-limit text is present.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "464cc17b03977185c55897bd3780fef5299f4226eac7f782ec63cf43c4d580cc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12713,
+    "run_id": "52933899224",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52933899224",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231090410_2cec151187",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12713,
+    "run_id": "52933899224"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T09:04:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
