@@ -19458,3 +19458,356 @@ def test_intake_release_blocker_repeat_never_reaches_the_repeat_alert() -> None:
 	assert '[ "${SOURCE_KIND}" = "release_blocker" ] || _heal_repeat_alert_prepare "${EXISTING_REPO}" "${EXISTING}"' in duplicate_arm
 	# The release-blocker WARNING still exits before the repeat-alert send.
 	assert duplicate_arm.index('"WARNING" >/dev/null 2>&1 || true\n\t\t\texit 0') < duplicate_arm.index("_heal_repeat_alert_send ")
+
+
+# --- Linked-run workflow scope (P1, Refs #12667) ------------------------------
+# Heal #8287: release gate run 40746491161 dispatched internal-memory-maintenance.yml
+# as run 40752760153 (calls memory_maintenance.yml), which was cancelled after a
+# timeout in scripts/ai_memory_lib.py. The linked run, its workflows, its ref and
+# its failing step's scripts must reach the frozen scope when every provenance
+# rule holds.
+
+_LRS_PARENT_ID = 40746491161
+_LRS_LINKED_ID = 40752760153
+_LRS_PARENT_JOB_ID = 55501
+_LRS_LINKED_JOB_ID = 123043536675
+_LRS_PARENT_WF = ".github/workflows/test-and-mark-stable.yml"
+_LRS_LINKED_WF = ".github/workflows/internal-memory-maintenance.yml"
+_LRS_CALLEE_WF = ".github/workflows/memory_maintenance.yml"
+_LRS_STEP = "Extract repository learnings (fail-open)"
+
+
+def _lrs_parent_run(*, actor: str | None = "shubhodeep1", head_branch: str = "main") -> dict:
+	run = {"id": _LRS_PARENT_ID, "repository": {"full_name": SELF_REPO}, "head_repository": {"full_name": SELF_REPO},
+		"event": "workflow_dispatch", "head_branch": head_branch, "status": "completed", "conclusion": "failure", "path": _LRS_PARENT_WF,
+		"created_at": "2026-12-01T18:38:30Z", "updated_at": "2026-12-01T19:41:00Z"}
+	if actor is not None:
+		run["triggering_actor"] = {"login": actor}
+	return run
+
+
+def _lrs_parent_jobs() -> dict:
+	return {"jobs": [{"id": _LRS_PARENT_JOB_ID, "name": "e2e-smoke-test", "status": "completed", "conclusion": "failure",
+		"started_at": "2026-12-01T18:39:00Z", "completed_at": "2026-12-01T19:40:00Z",
+		"steps": [{"name": "Run gate", "status": "completed", "conclusion": "failure", "started_at": "2026-12-01T18:39:10Z", "completed_at": "2026-12-01T19:39:50Z"}]}]}
+
+
+def _lrs_linked_run(run_id: int = _LRS_LINKED_ID, *, conclusion: str = "cancelled", created_at: str = "2026-12-01T19:16:08Z",
+		actor: str | None = "shubhodeep1", referenced: list[str] | None = None, event: str = "workflow_dispatch") -> dict:
+	refs = referenced if referenced is not None else [f"{SELF_REPO}/{_LRS_CALLEE_WF}@" + "b" * 40]
+	run = {"id": run_id, "repository": {"full_name": SELF_REPO}, "head_repository": {"full_name": SELF_REPO}, "event": event,
+		"head_branch": "promote-candidate", "status": "completed", "conclusion": conclusion, "created_at": created_at,
+		"updated_at": "2026-12-01T19:40:00Z", "path": _LRS_LINKED_WF, "referenced_workflows": [{"path": ref} for ref in refs],
+		"html_url": f"https://github.com/{SELF_REPO}/actions/runs/{run_id}"}
+	if actor is not None:
+		run["triggering_actor"] = {"login": actor}
+	return run
+
+
+def _lrs_linked_jobs(job_id: int = _LRS_LINKED_JOB_ID) -> dict:
+	return {"jobs": [{"id": job_id, "name": "maintenance / memory_maintenance", "status": "completed", "conclusion": "cancelled", "steps": [
+		{"name": "Set up job", "status": "completed", "conclusion": "success", "started_at": "2026-12-01T19:16:20Z", "completed_at": "2026-12-01T19:16:25Z"},
+		{"name": _LRS_STEP, "status": "completed", "conclusion": "cancelled", "started_at": "2026-12-01T19:16:30Z", "completed_at": "2026-12-01T19:39:00Z"},
+	]}]}
+
+
+def _lrs_stage(tmp_path: Path, linked: list[tuple[dict, dict]], *, log_map: dict | None = None, parent_run: dict | None = None) -> dict[str, str]:
+	linked_dir = tmp_path / "linked_runs"
+	linked_dir.mkdir(exist_ok=True)
+	ids = []
+	for run, jobs in linked:
+		(linked_dir / f"run-{run['id']}.json").write_text(json.dumps(run))
+		(linked_dir / f"run-{run['id']}-jobs.json").write_text(json.dumps(jobs))
+		ids.append(str(run["id"]))
+	(linked_dir / "fetched_ids.txt").write_text("".join(f"{run_id}\n" for run_id in ids))
+	if log_map is None:
+		log_map = {run_id: [{"run_id": _LRS_PARENT_ID, "job_id": _LRS_PARENT_JOB_ID}] for run_id in ids}
+	(linked_dir / "parent_log_map.json").write_text(json.dumps(log_map))
+	(tmp_path / "parent-info.json").write_text(json.dumps(parent_run if parent_run is not None else _lrs_parent_run()))
+	(tmp_path / "parent-jobs.json").write_text(json.dumps(_lrs_parent_jobs()))
+	return {"linked_dir": str(linked_dir), "log_map": str(linked_dir / "parent_log_map.json"),
+		"parent_run": str(tmp_path / "parent-info.json"), "parent_jobs": str(tmp_path / "parent-jobs.json")}
+
+
+def _lrs_cli(staged: dict[str, str], *, repo: str = SELF_REPO, self_repo: str = SELF_REPO, enabled: str = "true", max_runs: int | None = None) -> tuple[dict, str]:
+	cmd = [sys.executable, str(LIB_PATH), "heal-scope", "linked-scope", "--linked-dir", staged["linked_dir"], "--parent-log-map", staged["log_map"],
+		"--repo", repo, "--self-repo", self_repo, "--enabled", enabled, "--parent-run-json", staged["parent_run"], "--parent-jobs-json", staged["parent_jobs"]]
+	if max_runs is not None:
+		cmd += ["--max-runs", str(max_runs)]
+	result = subprocess.run(cmd, capture_output=True, text=True, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+	return json.loads(result.stdout), result.stderr
+
+
+def test_linked_scope_accepts_8287_shaped_linked_run(tmp_path: Path) -> None:
+	staged = _lrs_stage(tmp_path, [(_lrs_linked_run(), _lrs_linked_jobs())])
+	result, stderr = _lrs_cli(staged, max_runs=2)
+	assert result == {"schema": "heal_linked_scope.v1", "runs": [{
+		"ref": f"{SELF_REPO}:{_LRS_LINKED_ID}", "run_id": _LRS_LINKED_ID, "parent_run_id": _LRS_PARENT_ID,
+		"event": "workflow_dispatch", "head_branch": "promote-candidate", "head_repository": SELF_REPO,
+		"workflow_paths": [_LRS_LINKED_WF, _LRS_CALLEE_WF],
+		"step": {"job_id": _LRS_LINKED_JOB_ID, "job_name": "maintenance / memory_maintenance", "step_name": _LRS_STEP, "selection": "cancelled"},
+	}]}
+	assert f"WORKFLOW_HEAL linked_run_scope run={_LRS_LINKED_ID} outcome=added reason=none paths=2" in stderr.splitlines()
+	# The shared failing-step rule: failure first, then cancelled, then the longest step.
+	jobs = _lrs_linked_jobs()
+	jobs["jobs"][0]["steps"][0]["conclusion"] = "failure"
+	assert heal._heal_linked_scope_failing_step(jobs)["selection"] == "failed"
+	for step in jobs["jobs"][0]["steps"]:
+		step["conclusion"] = "success"
+	longest = heal._heal_linked_scope_failing_step(jobs)
+	assert longest["step_name"] == _LRS_STEP and longest["selection"] == "longest"
+	assert heal._heal_linked_scope_failing_step({"jobs": [{"conclusion": "success", "steps": []}]}) is None
+
+
+def test_linked_scope_rejects_each_provenance_reason(tmp_path: Path) -> None:
+	cases = {
+		"conclusion": ({"conclusion": "success"}, {}, {}),
+		"outside_window": ({"created_at": "2026-12-01T19:40:01Z"}, {}, {}),
+		"actor_mismatch": ({"actor": "someone-else"}, {}, {}),
+		"actor_missing": ({"actor": None}, {}, {}),
+		"consumer_heal": ({}, {"repo": SELF_REPO, "self_repo": CONSUMER_REPO}, {}),
+		"switch_off": ({}, {"enabled": "false"}, {}),
+	}
+	for reason, (run_kwargs, cli_kwargs, _) in cases.items():
+		case_dir = tmp_path / reason
+		case_dir.mkdir()
+		staged = _lrs_stage(case_dir, [(_lrs_linked_run(**run_kwargs), _lrs_linked_jobs())])
+		result, stderr = _lrs_cli(staged, **cli_kwargs)
+		assert result == {"schema": "heal_linked_scope.v1", "runs": []}, reason
+		assert f"WORKFLOW_HEAL linked_run_scope run={_LRS_LINKED_ID} outcome=rejected reason={reason} paths=0" in stderr.splitlines(), (reason, stderr)
+	# A missing actor on the parent side fails too.
+	parent_dir = tmp_path / "actor_missing_parent"
+	parent_dir.mkdir()
+	staged = _lrs_stage(parent_dir, [(_lrs_linked_run(), _lrs_linked_jobs())], parent_run=_lrs_parent_run(actor=None))
+	assert _lrs_cli(staged)[0]["runs"] == [] and "reason=actor_missing" in _lrs_cli(staged)[1]
+	# A run no failed job's log named (absent from the map) is malformed.
+	malformed_dir = tmp_path / "malformed"
+	malformed_dir.mkdir()
+	staged = _lrs_stage(malformed_dir, [(_lrs_linked_run(), _lrs_linked_jobs())], log_map={})
+	result, stderr = _lrs_cli(staged)
+	assert result["runs"] == [] and "reason=malformed paths=0" in stderr
+	# An internal error (no linked dir) prints the empty document and exits 0.
+	cmd = [sys.executable, str(LIB_PATH), "heal-scope", "linked-scope", "--linked-dir", str(tmp_path / "missing"), "--repo", SELF_REPO, "--self-repo", SELF_REPO]
+	broken = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+	assert broken.returncode == 0 and json.loads(broken.stdout) == {"schema": "heal_linked_scope.v1", "runs": []}
+
+
+def test_linked_scope_drops_foreign_referenced_workflow(tmp_path: Path) -> None:
+	run = _lrs_linked_run(referenced=[f"{SELF_REPO}/{_LRS_CALLEE_WF}@main", "evil/repo/.github/workflows/steal.yml@main"])
+	result, stderr = _lrs_cli(_lrs_stage(tmp_path, [(run, _lrs_linked_jobs())]))
+	assert result["runs"][0]["workflow_paths"] == [_LRS_LINKED_WF, _LRS_CALLEE_WF]
+	assert "steal.yml" not in json.dumps(result) and "paths=2" in stderr
+
+
+def test_linked_scope_run_cap_keeps_three_refs(tmp_path: Path) -> None:
+	ids = [_LRS_LINKED_ID, _LRS_LINKED_ID + 1, _LRS_LINKED_ID + 2]
+	runs = [(_lrs_linked_run(ids[0]), _lrs_linked_jobs(1)),
+		(_lrs_linked_run(ids[1], referenced=[f"{SELF_REPO}/.github/workflows/second.yml@main"]), _lrs_linked_jobs(2)),
+		(_lrs_linked_run(ids[2], referenced=[f"{SELF_REPO}/.github/workflows/third.yml@main"]), _lrs_linked_jobs(3))]
+	staged = _lrs_stage(tmp_path, runs)
+	# One parent ref leaves room for two linked refs.
+	result, stderr = _lrs_cli(staged, max_runs=2)
+	assert [run["run_id"] for run in result["runs"]] == ids[:2]
+	assert f"WORKFLOW_HEAL linked_run_scope run={ids[2]} outcome=rejected reason=run_cap paths=0" in stderr.splitlines()
+	assert "third.yml" not in json.dumps(result)
+	# The rendered marker holds 3 refs and passes check-marker.
+	root = tmp_path / "repo"
+	tree = {path: "name: x\non: workflow_dispatch\njobs: {}\n" for path in (_LRS_PARENT_WF, _LRS_LINKED_WF, _LRS_CALLEE_WF, ".github/workflows/second.yml", ".github/workflows/third.yml")}
+	sha = _sss_git_repo(root, tree)
+	parent_ref = f"{SELF_REPO}:{_LRS_PARENT_ID}"
+	linked_paths = [path for run in result["runs"] for path in run["workflow_paths"]]
+	data = {"crash_file": "", "runs": [parent_ref] + [run["ref"] for run in result["runs"]], "workflow_paths": [_LRS_PARENT_WF] + linked_paths,
+		"changed_files": [], "failing_tests": {"names": [], "files": []}}
+	(tmp_path / "scope_inputs.json").write_text(json.dumps(data))
+	env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+	marker = subprocess.run([sys.executable, str(LIB_PATH), "heal-scope", "render", "--input-json", str(tmp_path / "scope_inputs.json"), "--checkout", str(root), "--ref", sha],
+		capture_output=True, text=True, check=True, env=env).stdout
+	assert all(f"{SELF_REPO}:{run_id}" in marker for run_id in (_LRS_PARENT_ID, *ids[:2])) and f":{ids[2]}" not in marker
+	assert ".github/workflows/third.yml" not in marker
+	(tmp_path / "marker.txt").write_text(marker)
+	check = subprocess.run([sys.executable, str(LIB_PATH), "heal-scope", "check-marker", "--marker-file", str(tmp_path / "marker.txt")], capture_output=True, text=True, env=env)
+	assert check.returncode == 0 and json.loads(check.stdout)["status"] == "valid", check.stdout
+	# With three parent refs there is no room left.
+	assert _lrs_cli(staged, max_runs=0)[0]["runs"] == []
+
+
+def test_linked_runs_summaries_add_per_job_parents(tmp_path: Path) -> None:
+	log_a = tmp_path / "a.txt"
+	log_b = tmp_path / "b.txt"
+	log_a.write_text(f"dispatched https://github.com/{SELF_REPO}/actions/runs/701\n")
+	log_b.write_text(f"watched https://github.com/{SELF_REPO}/actions/runs/702 and https://github.com/{SELF_REPO}/actions/runs/701\n")
+	summaries = tmp_path / "summaries.json"
+	summaries.write_text(json.dumps([{"run_id": "500", "job_id": "11", "log_file": str(log_a)}, {"run_id": "500", "job_id": "12", "log_file": str(log_b)}]))
+	base = [sys.executable, str(LIB_PATH), "linked-runs", "--log-files", str(log_a), str(log_b), "--repo", SELF_REPO, "--limit", "4"]
+	env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+	plain = subprocess.run(base, capture_output=True, text=True, check=True, env=env).stdout
+	assert "parents" not in plain
+	with_parents = json.loads(subprocess.run(base + ["--summaries-json", str(summaries)], capture_output=True, text=True, check=True, env=env).stdout)
+	assert [{key: value for key, value in ref.items() if key != "parents"} for ref in with_parents] == json.loads(plain)
+	assert {ref["run_id"]: ref["parents"] for ref in with_parents} == {
+		"702": [{"run_id": 500, "job_id": 12}], "701": [{"run_id": 500, "job_id": 11}, {"run_id": 500, "job_id": 12}]}
+
+
+_LRS_MEMORY_TREE = {
+	_LRS_PARENT_WF: (
+		"name: Test & Mark Stable Release\non: workflow_dispatch\njobs:\n  e2e-smoke-test:\n    runs-on: ubuntu-latest\n    steps:\n"
+		"      - name: Run gate\n        run: bash scripts/release_gate.sh\n"
+	),
+	_LRS_LINKED_WF: "name: Internal memory maintenance\non: workflow_dispatch\njobs:\n  maintenance:\n    uses: ./.github/workflows/memory_maintenance.yml\n",
+	_LRS_CALLEE_WF: (
+		"name: Memory maintenance\non: workflow_call\njobs:\n  memory_maintenance:\n    runs-on: ubuntu-latest\n    steps:\n"
+		f"      - name: {_LRS_STEP}\n        run: |\n          source scripts/memory_helpers.sh\n          memory_extract_learnings\n"
+	),
+	"scripts/release_gate.sh": "#!/bin/bash\necho gate\n",
+	"scripts/memory_helpers.sh": 'memory_extract_learnings() { python3 "${MEMORY_SCRIPTS_DIR}/ai_memory_lib.py" extract; }\n',
+	"scripts/ai_memory_lib.py": "print('learn')\n",
+}
+
+
+def _lrs_step_scripts(root: Path, sha: str, staged: dict[str, str], *extra: str) -> dict:
+	cmd = [sys.executable, str(LIB_PATH), "heal-scope", "step-scripts", "--checkout", str(root), "--ref", sha, "--self-repo", SELF_REPO, "--source-repo", SELF_REPO,
+		"--run-json", staged["parent_run"], "--jobs-json", staged["parent_jobs"], "--closure-enabled", "true", "--default-branch", "main", *extra]
+	return json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).stdout)
+
+
+def test_step_scripts_closure_seeds_from_linked_scope(tmp_path: Path) -> None:
+	root = tmp_path / "repo"
+	sha = _sss_git_repo(root, _LRS_MEMORY_TREE)
+	staged = _lrs_stage(tmp_path, [(_lrs_linked_run(), _lrs_linked_jobs())])
+	linked_scope, _stderr = _lrs_cli(staged, max_runs=2)
+	scope_file = tmp_path / "linked_scope.json"
+	scope_file.write_text(json.dumps(linked_scope))
+	baseline = _lrs_step_scripts(root, sha, staged)
+	assert baseline["paths"] == ["scripts/release_gate.sh"] and "linked_seeds" not in baseline
+	seeded = _lrs_step_scripts(root, sha, staged, "--linked-scope-json", str(scope_file), "--linked-dir", staged["linked_dir"])
+	assert seeded["paths"] == baseline["paths"]
+	assert seeded["closure"] == ["scripts/memory_helpers.sh", "scripts/ai_memory_lib.py"]
+	assert seeded["linked_seeds"] == {"used": 1, "skipped": []}
+	# Dedupe against paths the scope already carries.
+	excluded = _lrs_step_scripts(root, sha, staged, "--linked-scope-json", str(scope_file), "--linked-dir", staged["linked_dir"],
+		"--closure-exclude-json", json.dumps(["scripts/memory_helpers.sh"]))
+	assert excluded["closure"] == ["scripts/ai_memory_lib.py"]
+	# End to end: the self-repo render input carries both workflows, both scripts and the linked ref.
+	data = {"crash_file": "", "runs": [f"{SELF_REPO}:{_LRS_PARENT_ID}", linked_scope["runs"][0]["ref"]],
+		"workflow_paths": [_LRS_PARENT_WF, _LRS_LINKED_WF, _LRS_CALLEE_WF], "changed_files": [], "failing_tests": {"names": [], "files": []},
+		"step_scripts": seeded["paths"], "closure_paths": seeded["closure"], "closure_reserve": 10}
+	(tmp_path / "scope_inputs.json").write_text(json.dumps(data))
+	marker = subprocess.run([sys.executable, str(LIB_PATH), "heal-scope", "render", "--input-json", str(tmp_path / "scope_inputs.json"), "--checkout", str(root), "--ref", sha],
+		capture_output=True, text=True, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).stdout
+	marker_paths = _sss_marker_paths(marker)
+	for path in (_LRS_LINKED_WF, _LRS_CALLEE_WF, "scripts/memory_helpers.sh", "scripts/ai_memory_lib.py"):
+		assert path in marker_paths, (path, marker)
+	assert f"{SELF_REPO}:{_LRS_LINKED_ID}" in marker
+	# An untrusted parent skips the seed (parent_skipped).
+	untrusted_dir = tmp_path / "untrusted"
+	untrusted_dir.mkdir()
+	untrusted = _lrs_stage(untrusted_dir, [(_lrs_linked_run(), _lrs_linked_jobs())], parent_run=_lrs_parent_run(head_branch="feature/x"))
+	skipped = _lrs_step_scripts(root, sha, untrusted, "--linked-scope-json", str(scope_file), "--linked-dir", untrusted["linked_dir"])
+	assert skipped["linked_seeds"] == {"used": 0, "skipped": [{"run_id": str(_LRS_LINKED_ID), "reason": "parent_skipped"}]}
+	assert "scripts/ai_memory_lib.py" not in skipped["closure"]
+	# A pull-request linked run never seeds (pr_scope).
+	pr_dir = tmp_path / "pr"
+	pr_dir.mkdir()
+	pr_staged = _lrs_stage(pr_dir, [(_lrs_linked_run(event="pull_request"), _lrs_linked_jobs())])
+	pr_result = _lrs_step_scripts(root, sha, pr_staged, "--linked-scope-json", str(scope_file), "--linked-dir", pr_staged["linked_dir"])
+	assert pr_result["linked_seeds"]["skipped"] == [{"run_id": str(_LRS_LINKED_ID), "reason": "pr_scope"}]
+	# An invalid schema is ignored: output byte-identical to no linked_scope.json.
+	bad_file = tmp_path / "bad_scope.json"
+	bad_file.write_text(json.dumps({**linked_scope, "schema": "heal_linked_scope.v0"}))
+	assert _lrs_step_scripts(root, sha, staged, "--linked-scope-json", str(bad_file), "--linked-dir", staged["linked_dir"]) == baseline
+
+
+def _lrs_intake_state(*, linked: bool = True) -> dict:
+	parent_log = "2026-12-01T19:16:07.0000000Z Dispatched internal memory maintenance\n"
+	if linked:
+		parent_log += f"2026-12-01T19:16:09.0000000Z Watching https://github.com/{SELF_REPO}/actions/runs/600\n"
+	parent_log += "2026-12-01T19:39:50.0000000Z ##[error]Memory maintenance run did not complete within 25 minutes\n"
+	parent_detail = {"id": 500, "repository": {"full_name": SELF_REPO}, "head_repository": {"full_name": SELF_REPO}, "head_sha": SHA_A,
+		"html_url": f"https://github.com/{SELF_REPO}/actions/runs/500", "status": "completed", "conclusion": "failure", "event": "workflow_dispatch",
+		"head_branch": "main", "path": _LRS_PARENT_WF, "pull_requests": [], "triggering_actor": {"login": "shubhodeep1"}}
+	linked_run = _lrs_linked_run(600)
+	linked_jobs = _lrs_linked_jobs(9600)["jobs"]
+	return _gate_state(
+		jobs={"500": [{"id": 9001, "name": "e2e-smoke-test", "workflow_name": "Test & Mark Stable Release [cycle:35939056453]", "conclusion": "failure",
+			"started_at": "2026-12-01T18:39:00Z", "completed_at": "2026-12-01T19:40:00Z", "steps": [{"name": "Run gate", "conclusion": "failure"}]}], "600": linked_jobs},
+		job_logs={"9001": parent_log, "9600": LINKED_JOB_LOG},
+		run_details={"500": parent_detail, "600": linked_run},
+	)
+
+
+def _lrs_run_gate_intake(extra_env: dict[str, str | None]) -> tuple[subprocess.CompletedProcess[str], dict, str, str, str]:
+	with tempfile.TemporaryDirectory(prefix="heal-lrs-") as tmp_name:
+		runtime = Path(tmp_name) / "runtime"
+		result, state, prompt = _run_intake(_gate_run_payload(), _lrs_intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT,
+			extra_env={"RUNTIME_DIR": str(runtime), **extra_env})
+		frozen_file = runtime / "scope_inputs_frozen.json"
+		frozen = frozen_file.read_text(encoding="utf-8") if frozen_file.exists() else ""
+		linked_scope_file = runtime / "linked_scope.json"
+		linked_scope = linked_scope_file.read_text(encoding="utf-8") if linked_scope_file.exists() else ""
+		return result, state, prompt, frozen, linked_scope
+
+
+def test_intake_linked_run_scope_switch_off_is_byte_identical() -> None:
+	no_links = _lrs_run_gate_intake({"WORKFLOW_HEAL_MAX_LINKED_RUNS": "0", "WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED": "false"})
+	off = _lrs_run_gate_intake({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": "false", "WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED": "false"})
+	on = _lrs_run_gate_intake({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": None, "WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED": "false"})
+	invalid = _lrs_run_gate_intake({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": "maybe", "WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED": "false"})
+	for result, *_ in (no_links, off, on, invalid):
+		assert result.returncode == 0, result.stderr + result.stdout
+	assert no_links[3] and off[3] == no_links[3] and invalid[3] == no_links[3]
+	assert off[4] == "" and invalid[4] == ""
+	assert "WORKFLOW_HEAL linked_run_scope run=600 outcome=rejected reason=switch_off paths=0" in off[0].stderr
+	assert "::warning::WORKFLOW_HEAL linked_run_scope outcome=skip reason=invalid_switch" in invalid[0].stderr
+	frozen_on = json.loads(on[3])
+	assert frozen_on["linked_runs"] == [f"{SELF_REPO}:600"]
+	assert frozen_on["linked_workflows"] == [_LRS_LINKED_WF, _LRS_CALLEE_WF]
+	assert json.loads(on[4])["runs"][0]["step"]["selection"] == "cancelled"
+	assert "WORKFLOW_HEAL linked_run_scope run=600 outcome=added reason=none paths=2" in on[0].stderr
+	# Apart from the two linked keys, the snapshot is the switch-off one.
+	assert {key: value for key, value in frozen_on.items() if key not in ("linked_runs", "linked_workflows")} == json.loads(off[3])
+
+	def _marker_line(state: dict) -> str:
+		body = state.get("composed_issue", {}).get("body", "")
+		return next((line for line in body.splitlines() if "ai:workflow-heal-scope:v1" in line), "")
+
+	assert _marker_line(off[1]) == _marker_line(no_links[1])
+
+
+def test_intake_linked_run_scope_evidence_section_unchanged() -> None:
+	sections = []
+	for switch in ("true", "false"):
+		result, _state, prompt, _frozen, _scope = _lrs_run_gate_intake({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": switch})
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert "=== LINKED RUN TIMELINES (UNTRUSTED) ===" in prompt
+		sections.append(prompt.split("=== LINKED RUN TIMELINES (UNTRUSTED) ===", 1)[1].split("=== FAILED RUN LOGS (UNTRUSTED) ===", 1)[0])
+	assert sections[0] == sections[1]
+
+
+def test_intake_linked_run_scope_api_calls_per_linked_run() -> None:
+	for switch in ("true", "false"):
+		result, state, _prompt, _frozen, _scope = _lrs_run_gate_intake({"WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED": switch})
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert 1 <= len(_linked_calls(state, "600", "9600")) <= 3, _linked_calls(state, "600", "9600")
+
+
+def test_linked_run_scope_wiring_contract() -> None:
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'LINKED_RUN_SCOPE_SWITCH="${WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED-}"' in text
+	# Documented in the header comment, ahead of the switch parsing.
+	assert "#      WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED: unset, empty or \"true\" is on;" in text[:text.index("LINKED_RUN_SCOPE_SWITCH=")]
+	helper_start = text.index("_heal_scope_linked_run_scope()")
+	helper_call = text.index("_heal_scope_linked_run_scope || {")
+	helper = text[helper_start:helper_call]
+	assert helper.count("heal-scope linked-scope") == 1
+	assert "gh api" not in helper and "gh_api" not in helper and "gh_retry" not in helper
+	assert text.index("_heal_scope_linked_paths || {") < helper_start < text.index("_heal_scope_source_step_scripts()")
+	assert '--argjson linked_workflows "${LINKED_RUN_SCOPE_WORKFLOWS_JSON:-[]}"' in text
+	assert '--argjson linked_runs "${LINKED_RUN_SCOPE_RUNS_JSON:-[]}"' in text
+	assert '--summaries-json "${SUMMARIES_FILE:-}"' in text
+	# The closure is still one step-scripts call.
+	step_helper = text[text.index("_heal_scope_source_step_scripts()"):text.index("_heal_scope_source_step_scripts || {")]
+	assert step_helper.count("heal-scope step-scripts") == 1 and "--linked-scope-json" in step_helper
+	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
+	assert workflow.count("WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED: ${{ vars.WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED || 'true' }}") == 3
+	assert heal.HEAL_LINKED_SCOPE_SCHEMA == "heal_linked_scope.v1" and heal.HEAL_LINKED_SCOPE_MAX_RUNS == 3
+	assert heal.HEAL_LINKED_SCOPE_CONCLUSIONS == ("failure", "cancelled", "timed_out")
