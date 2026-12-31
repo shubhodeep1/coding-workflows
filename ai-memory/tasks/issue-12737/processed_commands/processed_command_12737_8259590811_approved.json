@@ -5,13 +5,23 @@
   "entry_id": "processed_command_12737_8259590811_approved",
   "issue_number": 12737,
   "metadata": {
+    "branch": "ai/issue-12737",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-31-checkout-credentials-test.md",
+      "tests/test_workflow_checkout_credentials.py"
+    ],
+    "issue_number": 12737,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12737",
+    "pr_number": 12738,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12738",
+    "run_attempt": "1",
+    "run_id": "52999656234",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52999656234"
   },
   "run_attempt": 1,
   "run_id": "52999656234",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-31T16:31:04Z",
+  "status": "completed",
+  "timestamp": "2026-12-31T16:37:24Z",
   "workflow": "implement"
 }
