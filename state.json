@@ -22,26 +22,6 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
-      "github_issue": 12692,
-      "head_branch": "ai/issue-12692",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52939967819",
-      "issue_status": "done",
-      "local_id": "prepush-gate-elapsed",
-      "phase": "ai:done",
-      "run_id": 52939967819,
-      "run_status": "in_progress",
-      "started_at": "2026-12-31T09:30:03Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 2,
-        "output": 1623,
-        "total": 1625
-      },
-      "tracking_issue": 12690,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
       "github_issue": 12696,
       "head_branch": "ai/issue-12696",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52940979121",
@@ -76,29 +56,43 @@
       "workflow": "CI [pr:12719] [delta]"
     },
     {
+      "github_issue": 12698,
+      "head_branch": "ai/issue-12698",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52950437656",
+      "issue_status": "merged",
+      "local_id": "workflow-audit-prompt-limits",
+      "phase": "ai:merged",
+      "run_id": 52950437656,
+      "run_status": "in_progress",
+      "started_at": "2026-12-31T10:45:09Z",
+      "tracking_issue": 12690,
+      "wave": 1,
+      "workflow": "Internal: Issue-PR Status Sync"
+    },
+    {
       "github_issue": 12711,
       "head_branch": "ai/issue-12711",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52941919689",
-      "issue_status": "done",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52950464891",
+      "issue_status": "merged",
       "local_id": "wfopt-prepush-timing",
-      "phase": "ai:done",
-      "run_id": 52941919689,
+      "phase": "ai:merged",
+      "run_id": 52950464891,
       "run_status": "in_progress",
-      "started_at": "2026-12-31T09:43:59Z",
+      "started_at": "2026-12-31T10:45:20Z",
       "tracking_issue": 12709,
       "wave": 1,
-      "workflow": "CI [pr:12723] [delta]"
+      "workflow": "Internal: Issue-PR Status Sync"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-31T10:43:04Z",
+  "tick_at": "2026-12-31T10:53:36Z",
   "totals": {
     "deferred": 0,
     "running": 5,
     "tokens": {
-      "input": 10,
-      "output": 5251,
-      "total": 5261
+      "input": 8,
+      "output": 3628,
+      "total": 3636
     },
     "tracking_issues": 3
   },
@@ -126,13 +120,13 @@
     },
     {
       "current_wave": 1,
-      "integration_ahead_by": "4",
+      "integration_ahead_by": "5",
       "issue_counts": {
         "closed": 1,
-        "done": 3,
+        "done": 2,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 4,
+        "merged": 5,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -147,13 +141,13 @@
     },
     {
       "current_wave": 1,
-      "integration_ahead_by": "1",
+      "integration_ahead_by": "2",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 1,
+        "merged": 2,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -161,10 +155,10 @@
       },
       "number": 12709,
       "project_complete": false,
-      "status": "in-progress",
+      "status": "waiting",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-31-2.md",
       "total_waves": 3,
-      "wave_complete": false
+      "wave_complete": true
     }
   ]
 }
