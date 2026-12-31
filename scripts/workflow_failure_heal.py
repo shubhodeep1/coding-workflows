@@ -13536,7 +13536,7 @@ def _heal_scope_closure_run_trust(run: Any, default_branch: str) -> str:
 	return "ok" if head_branch in trusted else "branch_untrusted"
 
 
-def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, closure_enabled: bool = False, default_branch: str = "", closure_exists: Any = None, closure_read_file: Any = None, linked_seeds: Iterable[tuple] = ()) -> dict[str, Any]:
+def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, closure_enabled: bool = False, default_branch: str = "", closure_exists: Any = None, closure_read_file: Any = None, linked_seeds: Iterable[tuple] = (), closure_known_paths: Iterable[str] = ()) -> dict[str, Any]:
 	"""Scripts and prompts the failing source runs' steps name (AUD-003).
 
 	For each cached ``(run_file, jobs_file)`` pair, the first failed step
@@ -13564,11 +13564,15 @@ def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: st
 	linked paths) are not removed here: ``closure`` already skips ``paths``, the
 	freeze drops its base paths and the renderer skips a path it has kept, so a
 	#8360 path the freeze cut can still reach the marker through the closure.
+	``closure_known_paths`` (the #8360 linked paths) are only moved behind the
+	other closure entries before the HEAL_SCOPE_CLOSURE_MAX_PATHS cap, and only
+	when a linked seed was used, so a duplicate never takes a slot from a script
+	the scope does not carry yet. The default (empty) leaves the output unchanged.
 	"""
 	if closure_enabled:
 		return _heal_scope_source_step_scripts_with_closure(pairs, repo=repo, exists=exists, read_file=read_file, default_branch=default_branch,
 			closure_exists=closure_exists or exists, closure_read_file=closure_read_file or read_file,
-			linked_seeds=linked_seeds)
+			linked_seeds=linked_seeds, closure_known_paths=closure_known_paths)
 	paths: list[str] = []
 	for run_file, jobs_file in pairs:
 		if len(paths) >= HEAL_SCOPE_STEP_SCRIPTS_MAX:
@@ -13590,7 +13594,7 @@ def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: st
 	return {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths)}
 
 
-def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, default_branch: str, closure_exists: Any, closure_read_file: Any, linked_seeds: Iterable[tuple] = ()) -> dict[str, Any]:
+def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, default_branch: str, closure_exists: Any, closure_read_file: Any, linked_seeds: Iterable[tuple] = (), closure_known_paths: Iterable[str] = ()) -> dict[str, Any]:
 	"""heal_scope_source_step_scripts with the script closure on (#12242).
 
 	Linked seeds (Refs #12667) follow the parent candidates in ``trusted``: a
@@ -13682,7 +13686,13 @@ def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]
 	if trusted:
 		walk = heal_scope_script_closure(trusted, exists=closure_exists, read_file=_closure_read_counted)
 	closure: list[str] = []
-	for candidate in [*trusted, *walk["paths"]]:
+	closure_order = [*trusted, *walk["paths"]]
+	if linked_used > 0:
+		# Dedupe against the #8360 linked paths before the cap (Refs #12667): they
+		# go last, so they only fill slots no script the scope lacks needs.
+		closure_known = {path for path in closure_known_paths or () if isinstance(path, str)}
+		closure_order = [path for path in closure_order if path not in closure_known] + [path for path in closure_order if path in closure_known]
+	for candidate in closure_order:
 		if candidate in paths or candidate in closure or len(closure) >= HEAL_SCOPE_CLOSURE_MAX_PATHS:
 			continue
 		closure.append(candidate)
@@ -14128,9 +14138,17 @@ def _heal_scope_source_step_scripts_cli(args: argparse.Namespace) -> dict[str, A
 					if _HEAL_CLOSURE_PATH_RE.fullmatch(text_name):
 						closure_files.add(text_name)
 		linked_seed_tuples = _heal_linked_scope_seed_tuples(getattr(args, "linked_scope_json", "") or "", getattr(args, "linked_dir", "") or "")
+		closure_known_list: list[str] = []
+		if linked_seed_tuples:
+			try:
+				closure_known_raw = json.loads(getattr(args, "closure_known_json", "") or "[]")
+			except ValueError:
+				closure_known_raw = []
+			if isinstance(closure_known_raw, list):
+				closure_known_list = [path for path in closure_known_raw if isinstance(path, str)]
 		return heal_scope_source_step_scripts(pairs, repo=self_repo, exists=_exists, read_file=_read_file, closure_enabled=True,
 			default_branch=str(getattr(args, "default_branch", "") or ""), closure_exists=closure_files.__contains__, closure_read_file=_read_closure_file,
-			linked_seeds=linked_seed_tuples)
+			linked_seeds=linked_seed_tuples, closure_known_paths=closure_known_list)
 	return heal_scope_source_step_scripts(pairs, repo=self_repo, exists=_exists, read_file=_read_file)
 
 
@@ -16816,13 +16834,15 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--default-branch", default="")
 	# linked-scope (Refs #12667): cached linked runs, the parents' cached run / jobs
 	# JSON (paired by position), the parent log map and the room left in runs=.
-	# step-scripts reuses --linked-dir with --linked-scope-json.
+	# step-scripts reuses --linked-dir with --linked-scope-json; --closure-known-json
+	# (the #8360 linked paths) only moves those paths last before the closure cap.
 	p.add_argument("--linked-dir", default="")
 	p.add_argument("--parent-run-json", action="append", default=[])
 	p.add_argument("--parent-jobs-json", action="append", default=[])
 	p.add_argument("--parent-log-map", default="")
 	p.add_argument("--max-runs", type=int, default=HEAL_LINKED_SCOPE_MAX_RUNS)
 	p.add_argument("--linked-scope-json", default="")
+	p.add_argument("--closure-known-json", default="[]")
 	p.add_argument("--marker-file", default="")
 	p.add_argument("--input-json", default="")
 	p.add_argument("--body-file", default="")

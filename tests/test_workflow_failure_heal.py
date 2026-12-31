@@ -19683,6 +19683,12 @@ def test_step_scripts_closure_seeds_from_linked_scope(tmp_path: Path) -> None:
 	assert seeded["paths"] == baseline["paths"]
 	assert seeded["closure"] == ["scripts/memory_helpers.sh", "scripts/ai_memory_lib.py"]
 	assert seeded["linked_seeds"] == {"used": 1, "skipped": []}
+	# Known #8360 linked paths go last before the closure cap (dedupe, not removal);
+	# without a used seed the order is unchanged.
+	known = json.dumps(["scripts/memory_helpers.sh"])
+	deferred = _lrs_step_scripts(root, sha, staged, "--linked-scope-json", str(scope_file), "--linked-dir", staged["linked_dir"], "--closure-known-json", known)
+	assert deferred["closure"] == ["scripts/ai_memory_lib.py", "scripts/memory_helpers.sh"]
+	assert _lrs_step_scripts(root, sha, staged, "--closure-known-json", known) == baseline
 	# A seed binds its step in the selected job only: a second callee job with a
 	# same-named failed step does not take the binding from the cancelled step.
 	assert linked_scope["runs"][0]["step"]["job_id"] == _LRS_LINKED_JOB_ID

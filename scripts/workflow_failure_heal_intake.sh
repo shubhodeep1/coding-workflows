@@ -5143,7 +5143,8 @@ _heal_scope_source_step_scripts()
 		step_helpers_args+=(--closure-enabled true --default-branch "${script_closure_default_branch}")
 		# Linked-run scope (Refs #12667): qualifying linked runs seed the same walk.
 		if [ -f "${RUNTIME_DIR:-}/linked_scope.json" ] && [ ! -L "${RUNTIME_DIR:-}/linked_scope.json" ] && [ -s "${RUNTIME_DIR:-}/linked_scope.json" ]; then
-			step_helpers_args+=(--linked-scope-json "${RUNTIME_DIR:-}/linked_scope.json" --linked-dir "${RUNTIME_DIR:-}/linked_runs")
+			# --closure-known-json: the #8360 linked paths go last before the closure cap (dedupe, not removal).
+			step_helpers_args+=(--linked-scope-json "${RUNTIME_DIR:-}/linked_scope.json" --linked-dir "${RUNTIME_DIR:-}/linked_runs" --closure-known-json "${LINKED_SCOPE_PATHS_JSON:-[]}")
 		fi
 	fi
 	if [ "${#step_helpers_logs[@]}" -gt 0 ]; then
