@@ -1,5 +1,40 @@
 # Merge queue controller: one owner for every approved PR until it merges
 
+> **Refresh (plan autopilot audit, 2026-12-31).** Goals, scope and phases are
+> unchanged. All three phases have shipped through the merge queue controller
+> project (Refs #12239). The Context sentence "The owner approves this plan
+> before anything is built" and the §6 note that no `MERGE_CONTROLLER` name is
+> in use describe the repository before that project:
+> - **Phase 1 is done (issue #12240).** `scripts/merge_controller.py`
+>   (`snapshot`, `decide`), `_mc_tick` and the record ref
+>   `refs/merge-controller/<base>` in `scripts/review_merge_train.sh`, the
+>   `merge_controller.py` / `merge_controller_act.sh` helper loops in
+>   `.github/workflows/orchestrate_poll.yml` and
+>   `.github/workflows/cancel_on_pr_close.yml`, the
+>   `OPTIONAL_BOOTSTRAP_SCRIPTS` entry in `scripts/stage_workflow_support.sh`,
+>   `tests/test_merge_controller.py` and the `MERGE_CONTROLLER_MODE` row of the
+>   `README.md` settings table (`shadow` in coding-workflows, `off` elsewhere).
+> - **Phase 2 is done (Refs #12239, issue #12275).**
+>   `review_final_ci_sweep_main` counts a head as covered only when
+>   `PR_FINAL_CI_JQ_DECISION_DEF` answers `exists ...`
+>   (`scripts/review_final_ci_sweep.sh`), `_mt_merge_lease_final_ci_handback_due`
+>   treats `exists success|failure` as due when
+>   `MT_LEASE_FINAL_CI_UNPOSTED_DUE=1` (`scripts/review_merge_train.sh`), and
+>   `_pr_ensure_final_ci` takes `PR_FINAL_CI_FORCE_REASON`
+>   (`scripts/pr_checks_lib.sh`).
+> - **Phase 3 is done (issue #12389).** `scripts/merge_controller_act.sh`,
+>   `tests/test_merge_controller_act.py`, `_mc_owns` in
+>   `scripts/pr_checks_lib.sh` and the `MERGE_CONTROLLER_STANDDOWN` checks in
+>   `scripts/review_merge_train.sh`, `scripts/review_final_ci_sweep.sh`,
+>   `scripts/review_final_ci_failed.sh`, `scripts/review_enable_auto_merge.sh`
+>   and `scripts/orchestrate_poll_process.sh`; the setting is passed in
+>   `review_autofix.yml`, `review_autofix_sweep.yml`, `ci.yml` and the poller
+>   steps.
+> - **Still open:** Rollout steps 2-5 (the 7-day shadow period, the owner's go
+>   for `MERGE_CONTROLLER_MODE=on`, the 7-day watch) and the two goals measured
+>   with the controller on (stall-judge decisions and named holds). There is
+>   no code work left for an orchestrator project.
+
 ## Summary
 
 One controller decides the next step for every approved pull request in coding-workflows, on every tick, until the PR merges or the controller names who it is waiting on. It replaces about ten places that decide this today with different rules, which is why approved PRs keep falling out of the queue after each single fix.
