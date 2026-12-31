@@ -1698,9 +1698,7 @@ review_prepush_test_gate_main()
 	case "${rpg_repair}" in
 		*"reverted (it removed the review edit)"*) rpg_final_reason=" reason=repair_reverted_review_edit" ;;
 	esac
-	# elapsed_secs appended (wfopt-2026-12-31 Speed 1): wall seconds since the
-	# gate started; additive key, every earlier field keeps its order.
-	review_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${rpg_mode} repair=$(printf '%s' "${rpg_repair}" | tr ' ()' '_  ' | tr -d ' ')${rpg_final_reason} selected=${rpg_count_selected} ran=${rpg_count_ran} not_run=${rpg_count_not_run} elapsed_secs=$(( SECONDS - rpg_started ))"
+	review_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${rpg_mode} repair=$(printf '%s' "${rpg_repair}" | tr ' ()' '_  ' | tr -d ' ')${rpg_final_reason} selected=${rpg_count_selected} ran=${rpg_count_ran} not_run=${rpg_count_not_run} elapsed_secs=$(( SECONDS - rpg_started )) run1_secs=${rpg_run1_secs} repair_secs=${rpg_repair_secs} run2_secs=${rpg_run2_secs} timeout_secs=$(( rpg_timeout * 60 ))"
 	return 0
 }
 
