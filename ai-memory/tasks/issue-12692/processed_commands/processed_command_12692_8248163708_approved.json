@@ -5,13 +5,28 @@
   "entry_id": "processed_command_12692_8248163708_approved",
   "issue_number": 12692,
   "metadata": {
+    "branch": "ai/issue-12692",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-31-prepush-gate-elapsed.md",
+      "scripts/analyze_workflow_logs.py",
+      "scripts/collect_workflow_logs.py",
+      "scripts/review_autofix_step_prepush_test_gate.sh",
+      "tests/test_analyze_workflow_logs.py",
+      "tests/test_collect_workflow_logs.py",
+      "tests/test_review_prepush_test_gate.py"
+    ],
+    "issue_number": 12692,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12692",
+    "pr_number": 12714,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12714",
+    "run_attempt": "1",
+    "run_id": "52927146509",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52927146509"
   },
   "run_attempt": 1,
   "run_id": "52927146509",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-31T08:00:55Z",
+  "status": "completed",
+  "timestamp": "2026-12-31T08:28:32Z",
   "workflow": "implement"
 }
