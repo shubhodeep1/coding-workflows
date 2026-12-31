@@ -2,6 +2,35 @@
   "deferred": [],
   "running": [
     {
+      "github_issue": 12730,
+      "head_branch": "ai/issue-12730",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52981818742",
+      "issue_status": "done",
+      "local_id": "p3-plan-hold-rescope",
+      "phase": "ai:done",
+      "run_id": 52981818742,
+      "run_status": "in_progress",
+      "started_at": "2026-12-31T14:28:26Z",
+      "tracking_issue": 12667,
+      "wave": 2,
+      "workflow": "CI quick"
+    },
+    {
+      "github_issue": 12730,
+      "head_branch": "ai/issue-12730",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52981818763",
+      "issue_status": "done",
+      "local_id": "p3-plan-hold-rescope",
+      "phase": "ai:done",
+      "run_id": 52981818763,
+      "run_status": "in_progress",
+      "started_at": "2026-12-31T14:28:26Z",
+      "substate": "StreamingTurn",
+      "tracking_issue": 12667,
+      "wave": 2,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
       "github_issue": 12729,
       "head_branch": "ai/issue-12729",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52978435395",
@@ -20,6 +49,20 @@
       "tracking_issue": 12690,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12729,
+      "head_branch": "ai/issue-12729",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52981432748",
+      "issue_status": "done",
+      "local_id": "sec001-checkouts-d",
+      "phase": "ai:done",
+      "run_id": 52981432748,
+      "run_status": "in_progress",
+      "started_at": "2026-12-31T14:25:42Z",
+      "tracking_issue": 12690,
+      "wave": 2,
+      "workflow": "CI [pr:12733] [delta]"
     },
     {
       "github_issue": 12731,
@@ -57,10 +100,10 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-31T14:28:03Z",
+  "tick_at": "2026-12-31T14:41:48Z",
   "totals": {
     "deferred": 0,
-    "running": 3,
+    "running": 6,
     "tokens": {
       "input": 6,
       "output": 3171,
@@ -74,9 +117,9 @@
       "integration_ahead_by": "3",
       "issue_counts": {
         "closed": 0,
-        "done": 0,
+        "done": 1,
         "implementation_failed": 0,
-        "in_progress": 1,
+        "in_progress": 0,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
