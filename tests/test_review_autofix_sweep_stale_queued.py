@@ -341,9 +341,13 @@ class SweepWorkflowContractTest(unittest.TestCase):
 		self.assertNotIn('gh api --paginate -X GET "repos/${REPOSITORY}/pulls"', self.text)
 		self.assertIn("-f state=open -f per_page=100", self.text)
 		self.assertIn("| jq -s '(add // []) | map(select(.draft == false) | {", self.text)
-		source_at = self.text.find("source scripts/gh_helpers.sh")
+		# Scope the helper-source check to the enumerate step: earlier steps
+		# also source gh_helpers.sh, so an unscoped find always passes.
+		step_at = self.text.index("- name: Enumerate open PRs and dispatch internal-review.yml")
+		listing_at = self.text.index(listing)
+		source_at = self.text.rfind("source scripts/gh_helpers.sh", step_at, listing_at)
 		self.assertNotEqual(source_at, -1)
-		self.assertLess(source_at, self.text.index(listing))
+		self.assertLess(step_at, source_at)
 
 	def test_head_ref_filter_treats_leading_dash_as_pattern(self) -> None:
 		# workflow-optimization-2026-12-31 SHELL-001: a filter value starting
@@ -388,7 +392,7 @@ class SweepWorkflowContractTest(unittest.TestCase):
 				self.assertEqual(result.stdout.strip(), expected, result.stderr)
 
 
-GH_HELPERS =REPO_ROOT / "scripts" / "gh_helpers.sh"
+GH_HELPERS = REPO_ROOT / "scripts" / "gh_helpers.sh"
 
 
 def sweep_cutoff_block() -> str:
