@@ -2221,7 +2221,7 @@ def _auto_intro(waiting: list[str]) -> str:
 	)
 
 
-def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: dict[str, Any], same_questions: bool, full_questions: str = "", refused: bool = False, refused_now: bool = False, sticky_human: list[str] | None = None) -> dict[str, Any]:
+def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: dict[str, Any], same_questions: bool, full_questions: str = "", refused: bool = False, refused_now: bool = False, sticky_human: list[str] | None = None, released_guard: list[str] | None = None) -> dict[str, Any]:
 	"""What auto-decide writes for one decision issue (issue #10848); no GitHub call.
 
 	outcome is "disabled" (switch off), "skipped" (helper missing) or "pending"
@@ -2235,6 +2235,9 @@ def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: di
 	not come from the keyword guard (this run's model tags plus stored holds
 	not in guard_hold_ids); guard_hold lists the guard-only holds a later
 	run may release. None (no origin known) records no guard-only hold.
+	released_guard: stored guard-only holds run_decisions released this
+	run; one held again here (truncated or refused) stays in guard_hold so
+	a later run can still release it.
 	"""
 	if not auto_decide_enabled():
 		return {"outcome": "disabled", "status": None, "decided": [], "human": set(), "guard_hold": []}
@@ -2274,7 +2277,8 @@ def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: di
 		for decision in parsed.get("decisions") or []:
 			if len(decision.get("picked") or []) != 1:
 				sticky.add(str(decision["qid"]))
-		guard_hold = sorted((q for q in guard_terms if q in human and q not in sticky and QUESTION_ID_RE.fullmatch(q)), key=lambda q: int(q[1:]))
+		guard_origin = set(guard_terms) | {str(q) for q in released_guard or []}
+		guard_hold = sorted((q for q in guard_origin if q in human and q not in sticky and QUESTION_ID_RE.fullmatch(q)), key=lambda q: int(q[1:]))
 	if not parsed.get("decisions"):
 		# No question carries a RECOMMENDED option (a question set written
 		# before #10848): nothing to decide and no waiting list to announce.
@@ -2477,6 +2481,7 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None,
 		# Issue #12671: holds that are not guard-only (model tags and stored
 		# holds outside guard_hold_ids) never become releasable.
 		sticky_human = list(declared_human)
+		released: list[str] = []
 		if existing:
 			# A human-only hold lasts while its question is unchanged, also
 			# after a member answered it (human_only_ids keeps it) and when
@@ -2492,12 +2497,10 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None,
 			stored_guard = [str(q) for q in raw_guard if QUESTION_ID_RE.fullmatch(str(q))] if isinstance(raw_guard, list) else []
 			stored_guard = [q for q in stored_guard if q in stored_hold]
 			released = _released_guard_holds(body, stored_guard, item.get("human_only"), existing.get("member_qids"))
-			for qid in released:
-				guard_hold_log_line(path, existing.get("number"), qid)
 			stored_hold = [q for q in stored_hold if q not in released]
 			declared_human += [q for q in dict.fromkeys(stored_hold) if q not in declared_human]
 			sticky_human += [q for q in dict.fromkeys(stored_hold) if q not in stored_guard and q not in sticky_human]
-		auto_plan = _auto_decide_plan(path, body, declared_human, existing or {}, same_questions, str(item["questions"]), refused, refused_now=same_questions and path in forwarded, sticky_human=sticky_human)
+		auto_plan = _auto_decide_plan(path, body, declared_human, existing or {}, same_questions, str(item["questions"]), refused, refused_now=same_questions and path in forwarded, sticky_human=sticky_human, released_guard=released)
 		if _auto_status_shown(auto_plan):
 			body = decision_body(path, item["questions"], auto_plan["status"])
 		if existing and int(existing.get("number") or 0) > 0:
@@ -2516,6 +2519,11 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None,
 			asked_at = str((existing or {}).get("asked_at") or "")
 		known[path] = {"number": number, "comments": int((known.get(path) or {}).get("comments") or 0), "asked_at": asked_at}
 		known[path].update(_auto_decide_write(repo, path, number, auto_plan, existing or {}))
+		# Logged only once the issue and state entry are written, and only for
+		# a release this run did not hold again (truncated or refused).
+		for qid in released:
+			if qid not in auto_plan["human"]:
+				guard_hold_log_line(path, number, qid)
 		if not same_questions and auto_plan.get("decided"):
 			# Changed questions whose rendered comment is unchanged (the hash
 			# skip writes nothing): the next collect must still read the

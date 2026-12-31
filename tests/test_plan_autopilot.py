@@ -2225,3 +2225,22 @@ def test_collect_carries_guard_hold_ids(tmp_path: Path, monkeypatch: pytest.Monk
 	listing[0]["number"] = 4
 	out = pa.run_collect("o/r", _workdir(tmp_path / "b"), {"gate": {"prior_state": prior}}, "20261126", "a" * 40, "main")
 	assert "guard_hold_ids" not in out["decision_issues"][PLAN_A]
+
+
+def test_guard_hold_released_in_a_refused_run_keeps_its_origin(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
+	# A refused run holds every question again: the guard-only hold keeps its origin and no release is logged.
+	stored = {"number": 3, "comments": 1, "asked_at": "2026-11-24T00:00:00Z", "auto_comment_id": 96, "human_only_open": ["Q1"], "human_only_ids": ["Q1"], "guard_hold_ids": ["Q1"], "member_qids": [], "auto_refused": True}
+	asked = pa.decision_questions(pa.decision_body(PLAN_A, GUARD_Q_ROUTING))
+	monkeypatch.setattr(pa, "gh_api", FakeGh())
+	held = pa.run_decisions("o/r", _decisions_state(GUARD_Q_ROUTING, stored, asked))["decision_issues"][PLAN_A]
+	assert held["human_only_ids"] == ["Q1"] and held["guard_hold_ids"] == ["Q1"] and held["auto_decided"] == 0
+	assert GUARD_RELEASE_LINE not in capsys.readouterr().out
+	# Once the refusal clears, the same hold is released.
+	cleared = {k: v for k, v in held.items() if k != "auto_refused"}
+	cleared["comments"] = 1
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	again = pa.run_decisions("o/r", _decisions_state(GUARD_Q_ROUTING, cleared, asked))["decision_issues"][PLAN_A]
+	assert again["human_only_ids"] == [] and again["guard_hold_ids"] == [] and again["auto_decided"] == 1
+	assert "PLAN_AUTOPILOT_GUARD_HOLD outcome=released plan=docs/plans/a.md issue=3 qid=Q1" in capsys.readouterr().out
