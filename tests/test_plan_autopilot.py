@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import importlib.util
 import json
@@ -24,6 +25,8 @@ assert _spec.loader is not None
 _spec.loader.exec_module(pa)
 
 NOW = dt.datetime(2026, 11, 25, 12, 0, 0, tzinfo=dt.timezone.utc)
+# Issue #12704: the default-branch tip the gate compares the checkout with.
+TIP = "c" * 40
 REGISTRY = """# Scripts Pending Removal
 
 Intro.
@@ -69,6 +72,9 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 	monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
 	monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 	monkeypatch.setattr(pa, "_sleep", lambda _s: None)
+	# Issue #12704: the gate's checkouts in these tests are not git repos; by
+	# default the checkout is the tip _gate_routes reports.
+	monkeypatch.setattr(pa, "_git_head", lambda _workdir: TIP)
 
 
 def _workdir(tmp_path: Path, wrapper: str = "ai-orchestrate.yml", plans: tuple[str, ...] = ("a.md", "b.md")) -> Path:
@@ -125,12 +131,13 @@ def _check(work: Path, result: dict[str, Any], in_flight: list[str] | None = Non
 
 # ---------------------------------------------------------------- gate
 
-def _gate_routes(tracking=None, prs=None, runs=None, status=None) -> dict[str, Any]:
+def _gate_routes(tracking=None, prs=None, runs=None, status=None, tip: Any = TIP) -> dict[str, Any]:
 	return {
 		"GET repos/o/r/issues?labels=ai:orchestrator-tracking": tracking or [],
 		"GET repos/o/r/pulls?state=open": prs or [],
 		"GET repos/o/r/actions/workflows/": {"workflow_runs": runs or []},
 		"GET repos/o/r/issues?labels=ai:plan-autopilot": status or [],
+		"GET repos/o/r/git/ref/heads/": tip if isinstance(tip, Exception) else {"object": {"sha": tip}},
 	}
 
 
@@ -237,9 +244,11 @@ def _own_pr(number: int = 40, ref: str = "ai/plan-autopilot-20261125-abcdef0", r
 	return {"number": number, "head": {"ref": ref, "repo": {"full_name": repo}}, "base": {"ref": base}, "merged_at": "2026-11-25T11:00:00Z" if merged else None, "title": "Plan autopilot maintenance"}
 
 
-def _own_routes(state: dict[str, Any], compare: Any = None, pulls: dict[str, Any] | None = None) -> dict[str, Any]:
+def _own_routes(state: dict[str, Any], compare: Any = None, pulls: dict[str, Any] | None = None, tip: str = OWN_HEAD) -> dict[str, Any]:
 	marker = pa.render_state_marker(state)
-	routes = _gate_routes(status=[{"number": 2, "author_association": "OWNER", "body": f"{pa.TRACKER_MARKER}\n{marker}"}])
+	# Issue #12704: the checkout must be the default-branch tip, or the gate
+	# stops at stale_checkout before the own_maintenance_only check.
+	routes = _gate_routes(status=[{"number": 2, "author_association": "OWNER", "body": f"{pa.TRACKER_MARKER}\n{marker}"}], tip=tip)
 	routes["GET repos/o/r/compare/"] = compare if compare is not None else {"status": "ahead", "behind_by": 0, "total_commits": 1, "commits": [{"sha": OWN_C1}]}
 	pulls_by_sha = pulls if pulls is not None else {OWN_C1: [_own_pr()]}
 	routes["GET repos/o/r/commits/"] = lambda path, _body: pulls_by_sha.get(path.split("/")[4], [])
@@ -327,7 +336,7 @@ def test_gate_runs_when_own_maintenance_rule_does_not_apply(case: str, tmp_path:
 	elif case == "commit_count_mismatch":
 		compare = dict(two, commits=[{"sha": OWN_C1}])
 	monkeypatch.setattr(pa, "_git_head", lambda _w: head)
-	routes = _own_routes(state, compare, pulls)
+	routes = _own_routes(state, compare, pulls, tip=head)
 	if case == "pulls_failed":
 		routes["GET repos/o/r/commits/"] = pa.ReadError("boom")
 	fake = FakeGh(routes)
@@ -1684,6 +1693,8 @@ def test_apply_accepts_a_fully_auto_answered_plan_and_decisions_closes_it(tmp_pa
 	monkeypatch.delenv(pa.AUTO_DECIDE_ENV, raising=False)
 	fake = FakeGh()
 	monkeypatch.setattr(pa, "gh_api", fake)
+	# Issue #12704: the default branch has not moved since the audit.
+	monkeypatch.setattr(pa, "audit_base_superseded", lambda _repo, _sha: False)
 	collect = _collect_with(monkeypatch, tmp_path / "collect", AUTO_Q, [_auto_comment(AUTO_Q)])
 	assert collect["answers"] == [PLAN_A]
 	monkeypatch.setattr(pa, "gh_api", fake)
@@ -2651,3 +2662,382 @@ def test_guard_hold_released_in_a_refused_run_keeps_its_origin(monkeypatch: pyte
 	again = pa.run_decisions("o/r", _decisions_state(GUARD_Q_ROUTING, cleared, asked))["decision_issues"][PLAN_A]
 	assert again["human_only_ids"] == [] and again["guard_hold_ids"] == [] and again["auto_decided"] == 1
 	assert "PLAN_AUTOPILOT_GUARD_HOLD outcome=released plan=docs/plans/a.md issue=3 qid=Q1" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- stale checkout and conflicting maintenance PR (issue #12704)
+
+PIPELINE_LOGIN = "pipeline-bot"
+PR_HEAD = "e" * 40
+MOVED_TIP = "d" * 40
+
+
+def _status_with(data: dict[str, Any]) -> list[dict[str, Any]]:
+	return [{"number": 2, "author_association": "OWNER", "body": f"{pa.TRACKER_MARKER}\n{pa.render_state_marker(data)}"}]
+
+
+def _bot_commit(subject: str | None = None, author: str = "github-actions[bot]", committer: str = "github-actions[bot]") -> dict[str, Any]:
+	message = (subject or pa.MAINTENANCE_COMMIT_SUBJECTS["refresh"]) + "\n\nRefs #2"
+	return {"author": {"login": author}, "committer": {"login": committer}, "commit": {"message": message}}
+
+
+def _conflict_routes(mergeable: Any, prior: dict[str, Any] | None = None, commits: Any = None, comments: Any = None, author: str = PIPELINE_LOGIN) -> dict[str, Any]:
+	pr = {"number": 9, "user": {"login": author}, "head": {"ref": "ai/plan-autopilot-20261125-abcdef0", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}, "created_at": "2026-11-25T11:00:00Z"}
+	data = {pa.MAINTENANCE_CONFLICT_KEY: prior} if prior is not None else {}
+	routes = _gate_routes(prs=[pr], status=_status_with(data))
+	# More specific prefixes first: FakeGh matches the first route by prefix.
+	routes["GET repos/o/r/pulls/9/commits"] = commits if commits is not None else [_bot_commit()]
+	routes["GET repos/o/r/pulls/9/comments"] = comments if comments is not None else []
+	routes["GET repos/o/r/pulls/9"] = {"number": 9, "mergeable": mergeable, "head": {"sha": PR_HEAD}}
+	routes["GET user"] = {"login": PIPELINE_LOGIN}
+	return routes
+
+
+def _observed(minutes_ago: int) -> dict[str, Any]:
+	return {"pr": 9, "head_sha": PR_HEAD, "first_seen_at": pa._iso(NOW - dt.timedelta(minutes=minutes_ago))}
+
+
+def _writes(fake: FakeGh) -> list[tuple[str, str, Any]]:
+	return [c for c in fake.calls if c[0] != "GET"]
+
+
+def test_gate_proceeds_when_checkout_is_tip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	fake = FakeGh(_gate_routes())
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert (out["proceed"], out["reason"]) == (True, "idle")
+	assert ("GET", "repos/o/r/git/ref/heads/main", None) in fake.calls
+
+
+def test_gate_skips_stale_checkout_without_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.setattr(pa, "gh_api", FakeGh(_gate_routes(status=_status_with({"last_audit_sha": "x"}), tip=MOVED_TIP)))
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "stale_checkout", False)
+	assert "ccccccc" in capsys.readouterr().out
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	report = pa.run_report("o/r", {"gate": out}, NOW)
+	assert (report["outcome"], report["reason"], report["save_marker"]) == ("skip", "stale_checkout", False)
+	assert "PLAN_AUTOPILOT outcome=skip reason=stale_checkout" in report["line"]
+
+
+def test_gate_tip_read_failure_is_read_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	for tip in (pa.ReadError("boom"), "not-a-sha"):
+		monkeypatch.setattr(pa, "gh_api", FakeGh(_gate_routes(tip=tip)))
+		out = pa.run_gate("o/r", _workdir(tmp_path / str(len(list(tmp_path.iterdir())))), 24, NOW)
+		assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "read_failed", False)
+	# A checkout whose HEAD cannot be read is no proof either.
+	monkeypatch.setattr(pa, "_git_head", lambda _w: "")
+	monkeypatch.setattr(pa, "gh_api", FakeGh(_gate_routes()))
+	out = pa.run_gate("o/r", _workdir(tmp_path / "nohead"), 24, NOW)
+	assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "read_failed", False)
+
+
+def _dropped_state(work: Path) -> dict[str, Any]:
+	head = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+	result = _result(refreshed=[{"path": "docs/plans/a.md", "stale": "x", "changed": "y"}], recommendation={"kind": "single", "plans": ["docs/plans/b.md"], "rationale": "r"})
+	return {
+		"repo": "o/r",
+		"gate": {"proceed": True, "status_issue": "8", "wrapper": "ai-orchestrate.yml", "prior_state": {"last_audit_sha": "old"}},
+		"audit": {"completed": True, "result": result},
+		"collect": {"input": {"head_sha": head}, "answers": []},
+	}
+
+
+def test_apply_drops_audit_when_plans_changed_on_default_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	work = _git_repo(tmp_path)
+	head = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+	(work / "docs" / "plans" / "a.md").write_text("# Plan a.md\n\nRefreshed goal.\n", encoding="utf-8")
+	state = _dropped_state(work)
+	fake = FakeGh({
+		"GET repos/o/r/git/ref/heads/main": {"object": {"sha": MOVED_TIP}},
+		"GET repos/o/r/compare/": {"status": "ahead", "files": [{"filename": "scripts/x.py"}, {"filename": "docs/plans/a.md"}]},
+	})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	applied = pa.run_apply("o/r", work, tmp_path, state, "t", "20261125")
+	assert applied == {"pr_number": "", "edited_plans": [], "branch": "", "dropped": "default_branch_moved"}
+	assert ("GET", f"repos/o/r/compare/{head}...{MOVED_TIP}", None) in fake.calls
+	# Nothing committed, pushed, created or opened.
+	assert _writes(fake) == []
+	assert subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip() == head
+	state["apply"] = applied
+	# Dispatch and decisions do nothing.
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	dispatch = pa.run_dispatch("o/r", work, state, NOW)
+	assert dispatch["skip_reason"] == "default_branch_moved" and dispatch["dispatched_plans"] == [] and fake.calls == []
+	pa.save_state(state)
+	assert pa.cmd_decisions(argparse.Namespace(repo="o/r", workdir=str(work))) == 0
+	assert "decisions" not in pa.load_state() and fake.calls == []
+	# Report: outcome skip, no marker, the last audit stays the recorded one.
+	report = pa.run_report("o/r", state, NOW)
+	assert (report["outcome"], report["reason"], report["save_marker"]) == ("skip", "default_branch_moved", False)
+	assert "PLAN_AUTOPILOT outcome=skip reason=default_branch_moved" in report["line"]
+	body = next(b["body"] for m, p, b in fake.calls if m == "PATCH" and p == "repos/o/r/issues/8")
+	assert pa.parse_state_marker(body)["last_audit_sha"] == "old" and "## Classification" not in body
+
+
+def test_apply_goes_on_when_only_code_changed_on_default_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	work = _git_repo(tmp_path)
+	state = _dropped_state(work)
+	fake = FakeGh({
+		"GET repos/o/r/git/ref/heads/main": {"object": {"sha": MOVED_TIP}},
+		"GET repos/o/r/compare/": {"status": "ahead", "files": [{"filename": "scripts/x.py"}, {"filename": "docs/other.md"}]},
+	})
+	monkeypatch.setattr(pa, "gh_api", fake)
+	head = state["collect"]["input"]["head_sha"]
+	applied = pa.run_apply("o/r", work, tmp_path, state, "t", "20261125")
+	assert applied == {"pr_number": "", "edited_plans": [], "branch": ""}
+	# The moved tip was compared, and only code changed: apply went on.
+	assert ("GET", f"repos/o/r/compare/{head}...{MOVED_TIP}", None) in fake.calls
+	state["apply"] = applied
+	assert pa.decide_outcome(state)[1] != "default_branch_moved"
+
+
+def test_audit_base_superseded_fails_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+	base = "a" * 40
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/git/ref/heads/main": {"object": {"sha": base}}}))
+	assert pa.audit_base_superseded("o/r", base) is False
+	for compare, expected in (
+		({"status": "ahead", "files": [{"filename": "src/a.py"}]}, False),
+		({"status": "ahead", "files": [{"filename": "docs/completed/a.md"}]}, True),
+		({"status": "ahead", "files": [{"filename": "src/a.md", "previous_filename": "docs/plans/a.md"}]}, True),
+		({"status": "ahead", "files": [{"filename": pa.REGISTRY_PATH}]}, True),
+		({"status": "diverged", "files": []}, True),
+		({"status": "ahead"}, True),
+		({"status": "ahead", "files": [{"filename": "src/a.py"}] * pa.COMPARE_FILES_CAP}, True),
+	):
+		monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/git/ref/heads/main": {"object": {"sha": MOVED_TIP}}, "GET repos/o/r/compare/": compare}))
+		assert pa.audit_base_superseded("o/r", base) is expected, compare
+	monkeypatch.setattr(pa, "gh_api", FakeGh({"GET repos/o/r/git/ref/heads/main": pa.ReadError("boom")}))
+	with pytest.raises(pa.ReadError):
+		pa.audit_base_superseded("o/r", base)
+
+
+def test_gate_waits_on_first_conflict_observation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	fake = FakeGh(_conflict_routes(False))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "maintenance_pr_open", False)
+	assert out[pa.MAINTENANCE_CONFLICT_KEY] == {"pr": 9, "head_sha": PR_HEAD, "first_seen_at": pa._iso(NOW)}
+	assert _writes(fake) == []
+	# The report stores the observation in the status issue's state marker.
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	pa.run_report("o/r", {"gate": out}, NOW)
+	body = next(b["body"] for m, p, b in fake.calls if m == "PATCH" and p == "repos/o/r/issues/2")
+	assert pa.parse_state_marker(body)[pa.MAINTENANCE_CONFLICT_KEY] == out[pa.MAINTENANCE_CONFLICT_KEY]
+
+
+def test_gate_closes_own_conflicting_maintenance_pr_after_two_observations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# Seen once: wait.
+	fake = FakeGh(_conflict_routes(False))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	first = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
+	assert first["reason"] == "maintenance_pr_open" and _writes(fake) == []
+	observation = first[pa.MAINTENANCE_CONFLICT_KEY]
+	# Ten minutes later: still waiting, the first observation is kept.
+	fake = FakeGh(_conflict_routes(False, prior=observation))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	early = pa.run_gate("o/r", _workdir(tmp_path / "2"), 24, NOW + dt.timedelta(minutes=10))
+	assert (early["reason"], early["save_marker"]) == ("maintenance_pr_open", False) and _writes(fake) == []
+	assert pa.MAINTENANCE_CONFLICT_KEY not in early
+	# A new head commit starts the wait again.
+	fake = FakeGh(_conflict_routes(False, prior=dict(observation, head_sha="f" * 40)))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	moved = pa.run_gate("o/r", _workdir(tmp_path / "3"), 24, NOW + dt.timedelta(minutes=20))
+	assert moved["reason"] == "maintenance_pr_open" and _writes(fake) == []
+	assert moved[pa.MAINTENANCE_CONFLICT_KEY]["first_seen_at"] == pa._iso(NOW + dt.timedelta(minutes=20))
+	# Seen again 15 minutes after the first: closed, the audit runs.
+	fake = FakeGh(_conflict_routes(False, prior=observation))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "4"), 24, NOW + dt.timedelta(minutes=15))
+	assert (out["proceed"], out["reason"]) == (True, "idle")
+	assert out[pa.MAINTENANCE_CONFLICT_KEY] is None and out["stale_pr"] == ""
+	writes = _writes(fake)
+	assert writes[0] == ("PATCH", "repos/o/r/pulls/9", {"state": "closed"})
+	assert writes[1][:2] == ("POST", "repos/o/r/issues/9/comments") and "not mergeable since 2026-11-25T12:00:00Z" in writes[1][2]["body"]
+	assert len(writes) == 2  # the branch is not deleted
+	data = pa.next_state({"gate": dict(out, prior_state={pa.MAINTENANCE_CONFLICT_KEY: observation})}, NOW)
+	assert pa.MAINTENANCE_CONFLICT_KEY not in data
+
+
+def test_gate_close_failure_closes_nothing_and_comment_failure_goes_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	routes = _conflict_routes(False, prior=_observed(20))
+	routes["PATCH repos/o/r/pulls/9"] = pa.ReadError("boom")
+	monkeypatch.setattr(pa, "gh_api", FakeGh(routes))
+	out = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
+	assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "read_failed", False)
+	routes = _conflict_routes(False, prior=_observed(20))
+	routes["POST repos/o/r/issues/9/comments"] = pa.ReadError("boom")
+	monkeypatch.setattr(pa, "gh_api", FakeGh(routes))
+	assert pa.run_gate("o/r", _workdir(tmp_path / "2"), 24, NOW)["proceed"] is True
+
+
+def test_gate_never_closes_conflicting_pr_with_foreign_commit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	for commits in (
+		[_bot_commit(), _bot_commit(author="alice")],
+		[_bot_commit(committer="alice")],
+		[_bot_commit(subject="fix: tweak the plan by hand")],
+		[{"author": None, "committer": {"login": "github-actions[bot]"}, "commit": {"message": pa.MAINTENANCE_COMMIT_SUBJECTS["archive"]}}],
+	):
+		fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=commits))
+		monkeypatch.setattr(pa, "gh_api", fake)
+		out = pa.run_gate("o/r", _workdir(tmp_path / str(len(list(tmp_path.iterdir())))), 24, NOW)
+		assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "maintenance_pr_open", True), commits
+		assert _writes(fake) == []
+	# A PR some other account opened is never closed and never inspected.
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), author="alice"))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "other"), 24, NOW)
+	assert (out["reason"], out["save_marker"]) == ("maintenance_pr_open", True) and _writes(fake) == []
+	assert "repos/o/r/pulls/9" not in [p for _m, p, _b in fake.calls]
+
+
+def test_gate_never_closes_conflicting_pr_with_person_review_comment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	comments = [{"user": {"login": "some-bot[bot]", "type": "Bot"}}, {"user": {"login": "alice", "type": "User"}}]
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), comments=comments))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "maintenance_pr_open", True)
+	assert _writes(fake) == []
+
+
+def test_gate_mergeable_null_is_no_observation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	for prior in (None, _observed(20)):
+		fake = FakeGh(_conflict_routes(None, prior=prior))
+		monkeypatch.setattr(pa, "gh_api", fake)
+		out = pa.run_gate("o/r", _workdir(tmp_path / str(len(list(tmp_path.iterdir())))), 24, NOW)
+		assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "maintenance_pr_open", False)
+		assert pa.MAINTENANCE_CONFLICT_KEY not in out and _writes(fake) == []
+		assert not [p for _m, p, _b in fake.calls if "/commits" in p]
+	# mergeable=true clears a recorded observation and waits for the merge.
+	fake = FakeGh(_conflict_routes(True, prior=_observed(20)))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "true"), 24, NOW)
+	assert (out["reason"], out["save_marker"], out[pa.MAINTENANCE_CONFLICT_KEY]) == ("maintenance_pr_open", True, None)
+	# A failed read closes nothing.
+	routes = _conflict_routes(False, prior=_observed(20))
+	routes["GET repos/o/r/pulls/9"] = pa.ReadError("boom")
+	fake = FakeGh(routes)
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "fail"), 24, NOW)
+	assert (out["reason"], out["save_marker"]) == ("read_failed", False) and _writes(fake) == []
+
+
+def test_next_state_sets_and_clears_maintenance_conflict() -> None:
+	observation = _observed(0)
+	key = pa.MAINTENANCE_CONFLICT_KEY
+	assert pa.next_state({"gate": {key: observation, "prior_state": {}}}, NOW)[key] == observation
+	assert key not in pa.next_state({"gate": {key: None, "prior_state": {key: observation}}}, NOW)
+	assert pa.next_state({"gate": {"prior_state": {key: observation}}}, NOW)[key] == observation
+
+
+def _autofix_commit(subject: str | None = None, author_email: str = "claude-bot@users.noreply.invalid", committer_email: str = "codex-bot@users.noreply.invalid") -> dict[str, Any]:
+	# How GitHub lists a review autofix commit: its .invalid emails link it to
+	# no account, so the author and committer objects are null.
+	return {
+		"author": None,
+		"committer": None,
+		"commit": {"message": subject or pa.PIPELINE_FIX_COMMIT_SUBJECT, "author": {"email": author_email}, "committer": {"email": committer_email}},
+	}
+
+
+def test_gate_closes_conflicting_pr_with_pipeline_review_fix_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	commits = [_bot_commit(), _autofix_commit(), _autofix_commit(subject=pa.PIPELINE_RESOLVE_COMMIT_SUBJECT)]
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=commits))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
+	assert (out["proceed"], out["reason"]) == (True, "idle")
+	assert ("PATCH", "repos/o/r/pulls/9", {"state": "closed"}) in _writes(fake)
+	# The audit input no longer lists the closed PR as open.
+	assert [p["number"] for p in out["open_prs"]] == []
+	for index, foreign in enumerate((
+		# A person's manual fix from the operator-step commands.
+		_bot_commit(subject="Apply the review fix to docs/plans/a.md (PR #9)", author=PIPELINE_LOGIN, committer=PIPELINE_LOGIN),
+		# The autofix subject from a linked account is not an autofix commit.
+		_bot_commit(subject=pa.PIPELINE_FIX_COMMIT_SUBJECT),
+		# An unlinked commit with another email or another subject.
+		_autofix_commit(author_email="alice@example.com"),
+		_autofix_commit(subject="[ai-autofix] apply PR fixes and more"),
+		_autofix_commit(subject=pa.PIPELINE_RESOLVE_COMMIT_SUBJECT, author_email="alice@example.com"),
+	)):
+		fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=[_bot_commit(), foreign]))
+		monkeypatch.setattr(pa, "gh_api", fake)
+		out = pa.run_gate("o/r", _workdir(tmp_path / f"foreign{index}"), 24, NOW)
+		assert (out["reason"], out["save_marker"]) == ("maintenance_pr_open", True) and _writes(fake) == [], foreign
+
+
+def test_gate_pipeline_login_review_comment_counts_as_a_person(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# The pipeline login can be a person's account: its own review comment blocks the close.
+	comments = [{"user": {"login": PIPELINE_LOGIN, "type": "User"}, "body": "Please keep this plan."}]
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), comments=comments))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
+	assert (out["reason"], out["save_marker"]) == ("maintenance_pr_open", True) and _writes(fake) == []
+	# A pipeline thread-resolution reply does not.
+	comments = [{"user": {"login": PIPELINE_LOGIN, "type": "User"}, "body": f"{pa.PIPELINE_REVIEW_REPLY_MARKER}PRRT_x -->\nAI autofix did not apply this suggestion"}]
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), comments=comments))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	assert pa.run_gate("o/r", _workdir(tmp_path / "2"), 24, NOW)["proceed"] is True
+
+
+def test_gate_drops_conflict_record_when_no_maintenance_pr_is_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setattr(pa, "gh_api", FakeGh(_gate_routes(status=_status_with({pa.MAINTENANCE_CONFLICT_KEY: _observed(20)}))))
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert out["proceed"] is True and out[pa.MAINTENANCE_CONFLICT_KEY] is None
+	assert pa.MAINTENANCE_CONFLICT_KEY not in pa.next_state({"gate": out}, NOW)
+
+
+def _update_branch_commit(author: str = PIPELINE_LOGIN, committer: str = "web-flow", subject: str = "Merge branch 'main' into ai/plan-autopilot-20261125-abcdef0", parents: int = 2, verified: bool = True) -> dict[str, Any]:
+	# How GitHub lists the merge commit PUT pulls/{n}/update-branch writes.
+	return {
+		"author": {"login": author},
+		"committer": {"login": committer},
+		"parents": [{"sha": str(i) * 40} for i in range(parents)],
+		"commit": {"message": subject, "verification": {"verified": verified}},
+	}
+
+
+def test_gate_closes_conflicting_pr_with_pipeline_update_branch_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# Issue #12704: the review pipeline's base sync merges main into the PR.
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=[_bot_commit(), _update_branch_commit()]))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
+	assert (out["proceed"], out["reason"]) == (True, "idle")
+	assert ("PATCH", "repos/o/r/pulls/9", {"state": "closed"}) in _writes(fake)
+	for index, foreign in enumerate((
+		# A person's "Update branch" click.
+		_update_branch_commit(author="alice"),
+		# Not committed by GitHub.
+		_update_branch_commit(committer=PIPELINE_LOGIN),
+		# Another subject, another base, or a non-merge commit.
+		_update_branch_commit(subject="Merge branch 'dev' into ai/plan-autopilot-20261125-abcdef0"),
+		_update_branch_commit(subject="Merge branch 'main' into ai/plan-autopilot-20261125-abcdef0 and more"),
+		_update_branch_commit(parents=1),
+		# An unverified signature.
+		_update_branch_commit(verified=False),
+	)):
+		fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=[_bot_commit(), foreign]))
+		monkeypatch.setattr(pa, "gh_api", fake)
+		out = pa.run_gate("o/r", _workdir(tmp_path / f"foreign{index}"), 24, NOW)
+		assert (out["reason"], out["save_marker"]) == ("maintenance_pr_open", True) and _writes(fake) == [], foreign
+
+
+def test_gate_does_not_close_when_pr_changes_during_conflict_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# Issue #12704: the PR is read again right before the close; a push or a
+	# review comment that landed after the listings closes nothing.
+	for index, changed in enumerate(({"head": {"sha": "f" * 40}}, {"state": "closed"}, {"review_comments": 1})):
+		reads: list[int] = []
+
+		def detail(_path: str, _body: Any, changed: dict[str, Any] = changed, reads: list[int] = reads) -> dict[str, Any]:
+			reads.append(1)
+			base = {"number": 9, "mergeable": False, "head": {"sha": PR_HEAD}, "state": "open", "review_comments": 0}
+			return dict(base, **changed) if len(reads) > 1 else base
+
+		routes = _conflict_routes(False, prior=_observed(20))
+		routes["GET repos/o/r/pulls/9"] = detail
+		fake = FakeGh(routes)
+		monkeypatch.setattr(pa, "gh_api", fake)
+		out = pa.run_gate("o/r", _workdir(tmp_path / f"changed{index}"), 24, NOW)
+		assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "maintenance_pr_open", False), changed
+		assert _writes(fake) == [] and len(reads) == 2
