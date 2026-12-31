@@ -4,20 +4,21 @@
     {
       "github_issue": 12743,
       "head_branch": "ai/issue-12743",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53049437926",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53049437236",
       "issue_status": "done",
       "local_id": "restore-support-source-credentials-guard",
       "phase": "ai:done",
-      "run_id": 53049437926,
+      "run_id": 53049437236,
       "run_status": "in_progress",
       "started_at": "2026-12-31T22:35:51Z",
+      "substate": "StreamingTurn",
       "tracking_issue": 12690,
       "wave": 4,
-      "workflow": "CI quick"
+      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-31T22:42:30Z",
+  "tick_at": "2026-12-31T22:50:44Z",
   "totals": {
     "deferred": 0,
     "running": 1,
