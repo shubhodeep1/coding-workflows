@@ -3672,6 +3672,7 @@ def test_accept_with_followup_pr_review_findings_skipped_for_integration_branch(
 	assert "- Integration branch: `orchestrator/project-40`" in state["created"][0]["body"]
 	assert not _followup_comments_11990(state, 420)
 	assert "op=followup_lookup outcome=review_findings_skipped existing=420 reason=integration_branch" in out
+	assert "op=followup_lookup outcome=none" not in out
 	assert "followup_merged_into_existing" not in out and "outcome=deduped" not in out
 
 

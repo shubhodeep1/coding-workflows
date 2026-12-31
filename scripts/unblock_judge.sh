@@ -2723,7 +2723,7 @@ unblock_run_ops()
 			create_issue)
 				# Issue #11990: reuse an open follow-up of this item instead of
 				# filing another one (UNBLOCK_FOLLOWUP_DEDUPE_ENABLED, default on).
-				local followup_item="" followup_found="" followup_rc=0 followup_match="" followup_out=""
+				local followup_item="" followup_found="" followup_rc=0 followup_match="" followup_out="" followup_lookup_logged=""
 				followup_item="$(jq -r ".ops[${idx}].followup_item // empty" "${ops_file}" 2>/dev/null || true)"
 				if [[ "${followup_item}" =~ ^[1-9][0-9]*$ ]] && [ "${followup_item}" = "${ITEM}" ] \
 					&& [[ "${UNBLOCK_LOGIN:-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] \
@@ -2739,6 +2739,8 @@ unblock_run_ops()
 					if [ "${followup_rc}" -eq 0 ] && [ "${followup_match}" = "review_findings" ] \
 						&& jq -e --argjson i "${idx}" '(.ops[$i].body // "") | split("\n") | any(.[]; test("^\\s*(-\\s*)?(\\*\\*)?Integration branch:"))' "${ops_file}" >/dev/null 2>&1; then
 						unblock_log "item=${ITEM} op=followup_lookup outcome=review_findings_skipped existing=${followup_found} reason=integration_branch"
+						# One lookup, one followup_lookup line: no `outcome=none` after this.
+						followup_lookup_logged="true"
 						followup_found=""
 						followup_match="unblock"
 					fi
@@ -2774,7 +2776,7 @@ $(jq -r ".ops[${idx}].body" "${ops_file}")" >/dev/null 2>&1; then
 							fi
 							continue
 						fi
-						unblock_log "item=${ITEM} op=followup_lookup outcome=none"
+						[ -n "${followup_lookup_logged}" ] || unblock_log "item=${ITEM} op=followup_lookup outcome=none"
 					elif [ "${followup_rc}" -eq 2 ]; then
 						unblock_log "item=${ITEM} op=followup_lookup outcome=truncated"
 					else
