@@ -15,27 +15,13 @@
       "tracking_issue": 12667,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12730,
-      "head_branch": "ai/issue-12730",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52996957150",
-      "issue_status": "done",
-      "local_id": "p3-plan-hold-rescope",
-      "phase": "ai:done",
-      "run_id": 52996957150,
-      "run_status": "in_progress",
-      "started_at": "2026-12-31T16:10:28Z",
-      "tracking_issue": 12667,
-      "wave": 2,
-      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-31T16:23:12Z",
+  "tick_at": "2026-12-31T16:35:19Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 1,
     "tokens": {
       "input": 0,
       "output": 0,
@@ -66,14 +52,14 @@
       "wave_complete": false
     },
     {
-      "current_wave": 2,
-      "integration_ahead_by": "9",
+      "current_wave": 3,
+      "integration_ahead_by": "10",
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
-        "in_progress": 0,
-        "merged": 1,
+        "in_progress": 1,
+        "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -81,10 +67,10 @@
       },
       "number": 12690,
       "project_complete": false,
-      "status": "waiting",
+      "status": "in-progress",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-31.md",
       "total_waves": 4,
-      "wave_complete": true
+      "wave_complete": false
     },
     {
       "current_wave": 0,
