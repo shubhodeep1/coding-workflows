@@ -6433,7 +6433,8 @@ def test_slowest_step_unattributed_seconds():
 		return base
 
 	assert collector._slowest_step_unattributed_seconds(row()) == 7966
-	assert collector._slowest_step_unattributed_seconds(row(workflow_family="review_autofix")) == 7966
+	# review_autofix is out of scope: its run-wide Claude total spans other steps and jobs.
+	assert collector._slowest_step_unattributed_seconds(row(workflow_family="review_autofix")) is None
 	# Clamped at 0 when Claude ran longer than the slowest step.
 	assert collector._slowest_step_unattributed_seconds(
 		row(cost_telemetry={"claude_calls": 2, "claude_duration_ms": 9_000_000})

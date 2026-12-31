@@ -4362,13 +4362,24 @@ jobs:
               --color "e11d48" --description "Implementation produced no changes despite an approved plan — will be re-issued" \
               2>/dev/null || true
           fi
-          gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO}" \
+          # Track whether either edit applied the label, so a miss is visible
+          # in the log and the comment-failure warning never claims it falsely.
+          noop_label_applied=false
+          if gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO}" \
             --remove-label 'ai:done' --add-label 'ai:implementation-failed' 2>/dev/null || \
           gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO}" \
-            --add-label 'ai:implementation-failed' 2>/dev/null || true
+            --add-label 'ai:implementation-failed' 2>/dev/null; then
+            noop_label_applied=true
+          else
+            echo "::warning::Could not apply the ai:implementation-failed label on #${ISSUE_NUMBER}; the orchestrator will not re-issue it until the label is added."
+          fi
 
           if ! gh_retry gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" -f body="${noop_body}" >/dev/null; then
-            echo "::warning::Could not post the no-op comment on #${ISSUE_NUMBER}; the ai:implementation-failed label is still applied."
+            if [ "${noop_label_applied}" = "true" ]; then
+              echo "::warning::Could not post the no-op comment on #${ISSUE_NUMBER}; the ai:implementation-failed label is still applied."
+            else
+              echo "::warning::Could not post the no-op comment on #${ISSUE_NUMBER}; the ai:implementation-failed label was not applied either."
+            fi
           fi
 
       - name: Push branch

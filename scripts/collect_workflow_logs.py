@@ -570,8 +570,13 @@ ENGINE_ATTEMPTS_CAPACITY_WAIT_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}:[a-z_]{
 ENGINE_ATTEMPTS_BROKER_OUTAGE_WAIT_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}:[a-z_]{1,32}:[a-z0-9_]{1,64}")
 # Workflow families whose rows get slowest_step_unattributed_s: the slowest
 # step's seconds minus the run's Claude duration (workflow-optimization-
-# 2026-12-30 S2, Refs #12631).
-SLOWEST_STEP_UNATTRIBUTED_FAMILIES = frozenset({"implement", "review_autofix"})
+# 2026-12-30 S2, Refs #12631). Implement only: there the Claude calls run
+# inside the slowest step, so the run-wide Claude duration matches its scope.
+# review_autofix is left out: its run-wide total also holds reviewer and
+# editor calls of other steps and jobs while its slowest step (often "Enable
+# auto-merge on PR") makes none, so the value would shrink or clamp to 0 and
+# read as "no unattributed wait".
+SLOWEST_STEP_UNATTRIBUTED_FAMILIES = frozenset({"implement"})
 # IMPLEMENT_COMMIT_RESULT line printed by the EXIT trap of
 # scripts/implement_commit_changes.sh (workflow-optimization-2026-12-14 R4,
 # Refs #11324). Anchored at both ends: if the emitter later adds key=value
@@ -4465,7 +4470,7 @@ def _slowest_step_unattributed_seconds(row: Any) -> int | None:
     """Seconds of the slowest step not covered by the run's Claude duration
     (workflow-optimization-2026-12-30 S2, Refs #12631).
 
-    Only implement and review_autofix rows (SLOWEST_STEP_UNATTRIBUTED_FAMILIES)
+    Only implement rows (SLOWEST_STEP_UNATTRIBUTED_FAMILIES)
     with a valid slowest_step and cost_telemetry holding claude_calls >= 1 and
     claude_duration_ms >= 0 (real ints, not bools) qualify; cost_audit defaults
     claude_duration_ms to 0, so a run without Claude calls is omitted. Returns
@@ -4578,7 +4583,9 @@ def _claude_cost_by_step_from_full_logs(full_logs: Any) -> dict[str, dict[str, A
                 _slowest_step_name(step_name),
                 {"claude_cost_usd": 0.0, "claude_num_turns": 0, "claude_duration_ms": 0},
             )
-            bucket["claude_cost_usd"] += _claude_cost(event.get("total_cost_usd"))
+            event_cost = _claude_cost(event.get("total_cost_usd"))
+            # Same 1e9 bound as _sanitized_claude_cost_by_step (cached path).
+            bucket["claude_cost_usd"] += event_cost if event_cost <= 1e9 else 0.0
             bucket["claude_num_turns"] += _claude_count(event.get("num_turns"))
             bucket["claude_duration_ms"] += _claude_count(event.get("duration_ms"))
     return _finalize_claude_cost_by_step(buckets)
