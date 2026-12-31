@@ -2790,3 +2790,30 @@ def test_next_state_sets_and_clears_maintenance_conflict() -> None:
 	assert pa.next_state({"gate": {key: observation, "prior_state": {}}}, NOW)[key] == observation
 	assert key not in pa.next_state({"gate": {key: None, "prior_state": {key: observation}}}, NOW)
 	assert pa.next_state({"gate": {"prior_state": {key: observation}}}, NOW)[key] == observation
+
+
+def test_gate_closes_conflicting_pr_with_pipeline_review_fix_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	commits = [
+		_bot_commit(),
+		_bot_commit(subject=pa.PIPELINE_FIX_COMMIT_SUBJECT),
+		_bot_commit(subject="Apply the review fix to docs/plans/a.md (PR #9)", author=PIPELINE_LOGIN, committer=PIPELINE_LOGIN),
+	]
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=commits))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
+	assert (out["proceed"], out["reason"]) == (True, "idle")
+	assert ("PATCH", "repos/o/r/pulls/9", {"state": "closed"}) in _writes(fake)
+	# The audit input no longer lists the closed PR as open.
+	assert [p["number"] for p in out["open_prs"]] == []
+	# A subject that only starts like a review-fix commit does not count.
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=[_bot_commit(subject="Apply the review fix to x (PR #9) and more")]))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "2"), 24, NOW)
+	assert (out["reason"], out["save_marker"]) == ("maintenance_pr_open", True) and _writes(fake) == []
+
+
+def test_gate_drops_conflict_record_when_no_maintenance_pr_is_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setattr(pa, "gh_api", FakeGh(_gate_routes(status=_status_with({pa.MAINTENANCE_CONFLICT_KEY: _observed(20)}))))
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert out["proceed"] is True and out[pa.MAINTENANCE_CONFLICT_KEY] is None
+	assert pa.MAINTENANCE_CONFLICT_KEY not in pa.next_state({"gate": out}, NOW)

@@ -23,8 +23,15 @@ login (`GET user`), `GET pulls/{n}` gave `mergeable=false` on two gate runs at
 least `MAINTENANCE_CONFLICT_MIN_SECONDS` (15 minutes) apart on the same head
 SHA, every commit's author and committer is the pipeline login or
 `github-actions[bot]` with one of the `MAINTENANCE_COMMIT_SUBJECTS` first
-lines, and no `type=User` account other than the pipeline login left a review
-comment. The first observation is kept in the status issue's state marker as
+lines or a review pipeline fix subject (`PIPELINE_FIX_COMMIT_SUBJECT`
+`[ai-autofix] apply PR fixes`, or the whole line
+`Apply the review fix to <path> (PR #<n>)`), and no `type=User` account other
+than the pipeline login left a review comment (review comments by the
+pipeline login never count as a person's, so when `GH_PAT` belongs to a
+person that person's own comments do not stop the close). The closed PR is
+removed from the gate's `open_prs`; a stored record with no maintenance PR
+open is removed. `run_apply` reads the tip a second time right before the
+push and drops the result the same way. The first observation is kept in the status issue's state marker as
 `maintenance_pr_conflict = {pr, head_sha, first_seen_at}` (validated on read;
 the gate result carries the key, `None` removes it). While it waits the gate
 skips `maintenance_pr_open` with `save_marker=false` so the next tick looks

@@ -205,12 +205,21 @@ SUPERSEDING_PATH_PREFIXES = ("docs/plans/", "docs/completed/")
 # GitHub lists at most this many files in a compare response.
 COMPARE_FILES_CAP = 300
 # The commit subjects run_apply writes (refresh / archive / sweep); the
-# conflicting-PR close accepts only commits with one of these first lines.
+# conflicting-PR close accepts only commits with one of these first lines,
+# or one of the review pipeline's own fix commits below.
 MAINTENANCE_COMMIT_SUBJECTS = {
 	"refresh": "docs(plans): refresh stale plans (plan autopilot)",
 	"archive": "docs(plans): archive verified-complete plans (plan autopilot)",
 	"sweep": "chore: remove scripts whose removal trigger is met (plan autopilot)",
 }
+# The review autofix pipeline also commits to the PRs it reviews (the
+# maintenance branch is not exempt): scripts/review_commit_changes.sh
+# ("[ai-autofix] apply PR fixes") and scripts/review_apply_fixes.sh
+# ("Apply the review fix to <path> (PR #<n>)"). Matched on the whole first
+# line, and only together with the author/committer check, because the
+# pipeline login can be a person's account.
+PIPELINE_FIX_COMMIT_SUBJECT = "[ai-autofix] apply PR fixes"
+PIPELINE_FIX_COMMIT_SUBJECT_RE = re.compile(r"Apply the review fix to \S(?:.*\S)? \(PR #[0-9]+\)")
 BOT_COMMIT_LOGIN = "github-actions[bot]"
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 AUDIT_TIMEOUT_SECONDS = 75 * 60
@@ -1324,12 +1333,23 @@ def run_gate(repo: str, workdir: Path, stale_hours: int, now: dt.datetime | None
 		if not conflict["close"]:
 			result.update(reason="maintenance_pr_open", save_marker=bool(conflict["save_marker"]))
 			return result
-		print(f"::notice::plan autopilot closed conflicting maintenance PR #{_as_int(oldest.get('number'))}")
+		closed_number = _as_int(oldest.get("number"))
+		print(f"::notice::plan autopilot closed conflicting maintenance PR #{closed_number}")
+		# The audit input must not list the PR just closed as open.
+		result["open_prs"] = [p for p in result["open_prs"] if _as_int(p.get("number")) != closed_number]
+		remaining = [p for p in maintenance if p is not oldest]
 		result["stale_pr"] = ""
-		if len(maintenance) > 1:
+		if remaining:
+			next_oldest = min(remaining, key=lambda p: str(p.get("created_at") or ""))
+			next_created = _parse_ts(next_oldest.get("created_at"))
+			if next_created is not None and (now - next_created).total_seconds() >= stale_hours * 3600:
+				result["stale_pr"] = str(next_oldest.get("number") or "")
 			# Another maintenance PR is still open: a later tick checks it.
 			result.update(reason="maintenance_pr_open", save_marker=False)
 			return result
+	elif MAINTENANCE_CONFLICT_KEY in (result["prior_state"] or {}):
+		# The PR was merged or closed by someone else: drop the dead record.
+		result[MAINTENANCE_CONFLICT_KEY] = None
 	if any(str(r.get("status") or "") in PENDING_RUN_STATUSES for r in runs["workflow_runs"] if isinstance(r, dict)):
 		result.update(reason="dispatch_pending", save_marker=True)
 		return result
@@ -1380,8 +1400,11 @@ def _maintenance_pr_conflict(repo: str, pr: dict[str, Any], prior_state: dict[st
 	pipeline login, GitHub reported mergeable=false on two gate runs at least
 	MAINTENANCE_CONFLICT_MIN_SECONDS apart on the same head SHA, every commit
 	is a pipeline or github-actions[bot] commit with one of the autopilot's
-	subjects, and no person left a review comment. mergeable=null is no
-	observation. The branch is never deleted. Raises ReadError on a failed
+	or the review pipeline's fix subjects, and no person left a review
+	comment. Review comments by the pipeline login itself never count as a
+	person's: when GH_PAT belongs to a person, that person's own review
+	comments do not stop the close (code cannot tell the two apart because
+	they share one account). mergeable=null is no observation. The branch is never deleted. Raises ReadError on a failed
 	read or close (nothing is closed then).
 	"""
 	wait_daily = {"close": False, "save_marker": True, "observation": None}
@@ -1425,7 +1448,8 @@ def _maintenance_pr_conflict(repo: str, pr: dict[str, Any], prior_state: dict[st
 			own_commits = False
 			break
 		message = str((commit.get("commit") or {}).get("message") or "") if isinstance(commit.get("commit"), dict) else ""
-		if (message.splitlines() or [""])[0].strip() not in subjects:
+		subject = (message.splitlines() or [""])[0].strip()
+		if subject not in subjects and subject != PIPELINE_FIX_COMMIT_SUBJECT and not PIPELINE_FIX_COMMIT_SUBJECT_RE.fullmatch(subject):
 			own_commits = False
 			break
 	if not own_commits:
@@ -2584,6 +2608,11 @@ def run_apply(repo: str, workdir: Path, support: Path, state: dict[str, Any], to
 			break
 	if not branch:
 		raise ApplyError("push_failed", "branch name collision")
+	# Issue #12704: read the tip again right before the push, so a plan
+	# change that landed during the lookups and lint above is not missed.
+	if audit_base_superseded(repo, sha):
+		print(f"::notice::plan autopilot dropped the audit result before the push: the default branch changed plan files since {sha[:7]}")
+		return {"pr_number": "", "edited_plans": [], "branch": "", "dropped": "default_branch_moved"}
 	if _git(workdir, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", env=env, check=False).returncode != 0:
 		raise ApplyError("push_failed", "git push failed")
 	title = "Plan autopilot: refresh, archive and sweep plans"
