@@ -5,13 +5,26 @@
   "entry_id": "processed_command_12665_8246813589_approved",
   "issue_number": 12665,
   "metadata": {
+    "branch": "ai/issue-12665",
+    "changed_files": [
+      "README.md",
+      "agents.d/12665-plan-autopilot-finished-projects.md",
+      "changelog.d/12665-plan-autopilot-finished-projects.md",
+      "scripts/plan_autopilot.py",
+      "tests/test_plan_autopilot.py"
+    ],
+    "issue_number": 12665,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12665",
+    "pr_number": 12686,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12686",
+    "run_attempt": "1",
+    "run_id": "52918428690",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52918428690"
   },
   "run_attempt": 1,
   "run_id": "52918428690",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-31T06:49:51Z",
+  "status": "completed",
+  "timestamp": "2026-12-31T07:16:05Z",
   "workflow": "implement"
 }
