@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **The workflow log collector now shows which step paid for Claude.** For a trusted run, `scripts/collect_workflow_logs.py` sums the Claude stream-json `result` events of each log step (cost, turns and duration, read with the same parser as the run-level `claude_cost_usd`) into a new `claude_cost_by_step` map, keeping the top 5 steps by cost, with costs rounded to 6 decimals and counts as integers. Step names are sanitized and capped like `slowest_step` names, and a result line found in both a job file and one of its step files is credited only to the step. Untrusted-origin rows get no field, cached values are revalidated (forged entries are dropped), and `scripts/analyze_workflow_logs.py` checks the map again and passes it to the analysis context. `claude_models` and the existing cost keys are unchanged, and there are no new log lines, API calls or settings.
+
+Refs #12635

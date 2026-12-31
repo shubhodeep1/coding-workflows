@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **The unblock judge's invalid-verdict skip line now names the refused verdict.** Run 51341592963 logged `outcome=skip reason=invalid_verdict detail=verdict_field_'instructions'_must_not_be_empty`, but six verdicts require `instructions`, so the line did not show which one the model chose. `scripts/unblock_judge.sh` now appends `verdict=<token>` to the end of that `UNBLOCK_JUDGE` line. The token is the `verdict` field of the model's raw answer, reduced to its first line, with ASCII capitals lowercased, to `[a-z_]` characters and to at most 32 characters, or `none` when the raw answer is missing, is not JSON, has no `verdict` or sanitizes to nothing. Everything up to and including `detail=` is unchanged, as are the refusal, the wait marker, the refusal streak and park behaviour and the exit codes, and no env var is added.
+
+Refs #12584

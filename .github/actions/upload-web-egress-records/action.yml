@@ -1,0 +1,28 @@
+name: Upload web egress records
+description: |
+  Upload the per-run agent web egress decision records as a job artifact
+  (agent web egress plan Phase 4, Refs #10805;
+  docs/plans/agent-web-egress-self-learning-allowlist-plan.md). The isolated
+  launchers (scripts/web_egress_launch.sh, Phases 2 and 3) copy the records
+  to ${RUNNER_TEMP}/web-egress/records-<container>.jsonl whenever a run had
+  web egress. A record holds the host, never a URL path or query string.
+  When the directory is missing or empty nothing is uploaded. The Phase 5
+  daily review reads these artifacts. Takes no inputs and no secrets; callers
+  run it as the job's last step with `if: always()` and
+  `continue-on-error: true`.
+
+runs:
+  using: composite
+  steps:
+    - name: Upload web egress records
+      # The caller's if: always() only starts this action; without its own
+      # always() this step would skip after an earlier job failure, losing
+      # the records of exactly the failed runs (same as
+      # run-soft-error-analyzer/action.yml).
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: web-egress-${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/web-egress/
+        if-no-files-found: ignore
+        retention-days: 7

@@ -1,0 +1,358 @@
+<!-- issue-pr-audit: window_start=2026-12-29T06:21:00Z window_end=2026-12-30T06:25:28Z run=52691186378 repos=106 -->
+# Issue/PR audit: 2026-12-29T06:21:00Z to 2026-12-30T06:25:28Z
+
+## Executive Summary
+- 273 items were in the window across 106 audited repositories. Tier-1 flagged 73, and all 73 were deep-reviewed. 64 turned out fine, 3 were unnecessary and 6 look incorrectly resolved. There are 5 blocked items, 4 of them actionable.
+- **AUD-001 (biggest cause):** the conflict resolver rejects any `unverified` pre-push gate result, even when the only problem is that the 15-minute budget ran out on a large test selection. This holds heal #12281: its plan's own counterfactual check says that narrowing the gate still leaves PR #12173 rejected. The same budget pattern shows on PRs 12480, 12521, 12550 and 12493.
+- **AUD-002:** the pipeline watchdog filed heal #12541 after a repeated `origin_unverified` refusal on #10830. That refusal cannot be cleared by the pipeline, so the heal and its re-file #12542 both ended as "build nothing". The re-file mistake is already fixed by #12543. The empty-footer source is fixed by #12544 (PR 12550).
+- **AUD-003 and AUD-004:** the audit filed fix issue #12467 for a plan that #12397 had already delivered. The plan autopilot still holds Q9 on #11851 for a person, even though #12397 narrowed the guard that caused the hold.
+- **AUD-005:** 27 of the 73 flags are `merged_acceptance_unmet`. Since #11779 that label is advisory, and every coding-workflows case merged with green CI. This costs deep reviews and finds nothing.
+- 5 private merged PRs had a FAILURE head rollup at merge. The metadata does not show whether the failing check was required, so they are recorded under Incorrectly Resolved as observations.
+
+## Coverage
+- private:64eb8aad private pass: items=1 actions=1
+- private:97b772f2 private pass: items=1 actions=1
+- shubhodeep1/coding-workflows: items=146, flagged=22, deep-reviewed=22, blocked=2, read failures=0
+- private:ededf892: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:93b4e916: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:d3b0a60b: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:d358a171: items=0, flagged=0, deep-reviewed=0, blocked=1, read failures=0
+- FunTokenHubs/axelar-configs: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:f6d1069f: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:5668f5e5: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:7f209803: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:65c42009: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- FunTokenHubs/ccxt: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:b55b4966: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:24ea2ca7: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:3d02ce78: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:f3124e14: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- FunTokenHubs/freqtrade: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:78e941a7: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:6a6d1fa5: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:ab5e2d8f: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:1674e8f9: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:bf594f45: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:62a8b826: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:1a12ff5e: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:6ce5e85a: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:0e317736: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:f2f1edbb: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:29da452c: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:2808a7f0: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:45ad16fa: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:1f9ae246: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:8c9a6b34: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:1faefb40: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:78f38329: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:27fae29a: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:47833e27: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:c32401c9: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:aee34434: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:3362a64b: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:b23baa89: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:97dbf470: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:6fbdfab7: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:725135b2: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:b4bdd94d: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:d50a6050: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:a17ae4e2: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:a8566cab: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:0d70e9a9: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:628047a6: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:5d57490c: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:0c7d4751: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:67503001: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:dbbb3b32: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:abaaa7dd: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:558c2d16: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:91fa4591: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:04117890: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:150f9389: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:a64c9611: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:0a47de6a: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:8fa0f406: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:18397c32: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:8654e44a: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:68c58cd6: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:0a9486bc: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:ce2df271: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:90683527: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:5219426b: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:54b71b64: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:09c50986: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:e2a3f892: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:6fcb8d06: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:0ffdd245: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:73c1da30: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:8283cd1e: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:a0a74a70: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:a7d344a1: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:817e133b: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:d111d998: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:6dba2a5c: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:787c63c6: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:c4450c33: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:83678c25: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:641fdf7f: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:d485ce79: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:4149a181: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:ce75fa04: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:c1e3d9f5: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:119e5578: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:4acdd7c6: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:49947757: items=2, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:1dfdb202: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:4978fd1c: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:64eb8aad: items=3, flagged=2, deep-reviewed=2, blocked=1, read failures=0
+- private:1e3b8be2: items=1, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:eebf006f: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:aa1bda27: items=1, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:f96a5f99: items=16, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:ff011075: items=28, flagged=12, deep-reviewed=12, blocked=0, read failures=0
+- private:56b362ee: items=2, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:0219c49d: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- shubhodeep1/mailhub-site: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:fa127352: items=1, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:57126e9c: items=1, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:d2870d93: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- private:97b772f2: items=72, flagged=37, deep-reviewed=37, blocked=1, read failures=0
+- private:f9436282: items=0, flagged=0, deep-reviewed=0, blocked=0, read failures=0
+- Gaps:
+  - Every cursor is at 2026-12-29T06:21:00Z. No cursor was clamped, no listing was truncated, and no repository had a read failure.
+  - Private items carry metadata only, so private flags were judged on the tier-1 stats alone.
+- Discovery: 131 repositories discovered, 106 audited, 25 skipped as archived, 0 excluded. `truncated_by_repo_cap=0`: no repository was cut by the repository cap. No repository listing fell back. There are no discovery gaps.
+- No earlier audit report PR is open, so this window re-reads no earlier window.
+
+## Unnecessary Items
+- https://github.com/shubhodeep1/coding-workflows/issues/12541 — creator shubhodeep1 via workflow-heal:shubhodeep1 (pipeline watchdog kind 9 force_heal) — filed because the watchdog's retry `/approved` on #10830 at 2026-12-29T14:12 was refused again — the refusal was `origin_unverified` from an empty `Parent issue:` footer, which the preflight comment says `/approved` alone never clears, so no code fix could help; clarify-respond chose build nothing (Q1 A) and the issue closed 17 minutes after creation — AUD-002
+- https://github.com/shubhodeep1/coding-workflows/issues/12542 — creator shubhodeep1 via the heal re-file step in plan.yml (ai:heal-refile:v1 marker on #12541; the data lists it as a person) — re-filed #12541's answered decision as a normal issue — the decision was build nothing, so there was no work to re-file; it closed not planned 12 minutes later, and the close comment names #12543 as the fix (changelog.d/12543-heal-refile-no-work-decision.md is on main) — https://github.com/shubhodeep1/coding-workflows/issues/12543
+- https://github.com/shubhodeep1/coding-workflows/issues/12467 — creator shubhodeep1 via issue/PR audit fix filing (scripts/issue_pr_audit_act.py, ai:audit-fix:v1 marker, AUD-004 of the 2026-12-25 report; the data lists it as a person) — filed to narrow the plan autopilot's money-word guard for #11851 — the routing narrowing and matched-word logging had merged through #12397 on 2026-12-28, the day before filing; clarify-respond found both on main and the issue closed not planned 17 minutes after creation — AUD-003
+
+## Incorrectly Resolved Items
+- https://github.com/shubhodeep1/coding-workflows/issues/10830 — creator shubhodeep1 via person (the body carries the review-blocked judge's merge-with-followup footer from PR #10798) — expected the delta-CI fragment guard to be implemented — closed not planned after 22 days without delivery; the footer's `Parent issue:` line was empty, so every `/approved` hit a permanent `origin_unverified` hold (preflight comments 2026-12-29T07:54 and 14:15), and the work moved to #12545 — https://github.com/shubhodeep1/coding-workflows/issues/12544 (the empty-footer filing is fixed by PR 12550, merged 2026-12-30)
+- private:ff011075#1197 — creator not shown (metadata only) via not shown — merge with passing head checks — merged with head rollup FAILURE (1 commit, +60/-36); the metadata does not show the failing context or whether it was required — observation
+- private:ff011075#1208 — creator not shown (metadata only) via not shown — merge with passing head checks — merged with head rollup FAILURE (4 commits, +633/-77); failing context unknown — observation
+- private:ff011075#1214 — creator not shown (metadata only) via not shown — merge with passing head checks — merged with head rollup FAILURE (1 commit, +14/-36); failing context unknown — observation
+- private:ff011075#1217 — creator not shown (metadata only) via not shown — merge with passing head checks — merged with head rollup FAILURE (3 commits, +694/-13); failing context unknown — observation
+- private:97b772f2#7224 — creator not shown (metadata only) via not shown — merge with passing head checks — merged with head rollup FAILURE (7 commits, +2504, 29 files); failing context unknown — observation
+
+## Blocked Items
+- https://github.com/shubhodeep1/coding-workflows/issues/11851 — blocked since 2026-12-28T06:33:39Z — ai:plan-decision; latch stalled_pipeline:ai:plan-decision — Q9 is still held for a person by a keyword-guard hold that the plan autopilot keeps after #12397 narrowed the guard — AUD-004
+  - Body: "Auto-decided: none ... Waiting for you: Q9 (funds, trading behaviour, keys, wallets or accounts)". Q9 is a purely technical scope choice for the review-autofix plan.
+  - #12467's clarify-respond answer says "routing" now matches only money-qualified forms (`scripts/plan_autopilot.py:220-232`), merged through #12397 on 2026-12-28.
+  - `run_decisions` puts stored holds back in every run (`scripts/plan_autopilot.py:2262-2270`), and `_auto_decide_write` stores `human_only_ids` as never stripped (lines 2224-2227). So a guard change never releases an old hold.
+  - The audit recorded the operator step twice (cycle 1 on 2026-12-25, cycle 2 on 2026-12-28). There is still no member answer.
+- https://github.com/shubhodeep1/coding-workflows/issues/12281 — blocked since 2026-12-29T03:43:02Z — ai:awaiting-approval, ai:workflow-heal; latch stalled_pipeline:ai:awaiting-approval,ai:workflow-heal — the heal plan cannot make PR #12173's resolver pass, because the pass-only combined gate rejects a gate left `unverified` by budget timeouts on a 180-file selection — AUD-001
+  - The counterfactual hold comment (2026-12-27T15:27) gives `HEAL_COUNTERFACTUAL: FAIL`: PR #12173's own changes already selected 180 tests with 103 timeouts in its implement gate.
+  - `_resolver_combined_resolution_gate` maps any `unverified` to `prepush_unverified` (`scripts/review_conflict_resolve.sh:4887-4891`). On a repeat it parks (lines 4947-4962) and never looks at why the gate was unverified.
+  - The escalation notice (2026-12-29T03:43) says the issue closes as not planned after 3 days unless a maintainer replies `/approved` or `/reclarify`. That close will not remove the cause.
+- private:64eb8aad#1009 — blocked since 2026-12-27T06:36:27Z — latch stalled_pipeline:ai:plan-decision — a plan decision waits on a repository member (metadata only; the held questions are not visible) — observation
+- private:97b772f2#6137 — blocked since 2026-12-08T02:27:42Z — label ai:scope-blocked — the plan needs files outside the issue's granted scope, and only a trusted person can widen it (metadata only) — observation
+- private:d358a171#18 — blocked since 2026-02-03T20:39:12Z (about 330 days) — latch stalled_pr:conflict — open PR, CONFLICTING, 0 reviews; known blocked, no new evidence — observation
+
+## Fix Plans
+### AUD-001: The conflict resolver's combined gate treats a budget-only `unverified` pre-push result like an unknown one, so large selections can never pass
+- **Root cause:**
+  - The pre-push gate runs ranked units under a 15-minute default budget (`DEFAULT_TIMEOUT_MINUTES = 15`, `workflow-templates/.claude/hooks/prepush_affected_tests.py:128`).
+  - On a change to hub scripts the selection is 77 to 180 test files, so the budget runs out and the result is `unverified` with reason `timeout`, even when no test failed.
+  - `_resolver_combined_resolution_gate` (`scripts/review_conflict_resolve.sh:4887-4891`) only accepts `pass`. Every `unverified` becomes `prepush_unverified`, which retries once and then parks (lines 4947-4962).
+  - So a combined resolution on such a PR can never be committed. Heal #12281's plan, which only narrows the gate's base, still fails its own counterfactual check.
+- **Evidence:**
+  - https://github.com/shubhodeep1/coding-workflows/issues/12281: PR #12173 had 180 selected tests and 103 timeouts.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12480: 77 selected, 36 unverified, 32 not started; even `ruff`/`generate-check` show timeout.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12521: 119 selected, 74 unverified, 69 not started.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12550: ranks 1 and 2 not finished.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12493: editor exit 124, 34 unverified.
+- **Change:**
+  - In `scripts/review_conflict_resolve.sh`, in `_resolver_combined_resolution_gate` (lines 4870-4962), read the gate's result.json with the same safe reader as `_resolver_prepush_gate_detail_log` (lines 1820-1877). That reader already parses `status`, `unverified[].reason`, `not_run` and `selected`.
+  - Classify `unverified` as budget-only when every `unverified` entry has reason `timeout`, the result has no PR-caused failures, and the static/registry units passed.
+  - Map that case to a new reason token, for example `prepush_budget_only`. Check that the name is unique in the file and in the `RESOLVER_TERMINAL_PROV_REASON` allow-list at lines 542 and 601.
+  - Accept it, logging `RESOLVER_PROVENANCE_COMBINED outcome=accepted reason=prepush_budget_only selected=<n> not_run=<n>`, behind a new switch `RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED` (default `true`, §8).
+  - Keep rejecting every other unverified reason (`baseline_names_unreadable`, `container_rc_137`, `no_test_command`, and any mix with them).
+  - Add an `agents.d/` fragment under "Pre-push affected-test gate" and a changelog fragment.
+- **Tests:**
+  - In `tests/test_review_conflict_resolve_sandbox_only.py`, a result with only `timeout` entries and no failures is accepted and commits.
+  - A result with one `baseline_names_unreadable` or `container_rc_137` entry is still rejected as `prepush_unverified`.
+  - A result with a PR-caused failure is rejected as `prepush_fail`.
+  - With the switch `false`, today's behaviour stays: a budget-only result is still rejected.
+- **Expected saving:**
+  - Unblocks combined resolutions on hub-script PRs such as #12173.
+  - Ends the retry, park and heal chain for this reason (#12281, and the recurring `conflict_resolver_combined_unverified` heals).
+- **Risk:**
+  - A resolution that breaks a test the gate never reached lands on the PR branch.
+  - The merge-base-sync comments on PRs 12480, 12479 and 12550 say the merge waits for final CI on the combined tree, which still runs the full suite. The orchestrator should confirm that every merge path requires that final CI before shipping (§6).
+- **Existing tracking:**
+  - https://github.com/shubhodeep1/coding-workflows/issues/12281 covers only scoping the gate to the resolution. Its counterfactual check shows that is not enough.
+  - The previous report's AUD-001 (shared 512 MiB `/tmp`, `baseline_names_unreadable`) is a different cause. It is cited, not re-planned, for PRs 12493, 12517, 12520 and 12479.
+
+### AUD-002: The pipeline watchdog files a heal report for a repeated `origin_unverified` approval refusal that no code change can clear
+- **Root cause:**
+  - In kind 9, `APPROVAL_OWNER_REASONS` (`scripts/pipeline_watchdog.py:297-298`) does not include `origin_unverified`. The watchdog therefore retries the approval once, which is correct for a source that was temporarily unreadable.
+  - When the preflight refuses that retry with the same reason, lines 729-731 set `force_heal`, and heal intake files a workflow-heal issue.
+  - `check_origin_chain` (`scripts/files_touched_scope_guard.py:567-569`) returns `origin_unverified` at once for an unnamed footer. The preflight text says this "keeps this hold for good" (`scripts/implement_approval_hold_preflight.sh:151-153`).
+  - The only fix is a person re-filing the work or correcting the footer, so the heal can only end as "build nothing".
+- **Evidence:**
+  - https://github.com/shubhodeep1/coding-workflows/issues/12541: heal closed with the build-nothing decision.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12542: the re-file, also closed as build nothing.
+  - https://github.com/shubhodeep1/coding-workflows/issues/10830: preflight refusals at 07:54 and 14:15 on 2026-12-29, then a person replaced it with #12545.
+- **Change:**
+  - In `scripts/pipeline_watchdog.py`, kind 9 block, lines 714-732: when `refused == "origin_unverified"` and `newest is not original`, return a kind-6 person entry. Use the same shape as line 717, with reason `approval_hold_origin_unverified`, instead of setting `force_heal`.
+  - The first retry stays as it is, so a temporary API failure still gets its one retry.
+  - Update the comment at lines 295-296, and add an `agents.d/` fragment.
+- **Tests:**
+  - In `tests/test_pipeline_watchdog.py`, a retry refused again with `origin_unverified` yields kind 6, waits on person, and has no `force_heal`.
+  - The first `origin_unverified` refusal still yields kind 9 `retry_approval`.
+  - Other reasons that are not owner-only still set `force_heal` after a refused retry.
+  - The #11279 precedent test must be reviewed and updated to the new routing.
+- **Expected saving:** one heal issue plus one or two clarify-respond runs per occurrence. #12544 (PR 12550) reduces how often new empty footers appear, but issues already filed with empty footers still reach this path.
+- **Risk:**
+  - A source that stays unreadable for a long time (a long API outage) goes to a person instead of a heal. A heal could not fix that either.
+  - This reverses the "left out on purpose" choice that the #12541 and #12542 auto-answers cite, so the orchestrator should check the intent recorded in `tests/test_pipeline_watchdog.py` first.
+- **Existing tracking:**
+  - #12543 fixes the re-file of build-nothing heals, which is a separate symptom.
+  - #12544 fixes the empty-footer source.
+  - Neither changes the watchdog routing.
+
+### AUD-003: Audit fix filing files plans from older reports without checking whether the cause was fixed in the meantime
+- **Root cause:**
+  - `file_issues` (`scripts/issue_pr_audit_act.py:440-476`) files every untracked plan of every unfiled report, newest first. It checks only the fingerprint markers and the open-backlog cap.
+  - A plan held back by the cap is filed days later with no re-check. AUD-004 of the 2026-12-25 report was filed on 2026-12-29, after #12397 had delivered it.
+- **Evidence:** https://github.com/shubhodeep1/coding-workflows/issues/12467. Clarify-respond found both parts of the plan already on main.
+- **Change:**
+  - In `scripts/issue_pr_audit_act.py`, before the create at line 454, for plans from a report older than the current run's report, collect the plan's `evidence_refs` (line 236).
+  - Fetch them with one aliased GraphQL query per run for all pending plans (§14): connected and cross-referenced merged PRs after the report date.
+  - When a PR merged after the report date names an evidence item, record a new outcome, for example `superseded` (add it to `OUTCOMES`), with `pr=<n>` in the `ISSUE_PR_AUDIT_ACT op=file_issue` log line, and count the plan toward report completion.
+  - If the query fails, file as today (fail open).
+  - Document the batching contract in the module docstring.
+- **Tests:**
+  - In `tests/test_issue_pr_audit_act.py`, a plan whose evidence item was referenced by a PR merged after the report date is `superseded` and not created.
+  - A same-day report's plans are filed without the query.
+  - A query failure falls back to filing.
+  - The report is marked complete when its only non-filed plan is `superseded`.
+- **Expected saving:** one fix issue and one clarify-respond run per stale plan. #12467 cost a clarify cycle and a close.
+- **Risk:**
+  - A PR that only partly fixed the cause suppresses the plan.
+  - The next audit re-plans the cause if the symptom still shows, so the miss is bounded to one day.
+- **Existing tracking:** none.
+
+### AUD-004: The plan autopilot never releases a keyword-guard hold after the guard changes
+- **Root cause:**
+  - `run_decisions` merges stored holds (`human_only_open` and `human_only_ids`) into `declared_human` on every run while the question text is unchanged (`scripts/plan_autopilot.py:2262-2270`). `_auto_decide_write` keeps `human_only_ids` forever (lines 2224-2227).
+  - The stored set does not record whether a hold came from the model's `human_only` tag, which is kept sticky for #10848, or from the deterministic `HUMAN_ONLY_GUARD_RE` (lines 226-232).
+  - So when #12397 narrowed the guard, the old Q9 hold on #11851 stayed.
+- **Evidence:** https://github.com/shubhodeep1/coding-workflows/issues/11851, still waiting for a person on Q9; https://github.com/shubhodeep1/coding-workflows/issues/12467 (comment of 2026-12-29T06:42 on the #12397 narrowing).
+- **Change:**
+  - In `scripts/plan_autopilot.py`, store the guard-origin hold ids in a new state field, for example `guard_hold_ids` (check it is unique among the fields listed at line 1084).
+  - Record it next to `human_only_ids` in `_auto_decide_write` (lines 2220-2229), and carry it in the `run_collect` field copy (line 1084).
+  - In `run_decisions` (lines 2262-2270), re-run `HUMAN_ONLY_GUARD_RE` on each guard-only held question that the model did not tag. Drop the hold when the current guard no longer matches, and log `PLAN_AUTOPILOT guard_hold_released qid=<Q>`.
+  - Model-tag holds and member-answered questions stay sticky.
+  - State without the new field keeps today's behaviour (fail closed).
+- **Tests:**
+  - In `tests/test_plan_autopilot.py`, a stored guard-only hold whose text no longer matches the guard is released and auto-decided.
+  - A model-tagged hold stays.
+  - A question that still matches, for example "position sizing for the BTC ladder", stays held.
+  - Older state without `guard_hold_ids` releases nothing.
+- **Expected saving:** removes person waits on open decision issues held only by a guard term that has since been removed. #11851 has waited 2 days after the fix, and 2 operator steps were recorded with no effect.
+- **Risk:** a guard change that wrongly drops a money term would also release old holds. The guard is deterministic and reviewed code, and the model tag stays as an independent control (§6).
+- **Existing tracking:** none. https://github.com/shubhodeep1/coding-workflows/issues/12467 (closed) addressed the guard pattern, not the sticky stored hold.
+
+### AUD-005: Tier-1 `merged_acceptance_unmet` flags merges that the pipeline makes on purpose with green CI
+- **Root cause:**
+  - Since #11779, `ai:acceptance-unmet` is advisory and never a merge gate (`scripts/pr_checks_lib.sh:9008`, `scripts/merge_controller.py:320`, `scripts/review_merge_train.sh:3321`, `:4362`).
+  - The tier-1 rule added by #12464 (`scripts/issue_pr_audit.py:1386-1394`) flags every merged PR that carries the label at merge, whatever the close-time rollup or the gate's caused-failure count.
+  - This run, all 8 coding-workflows cases merged with rollup SUCCESS and "Failures caused by this change: 0". 19 private cases show the same SUCCESS rollup.
+- **Evidence:**
+  - coding-workflows: https://github.com/shubhodeep1/coding-workflows/pull/12480, https://github.com/shubhodeep1/coding-workflows/pull/12493, https://github.com/shubhodeep1/coding-workflows/pull/12506, https://github.com/shubhodeep1/coding-workflows/pull/12517, https://github.com/shubhodeep1/coding-workflows/pull/12520, https://github.com/shubhodeep1/coding-workflows/pull/12521, https://github.com/shubhodeep1/coding-workflows/pull/12516, https://github.com/shubhodeep1/coding-workflows/pull/12550.
+  - private: private:97b772f2#7213, #7214, #7222, #7220, #7229, #7228, #7230, #7223, #7238, #7243, #7245, #7244, #7248, #7252, #7260, #7262, #7269, #7271, #7275.
+- **Change:**
+  - In `scripts/issue_pr_audit.py` lines 1386-1394, keep `merged_acceptance_unmet` only when one of these holds:
+    - the close-time status rollup is not SUCCESS;
+    - the PR body's pre-push gate summary has a non-zero "Failures caused by this change" count;
+    - that line is missing.
+  - The rollup is already in the item stats, and the body is already fetched. No new API call.
+  - Exempted items go to their clean category as today.
+- **Tests:**
+  - In `tests/test_issue_pr_audit.py`, a merged PR with the label, rollup SUCCESS and zero caused failures is not flagged.
+  - Rollup FAILURE or PENDING with the label is flagged.
+  - A non-zero caused-failure count is flagged.
+  - A body without a gate summary is flagged, so the rule fails toward flagging.
+- **Expected saving:** about 27 fewer deep reviews per day at this run's volume.
+- **Risk:**
+  - A done-check test that fails on the head without being counted as caused (for example inherited) is no longer flagged.
+  - The clean sample still covers these merges.
+- **Existing tracking:** #12464 added the rule (AUD-004 of an earlier report). This plan narrows it and does not remove it.
+
+## Observations
+- The merged private PRs with rollup FAILURE (private:ff011075#1197, #1208, #1214, #1217, private:97b772f2#7224) cannot be judged from metadata. The failing context may be a consumer's own check that is not required. The previous report's AUD-003 (tier-1 flagging of this case) now works as intended.
+- private:97b772f2#7249 and #7250 are open issues with duplicate titles. Metadata alone cannot show whether they are true duplicates. The other duplicate-title private items look like recurring workflow-update or chore titles, for example private:64eb8aad#1096 and private:ff011075#1194, which have identical +263/-47 across 22 files.
+- https://github.com/shubhodeep1/coding-workflows/issues/12072: the consumer binance-blessings ran an older pin (24fd6e1d) when its `RB_JUDGE` fallback was refused with `no_credential`. The fix (#12063) reached consumers in stable v1.51.0. There is nothing more to plan.
+
+## Clean Items
+- Clean counts:
+  - ai_implement_pr_clean: 51
+  - auto_update_workflows_f0c2a32c745e_pr_clean: 4
+  - ci_budget_watch_issue_clean: 1
+  - generated_chore_clean: 8
+  - human_issue_clean: 47
+  - human_pr_clean: 30
+  - orchestrator_issue_clean: 33
+  - orchestrator_pr_clean: 5
+  - release_gate_fixture_clean: 18
+  - unblock_judge_issue_clean: 1
+  - workflow_heal_shubhodeep1_issue_clean: 2
+- Sample verdicts: all fine, and tier-1 missed nothing.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12241: orchestrator final PR; one resolver provenance failure, then validated and merged.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12484 and https://github.com/shubhodeep1/coding-workflows/issues/12502: delivered.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12511: gate pass, acceptance met.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12508: delivered.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12567: nightly status chore.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12569: E2E smoke canary, closed by its harness.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12555: sub-issue marked `ai:done`, waiting for the integration close.
+  - private:ff011075#1206 and private:ff011075#1219: fine.
+- Reviewed — no issue:
+  - https://github.com/shubhodeep1/coding-workflows/pull/12285: review churn from the designed `.claude` live-copy hold; the previous report's AUD-002 covers the stall-recovery part.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12360: tracking issue, label churn is normal.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12072: closed after the dependency release #12063.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12239: tracking issue.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12480: advisory acceptance label, CI green; AUD-005.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12493: AUD-005; the `/tmp` failures are the previous AUD-001.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12506: AUD-005.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12517: AUD-005.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12520: AUD-005.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12521: AUD-005.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12516: AUD-005; its red-on-base tests passed on base, which is advisory only.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12526: designed forward-merge title.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12479: the live-copy parity failure was released by `/release-claude-live`, and CI was green at merge.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12550: AUD-005.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12501: tracking issue.
+  - https://github.com/shubhodeep1/coding-workflows/pull/11876: final PR of a 7-wave project.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11872: tracking issue, validated.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12537: open and in progress; its gate ended with `container_rc_137`.
+  - private, metadata only:
+    - private:64eb8aad#1096, private:64eb8aad#1098
+    - private:ff011075#1118, private:ff011075#1194, private:ff011075#1196, private:ff011075#1203, private:ff011075#1200, private:ff011075#1212, private:ff011075#1205, private:ff011075#1218
+    - private:97b772f2#7213, private:97b772f2#7214, private:97b772f2#7222, private:97b772f2#7220, private:97b772f2#7229, private:97b772f2#7231, private:97b772f2#7228, private:97b772f2#6424, private:97b772f2#6425, private:97b772f2#7230, private:97b772f2#7236
+    - private:97b772f2#7223, private:97b772f2#7238, private:97b772f2#7243, private:97b772f2#7245, private:97b772f2#7244, private:97b772f2#6935, private:97b772f2#7249, private:97b772f2#7250, private:97b772f2#7248, private:97b772f2#7252
+    - private:97b772f2#7257, private:97b772f2#7259, private:97b772f2#7260, private:97b772f2#7264, private:97b772f2#7263, private:97b772f2#7262, private:97b772f2#7269, private:97b772f2#7256, private:97b772f2#7258, private:97b772f2#7271
+    - private:97b772f2#7272, private:97b772f2#7266, private:97b772f2#7276, private:97b772f2#7275, private:97b772f2#7234
+
+## Actions
+- https://github.com/shubhodeep1/coding-workflows/issues/11851 — fix_issue — pipeline_defect — AUD-004 — Q9 is held by a stored keyword-guard hold that the plan autopilot never re-checks after the guard was narrowed by #12397; two operator steps were recorded with no answer.
+- https://github.com/shubhodeep1/coding-workflows/issues/12281 — fix_issue — pipeline_defect — AUD-001 — The heal plan fails its counterfactual: the resolver's pass-only combined gate rejects a budget-only unverified gate on a 180-file selection, so narrowing the gate cannot make PR 12173 pass.
+- private:64eb8aad#1009 — operator_step — operator_action — none — A plan-decision issue waits on a repository member since 2026-12-27; metadata only, so the held questions cannot be checked for a pipeline-side release.
+- private:97b772f2#6137 — approval_step — safety_gate — none — The issue carries ai:scope-blocked since 2026-12-08: the plan needs files outside its granted scope, which only a trusted person can widen.
+
+## Metrics Appendix
+
+- API calls: rest=130 graphql=16 failed=0
+- Items in window: 273; flagged: 73; deep-reviewed: 73; blocked: 5
+- Left out at the model input size cap: new blocked 0; flagged 0; clean sample 0; known blocked 0
+- Open earlier audit report PRs (window re-read): 0
+- Queued behind the work-in-progress cap (not blocked): 0
+- Actions: actions=4 actions_dropped=0
+- engine rc: 0
+- model attempt: 1
+- model cost: unavailable
+- model seconds: 422
+- model tokens: unavailable

@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **The workflow log collector now records the auto-merge check wait and merge-detect errors.** `scripts/collect_workflow_logs.py` reads the last `AUTOFIX_AUTO_MERGE_CHECKS` line of a trusted run (with or without the `::warning::` prefix) into `auto_merge_wait` (`outcome`, `waited_s`, optional `reason`, `ci_state`; no head SHA or check names), and the last `MERGE_DETECT_RESULT` line into `merge_detect_result` (`outcome`, `rc`, `line`). Values are allowlist-checked, an invalid last line drops the field, and cached rows are revalidated on every reuse. A failed "Detect merge conflicts" step now gets `root_failure_class=merge_detect_error` in place of the summary default `clean_review_no_commit`; any other class still wins. `scripts/analyze_workflow_logs.py` passes both fields to the analysis context. There are no new log lines, API calls or settings, and the auto-merge wait itself is unchanged.
+
+Refs #12628
