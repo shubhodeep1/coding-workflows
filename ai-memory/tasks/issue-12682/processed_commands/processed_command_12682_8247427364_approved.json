@@ -5,13 +5,28 @@
   "entry_id": "processed_command_12682_8247427364_approved",
   "issue_number": 12682,
   "metadata": {
+    "branch": "ai/issue-12682",
+    "changed_files": [
+      "agents.d/12682-plan-autopilot-own-maintenance-skip.md",
+      "changelog.d/12682-plan-autopilot-own-maintenance-skip.md",
+      "prompts/_templates/mode-plan-audit.txt",
+      "prompts/mode-plan-audit.txt",
+      "scripts/plan_autopilot.py",
+      "tests/test_plan_audit_prompt_contract.py",
+      "tests/test_plan_autopilot.py"
+    ],
+    "issue_number": 12682,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12682",
+    "pr_number": 12688,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12688",
+    "run_attempt": "1",
+    "run_id": "52922398552",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52922398552"
   },
   "run_attempt": 1,
   "run_id": "52922398552",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-31T07:21:24Z",
+  "status": "completed",
+  "timestamp": "2026-12-31T07:29:20Z",
   "workflow": "implement"
 }
