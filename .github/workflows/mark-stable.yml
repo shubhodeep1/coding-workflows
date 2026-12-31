@@ -139,11 +139,16 @@ jobs:
     outputs:
       version: ${{ steps.resolve.outputs.version }}
     steps:
+      # Issue #12640: never `fetch-depth: 0` here. It fetches every branch and
+      # tag (thousands of branches, among them the large ai-memory branch) and
+      # took 253-472 s per checkout. A depth above 0 fetches only the requested
+      # ref, and 1000000 is that ref's whole history (not shallow).
       - name: Checkout repository
         uses: actions/checkout@v7
+        timeout-minutes: 5
         with:
           ref: ${{ needs.source.outputs.branch }}
-          fetch-depth: 0
+          fetch-depth: 1000000
           fetch-tags: true
 
       - name: Resolve version tag
@@ -175,7 +180,8 @@ jobs:
           # instead of being swallowed by the retry warning.
           fetch_attempt=1
           while [ "$fetch_attempt" -le 3 ]; do
-            if git fetch --tags --force origin 2>/tmp/_git_fetch_err; then
+            # Explicit tag refspec: a bare `--tags` also fetches every branch (#12640).
+            if git fetch --force origin '+refs/tags/*:refs/tags/*' 2>/tmp/_git_fetch_err; then
               break
             fi
             if [ "$fetch_attempt" -eq 3 ]; then
@@ -677,11 +683,17 @@ jobs:
             exit 1
           fi
 
+      # Issue #12640: never `fetch-depth: 0` here. It fetches every branch and
+      # tag (thousands of branches, among them the large ai-memory branch) and
+      # took 253-472 s per checkout. A depth above 0 fetches only the requested
+      # ref, and 1000000 is that ref's whole history (not shallow).
       - name: Checkout repository
         uses: actions/checkout@v7
+        timeout-minutes: 5
         with:
           ref: ${{ needs.source.outputs.branch }}
-          fetch-depth: 0
+          fetch-depth: 1000000
+          fetch-tags: true
 
       - name: Validate existing version tag
         run: |
@@ -781,13 +793,19 @@ jobs:
       group: stable-release-${{ github.repository }}
       cancel-in-progress: false
     steps:
+      # Issue #12640: never `fetch-depth: 0` here. It fetches every branch and
+      # tag (thousands of branches, among them the large ai-memory branch) and
+      # took 253-472 s per checkout. A depth above 0 fetches only the requested
+      # ref, and 1000000 is that ref's whole history (not shallow).
       - name: Checkout source branch
         uses: actions/checkout@v7
+        timeout-minutes: 5
         with:
           # The dispatched commit, not the branch name: the branch may move
           # while the test jobs run, and only the dispatched commit was tested.
           ref: ${{ github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1000000
+          fetch-tags: true
           token: ${{ secrets.GH_PAT || github.token }}
 
       - name: Record the tested commit
