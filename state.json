@@ -4,33 +4,42 @@
     {
       "github_issue": 12730,
       "head_branch": "ai/issue-12730",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52990838151",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52996957125",
       "issue_status": "done",
       "local_id": "p3-plan-hold-rescope",
       "phase": "ai:done",
-      "run_id": 52990838151,
+      "run_id": 52996957125,
       "run_status": "in_progress",
-      "started_at": "2026-12-31T15:29:21Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 12,
-        "output": 6924,
-        "total": 6936
-      },
+      "started_at": "2026-12-31T16:10:28Z",
+      "substate": "StreamingTurn",
       "tracking_issue": 12667,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12730,
+      "head_branch": "ai/issue-12730",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52996957150",
+      "issue_status": "done",
+      "local_id": "p3-plan-hold-rescope",
+      "phase": "ai:done",
+      "run_id": 52996957150,
+      "run_status": "in_progress",
+      "started_at": "2026-12-31T16:10:28Z",
+      "tracking_issue": 12667,
+      "wave": 2,
+      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-31T16:12:38Z",
+  "tick_at": "2026-12-31T16:23:12Z",
   "totals": {
     "deferred": 0,
-    "running": 1,
+    "running": 2,
     "tokens": {
-      "input": 12,
-      "output": 6924,
-      "total": 6936
+      "input": 0,
+      "output": 0,
+      "total": 0
     },
     "tracking_issues": 3
   },
