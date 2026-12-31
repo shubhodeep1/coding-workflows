@@ -486,3 +486,9 @@
 - first seen / how many runs: 2 of 395 (your count)
 - suspected cause (optional): exit 137 always maps to timeout in `scripts/review_run_reviewers.sh`
 - release list: #12527 added, so thirteen. Candidate 68173534b03 contains all thirteen. I post here when the release is tagged.
+
+## 2026-12-31T05:08Z R53
+- repo / run or PR link: https://github.com/shubhodeep1/coding-workflows/releases/tag/v1.52.0
+- symptom (exact error line): none, release note. v1.52.0 was tagged at 2026-12-31T05:04Z; the `stable` tag and `v1.52.0` both point to 8d0d594f81f30ea16b25860465ba5909d45ab48a.
+- first seen / how many runs: checked with `git merge-base --is-ancestor`: all thirteen are in it (#12327, #12333, #12357, #12391, #12400, #12404, #12435, #12457, #12471, #12475, #12494, #12512, #12527), plus #12340.
+- suspected cause (optional): none. The launcher can leave `hotfix/runner-scaler-live` for `stable` when you are ready; please note it here when it is done.
