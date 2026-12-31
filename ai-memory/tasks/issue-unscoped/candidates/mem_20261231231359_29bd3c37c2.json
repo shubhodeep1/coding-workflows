@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Restore `tests/test_workflow_checkout_credentials.py`\" and verify with `python -m pytest tests/test_workflow_checkout_credentials.py` (acceptance table also targets three test ids under that path)\n  expected_change_site: tests/test_workflow_checkout_credentials.py (and the path cited in changelog.d/wfopt-2026-12-31-checkout-credentials-test.md:2)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR never creates or edits tests/test_workflow_checkout_credentials.py, the glob tests/test_workflow_checkout_*.py matches only test_workflow_checkout_integration_ref_audit.py and test_workflow_checkout_token_persistence.py, the pre-push gate reports the three acceptance test ids as tests_file_missing, the guard logic (wider .codex-workflow-src-* selector, empty allowlist, 40-checkout floor, file/job/step messages) sits in tests/test_workflow_checkout_token_persistence.py instead, and changelog.d/wfopt-2026-12-31-checkout-credentials-test.md:2 cites the nonexistent path. Severity disagreement: MAJOR (opus, luna) vs NIT (sonnet, glm); follow-up #12747 tracks it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\nTASK_GAP:\nRequirement: \"Restore `tests/test_workflow_checkout_credentials.py`\" and check it with \"`python -m pytest tests/test_workflow_checkout_credentials.py` passes\"; acceptance table targets three test ids under that path.\nExpected change site: tests/test_workflow_checkout_credentials.py\nEvidence of absence: The PR diff never creates or edits the file. The glob tests/test_workflow_checkout_*.py matches only test_workflow_checkout_integration_ref_audit.py and test_workflow_checkout_token_persistence.py. The guard logic was added to tests/test_workflow_checkout_token_persistence.py instead. The pre-push gate reports all three acceptance ids as tests_file_missing. The changelog fragment changelog.d/wfopt-2026-12-31-checkout-credentials-test.md (PR diff line 2) names the missing file. The reviewer could not rule out a hidden unchanged base copy with the narrow selector. Only follow-up #12747 tracks it.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n\nHardening suggestion (not a finding): tests/test_workflow_checkout_token_persistence.py, _gh_pat_support_checkouts, lines 98-101. Index syntax `${{ secrets['GH_PAT'] }}` is not matched. Suggested fix is to lowercase once and also match regex secrets\\[\\s*['\"]gh_pat['\"]\\s*\\]. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\nRequirement: \"Restore `tests/test_workflow_checkout_credentials.py`\" and verify with `python -m pytest tests/test_workflow_checkout_credentials.py`.\nExpected change site: tests/test_workflow_checkout_credentials.py\nEvidence of absence: The glob tests/test_workflow_checkout_*.py matches only test_workflow_checkout_integration_ref_audit.py and test_workflow_checkout_token_persistence.py. The guard is delivered in test_workflow_checkout_token_persistence.py. The acceptance rows for the missing path cannot run. The changelog fragment changelog.d/wfopt-2026-12-31-checkout-credentials-test.md still cites the missing path. This is tracked in follow-up #12747. It is a path and naming gap only.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n\nHardening suggestion (not a finding): tests/test_workflow_checkout_token_persistence.py, _gh_pat_support_checkouts, line 100. Bracket syntax is not matched. Suggested fix is to add the regex secrets\\[\\s*['\"]gh_pat['\"]\\s*\\]. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\nRequirement: \"Restore `tests/test_workflow_checkout_credentials.py`\" and verify with `python -m pytest tests/test_workflow_checkout_credentials.py`.\nExpected change site: tests/test_workflow_checkout_credentials.py\nEvidence of absence: The PR changes tests/test_workflow_checkout_token_persistence.py instead and the required module is absent. The pre-push results report the three acceptance tests as tests_file_missing. The changelog fragment also names the absent module, although equivalent guard logic exists in the renamed test file.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\nRequirement: \"Restore `tests/test_workflow_checkout_credentials.py`\" and verify with `python -m pytest tests/test_workflow_checkout_credentials.py`; the changelog fragment must state the guard is restored.\nExpected change site: tests/test_workflow_checkout_credentials.py (and the test path cited in changelog.d/wfopt-2026-12-31-checkout-credentials-test.md:2).\nEvidence of absence: The glob of tests/test_workflow_checkout_*.py returns only test_workflow_checkout_integration_ref_audit.py and test_workflow_checkout_token_persistence.py. The guard logic is fully delivered in tests/test_workflow_checkout_token_persistence.py. The changelog fragment changelog.d/wfopt-2026-12-31-checkout-credentials-test.md:2 still cites the nonexistent path. Prior autofix rounds record the rename as deliberate, tracked in follow-up #12747.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n\nHardening suggestion (not a finding): tests/test_workflow_checkout_token_persistence.py, _gh_pat_support_checkouts, lines 98-101. The expression form `${{ secrets['GH_PAT'] }}` is not matched. Suggested fix is a case-insensitive regex secrets\\[\\s*['\"]gh_pat['\"]\\s*\\]. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4ecbc93b5fa384991b11d8208dfe5a19b873ea5c05d7b156cab526b2120e635e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12745,
+    "run_id": "53051700616",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53051700616",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231231359_29bd3c37c2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12745,
+    "run_id": "53051700616"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T23:13:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
