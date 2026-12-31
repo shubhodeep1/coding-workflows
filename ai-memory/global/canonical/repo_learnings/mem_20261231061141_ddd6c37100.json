@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "PRs that touched `.github/workflows/implement.yml`, `plan.yml` or `orchestrate_poll.yml` also added tests such as `test_implement_noop_handler_contract.py`, `test_plan_autopilot_workflow_contract.py` and `test_plan_superseded_merged_pr_workflow.py`. These tests pin workflow structure and the behavior of the scripts the workflow calls. Plans that change workflow YAML should include the matching contract test.",
+  "fingerprint": "542b496078856b9ac78e27852b42799bc2f34e757eee79d234a71a1aa4b41faa",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52913384511",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52913384511",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12597",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12631",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12633",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12635",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12637",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12612",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12632",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12634",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12636",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12638"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261231061141_ddd6c37100",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Workflow, script and test changes ship together. A change to a workflow or script comes with a contract test under tests/ that is named for the area and ends in `_contract.py` or `_workflow.py`.",
+  "timestamps": {
+    "created_at": "2026-12-31T06:11:41Z",
+    "promoted_at": "2026-12-31T06:12:27Z",
+    "superseded_at": null
+  }
+}
