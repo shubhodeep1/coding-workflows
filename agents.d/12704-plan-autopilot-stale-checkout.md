@@ -33,7 +33,12 @@ command a person runs by hand and never counts), and no `type=User` account
 left a review comment. A review comment by the pipeline login counts as a
 person's too (it can be a person's account), unless it starts with the
 pipeline's thread-resolution marker `PIPELINE_REVIEW_REPLY_MARKER`
-(`<!-- ai-autofix-review-resolution:`). The closed PR is
+(`<!-- ai-autofix-review-resolution:`). GitHub's update-branch merge from
+the review pipeline's base sync (`PUT pulls/{n}/update-branch` in
+`scripts/pr_checks_lib.sh`) also counts as the pipeline's: verified, two
+parents, committer `UPDATE_BRANCH_COMMITTER_LOGIN` (`web-flow`), author the
+pipeline login, first line exactly `Merge branch '<default>' into <head ref>`;
+the same merge by any other author never counts. The closed PR is
 removed from the gate's `open_prs`; a stored record with no maintenance PR
 open is removed. `run_apply` reads the tip a second time right before the
 push and drops the result the same way. The first observation is kept in the status issue's state marker as

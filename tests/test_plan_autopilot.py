@@ -2986,3 +2986,38 @@ def test_gate_drops_conflict_record_when_no_maintenance_pr_is_open(tmp_path: Pat
 	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
 	assert out["proceed"] is True and out[pa.MAINTENANCE_CONFLICT_KEY] is None
 	assert pa.MAINTENANCE_CONFLICT_KEY not in pa.next_state({"gate": out}, NOW)
+
+
+def _update_branch_commit(author: str = PIPELINE_LOGIN, committer: str = "web-flow", subject: str = "Merge branch 'main' into ai/plan-autopilot-20261125-abcdef0", parents: int = 2, verified: bool = True) -> dict[str, Any]:
+	# How GitHub lists the merge commit PUT pulls/{n}/update-branch writes.
+	return {
+		"author": {"login": author},
+		"committer": {"login": committer},
+		"parents": [{"sha": str(i) * 40} for i in range(parents)],
+		"commit": {"message": subject, "verification": {"verified": verified}},
+	}
+
+
+def test_gate_closes_conflicting_pr_with_pipeline_update_branch_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# Issue #12704: the review pipeline's base sync merges main into the PR.
+	fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=[_bot_commit(), _update_branch_commit()]))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
+	assert (out["proceed"], out["reason"]) == (True, "idle")
+	assert ("PATCH", "repos/o/r/pulls/9", {"state": "closed"}) in _writes(fake)
+	for index, foreign in enumerate((
+		# A person's "Update branch" click.
+		_update_branch_commit(author="alice"),
+		# Not committed by GitHub.
+		_update_branch_commit(committer=PIPELINE_LOGIN),
+		# Another subject, another base, or a non-merge commit.
+		_update_branch_commit(subject="Merge branch 'dev' into ai/plan-autopilot-20261125-abcdef0"),
+		_update_branch_commit(subject="Merge branch 'main' into ai/plan-autopilot-20261125-abcdef0 and more"),
+		_update_branch_commit(parents=1),
+		# An unverified signature.
+		_update_branch_commit(verified=False),
+	)):
+		fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=[_bot_commit(), foreign]))
+		monkeypatch.setattr(pa, "gh_api", fake)
+		out = pa.run_gate("o/r", _workdir(tmp_path / f"foreign{index}"), 24, NOW)
+		assert (out["reason"], out["save_marker"]) == ("maintenance_pr_open", True) and _writes(fake) == [], foreign

@@ -245,6 +245,16 @@ PIPELINE_RESOLVE_COMMIT_SUBJECT = "[ai-merge-resolve] resolve merge conflicts"
 # login included (it can be a person's account), counts as a person's.
 PIPELINE_REVIEW_REPLY_MARKER = "<!-- ai-autofix-review-resolution:"
 BOT_COMMIT_LOGIN = "github-actions[bot]"
+# The review pipeline's merge-freshness gate (scripts/pr_checks_lib.sh,
+# _pr_base_sync_for_fresh_ci) calls PUT pulls/{n}/update-branch, which makes
+# GitHub write a verified two-parent merge commit committed by this login,
+# authored by the account whose token asked for it, with the first line
+# "Merge branch '<default>' into <head ref>". The conflicting-PR close accepts
+# such a commit only with all of these properties and the pipeline login as
+# author. Residual: the web UI's "Update branch" button or conflict editor
+# used from the pipeline login's own account looks the same; the close keeps
+# the branch, so it can be undone.
+UPDATE_BRANCH_COMMITTER_LOGIN = "web-flow"
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 # Issue #12682: at most this many commits since the last audit are looked up
 # for the own_maintenance_only gate skip; more commits run the audit.
@@ -1433,8 +1443,11 @@ def _maintenance_pr_conflict(repo: str, pr: dict[str, Any], prior_state: dict[st
 	MAINTENANCE_CONFLICT_MIN_SECONDS apart on the same head SHA, every commit
 	is a pipeline or github-actions[bot] commit with one of the autopilot's
 	subjects or a review autofix commit (null GitHub author and committer,
-	PIPELINE_FIX_COMMIT_EMAILS, PIPELINE_FIX_COMMIT_SUBJECT), and no person
-	left a review comment. A review comment by the pipeline login counts as
+	PIPELINE_FIX_COMMIT_EMAILS, PIPELINE_FIX_COMMIT_SUBJECT) or GitHub's
+	update-branch merge asked for by the pipeline login (verified, two
+	parents, UPDATE_BRANCH_COMMITTER_LOGIN committer, the exact "Merge branch
+	'<default>' into <head ref>" first line), and no person left a review
+	comment. A review comment by the pipeline login counts as
 	a person's unless it is a pipeline thread-resolution reply
 	(PIPELINE_REVIEW_REPLY_MARKER), because the pipeline login can be a
 	person's account. mergeable=null is no observation. The branch is never
@@ -1474,6 +1487,9 @@ def _maintenance_pr_conflict(repo: str, pr: dict[str, Any], prior_state: dict[st
 		return {"close": False, "save_marker": False}
 	allowed = {login, BOT_COMMIT_LOGIN}
 	subjects = set(MAINTENANCE_COMMIT_SUBJECTS.values())
+	head_ref = str((pr.get("head") or {}).get("ref") or "") if isinstance(pr.get("head"), dict) else ""
+	base_name = _default_branch()
+	update_merge_subject = f"Merge branch '{base_name}' into {head_ref}" if valid_branch(head_ref) else ""
 	commits = gh_list(f"repos/{repo}/pulls/{number}/commits")
 	own_commits = bool(commits)
 	for commit in commits:
@@ -1481,6 +1497,19 @@ def _maintenance_pr_conflict(repo: str, pr: dict[str, Any], prior_state: dict[st
 		message = str(git_commit.get("message") or "")
 		subject = (message.splitlines() or [""])[0].strip()
 		people = [commit.get("author"), commit.get("committer")]
+		parents = commit.get("parents") if isinstance(commit.get("parents"), list) else []
+		verification = git_commit.get("verification") if isinstance(git_commit.get("verification"), dict) else {}
+		if (
+			update_merge_subject
+			and subject == update_merge_subject
+			and len(parents) == 2
+			and verification.get("verified") is True
+			and isinstance(people[0], dict) and str(people[0].get("login") or "") == login
+			and isinstance(people[1], dict) and str(people[1].get("login") or "") == UPDATE_BRANCH_COMMITTER_LOGIN
+		):
+			# GitHub's update-branch merge asked for by the pipeline (see
+			# UPDATE_BRANCH_COMMITTER_LOGIN).
+			continue
 		if all(p is None for p in people):
 			# A review autofix commit: linked to no account (see
 			# PIPELINE_FIX_COMMIT_EMAILS).
