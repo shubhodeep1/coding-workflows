@@ -204,6 +204,53 @@ def test_tracking_url_and_processed_report_count_as_tracked(tmp_path: Path) -> N
 	assert all("tracked plan" not in line and "new plan" not in line for line in logs)
 
 
+def test_tracking_field_starting_with_none_files_the_plan(tmp_path: Path) -> None:
+	"""#12669: `none. <url> (closed)` and a bare `None` name no tracker, so the plan is filed."""
+	text = _report(["closed tracker plan", "bare none plan"], tracking={
+		1: f"none. https://github.com/{HOST}/issues/12467 (closed) covered only part of it",
+		2: "None",
+	})
+	plans = act.parse_plans(text)
+	assert [act.plan_tracking_url(plan) for plan in plans] == ["", ""]
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-30.md": text})
+	transport = FakeTransport()
+	result = _file(transport, sources)
+	assert result["counts"]["filed"] == 2 and result["counts"]["tracked"] == 0
+	assert [payload["title"] for payload in transport.created] == ["Audit fix: closed tracker plan", "Audit fix: bare none plan"]
+	assert result["complete_reports"] == ["issue-pr-audit-2026-11-30.md"]
+
+
+def test_tracking_url_also_in_evidence_files_the_plan(tmp_path: Path) -> None:
+	"""#12669: the evidence item is not its own tracker, in any case or as /pull/; a later real tracker still counts."""
+	evidence = f"https://github.com/{HOST}/issues/12281 is blocked"
+	text = _report(["upper case self", "pull self", "self then tracker"], tracking={
+		1: f"https://github.com/{HOST.upper()}/issues/12281 covers only scoping the gate",
+		2: f"https://github.com/{HOST}/pull/12281",
+		3: f"https://github.com/{HOST}/issues/12281 (blocked item), fixed by https://github.com/{HOST}/pull/77 (open)",
+	}, evidence=evidence)
+	plans = act.parse_plans(text)
+	assert [act.plan_tracking_url(plan) for plan in plans] == ["", "", f"https://github.com/{HOST}/pull/77"]
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-30.md": text})
+	transport = FakeTransport()
+	result = _file(transport, sources)
+	rows = result["issues"]
+	assert rows["issue-pr-audit-2026-11-30.md|AUD-001"]["outcome"] == "filed"
+	assert rows["issue-pr-audit-2026-11-30.md|AUD-002"]["outcome"] == "filed"
+	for key in ("issue-pr-audit-2026-11-30.md|AUD-001", "issue-pr-audit-2026-11-30.md|AUD-002"):
+		assert rows[key]["url"].startswith(f"https://github.com/{HOST}/issues/1")
+		assert not rows[key]["url"].endswith("/12281")
+	assert rows["issue-pr-audit-2026-11-30.md|AUD-003"] == {"number": None, "url": f"https://github.com/{HOST}/pull/77", "fp": act.plan_fp(plans[2]), "outcome": "tracked"}
+	assert result["counts"]["filed"] == 2 and result["counts"]["tracked"] == 1
+
+
+def test_prompts_say_a_tracking_url_stops_filing() -> None:
+	"""#12669: the audit model is told that a URL under Existing tracking stops filing."""
+	for rel in ("prompts/_templates/mode-issue-pr-audit.txt", "prompts/mode-issue-pr-audit.txt"):
+		text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+		assert "a URL there stops the plan from being filed" in text, rel
+		assert "Otherwise write `none`" in text, rel
+
+
 def test_all_tracked_makes_no_api_call(tmp_path: Path) -> None:
 	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(["a", "b"])}, processed={"issue-pr-audit-2026-11-29.md"})
 	transport = FakeTransport()

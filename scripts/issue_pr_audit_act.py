@@ -21,6 +21,15 @@ Input
   orchestrator project still has in flight (``--in-flight-file``), count as
   tracked: the orchestrator already took that report through the old queue.
 
+Tracking (#12669): a plan is ``tracked`` when its report is processed or in
+flight (above), or when its **Existing tracking** field does not start with
+the word ``none`` (any case) and names at least one issue or PR URL whose
+item (repository, case-insensitive, and number; ``/issues/N`` and
+``/pull/N`` are one item) is not also under its **Evidence**. The first such
+URL is recorded as the row's ``url``. A URL that is also evidence never
+makes a plan tracked: the item cited as evidence of a cause is not the work
+that fixes it.
+
 Output
 ------
 ``<workdir>/act-issues.json``:
@@ -144,6 +153,8 @@ FIX_PLANS_HEADING_RE = re.compile(r"^## +Fix Plans\s*$")
 PLAN_HEADING_RE = re.compile(r"^### +(AUD-[0-9]{3}):[ \t]*(.*?)\s*$")
 FIELD_RE = re.compile(r"^(?:[-*][ \t]+)?\*\*([A-Za-z][A-Za-z /-]{0,40}?)(?::\*\*|\*\*:)[ \t]*(.*)$")
 GITHUB_ITEM_URL_RE = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pull)/[0-9]{1,9}(?![0-9])")
+# #12669: an **Existing tracking** field starting with this word names no tracker.
+TRACKING_NONE_RE = re.compile(r"none\b", re.IGNORECASE)
 RUN_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]{1,20}$")
 AUTO_CLOSE_RE = re.compile(
 	r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[ \t]*:?[ \t]*"
@@ -256,10 +267,34 @@ def parse_plans(text: str) -> list[dict[str, Any]]:
 	return plans
 
 
+def _item_key(url: str) -> tuple[str, int]:
+	"""``(owner/repo lower-cased, number)`` of an issue or PR URL (#12669).
+
+	GitHub numbers issues and pull requests from one sequence, so
+	``/issues/N`` and ``/pull/N`` of a repository name the same item.
+	"""
+	match = re.match(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/([0-9]{1,9})", url or "")
+	return (match.group(1).lower(), int(match.group(2))) if match else ("", 0)
+
+
 def plan_tracking_url(plan: dict[str, Any]) -> str:
-	"""The first issue or PR URL under **Existing tracking**, or ``""``."""
-	match = GITHUB_ITEM_URL_RE.search((plan.get("fields") or {}).get("existing tracking") or "")
-	return match.group(0) if match else ""
+	"""The issue or PR URL that tracks the plan, or ``""`` (#12669).
+
+	The first URL under **Existing tracking** whose item is not also among
+	the plan's **Evidence** URLs: an item cited as evidence of the cause is
+	not the work that fixes it. A field that starts with the word ``none``
+	(any case) names no tracker, whatever URLs follow it.
+	"""
+	fields = plan.get("fields") or {}
+	tracking = (fields.get("existing tracking") or "").strip()
+	if not tracking or TRACKING_NONE_RE.match(tracking):
+		return ""
+	# Every evidence URL, not evidence_refs (that stops at REFS_MAX).
+	evidence_keys = {_item_key(url) for url in GITHUB_ITEM_URL_RE.findall(fields.get("evidence") or "")}
+	for url in GITHUB_ITEM_URL_RE.findall(tracking):
+		if _item_key(url) not in evidence_keys:
+			return url
+	return ""
 
 
 def plan_fp(plan: dict[str, Any]) -> str:
