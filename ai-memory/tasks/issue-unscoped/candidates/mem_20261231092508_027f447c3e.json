@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12692-prepush-gate-elapsed.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The sentence \"The `phase=resolver|heal` and `phase=implement` final lines still end at `not_run=<n|unknown>`.\" is wrong for resolver|heal: the resolver final line (scripts/review_conflict_resolve.sh:2012) ends at `repair=...` and its detail line (scripts/review_conflict_resolve.sh:2082) ends at `unverified_reasons=`, so only the implement final line ends at `not_run=`.\n  WHY: agents.md is the log-format reference, so parser authors could expect a resolver or heal line ending in `not_run=` that does not exist; all four reviewers rated it a NIT (mapped to low), with no runtime impact. The reviewers disagree on the heal path. Opus says heal comes from the `gate` subcommand and never prints an `initial=` final line. GLM says heal comes from `review_prepush_test_gate_main` and so now ends with ` elapsed_secs=<int>`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/12692-prepush-gate-elapsed.md:2 | severity=NIT | confidence=5\n  PROBLEM: The sentence is right about `phase=implement` and wrong about `phase=resolver|heal`. The resolver final line (scripts/review_conflict_resolve.sh:2012) ends at `repair=...`. The resolver detail line (scripts/review_conflict_resolve.sh:2082) ends at `unverified_reasons=` and already carries `elapsed_secs`. The `phase=heal` lines come from the `gate` subcommand (scripts/review_autofix_step_prepush_test_gate.sh:2108-2151, called by scripts/heal_isolated_implement.sh:350), which never prints an `initial=` final line. `review_prepush_test_gate_main` hard-sets `rpg_phase=review` at line 1553. The same mistake is already in agents.md:9485.\n  WHY: Nothing breaks at runtime, but parser authors could write a collector regex or test that waits for a resolver or heal line ending in `not_run=`. Suggested fix: reword to \"The `phase=implement` final line still ends at `not_run=<n|unknown>`; resolver lines are unchanged.\"\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/12692-prepush-gate-elapsed.md:2 | severity=NIT | confidence=5\n  PROBLEM: The sentence is wrong for `phase=resolver|heal`. The resolver final line (scripts/review_conflict_resolve.sh:2012) ends at `repair=...`. The `phase=resolver_detail` line ends at `unverified_reasons=` and already carries `elapsed_secs`. The other resolver lines are `outcome=skipped|warning|...` lines with no `not_run`. Only the implement gate's final line ends at `not_run=`. No `phase=heal` final line was found in `scripts/`.\n  WHY: Nothing breaks at runtime, but agents and parser authors could expect a resolver or heal final line ending in `not_run=` that does not exist. Fix: say only that `phase=implement` still ends at `not_run=<n|unknown>`, and that the resolver keeps its own `elapsed_secs` on `phase=resolver_detail`.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/12692-prepush-gate-elapsed.md:2 | severity=NIT | confidence=5\n  PROBLEM: The fragment says resolver final lines end at `not_run=<n|unknown>`, but the resolver outcome at `scripts/review_conflict_resolve.sh:2012` ends at `repair=...` and its detail line at `2082-2083` ends at `unverified_reasons=...`.\n  WHY: It documents a resolver log format that does not exist and can mislead readers who use the fragment as the logging contract. The implement final line does end at `not_run=`.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/12692-prepush-gate-elapsed.md:2 | severity=NIT | confidence=5\n  PROBLEM: The sentence is wrong for resolver and heal. The resolver final line ends at `repair=...` (scripts/review_conflict_resolve.sh:2012), and the resolver_detail line ends at `unverified_reasons=` while already carrying `elapsed_secs=` (scripts/review_conflict_resolve.sh:2082). The phase=heal final line comes from `review_prepush_test_gate_main` (scripts/heal_isolated_implement.sh:350 runs the review gate script with `--phase heal`), so it now ends at `not_run=<n|unknown> elapsed_secs=<int>`. Only the implement final line (scripts/implement_step_prepush_test_gate.sh:984) ends at `not_run=`.\n  WHY: No runtime failure, but a reader writing a parser or test against this sentence would match a line shape that does not exist, and would wrongly conclude the heal line has no `elapsed_secs`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8ef976fd4c364c216d796868b0670dae42ff4c56c101db08eed5dd921acb6789",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12714,
+    "run_id": "52936657892",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52936657892",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231092508_027f447c3e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12714,
+    "run_id": "52936657892"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-31T09:25:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
