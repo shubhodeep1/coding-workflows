@@ -56,8 +56,9 @@ jobs:
     # 5 min of work + up to 25 min manifest-fetch rate-limit wait (1500 s clamp) + headroom (#9937),
     # + 5 min for the "Track consumer activation gates" step's own timeout (#10806),
     # so a stalled gate read never eats the headroom the notification and summary steps need,
-    # + about 8.5 min for the bounded wrapper-test run in commit_push + 3 min for its report step (#12089).
-    timeout-minutes: 52
+    # + about 8.5 min for the bounded wrapper-test run in commit_push + 3 min for its report step (#12089),
+    # + 3 min for the "Scan npm lockfiles for dependency advisories" step's own timeout (#12661).
+    timeout-minutes: 55
     # allow_workflow_edits (vars.ALLOW_WORKFLOW_EDITS) no longer skips this
     # job: managed wrappers always follow the release (the consumer's
     # ai-workflow-integrity.yml locks them). With it false, only the
@@ -2143,7 +2144,7 @@ jobs:
         id: consumer_gates
         if: ${{ github.repository != 'shubhodeep1/coding-workflows' }}
         continue-on-error: true
-        # The job budget (52 min) reserves these 5 minutes on top of the
+        # The job budget (55 min) reserves these 5 minutes on top of the
         # work, the full 25-min manifest-fetch rate-limit wait and the
         # headroom the later notification/summary steps need: continue-on-error
         # does not cover a job-level timeout, so this step must stay within
@@ -2245,6 +2246,57 @@ jobs:
             exit 0
           fi
           bash "${WRAPPER_TESTS_SCRIPT}" notify --pr "${WRAPPER_TESTS_PR:-}" --head "${WRAPPER_TESTS_HEAD:-}" --failed "${WRAPPER_TESTS_FAILED:-}"
+
+      # Dependency advisory scan (#12661): on the daily scheduled sync only,
+      # read every tracked package-lock.json at GITHUB_SHA (outside fixtures,
+      # tests and node_modules folders), ask the npm bulk advisory endpoint
+      # about public runtime packages, and keep one open pipeline-authored
+      # issue (first-line marker <!-- ai:dependency-advisories:v1 -->) listing
+      # the high and critical findings the repository's allowlist does not
+      # cover. Logs DEPENDENCY_ADVISORY_SCAN; never installs packages or runs
+      # repository code. Runs the script from the verified upstream sparse
+      # clone; never fails or delays the sync (continue-on-error, own timeout
+      # reserved in the job budget). Implicit success(): only the Summary
+      # step may run after a failure (tests/test_update_workflows_manifest_verify.py).
+      # DEPENDENCY_ADVISORY_SCAN_ENABLED=false turns it off.
+      - name: Scan npm lockfiles for dependency advisories
+        id: dependency_advisory_scan
+        if: ${{ github.event_name == 'schedule' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          UPSTREAM_DIR: ${{ steps.fetch.outputs.upstream_dir }}
+          RELEASE_MANIFEST_VERIFIED: ${{ steps.verify_release_manifest.outputs.verified }}
+          DEPENDENCY_ADVISORY_SCAN_ENABLED: ${{ vars.DEPENDENCY_ADVISORY_SCAN_ENABLED || 'true' }}
+        run: |
+          set -uo pipefail
+          advisory_skip() {
+            echo "DEPENDENCY_ADVISORY_SCAN outcome=off repo=${GITHUB_REPOSITORY} lockfiles=0 findings=0 reason=$1"
+            exit 0
+          }
+          if [ "${RELEASE_MANIFEST_VERIFIED:-}" != "true" ]; then
+            advisory_skip manifest_unverified
+          fi
+          # Trim the whole value at both ends and lowercase it, like the
+          # script's .strip().lower(); anything but true is off.
+          ADVISORY_ENABLED_VALUE="${DEPENDENCY_ADVISORY_SCAN_ENABLED:-true}"
+          ADVISORY_ENABLED_VALUE="${ADVISORY_ENABLED_VALUE#"${ADVISORY_ENABLED_VALUE%%[![:space:]]*}"}"
+          ADVISORY_ENABLED_VALUE="${ADVISORY_ENABLED_VALUE%"${ADVISORY_ENABLED_VALUE##*[![:space:]]}"}"
+          ADVISORY_ENABLED_VALUE="${ADVISORY_ENABLED_VALUE,,}"
+          if [ "${ADVISORY_ENABLED_VALUE}" != "true" ]; then
+            if [ "${ADVISORY_ENABLED_VALUE}" != "false" ]; then
+              echo "::warning::DEPENDENCY_ADVISORY_SCAN_ENABLED is neither true nor false; the dependency advisory scan stays off."
+            fi
+            advisory_skip disabled
+          fi
+          SCAN_SCRIPT="$(dirname "${UPSTREAM_DIR:-/nonexistent}")/scripts/dependency_advisory_scan.py"
+          if [ ! -f "${SCAN_SCRIPT}" ] || [ -L "${SCAN_SCRIPT}" ]; then
+            advisory_skip script_absent
+          fi
+          PYTHONDONTWRITEBYTECODE=1 python3 "${SCAN_SCRIPT}" scan --repo "${GITHUB_REPOSITORY}" \
+            --repo-root "${GITHUB_WORKSPACE}" --ref "${GITHUB_SHA}" \
+            || echo "::warning::Dependency advisory scan failed; the next scheduled sync retries."
 
       - name: Send Telegram notification
         if: steps.update.outputs.has_updates == 'true' || steps.audit_gate.outputs.status == 'applied' || steps.claude_sync.outputs.claude_has_changes == 'true' || steps.retired_files.outputs.retired_has_changes == 'true' || steps.claude_md_sync.outputs.claude_md_changed == 'true' || steps.changelog_sync.outputs.changelog_assets_has_changes == 'true' || steps.dependabot_sync.outputs.dependabot_has_changes == 'true' || steps.changelog_assemble.outputs.changelog_assembled == 'true' || steps.agents_assemble.outputs.agents_assembled == 'true'
