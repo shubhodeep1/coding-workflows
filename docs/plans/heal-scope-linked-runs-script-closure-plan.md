@@ -36,6 +36,44 @@
 > - Line numbers below ("around line …") describe the code when the plan was
 >   written; locate code by the function names given with them.
 
+> **Refresh (plan autopilot audit, 2026-12-31).** Goals, scope and phases are
+> unchanged. **P2 has shipped (issue #12242)**, so P1, P3 and P4 remain:
+> - **What P2 delivered.** `heal_scope_script_closure` and
+>   `_heal_scope_closure_run_trust` in `scripts/workflow_failure_heal.py` walk
+>   the scripts the failing step reaches, breadth-first to depth 3, with at
+>   most 200 `git show` reads at the scope commit. They run inside the existing
+>   `heal-scope step-scripts` call (`_heal_scope_source_step_scripts` in
+>   `scripts/workflow_failure_heal_intake.sh`), not through a separate
+>   `heal-scope closure` subcommand. The closure is seeded only from
+>   parent-run step scripts of non-PR, non-fork runs on the default branch,
+>   `stable` or `promote-candidate`. Switch `WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED`
+>   (default `true`) and reserve `WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE` (default
+>   10, clamped 0-20) are wired in `.github/workflows/workflow-failure-heal-intake.yml`.
+>   The result reaches `render_heal_scope_marker` (about
+>   `scripts/workflow_failure_heal.py:5584`) through the `closure_paths` and
+>   `closure_reserve` keywords. The log line is
+>   `WORKFLOW_HEAL scope_closure outcome=<added|none|disabled|skipped>`.
+>   Tests are in `tests/test_workflow_failure_heal.py`.
+> - **What P2 left for P1.** The closure does not read `linked_scope.json`
+>   (P1 does not exist yet: `WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED`,
+>   `linked_scope.json` and `heal_linked_scope.v1` are absent). P1 therefore
+>   also adds the linked runs' step scripts as extra seeds for the shipped
+>   closure. It does not add a second walk. P1's done condition for the linked
+>   fixture (`scripts/ai_memory_lib.py`, `scripts/memory_helpers.sh` in the
+>   marker) moves from P2 to P1.
+> - **P3 still needs a render version.** `heal_scope_render_version()` does not
+>   exist. P3 adds it and bumps it once for the shipped P2 closure, so held
+>   heals filed before #12242 are re-checked once.
+> - **Still missing:** `HEAL_SCOPE_RESCOPE_ENABLED` and the `rescope_scan`
+>   origin (P3), and `HEAL_CLARIFY_SCOPE_FACTS_ENABLED` and the `HEAL SCOPE`
+>   facts block (P4). `scripts/workflow_failure_heal_recovery_scan.sh` still
+>   has its `single-use` registry entry, so P3 must update that entry in the
+>   same PR, as the note above says.
+> - `docs/plans/heal-issues-self-resolve-plan.md` (Phase 2 harness subjects,
+>   Phase 3 source-resolved scan) extends the same `render_heal_scope_marker`
+>   and recovery scan. The two plans' edits are independent; whichever lands
+>   second keeps the other's slots and wording.
+
 ## Summary
 
 Workflow-failure heals can currently edit only the failing workflow, so a root cause inside a run the failing step dispatched, or inside a script that step runs, leaves the heal stuck waiting for a person (#8287). This plan widens the frozen heal scope deterministically, from authenticated run metadata plus repository content at the scope commit:

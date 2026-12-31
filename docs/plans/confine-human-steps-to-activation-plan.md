@@ -53,6 +53,28 @@ that nobody needs to answer.
 >   tracking issues" (about line 527); Phase 4b's `:190` reference predates
 >   that.
 
+> **Refresh (plan autopilot audit, 2026-12-31).** Goals, scope and phases are
+> unchanged. Phases 1, 3 and 5 and Phase 2 steps 2-3 are still not shipped:
+> `scripts/lint_plan_activation_gates.py`, the consumer workflow
+> `lint_plan_activation_gates.yml`, the `ai-lint-plan-activation-gates.yml`
+> wrapper, the `## Activation Gates (human)` section in `write-plan.md` and the
+> `activation_gates` decomposition field do not exist. What moved since the
+> 2026-12-23 refresh:
+> - **Consumer count.** `.github/ai/consumer_repos.json` now lists 7 consumer
+>   repos, not 13. G3 and Phase 1 cover every repo in that file.
+> - **The stuck-states plan is archived.** It is now
+>   `docs/completed/remove-unattended-pipeline-stuck-states-plan.md` (P1-P13
+>   shipped, Refs #8291). The Phase 4a/4b notes below cite it at that path.
+> - **Current positions** (locate by name; the numbers in the phases below are
+>   older): `validate_decomposition` is about `scripts/orchestrate_lib.py:84`,
+>   `build_tracking_issue_body` about `:1207`, `PHASE_LABELS_PRIORITY` about
+>   `:1515` and `DEDICATED_HANDLER_PHASES` about `:1591`. The decisions-lint
+>   steps that Phase 1 step 5 sits beside are about `ci.yml:1155-1165`. The
+>   clarify inline prompt's point 9 ("Credentials and setup never block") is
+>   about `clarify.yml:1909`. The poller steps "Resume dependency waits" and
+>   "Find active tracking issues" are about `orchestrate_poll.yml:540` and
+>   `:597`.
+
 ## Automation wiring (§18.E)
 
 | Question | Answer |
@@ -114,8 +136,8 @@ rotation, fund movement, log purge) stays human by design: the deliverable
 - G3. A CI lint fails a PR that adds or modifies a `docs/plans/*.md` without a
   well-formed Activation Gates section, and warns (without failing) on
   human-action wording inside `## Phases & Merge Strategy` /
-  `## Implementation Steps`. It runs here and in all 13 consumer repos in
-  `.github/ai/consumer_repos.json`.
+  `## Implementation Steps`. It runs here and in every consumer repo in
+  `.github/ai/consumer_repos.json` (7 on 2026-12-31).
 - G4. Clarify and plan no longer emit `BLOCKED:` for runtime-only credentials,
   accounts or infra. They plan against the env/repo-var name with a default
   that leaves the feature off, and list the item in the shipped
@@ -169,7 +191,7 @@ rotation, fund movement, log purge) stays human by design: the deliverable
   heading `## Activation Gates (human)`. The `BLOCKED:` contract is narrowed in
   prompt text only; its parser and label path are unchanged.
 - **§14 consumer propagation.** `workflow-templates/.claude/commands/*.md` and
-  the new wrapper reach all 13 repos in `.github/ai/consumer_repos.json` on the
+  the new wrapper reach every repo in `.github/ai/consumer_repos.json` (7 on 2026-12-31) on the
   next `@stable` release through `update_workflows.yml`. Reusable-workflow and
   prompt changes are picked up via `@stable` pins.
 - **§15 API budget.** See Phase 4b: at most 1 GraphQL call per tick when no
@@ -353,7 +375,7 @@ for correctness.
 
 ### Phase 4b
 
-> **Delivered by stuck-states P8b (Refs #8291).** `scripts/dependency_wait_resume.py` and the `orchestrate_poll.yml` step "Resume dependency waits" implement this phase as widened by `docs/plans/remove-unattended-pipeline-stuck-states-plan.md` P8: `issue` targets and one-time `Depends on: #N` seeding are added, a target closed unmerged gets `/reclarify`, the release check treats `compare/<sha>...stable` status `ahead` or `identical` as released (not `behind`, per P10), and escalation adds `ai:needs-human` with a latch comment while keeping `ai:waiting-on-dependency` instead of swapping to `ai:blocked` with a CRITICAL page.
+> **Delivered by stuck-states P8b (Refs #8291).** `scripts/dependency_wait_resume.py` and the `orchestrate_poll.yml` step "Resume dependency waits" implement this phase as widened by `docs/completed/remove-unattended-pipeline-stuck-states-plan.md` P8: `issue` targets and one-time `Depends on: #N` seeding are added, a target closed unmerged gets `/reclarify`, the release check treats `compare/<sha>...stable` status `ahead` or `identical` as released (not `behind`, per P10), and escalation adds `ai:needs-human` with a latch comment while keeping `ai:waiting-on-dependency` instead of swapping to `ai:blocked` with a CRITICAL page.
 
 1. `scripts/dependency_wait_resume.py` [new]. Docstring states the input, output, API-call count and fail-open behaviour (§15).
    - **Call 1:** one GraphQL query for open issues labelled `ai:waiting-on-dependency` with their last 30 comments. When no issue is waiting, it exits here.
