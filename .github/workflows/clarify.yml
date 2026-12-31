@@ -146,8 +146,8 @@ jobs:
             resolver_ref="${resolver_workflow_ref##*@}"
             resolver_ref_pinned=true
           fi
-          if [ "${{ github.repository }}" = "${resolver_repo}" ]; then
-            resolver_ref="${{ github.sha }}"
+          if [ "${GITHUB_REPOSITORY}" = "${resolver_repo}" ]; then
+            resolver_ref="${GITHUB_SHA}"
           fi
 
           resolver_stage_root="${RUNNER_TEMP}/resolve-integration-ref-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -228,7 +228,7 @@ jobs:
           resolver_rc=0
           resolver_err_file="${resolver_stage_root}/resolver.err"
           integration_branch="$({
-            REPO="${{ github.repository }}" \
+            REPO="${GITHUB_REPOSITORY}" \
             ISSUE="${issue_number}" \
             GH_TOKEN="${GH_TOKEN}" \
             CI_TRIAGE_PR_BRANCH_ROUTING_ENABLED="${CI_TRIAGE_PR_BRANCH_ROUTING_ENABLED:-true}" \
@@ -271,7 +271,7 @@ jobs:
             echo "::notice::CI-triage PR for issue #${issue_number} is no longer open; clarifying on the default branch so the resolution gate can run."
             echo "ref=" >> "$GITHUB_OUTPUT"
           elif [ "${resolver_label_missing}" = "true" ]; then
-            hold_repo="${{ github.repository }}"
+            hold_repo="${GITHUB_REPOSITORY}"
             hold_marker="<!-- ai:integration-ref-label-missing:v1 issue=${issue_number} -->"
             hold_fail() {
               echo "::error::INTEGRATION_REF_RESOLVE outcome=hold_failed reason=$1 issue=${issue_number}; refusing to fall back to the default branch."

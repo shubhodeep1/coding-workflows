@@ -5540,7 +5540,7 @@ def test_cached_ai_memory_revalidates_fail_open_maps():
 
 def test_copy_ai_memory_isolates_fail_open_maps():
 	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(
-		[_AM_SHELL_FAIL_OPEN_PUSH, _AM_PUSH_RETRY]
+		[_AM_SHELL_FAIL_OPEN_PUSH, _AM_PUSH_RETRY, _AM_FORCE_TICK_CLONE_FAIL_OPEN]
 	) + "\n"}])
 	original = {name: dict(summary[name]) for name in collector.AI_MEMORY_SUMMARY_MAP_KEYS}
 	copied = collector._copy_ai_memory(summary)
@@ -5552,6 +5552,70 @@ def test_copy_ai_memory_isolates_fail_open_maps():
 	bad = collector._copy_ai_memory({"ops": 1, "fail_open_ops": "x", "keyword_method": {}})
 	assert "fail_open_ops" not in bad
 	assert "push_retry_reasons" not in collector._copy_ai_memory({"ops": 1})
+
+
+# Shaped like the force-tick-get clone fail-open record in
+# scripts/memory_helpers.sh (workflow-optimization-2026-12-30 R3, Refs #12631).
+_AM_FORCE_TICK_CLONE_FAIL_OPEN = (
+	'AI_MEMORY_TELEMETRY: {"op":"force-tick-get","ok":false,"fail_open":true,"source":"shell",'
+	'"stderr_category":"clone_failed","clone_detail":"network"}'
+)
+
+
+def test_ai_memory_fail_open_clone_details():
+	assert collector.AI_MEMORY_SUMMARY_MAP_KEYS[:3] == ("fail_open_ops", "fail_open_stderr_categories", "push_retry_reasons")
+	assert collector.AI_MEMORY_SUMMARY_MAP_KEYS[-1] == "fail_open_clone_details"
+	payload = collector._ai_memory_telemetry_payload(_AM_FORCE_TICK_CLONE_FAIL_OPEN)
+	assert payload["clone_detail"] == "network"
+	assert payload["stderr_category"] == "clone_failed"
+	for bad in ('"Network"', '"not found"', '"' + "a" * 65 + '"', '""', "5", "null", '["auth"]', "true"):
+		line = f'AI_MEMORY_TELEMETRY: {{"op":"force-tick-put","fail_open":true,"clone_detail":{bad}}}'
+		assert collector._ai_memory_telemetry_payload(line) == {"op": "force-tick-put", "fail_open": True}, bad
+	put_line = _AM_FORCE_TICK_CLONE_FAIL_OPEN.replace("force-tick-get", "force-tick-put").replace('"network"', '"auth"')
+	# clone_detail only counts on fail_open payloads.
+	not_fail_open = 'AI_MEMORY_TELEMETRY: {"op":"force-tick-get","ok":true,"clone_detail":"disk"}'
+	invalid = 'AI_MEMORY_TELEMETRY: {"op":"force-tick-get","fail_open":true,"clone_detail":"Bad Detail"}'
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(
+		[_AM_FORCE_TICK_CLONE_FAIL_OPEN, _AM_FORCE_TICK_CLONE_FAIL_OPEN, put_line, not_fail_open, invalid]
+	) + "\n"}])
+	assert summary["fail_open_clone_details"] == {"network": 2, "auth": 1}
+	assert summary["fail_open_stderr_categories"] == {"clone_failed": 3}
+	assert summary["fail_open"] == 4
+	# Rows without clone_detail do not gain the map.
+	plain = collector._ai_memory_from_full_logs([{"step_name": "s", "content": f"{_AM_SHELL_FAIL_OPEN_PUSH}\n"}])
+	assert "fail_open_clone_details" not in plain
+	# The map is capped (first seen wins; a known key keeps counting).
+	details = [f"d{index}" for index in range(10)]
+	lines = [
+		f'AI_MEMORY_TELEMETRY: {{"op":"force-tick-get","fail_open":true,"clone_detail":"{detail}"}}'
+		for detail in details
+	]
+	lines.append('AI_MEMORY_TELEMETRY: {"op":"force-tick-get","fail_open":true,"clone_detail":"d0"}')
+	capped = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert list(capped["fail_open_clone_details"]) == details[: collector.AI_MEMORY_SUMMARY_MAP_MAX_KEYS]
+	assert capped["fail_open_clone_details"]["d0"] == 2
+	# Cached rows are revalidated.
+	assert collector._cached_ai_memory({"ai_memory": summary}) == summary
+	cleaned = collector._cached_ai_memory({"ai_memory": {
+		"ops": 2,
+		"fail_open_clone_details": {"network": 2, "Bad Key": 1, "flag": True, "neg": -1, "auth": "1", 7: 1},
+	}})
+	assert cleaned["fail_open_clone_details"] == {"network": 2}
+	poisoned = collector._cached_ai_memory({"ai_memory": {"ops": 2, "fail_open_clone_details": {"Bad Key": 1}}})
+	assert "fail_open_clone_details" not in poisoned
+	many = collector._cached_ai_memory({"ai_memory": {"ops": 2, "fail_open_clone_details": {f"k{index}": 1 for index in range(12)}}})
+	assert len(many["fail_open_clone_details"]) == collector.AI_MEMORY_SUMMARY_MAP_MAX_KEYS
+	# _copy_ai_memory isolates the map.
+	copied = collector._copy_ai_memory(summary)
+	assert copied["fail_open_clone_details"] == summary["fail_open_clone_details"]
+	assert copied["fail_open_clone_details"] is not summary["fail_open_clone_details"]
+	# A summary row carries the map through main().
+	log_text = f"2026-04-10T12:00:00.0000000Z {_AM_FORCE_TICK_CLONE_FAIL_OPEN}\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["ai_memory"]["fail_open_clone_details"] == {"network": 1}
 
 
 def test_main_ai_memory_telemetry_on_trusted_run_only():
@@ -6222,6 +6286,225 @@ def test_cached_engine_attempts_reviewer_memory_limit_models():
 	assert report["runs"][0]["engine_attempts"] == cached_value
 
 
+# ---------- capacity_wait / broker_outage_wait (workflow-optimization-2026-12-30 S2, Refs #12631) ----------
+
+
+_EA_CAPACITY_AI_ENGINE = "AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT reason=all_gated"
+_EA_CAPACITY_DEFERRED = "AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred stage=implement"
+_EA_CAPACITY_WARNING = "::warning::AI_ENGINE_CAPACITY_WAIT role=REVIEW outcome=skip reason=support_missing"
+_EA_CAPACITY_EMPTY_PR = "AI_ENGINE_CAPACITY_WAIT role=REVIEW outcome=deferred reason=all_gated pr="
+_EA_BROKER_OUTAGE = "AI_ENGINE_BROKER_OUTAGE_WAIT role=PLAN stage=plan pool_reason=broker_unavailable_5xx"
+
+
+def test_engine_attempts_capacity_wait_counts_and_caps():
+	content = "\n".join([
+		f"2026-12-30T10:00:00.1234567Z {_EA_CAPACITY_AI_ENGINE}",
+		f"2026-12-30T10:00:01.0000000Z {_EA_CAPACITY_DEFERRED}",
+		_EA_CAPACITY_DEFERRED,
+		_EA_CAPACITY_WARNING,
+		"##[warning]AI_ENGINE_CAPACITY_WAIT role=REVIEW outcome=skip reason=support_missing",
+		_EA_CAPACITY_EMPTY_PR,
+		"AI_ENGINE_CAPACITY_WAIT role=RETRO outcome=deferred repo=owner/repo",
+		"AI_ENGINE_CAPACITY_WAIT role=ISSUE_PR_AUDIT outcome=deferred stage=issue_pr_audit kept_first_report=true",
+		"unrelated line",
+	]) + "\n"
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": content}]) == {
+		"capacity_wait": {
+			"IMPLEMENT:wait:all_gated": 1,
+			"IMPLEMENT:deferred": 2,
+			"REVIEW:skip:support_missing": 2,
+			"REVIEW:deferred:all_gated": 1,
+			"RETRO:deferred": 1,
+			"ISSUE_PR_AUDIT:deferred": 1,
+		},
+	}
+	# Trailing values (PR numbers, repo names) never reach the report.
+	assert "owner/repo" not in json.dumps(collector._engine_attempts_from_full_logs([{"step_name": "s", "content": content}]))
+	# The 16-key cap: new keys are refused once full, existing keys keep counting.
+	lines = [f"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred reason=r{i}" for i in range(20)]
+	lines.append("AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred reason=r0")
+	parsed = collector._engine_attempts_from_full_logs([{"step_name": "s", "content": "\n".join(lines)}])
+	assert len(parsed["capacity_wait"]) == collector.ENGINE_ATTEMPTS_MAX_KEYS == 16
+	assert parsed["capacity_wait"]["IMPLEMENT:deferred:r0"] == 2
+	assert "IMPLEMENT:deferred:r19" not in parsed["capacity_wait"]
+	oversized = (
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred reason=" + "r" * 64
+		+ "".join(f" {'k' * 31}{chr(97 + i)}=" + "a" * 128 for i in range(6))
+	)
+	assert len(oversized.encode("utf-8")) > collector.ENGINE_ATTEMPTS_MAX_LINE_BYTES
+	assert collector.AI_ENGINE_CAPACITY_WAIT_LINE.fullmatch(oversized) is not None
+	for bad in (
+		oversized,
+		'+ echo "AI_ENGINE_CAPACITY_WAIT role=${role} reason=${reason}"',
+		"AI_ENGINE_CAPACITY_WAIT role=implement outcome=deferred",
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred reason=IGNORE",
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT reason=",
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=Deferred",
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT",
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT stage=implement",
+		"AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred note=has space",
+		"prefix AI_ENGINE_CAPACITY_WAIT role=IMPLEMENT outcome=deferred",
+	):
+		assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": bad + "\n"}]) is None, bad
+	with patch.object(collector, "ENGINE_ATTEMPTS_MAX_LINES_PER_RUN", 3):
+		capped = collector._engine_attempts_from_full_logs(
+			[{"step_name": "s", "content": "\n".join([_EA_CAPACITY_DEFERRED] * 10)}]
+		)
+	assert capped == {"capacity_wait": {"IMPLEMENT:deferred": 3}}
+	# The job-level log repeats the step's line: counted once.
+	full_logs = [
+		{"step_name": "job", "content": f"2026-12-30T10:00:00.1000000Z {_EA_CAPACITY_AI_ENGINE}\n"},
+		{"step_name": "job/step", "content": f"2026-12-30T10:00:00.1000009Z {_EA_CAPACITY_AI_ENGINE}\n"},
+	]
+	assert collector._engine_attempts_from_full_logs(full_logs) == {"capacity_wait": {"IMPLEMENT:wait:all_gated": 1}}
+
+
+def test_engine_attempts_broker_outage_wait_counts():
+	content = "\n".join([
+		_EA_CAPACITY_AI_ENGINE.replace("IMPLEMENT", "PLAN").replace("all_gated", "no_credential"),
+		f"2026-12-30T10:00:00.0000000Z {_EA_BROKER_OUTAGE}",
+		_EA_BROKER_OUTAGE,
+		"AI_ENGINE_BROKER_OUTAGE_WAIT role=IMPLEMENT stage=implement pool_reason=broker_unavailable_429",
+		"AI_ENGINE_BROKER_OUTAGE_WAIT role=PLAN stage=plan pool_reason=Bad-Reason",
+		"AI_ENGINE_BROKER_OUTAGE_WAIT role=PLAN stage=plan pool_reason=",
+		"AI_ENGINE_BROKER_OUTAGE_WAIT role=PLAN stage= pool_reason=broker_unavailable_5xx",
+		"AI_ENGINE_BROKER_OUTAGE_WAIT role=PLAN stage=plan pool_reason=broker_unavailable_5xx extra=x",
+	]) + "\n"
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": content}]) == {
+		"capacity_wait": {"PLAN:wait:no_credential": 1},
+		"broker_outage_wait": {
+			"PLAN:plan:broker_unavailable_5xx": 2,
+			"IMPLEMENT:implement:broker_unavailable_429": 1,
+		},
+	}
+	malformed = "AI_ENGINE_BROKER_OUTAGE_WAIT role=PLAN stage=plan pool_reason=Bad-Reason\n"
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": malformed}]) is None
+
+
+def test_cached_engine_attempts_capacity_wait_revalidated():
+	assert collector.ENGINE_ATTEMPTS_MAPS[:3] == ("claude", "reviewer", "reviewer_memory_limit_models")
+	cached_value = {
+		"capacity_wait": {"IMPLEMENT:deferred": 2, "IMPLEMENT:wait:all_gated": 1, "REVIEW:skip:wait_disabled": 1},
+		"broker_outage_wait": {"PLAN:plan:broker_unavailable_5xx": 1},
+	}
+	cached = collector._cached_engine_attempts({"engine_attempts": cached_value})
+	assert cached == cached_value
+	assert cached["capacity_wait"] is not cached_value["capacity_wait"]
+	for poisoned in (
+		{"capacity_wait": {"IMPLEMENT:deferred": True}},
+		{"capacity_wait": {"IMPLEMENT:deferred": "2"}},
+		{"capacity_wait": {"IMPLEMENT:deferred": 0}},
+		{"capacity_wait": {"IMPLEMENT:deferred": collector.ENGINE_ATTEMPTS_MAX_LINES_PER_RUN + 1}},
+		{"capacity_wait": {"implement:deferred": 1}},
+		{"capacity_wait": {"IMPLEMENT": 1}},
+		{"capacity_wait": {"IMPLEMENT:deferred:Bad Reason": 1}},
+		{"capacity_wait": {}},
+		{"capacity_wait": "IMPLEMENT:deferred"},
+		{"broker_outage_wait": {"PLAN:plan": 1}},
+		{"broker_outage_wait": {"PLAN:plan:Bad": 1}},
+		{"broker_outage_wait": {"PLAN:plan:broker_unavailable_5xx": False}},
+	):
+		assert collector._cached_engine_attempts({"engine_attempts": poisoned}) is None, poisoned
+	mixed = {"capacity_wait": {"IMPLEMENT:deferred": 1, "bad key": 1}, "broker_outage_wait": {"x": 1}}
+	assert collector._cached_engine_attempts({"engine_attempts": mixed}) == {"capacity_wait": {"IMPLEMENT:deferred": 1}}
+	many = {"capacity_wait": {f"ROLE_{chr(65 + i)}:deferred": 1 for i in range(20)}}
+	assert len(collector._cached_engine_attempts({"engine_attempts": many})["capacity_wait"]) == collector.ENGINE_ATTEMPTS_MAX_KEYS
+	# Trusted-origin gating keeps both maps out of untrusted runs.
+	full_logs = [{"step_name": "s", "content": f"{_EA_CAPACITY_AI_ENGINE}\n{_EA_BROKER_OUTAGE}\n"}]
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_engine_attempts_from_full_logs(trusted, full_logs)
+	assert set(trusted["engine_attempts"]) == {"capacity_wait", "broker_outage_wait"}
+	fork = {"origin_trust": "fork", "engine_attempts": dict(cached_value)}
+	collector._apply_engine_attempts_from_full_logs(fork, full_logs)
+	assert "engine_attempts" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_engine_attempts_from_full_logs(excluded, full_logs)
+	assert "engine_attempts" not in excluded
+
+
+def test_slowest_step_unattributed_seconds():
+	def row(**overrides: object) -> dict:
+		base = {
+			"workflow_family": "implement",
+			"slowest_step": {"job": "implement", "step": "Run Codex implementation", "seconds": 8015},
+			"cost_telemetry": {"claude_calls": 1, "claude_duration_ms": 48892},
+		}
+		base.update(overrides)
+		return base
+
+	assert collector._slowest_step_unattributed_seconds(row()) == 7966
+	# review_autofix is out of scope: its run-wide Claude total spans other steps and jobs.
+	assert collector._slowest_step_unattributed_seconds(row(workflow_family="review_autofix")) is None
+	# Clamped at 0 when Claude ran longer than the slowest step.
+	assert collector._slowest_step_unattributed_seconds(
+		row(cost_telemetry={"claude_calls": 2, "claude_duration_ms": 9_000_000})
+	) == 0
+	# Integer floor arithmetic.
+	assert collector._slowest_step_unattributed_seconds(
+		row(slowest_step={"job": "j", "step": "s", "seconds": 10}, cost_telemetry={"claude_calls": 1, "claude_duration_ms": 1})
+	) == 9
+	assert collector._slowest_step_unattributed_seconds(
+		row(cost_telemetry={"claude_calls": 1, "claude_duration_ms": 0})
+	) == 8015
+	for bad in (
+		row(workflow_family="ci"),
+		row(workflow_family=None),
+		row(slowest_step=None),
+		row(slowest_step={"job": "j", "step": "s", "seconds": True}),
+		row(slowest_step={"job": "j", "step": "s", "seconds": -1}),
+		row(slowest_step={"job": "j", "step": "s"}),
+		row(cost_telemetry=None),
+		row(cost_telemetry="x"),
+		row(cost_telemetry={"claude_duration_ms": 48892}),
+		row(cost_telemetry={"claude_calls": 1}),
+		row(cost_telemetry={"claude_calls": 0, "claude_duration_ms": 48892}),
+		row(cost_telemetry={"claude_calls": True, "claude_duration_ms": 48892}),
+		row(cost_telemetry={"claude_calls": 1, "claude_duration_ms": True}),
+		row(cost_telemetry={"claude_calls": 1, "claude_duration_ms": -5}),
+		row(cost_telemetry={"claude_calls": 1, "claude_duration_ms": 1.5}),
+		None,
+		"row",
+	):
+		assert collector._slowest_step_unattributed_seconds(bad) is None, bad
+	no_slowest = {"workflow_family": "implement", "cost_telemetry": {"claude_calls": 1, "claude_duration_ms": 1}}
+	assert collector._slowest_step_unattributed_seconds(no_slowest) is None
+	# _apply_slowest_step_unattributed always recomputes: a stale value is popped.
+	applied = row()
+	applied["slowest_step_unattributed_s"] = 1
+	collector._apply_slowest_step_unattributed(applied)
+	assert applied["slowest_step_unattributed_s"] == 7966
+	stale = row(workflow_family="ci", slowest_step_unattributed_s=99)
+	collector._apply_slowest_step_unattributed(stale)
+	assert "slowest_step_unattributed_s" not in stale
+	forged = row(cost_telemetry={"claude_calls": 0, "claude_duration_ms": 0}, slowest_step_unattributed_s=-3)
+	collector._apply_slowest_step_unattributed(forged)
+	assert "slowest_step_unattributed_s" not in forged
+	# Untrusted-origin rows lose the field.
+	fork = row(origin_trust="fork", slowest_step_unattributed_s=7966)
+	assert collector._apply_untrusted_origin_exclusion(fork) is True
+	assert "slowest_step_unattributed_s" not in fork
+	# main() drops a stale cached value its inputs do not support.
+	trusted_run = _api_run(9, "push", None)
+	cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+	cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+	cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+	cached_row["slowest_step_unattributed_s"] = 12345
+	cache_payload = {
+		"schema_version": "v1",
+		"repositories": {
+			"owner/repo": {
+				"jobs_seen_set": [9],
+				"cancelled_failure_point_version": 1,
+				"logs_seen_set": [9],
+				"rows_snapshot": [cached_row],
+			}
+		},
+	}
+	rc, report, _fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+	assert rc == 0
+	assert "slowest_step_unattributed_s" not in report["runs"][0]
+
+
 # ---------- implement_commit (workflow-optimization-2026-12-14 R4, Refs #11324) ----------
 
 _IC_OK = "IMPLEMENT_COMMIT_RESULT outcome=ok exit_code=0 guard=none"
@@ -6360,6 +6643,313 @@ def test_main_implement_commit_on_trusted_run_only():
 	assert rc == 0
 	assert fetched == []
 	assert report["runs"][0]["implement_commit"] == expected
+
+# ---------- auto_merge_wait + merge_detect_result (workflow-optimization-2026-12-30 S1/R1, Refs #12628) ----------
+
+_AMW_TIMEOUT = (
+	"AUTOFIX_AUTO_MERGE_CHECKS pr=12 head_sha=abc123 outcome=timeout waited_s=2700 pending=3 "
+	"reason=ci_run_pending ci_check=tests-system-python (4) ci_state=pending"
+)
+_AMW_SUCCESS = (
+	"AUTOFIX_AUTO_MERGE_CHECKS pr=12 head_sha=abc123 outcome=success waited_s=310 pending=0 "
+	"ci_check=lint ci_state=success"
+)
+_MDR_ERROR = "MERGE_DETECT_RESULT outcome=error rc=128 line=162"
+
+
+def _amw_logs(*lines: str) -> list[dict]:
+	return [{"step_name": "s", "content": "".join(line + "\n" for line in lines)}]
+
+
+def test_auto_merge_wait_parsed_from_full_logs():
+	timeout_expected = {"outcome": "timeout", "waited_s": 2700, "ci_state": "pending", "reason": "ci_run_pending"}
+	assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_TIMEOUT)) == timeout_expected
+	stamped = [{"step_name": "s", "content": f"2026-12-30T12:00:00.0000000Z {_AMW_TIMEOUT}\r\n"}]
+	assert collector._auto_merge_wait_from_full_logs(stamped) == timeout_expected
+	# No reason= field: the key is left out of the result.
+	success = collector._auto_merge_wait_from_full_logs(_amw_logs("before", _AMW_SUCCESS, "after"))
+	assert success == {"outcome": "success", "waited_s": 310, "ci_state": "success"}
+	assert "reason" not in success
+	warning = (
+		"::warning::AUTOFIX_AUTO_MERGE_CHECKS pr=12 head_sha=abc123 outcome=unknown waited_s=2701 pending=1 "
+		"ci_check=tests (3) ci_state=unknown"
+	)
+	assert collector._auto_merge_wait_from_full_logs(_amw_logs(warning)) == {
+		"outcome": "unknown", "waited_s": 2701, "ci_state": "unknown",
+	}
+	stamped_warning = [{"step_name": "s", "content": f"2026-12-30T12:00:00.0000000Z {warning}\n"}]
+	assert collector._auto_merge_wait_from_full_logs(stamped_warning)["outcome"] == "unknown"
+	# The downloaded log archive renders ::warning:: as ##[warning].
+	archived_warning = warning.replace("::warning::", "##[warning]", 1)
+	assert archived_warning.startswith("##[warning]AUTOFIX_AUTO_MERGE_CHECKS ")
+	stamped_archived = [{"step_name": "s", "content": f"2026-12-30T12:00:00.0000000Z {archived_warning}\r\n"}]
+	assert collector._auto_merge_wait_from_full_logs(stamped_archived) == {
+		"outcome": "unknown", "waited_s": 2701, "ci_state": "unknown",
+	}
+	assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_TIMEOUT, archived_warning))["outcome"] == "unknown"
+	# check= and ci_check= hold names with spaces; a trailing ci_attempt= is allowed.
+	blocked = (
+		"AUTOFIX_AUTO_MERGE_CHECKS pr=12 head_sha=deadbeef outcome=blocked waited_s=40 pending=0 "
+		"reason=failing_check check=security scan (x) ci_check=tests system (4) ci_state=failure ci_attempt=cancelled"
+	)
+	blocked_result = collector._auto_merge_wait_from_full_logs(_amw_logs(blocked))
+	assert blocked_result == {"outcome": "blocked", "waited_s": 40, "ci_state": "failure", "reason": "failing_check"}
+	serialized = json.dumps(blocked_result)
+	for leaked in ("deadbeef", "security scan", "tests system", "12"):
+		assert leaked not in serialized, leaked
+	assert collector._auto_merge_wait_from_full_logs(_amw_logs("nothing")) is None
+
+
+def test_auto_merge_wait_last_line_wins_and_invalid_dropped():
+	full_logs = [
+		{"step_name": "job", "content": f"{_AMW_TIMEOUT}\n"},
+		{"step_name": "job/merge", "content": f"{_AMW_SUCCESS}\n"},
+	]
+	assert collector._auto_merge_wait_from_full_logs(full_logs)["outcome"] == "success"
+	# An invalid LAST line drops the field; an older valid line is not used.
+	over_cap = _AMW_SUCCESS.replace("waited_s=310", f"waited_s={collector.AUTO_MERGE_WAIT_WAITED_S_MAX + 1}")
+	assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_SUCCESS, over_cap)) is None
+	# A LAST marker line whose tokens fall outside the allowlist drops the
+	# field: an older valid line is never reported as the last outcome.
+	dropped = [
+		_AMW_SUCCESS.replace("outcome=success", "outcome=BAD"),
+		_AMW_SUCCESS.replace("ci_state=success", "ci_state=Weird-1"),
+		_AMW_SUCCESS.replace("waited_s=310", "waited_s=-5"),
+		_AMW_SUCCESS.replace("waited_s=310", "waited_s=1234567"),
+		_AMW_SUCCESS.replace("outcome=success", "outcome=" + "a" * 33),
+		_AMW_TIMEOUT.replace("reason=ci_run_pending", "reason=Bad-Reason"),
+		_AMW_SUCCESS + " extra=1",
+		"##[warning]" + _AMW_SUCCESS.replace("outcome=success", "outcome=BAD"),
+		"AUTOFIX_AUTO_MERGE_CHECKS pr=12 outcome=success waited_s=1 pending=0 ci_check=lint ci_state=success",
+		# A check name smuggling ci_state= cannot replace the real trailing value.
+		_AMW_SUCCESS.replace("ci_check=lint ci_state=success", "ci_check=x ci_state=success ci_state=evil value"),
+	]
+	for bad in dropped:
+		assert collector._auto_merge_wait_from_full_logs(_amw_logs(bad)) is None, bad
+		assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_TIMEOUT, bad)) is None, bad
+	# Echoed text (set -x traces) is not a marker line and is skipped.
+	for not_marker in ("+ echo " + _AMW_SUCCESS, "note: " + _AMW_SUCCESS):
+		assert collector._auto_merge_wait_from_full_logs(_amw_logs(not_marker)) is None, not_marker
+		assert collector._auto_merge_wait_from_full_logs(_amw_logs(_AMW_TIMEOUT, not_marker))["outcome"] == "timeout", not_marker
+	assert collector._auto_merge_wait_from_full_logs(None) is None
+	assert collector._auto_merge_wait_from_full_logs("junk") is None
+	assert collector._auto_merge_wait_from_full_logs(["junk", {"content": 5}]) is None
+
+
+def test_merge_detect_result_parsed_from_full_logs():
+	expected = {"outcome": "error", "rc": 128, "line": 162}
+	assert collector._merge_detect_result_from_full_logs(_amw_logs(_MDR_ERROR)) == expected
+	stamped = [{"step_name": "s", "content": f"2026-12-30T12:00:00.0000000Z {_MDR_ERROR}\r\n"}]
+	assert collector._merge_detect_result_from_full_logs(stamped) == expected
+	full_logs = [
+		{"step_name": "job", "content": "MERGE_DETECT_RESULT outcome=error rc=1 line=10\n"},
+		{"step_name": "job/detect", "content": f"{_MDR_ERROR}\n"},
+	]
+	assert collector._merge_detect_result_from_full_logs(full_logs) == expected
+	# Invalid rc or line on the last line drops the field.
+	for bad_last in (
+		"MERGE_DETECT_RESULT outcome=error rc=256 line=10",
+		"MERGE_DETECT_RESULT outcome=error rc=1 line=0",
+		"MERGE_DETECT_RESULT outcome=error rc=1 line=100001",
+	):
+		assert collector._merge_detect_result_from_full_logs(_amw_logs(_MDR_ERROR, bad_last)) is None, bad_last
+	# A malformed LAST marker line drops the field too.
+	for malformed in (
+		"MERGE_DETECT_RESULT outcome=Error rc=1 line=10",
+		"MERGE_DETECT_RESULT outcome=error rc=1234 line=10",
+		"MERGE_DETECT_RESULT outcome=error rc=-1 line=10",
+		"MERGE_DETECT_RESULT outcome=error rc=1 line=10 extra=x",
+		"MERGE_DETECT_RESULT outcome=error rc=1",
+	):
+		assert collector._merge_detect_result_from_full_logs(_amw_logs(malformed)) is None, malformed
+		assert collector._merge_detect_result_from_full_logs(_amw_logs(_MDR_ERROR, malformed)) is None, malformed
+	not_marker = "+ echo MERGE_DETECT_RESULT outcome=error rc=1 line=10"
+	assert collector._merge_detect_result_from_full_logs(_amw_logs(not_marker)) is None
+	assert collector._merge_detect_result_from_full_logs(_amw_logs(_MDR_ERROR, not_marker)) == expected
+	assert collector._merge_detect_result_from_full_logs(None) is None
+	assert collector._merge_detect_result_from_full_logs(_amw_logs("nothing")) is None
+
+
+def test_root_failure_class_merge_detect_error_fallback():
+	assert collector.MERGE_DETECT_STEP_NAME == "Detect merge conflicts"
+	assert collector.MERGE_DETECT_ERROR_ROOT_FAILURE_CLASS == "merge_detect_error"
+	detect_point = {"job_name": "review", "step_name": "Detect merge conflicts"}
+	trusted = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": detect_point}
+	plain_logs = [{"step_name": "s", "content": "plain\n"}]
+	row = dict(trusted)
+	collector._apply_root_failure_class_from_full_logs(row, plain_logs)
+	assert row["root_failure_class"] == "merge_detect_error"
+	# The summary's default clean_review_no_commit is weak and is replaced.
+	weak_logs = [{"step_name": "a", "content": _summary_line('{"finalize_reason":"clean_review_no_commit"}')}]
+	row = dict(trusted)
+	collector._apply_root_failure_class_from_full_logs(row, weak_logs)
+	assert row["root_failure_class"] == "merge_detect_error"
+	# Stronger classes win.
+	for logs, expected in (
+		([{"step_name": "a", "content": _summary_line('{"finalize_reason":"editor_changes_lost"}')}], "editor_changes_lost"),
+		([{"step_name": "a", "content": _implement_result_line("failure", "blocked")}], "blocked"),
+		([{"step_name": "e", "content": _env_gap_line("gaps")}], "env_gap_gaps"),
+	):
+		row = dict(trusted)
+		collector._apply_root_failure_class_from_full_logs(row, logs)
+		assert row["root_failure_class"] == expected
+	# Cancelled conclusion or another step: no change.
+	row = dict(trusted, conclusion="cancelled")
+	collector._apply_root_failure_class_from_full_logs(row, weak_logs)
+	assert row["root_failure_class"] == "clean_review_no_commit"
+	row = dict(trusted, failure_point={"job_name": "review", "step_name": "Run tests"})
+	collector._apply_root_failure_class_from_full_logs(row, weak_logs)
+	assert row["root_failure_class"] == "clean_review_no_commit"
+	row = dict(trusted, failure_point={"job_name": "review", "step_name": "Run tests"})
+	collector._apply_root_failure_class_from_full_logs(row, plain_logs)
+	assert row["root_failure_class"] is None
+	# Untrusted rows stay None.
+	for other_row in (
+		dict(trusted, origin_trust="fork"),
+		dict(trusted, log_download_status="excluded_untrusted_origin"),
+	):
+		collector._apply_root_failure_class_from_full_logs(other_row, weak_logs)
+		assert other_row["root_failure_class"] is None, other_row
+
+
+def test_apply_auto_merge_wait_and_merge_detect_result_trust():
+	full_logs = _amw_logs(_AMW_TIMEOUT, _MDR_ERROR)
+	wait_expected = {"outcome": "timeout", "waited_s": 2700, "ci_state": "pending", "reason": "ci_run_pending"}
+	detect_expected = {"outcome": "error", "rc": 128, "line": 162}
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_auto_merge_wait_from_full_logs(trusted, full_logs)
+	collector._apply_merge_detect_result_from_full_logs(trusted, full_logs)
+	assert trusted["auto_merge_wait"] == wait_expected
+	assert trusted["merge_detect_result"] == detect_expected
+	for untrusted in (
+		{"origin_trust": "fork", "auto_merge_wait": {"stale": True}, "merge_detect_result": {"stale": True}},
+		{"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin",
+			"auto_merge_wait": dict(wait_expected), "merge_detect_result": dict(detect_expected)},
+	):
+		collector._apply_auto_merge_wait_from_full_logs(untrusted, full_logs)
+		collector._apply_merge_detect_result_from_full_logs(untrusted, full_logs)
+		assert "auto_merge_wait" not in untrusted
+		assert "merge_detect_result" not in untrusted
+	quiet = {"origin_trust": "trusted", "auto_merge_wait": dict(wait_expected), "merge_detect_result": dict(detect_expected)}
+	collector._apply_auto_merge_wait_from_full_logs(quiet, _amw_logs("nothing"))
+	collector._apply_merge_detect_result_from_full_logs(quiet, _amw_logs("nothing"))
+	assert "auto_merge_wait" not in quiet
+	assert "merge_detect_result" not in quiet
+	row = {"origin_trust": "fork", "auto_merge_wait": dict(wait_expected), "merge_detect_result": dict(detect_expected)}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "auto_merge_wait" not in row
+	assert "merge_detect_result" not in row
+
+
+def test_cached_auto_merge_wait_and_merge_detect_result_revalidated():
+	wait_expected = {"outcome": "timeout", "waited_s": 2700, "ci_state": "pending", "reason": "ci_run_pending"}
+	wait_cached = dict(wait_expected, head_sha="abc", extra="dropped")
+	cached_wait = collector._cached_auto_merge_wait({"auto_merge_wait": wait_cached})
+	assert cached_wait == wait_expected
+	assert cached_wait is not wait_cached
+	no_reason = {"outcome": "success", "waited_s": 0, "ci_state": "success"}
+	assert collector._cached_auto_merge_wait({"auto_merge_wait": dict(no_reason)}) == no_reason
+	for poisoned in (
+		dict(wait_expected, waited_s=True),
+		dict(wait_expected, waited_s="10"),
+		dict(wait_expected, waited_s=-1),
+		dict(wait_expected, waited_s=10**9),
+		dict(wait_expected, waited_s=1.5),
+		dict(wait_expected, outcome="x; rm"),
+		dict(wait_expected, outcome="BAD"),
+		dict(wait_expected, ci_state="Weird-1"),
+		dict(wait_expected, ci_state=None),
+		dict(wait_expected, reason="bad reason"),
+		dict(wait_expected, reason=None),
+		{"outcome": "timeout", "ci_state": "pending"},
+		"x", [wait_expected], None, 5, {},
+	):
+		assert collector._cached_auto_merge_wait({"auto_merge_wait": poisoned}) is None, poisoned
+	assert collector._cached_auto_merge_wait(None) is None
+	detect_expected = {"outcome": "error", "rc": 128, "line": 162}
+	detect_cached = dict(detect_expected, extra="dropped")
+	cached_detect = collector._cached_merge_detect_result({"merge_detect_result": detect_cached})
+	assert cached_detect == detect_expected
+	assert cached_detect is not detect_cached
+	for poisoned in (
+		dict(detect_expected, rc=True),
+		dict(detect_expected, rc=256),
+		dict(detect_expected, rc=-1),
+		dict(detect_expected, rc="1"),
+		dict(detect_expected, line=0),
+		dict(detect_expected, line=100001),
+		dict(detect_expected, line=False),
+		dict(detect_expected, outcome="Error"),
+		dict(detect_expected, outcome="x; rm"),
+		{"outcome": "error", "rc": 1},
+		"x", [detect_expected], None, 5, {},
+	):
+		assert collector._cached_merge_detect_result({"merge_detect_result": poisoned}) is None, poisoned
+	assert collector._cached_merge_detect_result(None) is None
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(
+		backfill_row, {"auto_merge_wait": wait_cached, "merge_detect_result": detect_cached}
+	)
+	assert backfill_row["auto_merge_wait"] == wait_expected
+	assert backfill_row["merge_detect_result"] == detect_expected
+	poisoned_backfill: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(
+		poisoned_backfill, {"auto_merge_wait": dict(wait_expected, waited_s=True), "merge_detect_result": {"rc": 1}}
+	)
+	assert "auto_merge_wait" not in poisoned_backfill
+	assert "merge_detect_result" not in poisoned_backfill
+
+
+def test_main_auto_merge_wait_and_merge_detect_result_on_trusted_run_only():
+	log_text = (
+		f"2026-12-30T12:00:00.0000000Z {_AMW_SUCCESS}\n"
+		f"2026-12-30T12:00:01.0000000Z ##[warning]{_AMW_TIMEOUT}\n"
+		f"2026-12-30T12:00:02.0000000Z {_MDR_ERROR}\n"
+	)
+	wait_expected = {"outcome": "timeout", "waited_s": 2700, "ci_state": "pending", "reason": "ci_run_pending"}
+	detect_expected = {"outcome": "error", "rc": 128, "line": 162}
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["auto_merge_wait"] == wait_expected
+	assert report["runs"][0]["merge_detect_result"] == detect_expected
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "auto_merge_wait" not in report["runs"][0]
+	assert "merge_detect_result" not in report["runs"][0]
+	# Cache carry-forward: valid cached values are re-validated and kept;
+	# forged values are dropped.
+	for cached_wait, cached_detect, want_wait, want_detect in (
+		(dict(wait_expected, poison="x" * 200), dict(detect_expected, poison="y"), wait_expected, detect_expected),
+		(dict(wait_expected, waited_s=10**9), dict(detect_expected, rc=True), None, None),
+	):
+		trusted_run = _api_run(9, "push", None)
+		cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+		cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+		cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+		cached_row["auto_merge_wait"] = cached_wait
+		cached_row["merge_detect_result"] = cached_detect
+		cache_payload = {
+			"schema_version": "v1",
+			"repositories": {
+				"owner/repo": {
+					"jobs_seen_set": [9],
+					"cancelled_failure_point_version": 1,
+					"logs_seen_set": [9],
+					"rows_snapshot": [cached_row],
+				}
+			},
+		}
+		rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+		assert rc == 0
+		assert fetched == []
+		assert report["runs"][0].get("auto_merge_wait") == want_wait
+		assert report["runs"][0].get("merge_detect_result") == want_detect
+
 
 # ---------- heal_prompt (workflow-optimization-2026-12-23-3 C1, Refs #11898) ----------
 
@@ -8494,6 +9084,222 @@ def test_slow_jobs_fetch_marks_full_first_page():
 	assert errors == []
 	assert rows[0]["jobs_fetch_status"] == "success"
 	assert rows[0]["diagnostic_failure_reason"] == "jobs: first_page_only"
+
+# ---------- claude_cost_by_step (workflow-optimization-2026-12-30 C1, Refs #12635) ----------
+
+
+def _ccbs_result_line(cost: float, turns: int, duration_ms: int, session: str = "s", ts: str = "2026-04-10T12:00:00.0000000Z") -> str:
+	event = {
+		"type": "result",
+		"subtype": "success",
+		"session_id": session,
+		"total_cost_usd": cost,
+		"num_turns": turns,
+		"duration_ms": duration_ms,
+		"usage": {"input_tokens": 10, "output_tokens": 5},
+	}
+	return f"{ts} {json.dumps(event)}"
+
+
+def test_claude_cost_by_step_sums_calls_per_step():
+	full_logs = [
+		{"step_name": "review/Apply fixes with editor model", "content": "\n".join([
+			"some text",
+			_ccbs_result_line(1.1234564, 3, 1000, session="a"),
+			_ccbs_result_line(2.0, 4, 2500, session="b", ts="2026-04-10T12:05:00.0000000Z"),
+		]) + "\n"},
+		{"step_name": "review/Run reviewers", "content": _ccbs_result_line(0.5, 1, 300, session="c") + "\n"},
+		{"step_name": "plain", "content": "no claude here\n"},
+	]
+	result = collector._claude_cost_by_step_from_full_logs(full_logs)
+	assert list(result) == ["review/Apply fixes with editor model", "review/Run reviewers"]
+	assert result["review/Apply fixes with editor model"] == {
+		"claude_cost_usd": round(1.1234564 + 2.0, 6),
+		"claude_num_turns": 7,
+		"claude_duration_ms": 3500,
+	}
+	assert type(result["review/Apply fixes with editor model"]["claude_num_turns"]) is int
+	assert type(result["review/Apply fixes with editor model"]["claude_duration_ms"]) is int
+	assert result["review/Run reviewers"] == {"claude_cost_usd": 0.5, "claude_num_turns": 1, "claude_duration_ms": 300}
+	# The same result line in a parent job file and a child step file is
+	# counted once, in the child step (timestamps ignored).
+	shared_line = _ccbs_result_line(4.0, 2, 900, session="d")
+	nested = collector._claude_cost_by_step_from_full_logs([
+		{"step_name": "review", "content": _ccbs_result_line(4.0, 2, 900, session="d", ts="2026-04-10T12:09:00.0000000Z") + "\n"},
+		{"step_name": "review/Apply fixes with editor model", "content": shared_line + "\n"},
+	])
+	assert nested == {"review/Apply fixes with editor model": {"claude_cost_usd": 4.0, "claude_num_turns": 2, "claude_duration_ms": 900}}
+
+
+def test_claude_cost_by_step_keeps_top_five():
+	costs = {"s1": 1.0, "s2": 7.0, "s3": 3.0, "s4": 5.0, "s5": 3.0, "s6": 0.5, "s7": 6.0}
+	full_logs = [
+		{"step_name": name, "content": _ccbs_result_line(cost, 1, 10, session=name) + "\n"}
+		for name, cost in costs.items()
+	]
+	result = collector._claude_cost_by_step_from_full_logs(full_logs)
+	assert collector.CLAUDE_COST_BY_STEP_MAX_STEPS == 5
+	# Cost descending; the s3/s5 tie is ordered by name.
+	assert list(result) == ["s2", "s7", "s4", "s3", "s5"]
+
+
+def test_claude_cost_by_step_sanitizes_step_names():
+	long_name = "x" * 400
+	full_logs = [
+		{"step_name": "evil\nname=1;drop", "content": _ccbs_result_line(1.0, 1, 10, session="a") + "\n"},
+		{"step_name": long_name, "content": _ccbs_result_line(2.0, 1, 10, session="b") + "\n"},
+		{"step_name": "same\tkey", "content": _ccbs_result_line(0.25, 1, 5, session="c") + "\n"},
+		{"step_name": "same key", "content": _ccbs_result_line(0.5, 2, 7, session="d") + "\n"},
+	]
+	result = collector._claude_cost_by_step_from_full_logs(full_logs)
+	for name in result:
+		assert name.isprintable()
+		assert "=" not in name and ";" not in name
+		assert 0 < len(name) <= collector.SLOWEST_STEP_NAME_MAX_CHARS
+	assert collector._slowest_step_name("evil\nname=1;drop") in result
+	assert "x" * collector.SLOWEST_STEP_NAME_MAX_CHARS in result
+	merged_key = collector._slowest_step_name("same\tkey")
+	assert merged_key == collector._slowest_step_name("same key")
+	assert result[merged_key] == {"claude_cost_usd": 0.75, "claude_num_turns": 3, "claude_duration_ms": 12}
+
+
+def test_claude_cost_by_step_absent_without_claude_lines():
+	no_usage = json.dumps({"type": "result", "total_cost_usd": 3.0, "num_turns": 1})
+	not_result = json.dumps({"type": "assistant", "result": "x", "usage": {"input_tokens": 1}})
+	for full_logs in (
+		[],
+		[{"step_name": "build", "content": "plain log\n"}],
+		[{"step_name": "build", "content": f"{no_usage}\n{not_result}\n"}],
+		[{"step_name": "build", "content": '{"type": "result", broken json\n'}],
+		"not a list",
+		None,
+	):
+		assert collector._claude_cost_by_step_from_full_logs(full_logs) is None, full_logs
+	stale = {"origin_trust": "trusted", "claude_cost_by_step": {"x": {"claude_cost_usd": 1.0, "claude_num_turns": 1, "claude_duration_ms": 1}}}
+	collector._apply_claude_cost_by_step_from_full_logs(stale, [{"step_name": "s", "content": "nothing\n"}])
+	assert "claude_cost_by_step" not in stale
+
+
+def test_cached_claude_cost_by_step_drops_forged_values():
+	valid_entry = {"claude_cost_usd": 1.5, "claude_num_turns": 3, "claude_duration_ms": 100}
+	cached_value = {"Apply fixes": dict(valid_entry), "Run reviewers": {"claude_cost_usd": 2, "claude_num_turns": 0, "claude_duration_ms": 0}}
+	cached = collector._cached_claude_cost_by_step({"claude_cost_by_step": cached_value})
+	assert cached == {
+		"Run reviewers": {"claude_cost_usd": 2.0, "claude_num_turns": 0, "claude_duration_ms": 0},
+		"Apply fixes": valid_entry,
+	}
+	assert cached is not cached_value
+	assert cached["Apply fixes"] is not cached_value["Apply fixes"]
+	for poisoned_entry in (
+		dict(valid_entry, claude_cost_usd=True),
+		dict(valid_entry, claude_cost_usd="1.5"),
+		dict(valid_entry, claude_cost_usd=-0.1),
+		dict(valid_entry, claude_cost_usd=float("nan")),
+		dict(valid_entry, claude_cost_usd=float("inf")),
+		dict(valid_entry, claude_cost_usd=10**400),
+		dict(valid_entry, claude_num_turns=1.0),
+		dict(valid_entry, claude_num_turns=True),
+		dict(valid_entry, claude_num_turns=-1),
+		dict(valid_entry, claude_duration_ms=False),
+		dict(valid_entry, claude_duration_ms="100"),
+		{"claude_cost_usd": 1.0},
+		"entry",
+		[valid_entry],
+		None,
+	):
+		assert collector._cached_claude_cost_by_step({"claude_cost_by_step": {"step": poisoned_entry}}) is None, poisoned_entry
+	# Extra keys inside an entry are dropped; a non-str key is skipped.
+	assert collector._cached_claude_cost_by_step(
+		{"claude_cost_by_step": {"step": dict(valid_entry, prompt="leak"), 5: dict(valid_entry)}}
+	) == {"step": valid_entry}
+	# Forged names are re-sanitized; a repeated sanitized key keeps the first.
+	resanitized = collector._cached_claude_cost_by_step({"claude_cost_by_step": {
+		"a\nb=c": dict(valid_entry),
+		"a b=c": dict(valid_entry, claude_cost_usd=9.0),
+	}})
+	assert list(resanitized) == [collector._slowest_step_name("a\nb=c")]
+	assert resanitized[collector._slowest_step_name("a\nb=c")]["claude_cost_usd"] == 1.5
+	many = {f"s{i}": dict(valid_entry, claude_cost_usd=float(i)) for i in range(9)}
+	capped = collector._cached_claude_cost_by_step({"claude_cost_by_step": many})
+	assert list(capped) == ["s8", "s7", "s6", "s5", "s4"]
+	rounded = collector._cached_claude_cost_by_step({"claude_cost_by_step": {"s": dict(valid_entry, claude_cost_usd=1.23456789)}})
+	assert rounded["s"]["claude_cost_usd"] == 1.234568
+	for bad_value in ("x", [cached_value], None, 5, {}):
+		assert collector._cached_claude_cost_by_step({"claude_cost_by_step": bad_value}) is None
+	assert collector._cached_claude_cost_by_step(None) is None
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(backfill_row, {"claude_cost_by_step": cached_value})
+	assert backfill_row["claude_cost_by_step"] == cached
+	assert backfill_row["claude_cost_by_step"] is not cached_value
+	row = {"origin_trust": "fork", "claude_cost_by_step": dict(cached)}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "claude_cost_by_step" not in row
+	full_logs = [{"step_name": "job", "content": _ccbs_result_line(1.0, 1, 10) + "\n"}]
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_claude_cost_by_step_from_full_logs(trusted, full_logs)
+	assert trusted["claude_cost_by_step"] == {"job": {"claude_cost_usd": 1.0, "claude_num_turns": 1, "claude_duration_ms": 10}}
+	fork = {"origin_trust": "fork", "claude_cost_by_step": {"stale": dict(valid_entry)}}
+	collector._apply_claude_cost_by_step_from_full_logs(fork, full_logs)
+	assert "claude_cost_by_step" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_claude_cost_by_step_from_full_logs(excluded, full_logs)
+	assert "claude_cost_by_step" not in excluded
+
+
+def test_main_claude_cost_by_step_on_trusted_run_only():
+	log_text = "\n".join([
+		_ccbs_result_line(1.25, 2, 400, session="a"),
+		_ccbs_result_line(0.75, 1, 100, session="b"),
+	]) + "\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	by_step = report["runs"][0]["claude_cost_by_step"]
+	assert list(by_step.values()) == [{"claude_cost_usd": 2.0, "claude_num_turns": 3, "claude_duration_ms": 500}]
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "claude_cost_by_step" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "claude_cost_by_step" not in report["runs"][0]
+	# Cached-row reuse: a forged value is re-validated (rebuilt or dropped)
+	# without a new log download.
+	trusted_run = _api_run(9, "push", None)
+	valid_entry = {"claude_cost_usd": 3.0, "claude_num_turns": 2, "claude_duration_ms": 50}
+	cases = (
+		({"step": dict(valid_entry, extra="x"), "bad": dict(valid_entry, claude_cost_usd=True)}, {"step": valid_entry}),
+		({"a\nb": dict(valid_entry)}, {"a b": valid_entry}),
+		({"step": dict(valid_entry, claude_num_turns=-1)}, None),
+		("junk", None),
+	)
+	for cached_value, expected in cases:
+		cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+		cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+		cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+		cached_row["claude_cost_by_step"] = cached_value
+		cache_payload = {
+			"schema_version": "v1",
+			"repositories": {
+				"owner/repo": {
+					"jobs_seen_set": [9],
+					"cancelled_failure_point_version": 1,
+					"logs_seen_set": [9],
+					"rows_snapshot": [cached_row],
+				}
+			},
+		}
+		rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+		assert rc == 0
+		assert fetched == []
+		if expected is None:
+			assert "claude_cost_by_step" not in report["runs"][0], cached_value
+		else:
+			assert report["runs"][0]["claude_cost_by_step"] == expected
+
 
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

@@ -276,7 +276,7 @@
 # item's body and comments (#11642).
 # CONSIST-001: the identity, item, item re-check, delivered-hold item re-check (#10881), item comments, cited-run
 # chain-title (a trusted PR's `ai/issue-<n>` issue), fix-up head protection (#10383) and heal release wait events (#11007) reads,
-# and the watchdog-stall re-check's item and PR-head reads (#10796), go through gh_retry, so after a transient error (5xx, connection
+# the watchdog-stall re-check's item and PR-head reads (#10796), and the cancel path's fix-up issue reads (#12591), go through gh_retry, so after a transient error (5xx, connection
 # reset) one of them may be attempted up to GH_RETRY_MAX_ATTEMPTS times in
 # total, with capped rate-limit waits. Permanent errors and every write still
 # make one attempt.
@@ -361,7 +361,8 @@ fi
 # chain-title (a trusted PR's `ai/issue-<n>` issue) and fix-up head
 # protection (#10383, `repos/<repo>/branches/<head>`) and heal release wait
 # events (#11007, `repos/<repo>/issues/<n>/events`) reads, plus the
-# watchdog-stall re-check's item and PR-head reads (#10796);
+# watchdog-stall re-check's item and PR-head reads (#10796) and the cancel
+# path's fix-up issue reads (#12591);
 # writes (comment POSTs, label POST/DELETE, PATCH, issue creation, dispatches)
 # stay single-attempt on purpose. gh_helpers.sh has a load guard, so this is a
 # no-op when label_helpers.sh already sourced it. A missing or unsourceable
@@ -3686,7 +3687,14 @@ unblock_verify_cancel_evidence()
 	for fixup in "${fixups[@]}"; do
 		[[ "${fixup}" =~ ^[1-9][0-9]*$ ]] && [ "${fixup}" != "${ITEM}" ] || continue
 		read_rc=0
-		gh api "repos/${REPOSITORY}/issues/${fixup}" > "${RUNTIME_DIR}/cancel_fixup_issue.json" 2> "${err_file}" || read_rc=$?
+		# #12591 (CONSIST-003): gh_retry retries a transient error (5xx,
+		# connection reset) and stops at once on a permanent one such as
+		# HTTP 404 (_is_gh_permanent_failure). It then writes the failed
+		# attempt's stderr excerpt, escaped only for %, CR and LF, to its own
+		# stderr, so `HTTP 404` still reaches err_file and the grep below
+		# still skips a deleted or transferred fix-up. The pass-through
+		# fallback keeps gh's raw stderr.
+		gh_retry gh api "repos/${REPOSITORY}/issues/${fixup}" > "${RUNTIME_DIR}/cancel_fixup_issue.json" 2> "${err_file}" || read_rc=$?
 		if [ "${read_rc}" -ne 0 ]; then
 			# A deleted or transferred fix-up has nothing left to close.
 			grep -q 'HTTP 404' "${err_file}" 2>/dev/null && continue

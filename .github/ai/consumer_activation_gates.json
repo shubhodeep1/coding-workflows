@@ -89,6 +89,10 @@
       "reason": "tuning: advisory plan-decisions lint in ci.yml; optional per repository"
     },
     {
+      "variable": "DRIFT_AUDIT_ENABLED",
+      "reason": "source_repo_only: read only by drift-audit.yml, the scheduled drift audit in shubhodeep1/coding-workflows; it is not a reusable workflow and is not shipped as a consumer template"
+    },
+    {
       "variable": "ENABLE_STALL_HUMAN_TERMINALIZATION",
       "reason": "tuning: lets orchestrate_poll.yml stall actions end in escalate_human; off keeps the pipeline unattended, so no release expects consumers to decide on it"
     },

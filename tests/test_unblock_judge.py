@@ -2270,6 +2270,14 @@ if method == "GET" and endpoint.startswith("repos/o/r/issues/") and "/events?" i
 		json.dump(state, open(state_path, "w"))
 		sys.exit(1)
 	done(os.environ.get("FAKE_GH_ITEM_EVENTS", "[]"))
+if method == "GET" and endpoint == "repos/o/r/issues/50" and not jq:
+	# #12591 (CONSIST-003): fail the first N reads of the cancel path's fix-up
+	# issue with a chosen stderr. Unset, nothing changes.
+	if state.get("fixup_read_failures", 0) < int(os.environ.get("FAKE_GH_FIXUP_READ_FAILURES", "0") or "0"):
+		state["fixup_read_failures"] = state.get("fixup_read_failures", 0) + 1
+		json.dump(state, open(state_path, "w"))
+		print(os.environ.get("FAKE_GH_FIXUP_READ_STDERR", ""), file=sys.stderr)
+		sys.exit(1)
 if endpoint.startswith("repos/o/r/issues/"):
 	number = endpoint.rsplit("/", 1)[1]
 	issue = state["issues"].get(number, {})
@@ -2419,6 +2427,8 @@ def test_only_the_listed_reads_are_wrapped_in_gh_retry() -> None:
 		'gh_retry gh api "repos/${REPOSITORY}/pulls/${ITEM}" --jq \'.head.sha // ""\'',
 		# #11007: the heal release wait's events, only with a pending marker and no wait label.
 		'gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${ITEM}/events?per_page=100" 2>/dev/null | jq -s \'add // []\'',
+		# #12591: the cancel path's fix-up issue reads.
+		'gh_retry gh api "repos/${REPOSITORY}/issues/${fixup}" > "${RUNTIME_DIR}/cancel_fixup_issue.json"',
 	)
 	for read in wrapped_reads:
 		assert text.count(read) == 1, read
@@ -11304,6 +11314,44 @@ def test_cancelled_without_verifiable_evidence_becomes_wait(tmp_path: Path, case
 def test_cancelled_plan_read_failure_posts_the_uncounted_marker(tmp_path: Path) -> None:
 	result, state = _cancel_judge(tmp_path, CANCEL_PLAN_VERDICT, FAKE_GH_FAIL_CONTENTS="1")
 	assert result.returncode == 0, result.stderr
+	assert "detail=read_failed" in result.stdout
+	assert _closed(state) == []
+	item_comments = [c["body"] for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments"]
+	assert len(item_comments) == 1 and item_comments[0].endswith("<!-- ai:unblock-wait:v1 item=7 reason=invalid_verdict -->")
+
+
+def _cancel_fixup_comments() -> list[dict]:
+	return [_comment("Waiting for fix-up #50.\n\n<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->", BOT, "2026-10-04T09:00:00Z")]
+
+
+def test_cancelled_fixup_read_transient_failure_is_retried(tmp_path: Path) -> None:
+	"""#12591 (CONSIST-003): an HTTP 502 on a fix-up issue read is retried, not read_failed."""
+	result, state = _cancel_judge(tmp_path, CANCEL_PLAN_VERDICT, comments=_cancel_fixup_comments(),
+		GH_RETRY_MAX_ATTEMPTS="3", FAKE_GH_FIXUP_READ_FAILURES="1", FAKE_GH_FIXUP_READ_STDERR="HTTP 502: Bad Gateway")
+	assert result.returncode == 0, result.stderr
+	assert state.get("fixup_read_failures") == 1
+	assert "UNBLOCK_JUDGE_CANCELLED item=7 evidence=plan outcome=closed fixups=1" in result.stdout, result.stdout
+	assert "detail=read_failed" not in result.stdout
+	assert _closed(state) == ["repos/o/r/issues/50", "repos/o/r/issues/7"]
+
+
+def test_cancelled_fixup_read_404_is_skipped(tmp_path: Path) -> None:
+	"""#12591: a deleted or transferred fix-up (HTTP 404) is tried once and skipped through gh_retry."""
+	result, state = _cancel_judge(tmp_path, CANCEL_PLAN_VERDICT, comments=_cancel_fixup_comments(),
+		GH_RETRY_MAX_ATTEMPTS="3", FAKE_GH_FIXUP_READ_FAILURES="99", FAKE_GH_FIXUP_READ_STDERR="gh: Not Found (HTTP 404)")
+	assert result.returncode == 0, result.stderr
+	assert state.get("fixup_read_failures") == 1
+	assert "detail=read_failed" not in result.stdout
+	assert "UNBLOCK_JUDGE_CANCELLED item=7 evidence=plan outcome=closed fixups=0" in result.stdout, result.stdout
+	assert _closed(state) == ["repos/o/r/issues/7"]
+
+
+def test_cancelled_fixup_read_persistent_failure_is_read_failed(tmp_path: Path) -> None:
+	"""#12591: a non-404 failure on every attempt still ends with read_failed (unchanged)."""
+	result, state = _cancel_judge(tmp_path, CANCEL_PLAN_VERDICT, comments=_cancel_fixup_comments(),
+		GH_RETRY_MAX_ATTEMPTS="2", FAKE_GH_FIXUP_READ_FAILURES="99", FAKE_GH_FIXUP_READ_STDERR="HTTP 502: Bad Gateway")
+	assert result.returncode == 0, result.stderr
+	assert state.get("fixup_read_failures") == 2
 	assert "detail=read_failed" in result.stdout
 	assert _closed(state) == []
 	item_comments = [c["body"] for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments"]

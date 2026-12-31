@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from datetime import date, datetime, timezone
@@ -54,6 +55,10 @@ RUN_DIAGNOSTIC_FIELD_MAX_CHARS = 512
 # Mirrors SLOWEST_STEP_NAME_MAX_CHARS in scripts/collect_workflow_logs.py
 # (parity test in tests/test_analyze_workflow_logs.py; wfopt-2026-12-24 S1).
 SLOWEST_STEP_NAME_MAX_CHARS = 256
+# Mirrors CLAUDE_COST_BY_STEP_MAX_STEPS in scripts/collect_workflow_logs.py
+# (parity test in tests/test_analyze_workflow_logs.py;
+# workflow-optimization-2026-12-30 C1, Refs #12635).
+CLAUDE_COST_BY_STEP_MAX_STEPS = 5
 # Per-reviewer finding counts parsed by the collector from REVIEWER_FINDINGS
 # lines (Refs #10058). Names keep the collector's character set.
 REVIEWER_FINDINGS_NAME_RE = re.compile(r"^[A-Za-z0-9_./:-]{1,160}$")
@@ -83,6 +88,13 @@ ENGINE_ATTEMPTS_MAX_KEYS = 16
 # (same reason as above; parity test in tests/test_analyze_workflow_logs.py,
 # Refs #11324).
 IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
+# Mirror AUTO_MERGE_WAIT_WAITED_S_MAX, MERGE_DETECT_RESULT_RC_MAX and
+# MERGE_DETECT_RESULT_LINE_MAX in scripts/collect_workflow_logs.py (same
+# reason as above; parity test in tests/test_analyze_workflow_logs.py,
+# Refs #12628).
+AUTO_MERGE_WAIT_WAITED_S_MAX = 86400
+MERGE_DETECT_RESULT_RC_MAX = 255
+MERGE_DETECT_RESULT_LINE_MAX = 100000
 # Mirror HEAL_PROMPT_BYTES_MAX and HEAL_PROMPT_RUNS_MAX in
 # scripts/collect_workflow_logs.py (same reason as above; parity test in
 # tests/test_analyze_workflow_logs.py, workflow-optimization-2026-12-23-3 C1,
@@ -443,6 +455,25 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 				engine_attempts_view["reviewer_memory_limit_models"] = dict(
 					memory_limit_model_pairs[:ENGINE_ATTEMPTS_MAX_KEYS]
 				)
+		# workflow-optimization-2026-12-30 S2 (Refs #12631): the collector's
+		# capacity_wait ({ROLE:outcome[:reason]: count}) and broker_outage_wait
+		# ({ROLE:stage:pool_reason: count}) maps. Keys must fullmatch the
+		# collector's ENGINE_ATTEMPTS_CAPACITY_WAIT_KEY_RE /
+		# ENGINE_ATTEMPTS_BROKER_OUTAGE_WAIT_KEY_RE (parity test in
+		# tests/test_analyze_workflow_logs.py) and counts must be real ints.
+		for wait_map_name, wait_key_pattern in (
+			("capacity_wait", r"[A-Z][A-Z0-9_]{0,63}:[a-z_]{1,32}(?::[a-z0-9_]{1,64})?"),
+			("broker_outage_wait", r"[A-Z][A-Z0-9_]{0,63}:[a-z_]{1,32}:[a-z0-9_]{1,64}"),
+		):
+			wait_counts = engine_attempts.get(wait_map_name)
+			if isinstance(wait_counts, dict) and wait_counts:
+				wait_pairs = [
+					(wait_key, wait_count) for wait_key, wait_count in wait_counts.items()
+					if isinstance(wait_key, str) and re.fullmatch(wait_key_pattern, wait_key)
+					and type(wait_count) is int
+				]
+				if wait_pairs:
+					engine_attempts_view[wait_map_name] = dict(wait_pairs[:ENGINE_ATTEMPTS_MAX_KEYS])
 		if engine_attempts_view:
 			view["engine_attempts"] = engine_attempts_view
 	# R4 in analysis/workflow-optimization-2026-12-14.md (Refs #11324): the
@@ -465,6 +496,37 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 			implement_commit_view["exit_code"] = commit_exit_code
 		if implement_commit_view:
 			view["implement_commit"] = implement_commit_view
+	# workflow-optimization-2026-12-30 S1/R1 (Refs #12628): the collector
+	# rebuilds auto_merge_wait and merge_detect_result from allowlisted tokens
+	# (_sanitized_auto_merge_wait / _sanitized_merge_detect_result). Rebuild a
+	# fresh copy field by field with the same token pattern and int bounds;
+	# invalid fields are left out and an empty result drops the view key.
+	auto_merge_wait = run.get("auto_merge_wait")
+	if isinstance(auto_merge_wait, dict) and auto_merge_wait:
+		auto_merge_wait_view: dict[str, Any] = {}
+		for wait_token_field in ("outcome", "reason", "ci_state"):
+			wait_token_value = auto_merge_wait.get(wait_token_field)
+			if isinstance(wait_token_value, str) and re.fullmatch(r"[a-z_]{1,32}", wait_token_value):
+				auto_merge_wait_view[wait_token_field] = wait_token_value
+		waited_s_value = auto_merge_wait.get("waited_s")
+		if type(waited_s_value) is int and 0 <= waited_s_value <= AUTO_MERGE_WAIT_WAITED_S_MAX:
+			auto_merge_wait_view["waited_s"] = waited_s_value
+		if auto_merge_wait_view:
+			view["auto_merge_wait"] = auto_merge_wait_view
+	merge_detect_result = run.get("merge_detect_result")
+	if isinstance(merge_detect_result, dict) and merge_detect_result:
+		merge_detect_view: dict[str, Any] = {}
+		detect_outcome = merge_detect_result.get("outcome")
+		if isinstance(detect_outcome, str) and re.fullmatch(r"[a-z_]{1,32}", detect_outcome):
+			merge_detect_view["outcome"] = detect_outcome
+		detect_rc = merge_detect_result.get("rc")
+		if type(detect_rc) is int and 0 <= detect_rc <= MERGE_DETECT_RESULT_RC_MAX:
+			merge_detect_view["rc"] = detect_rc
+		detect_line = merge_detect_result.get("line")
+		if type(detect_line) is int and 1 <= detect_line <= MERGE_DETECT_RESULT_LINE_MAX:
+			merge_detect_view["line"] = detect_line
+		if merge_detect_view:
+			view["merge_detect_result"] = merge_detect_view
 	# wfopt-2026-12-24 S1: the collector builds slowest_step from the jobs
 	# payload (_slowest_step_from_jobs). Cached rows are untrusted, so pass a
 	# fresh copy through only when job/step are non-empty capped strings and
@@ -492,6 +554,62 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 				"step": slowest_step_name,
 				"seconds": slowest_seconds,
 			}
+	# workflow-optimization-2026-12-30 S2 (Refs #12631): the collector's
+	# slowest_step_unattributed_s (slowest step seconds minus the Claude
+	# duration). Kept only as a real non-negative int next to a valid
+	# slowest_step, and never above that step's own seconds (the collector
+	# computes max(0, seconds - claude), so a larger value was not its own).
+	unattributed_seconds = run.get("slowest_step_unattributed_s")
+	if (
+		"slowest_step" in view
+		and type(unattributed_seconds) is int
+		and 0 <= unattributed_seconds <= view["slowest_step"]["seconds"]
+	):
+		view["slowest_step_unattributed_s"] = unattributed_seconds
+	# workflow-optimization-2026-12-30 C1 (Refs #12635): the collector's
+	# claude_cost_by_step map ({step: {claude_cost_usd, claude_num_turns,
+	# claude_duration_ms}}, top CLAUDE_COST_BY_STEP_MAX_STEPS by cost). Cached
+	# rows are untrusted, so rebuild a fresh copy: names pass the same test as
+	# the slowest_step view, cost is a finite non-negative int/float (not
+	# bool), counts are non-negative ints (not bool), other keys are dropped,
+	# and entries are re-sorted by (-cost, name) and capped.
+	claude_cost_by_step = run.get("claude_cost_by_step")
+	if isinstance(claude_cost_by_step, dict) and claude_cost_by_step:
+		cost_by_step_entries: list[tuple[str, dict[str, Any]]] = []
+		for cost_step_name, cost_step_totals in claude_cost_by_step.items():
+			if not (
+				isinstance(cost_step_name, str)
+				and 0 < len(cost_step_name) <= SLOWEST_STEP_NAME_MAX_CHARS
+				and cost_step_name.isprintable()
+				and "=" not in cost_step_name
+				and ";" not in cost_step_name
+				and isinstance(cost_step_totals, dict)
+			):
+				continue
+			step_cost = cost_step_totals.get("claude_cost_usd")
+			step_turns = cost_step_totals.get("claude_num_turns")
+			step_duration_ms = cost_step_totals.get("claude_duration_ms")
+			# Bound the value before math.isfinite: an oversized int (e.g. 10**400)
+			# would raise OverflowError there instead of being dropped.
+			if type(step_cost) not in (int, float) or not 0 <= step_cost <= 1e9 or not math.isfinite(step_cost):
+				continue
+			if type(step_turns) is not int or step_turns < 0:
+				continue
+			if type(step_duration_ms) is not int or step_duration_ms < 0:
+				continue
+			cost_by_step_entries.append(
+				(
+					cost_step_name,
+					{
+						"claude_cost_usd": step_cost,
+						"claude_num_turns": step_turns,
+						"claude_duration_ms": step_duration_ms,
+					},
+				)
+			)
+		cost_by_step_entries.sort(key=lambda item: (-item[1]["claude_cost_usd"], item[0]))
+		if cost_by_step_entries:
+			view["claude_cost_by_step"] = dict(cost_by_step_entries[:CLAUDE_COST_BY_STEP_MAX_STEPS])
 	# C1 in analysis/workflow-optimization-2026-12-23-3.md (Refs #11898): the
 	# collector rebuilds heal_prompt from allowlisted tokens
 	# (_sanitized_heal_prompt); pass a fresh copy through holding only

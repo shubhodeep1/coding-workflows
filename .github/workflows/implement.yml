@@ -4071,9 +4071,10 @@ jobs:
           source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
           type gh_retry &>/dev/null || gh_retry() { "$@"; }
 
-          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          # Issue #12590 (EXPR-003): runner env vars, not inline expressions.
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           remaining_changes="${REMAINING_CHANGES:-}"
-          REPO="${{ github.repository }}"
+          REPO="${GITHUB_REPOSITORY}"
 
           # -------------------------------------------------------------
           # Guard 0: success-no-op (Codex reported "already implemented").
@@ -4228,22 +4229,60 @@ jobs:
           # mode that caused tracking issue #1292's 30+ duplicate
           # sub-issues: MAX_IMPL_NOOP_REISSUES never triggered because
           # the state iterator never saw the task.
-          # API cost: up to 2 * threshold calls per invocation.
+          # Issue #12590 (SEC-002): an ancestor counts only when one of its
+          # comments is TRUSTED (written by the pipeline login, resolved
+          # once with `gh api user` when the walk first reaches a parent)
+          # AND carries the `ai:implement-noop:v1` marker or, for one
+          # release of backward compatibility, the legacy phrase below.
+          # Signed job-token comments are trusted through the
+          # scripts/comment_signature.py gh read shim that gh_helpers.sh
+          # puts on PATH when AI_COMMENT_SIGNING_SECRET is set: it rewrites
+          # a validly signed github-actions[bot] comment to the pipeline
+          # login before the --jq filter runs. Without that helper only
+          # the login is trusted. If the login cannot be resolved, nothing
+          # is counted (fail safe: never close, fall through).
+          # Issue #12590 (BUG-002): the threshold is clamped to 10 hops.
+          # API cost: up to 2 * min(threshold,10) calls per invocation,
+          # plus at most one GET /user.
           # Fails open — on any API error we break and fall through to
           # the normal ai:implementation-failed path.
           # -------------------------------------------------------------
           noop_marker="produced no repository changes"
+          noop_v1_marker='<!-- ai:implement-noop:v1 '
           threshold="${IMPL_NOOP_ANCESTRY_THRESHOLD:-2}"
           [[ "${threshold}" =~ ^[1-9][0-9]*$ ]] || threshold=2
+          # Length check first so a digit string too long for a shell
+          # integer never reaches -gt (which would error under set -e).
+          if [ "${#threshold}" -gt 2 ] || [ "${threshold}" -gt 10 ]; then
+            threshold=10
+            echo "IMPL_NOOP_ANCESTRY_THRESHOLD clamped=10"
+          fi
           ancestor_noop_count=0
           current="${ISSUE_NUMBER}"
+          noop_login_resolved=false
+          noop_trusted_login=""
           for hop in $(seq 1 "${threshold}"); do
             parent_body="$(gh_retry gh api "repos/${REPO}/issues/${current}" --jq '.body // ""' 2>/dev/null || echo "")"
             parent_num="$(printf '%s' "${parent_body}" | grep -oE 'Re-issued from #[0-9]+' | head -n1 | grep -oE '[0-9]+' | head -n1 || true)"
             [ -z "${parent_num}" ] && break
             [[ "${parent_num}" =~ ^[0-9]+$ ]] || break
+            if [ "${noop_login_resolved}" != "true" ]; then
+              noop_login_resolved=true
+              noop_trusted_login="$(gh_retry gh api user --jq .login 2>/dev/null || true)"
+            fi
+            # The regex limits the login to letters, digits, '-', '_' (EMU
+            # logins) and a trailing [bot], which keeps it safe inside the
+            # jq string.
+            if [ -z "${noop_trusted_login}" ]; then
+              echo "::warning::Pipeline login unavailable; ancestor no-op comments are not counted for #${ISSUE_NUMBER}."
+              break
+            fi
+            if ! [[ "${noop_trusted_login}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$ ]]; then
+              echo "::warning::Pipeline login failed validation; ancestor no-op comments are not counted for #${ISSUE_NUMBER}."
+              break
+            fi
             parent_has_noop="$(gh_retry gh api "repos/${REPO}/issues/${parent_num}/comments" --paginate \
-              --jq "[.[] | select((.body // \"\") | test(\"${noop_marker}\"; \"i\"))] | length" 2>/dev/null | awk 'BEGIN{s=0} /^[0-9]+$/ {s+=$1} END{print s}' || echo "")"
+              --jq "[.[] | select((.user.login // \"\") == \"${noop_trusted_login}\") | select((.body // \"\") | (contains(\"${noop_v1_marker}\") or test(\"${noop_marker}\"; \"i\")))] | length" 2>/dev/null | awk 'BEGIN{s=0} /^[0-9]+$/ {s+=$1} END{print s}' || echo "")"
             [[ "${parent_has_noop}" =~ ^[0-9]+$ ]] || parent_has_noop=0
             if [ "${parent_has_noop}" -eq 0 ]; then
               break
@@ -4302,26 +4341,46 @@ jobs:
 
           Labeling \`ai:implementation-failed\` for orchestrator re-processing.
 
-          Run: ${RUN_URL}"
+          Run: ${RUN_URL}
 
-          gh_retry gh api "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments" \
-            -f body="${noop_body}"
+          <!-- ai:implement-noop:v1 issue=${ISSUE_NUMBER} -->"
 
+          # Issue #12590 (BUG-001): apply the label first, then post the
+          # comment best-effort. A POST gets a single attempt, so one
+          # transient 5xx must not end the step before the label the
+          # orchestrator re-issues from is applied.
           # Remove ai:done (if present) and add failure label.
           # The commit step may already have removed fetched helper artifacts
           # in caller repos, so only source label_helpers when available.
           if [ -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/label_helpers.sh" ]; then
             source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/label_helpers.sh"
-            ensure_label_exists "ai:implementation-failed" "${{ github.repository }}"
+            # Best-effort: the label may already exist, and the issue edit
+            # below is the call that applies it (set -e must not end here).
+            ensure_label_exists "ai:implementation-failed" "${REPO}" || true
           else
-            gh_retry gh label create "ai:implementation-failed" --repo "${{ github.repository }}" \
+            gh_retry gh label create "ai:implementation-failed" --repo "${REPO}" \
               --color "e11d48" --description "Implementation produced no changes despite an approved plan — will be re-issued" \
               2>/dev/null || true
           fi
-          gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${{ github.repository }}" \
+          # Track whether either edit applied the label, so a miss is visible
+          # in the log and the comment-failure warning never claims it falsely.
+          noop_label_applied=false
+          if gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO}" \
             --remove-label 'ai:done' --add-label 'ai:implementation-failed' 2>/dev/null || \
-          gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${{ github.repository }}" \
-            --add-label 'ai:implementation-failed' 2>/dev/null || true
+          gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO}" \
+            --add-label 'ai:implementation-failed' 2>/dev/null; then
+            noop_label_applied=true
+          else
+            echo "::warning::Could not apply the ai:implementation-failed label on #${ISSUE_NUMBER}; the orchestrator will not re-issue it until the label is added."
+          fi
+
+          if ! gh_retry gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" -f body="${noop_body}" >/dev/null; then
+            if [ "${noop_label_applied}" = "true" ]; then
+              echo "::warning::Could not post the no-op comment on #${ISSUE_NUMBER}; the ai:implementation-failed label is still applied."
+            else
+              echo "::warning::Could not post the no-op comment on #${ISSUE_NUMBER}; the ai:implementation-failed label was not applied either."
+            fi
+          fi
 
       - name: Push branch
         if: env.SKIP_IMPLEMENT != 'true' && steps.commit_changes.outputs.did_commit == 'true'
@@ -5284,6 +5343,8 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
+          type gh_retry &>/dev/null || gh_retry() { "$@"; }
 
           PR_URL="${{ steps.create_pr.outputs.pr_url }}"
           PR_NUMBER="$(printf '%s\n' "${PR_URL}" | sed -E 's#.*/pull/([0-9]+).*#\1#')"
@@ -5293,9 +5354,23 @@ jobs:
 
           PR_HEAD_REF=""
           if [ -n "${PR_NUMBER}" ]; then
-            _pr_view_json="$(gh pr view "${PR_NUMBER}" --repo "${{ github.repository }}" --json headRefName,files 2>/dev/null || echo '{}')"
-            PR_HEAD_REF="$(echo "${_pr_view_json}" | jq -r '.headRefName // ""')"
-            echo "${_pr_view_json}" | jq -r '.files[].path' > "${CHANGED_FILES_FILE}" || true
+            PR_HEAD_REF="$(gh_retry gh pr view "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --json headRefName --jq '.headRefName // ""' 2>/dev/null || true)"
+            # §14: audited call = this step's own former
+            # `gh pr view --json headRefName,files`; its `files` connection can
+            # stop at 100 entries, so the list now comes from the paginated REST
+            # pulls/{n}/files read (the pattern `_gh_pr_cache_fetch` uses in
+            # scripts/gh_helpers.sh). One API call becomes two on success (this
+            # read is one call per 100 files). A failed read fails open to the
+            # `git show` fallback below; the temp file keeps a read that fails
+            # after page 1 from leaving a partial list behind.
+            _pr_files_tmp="$(mktemp "${RUNNER_TEMP:-/tmp}/pr_changed_files.XXXXXX")"
+            if gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[].filename' > "${_pr_files_tmp}"; then
+              mv "${_pr_files_tmp}" "${CHANGED_FILES_FILE}"
+            else
+              echo "::warning::Paginated PR files read failed for PR #${PR_NUMBER}; falling back to git show"
+              rm -f "${_pr_files_tmp}"
+              : > "${CHANGED_FILES_FILE}"
+            fi
           else
             : > "${CHANGED_FILES_FILE}"
           fi

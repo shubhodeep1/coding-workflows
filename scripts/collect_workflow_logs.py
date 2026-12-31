@@ -52,6 +52,12 @@ try:
         aggregate_run_cost_telemetry,
         build_run_cost_telemetry,
         validated_mcp_telemetry_event,
+        # Claude stream-json result parser and value guards cost_audit.parse_log
+        # uses for claude_cost_usd / claude_num_turns / claude_duration_ms;
+        # reused per step by _claude_cost_by_step_from_full_logs (Refs #12635).
+        parse_claude_result_line,
+        _claude_cost,
+        _claude_count,
     )
 except ModuleNotFoundError:
     from scripts.cost_audit import (
@@ -62,6 +68,12 @@ except ModuleNotFoundError:
         aggregate_run_cost_telemetry,
         build_run_cost_telemetry,
         validated_mcp_telemetry_event,
+        # Claude stream-json result parser and value guards cost_audit.parse_log
+        # uses for claude_cost_usd / claude_num_turns / claude_duration_ms;
+        # reused per step by _claude_cost_by_step_from_full_logs (Refs #12635).
+        parse_claude_result_line,
+        _claude_cost,
+        _claude_count,
     )
 
 SCHEMA_VERSION = "workflow_log_collector.v2"
@@ -84,6 +96,11 @@ DIAGNOSTIC_FAILURE_REASON_MAX_CHARS = 512
 # keeps an equal SLOWEST_STEP_NAME_MAX_CHARS (parity test in
 # tests/test_analyze_workflow_logs.py).
 SLOWEST_STEP_NAME_MAX_CHARS = 256
+# Cap on claude_cost_by_step entries per run (top steps by Claude cost;
+# workflow-optimization-2026-12-30 C1, Refs #12635). The analyzer keeps an
+# equal CLAUDE_COST_BY_STEP_MAX_STEPS (parity test in
+# tests/test_analyze_workflow_logs.py).
+CLAUDE_COST_BY_STEP_MAX_STEPS = 5
 # Bound for coverage.repositories_failed[].message (P3). The text is gh/API
 # error output, so it is sanitized and capped before it enters the report.
 COVERAGE_MESSAGE_MAX_CHARS = 300
@@ -481,7 +498,10 @@ AI_MEMORY_SUMMARY_MAX_INT = AI_MEMORY_TELEMETRY_MAX_INT * AI_MEMORY_TELEMETRY_MA
 AI_MEMORY_TELEMETRY_TOKEN_RE = re.compile(r"[a-z0-9_-]{1,64}")
 AI_MEMORY_PUSH_RETRY_REASONS_MAX_ENTRIES = 16
 AI_MEMORY_SUMMARY_MAP_MAX_KEYS = 8
-AI_MEMORY_SUMMARY_MAP_KEYS = ("fail_open_ops", "fail_open_stderr_categories", "push_retry_reasons")
+# `fail_open_clone_details` (workflow-optimization-2026-12-30 R3, Refs #12631)
+# counts the `clone_detail` category that the force-tick-get/put fail-open
+# records in scripts/memory_helpers.sh carry next to stderr_category=clone_failed.
+AI_MEMORY_SUMMARY_MAP_KEYS = ("fail_open_ops", "fail_open_stderr_categories", "push_retry_reasons", "fail_open_clone_details")
 # Engine attempt outcomes (workflow-optimization-2026-12-14 R2, Refs #11324).
 # `CLAUDE_POOL run` lines come from scripts/ai_engine.sh,
 # scripts/clarify_isolated_run.sh and scripts/review_untrusted_sandbox.sh;
@@ -518,7 +538,45 @@ ENGINE_ATTEMPTS_REVIEWER_KEY_RE = re.compile(r"[a-z_]{1,64}")
 # and length as the line's model= field). scripts/analyze_workflow_logs.py
 # repeats this pattern inline; a parity test keeps them equal.
 ENGINE_ATTEMPTS_REVIEWER_MEMORY_LIMIT_MODEL_KEY_RE = re.compile(r"[A-Za-z0-9._/:-]{1,200}")
-ENGINE_ATTEMPTS_MAPS = ("claude", "reviewer", "reviewer_memory_limit_models")
+ENGINE_ATTEMPTS_MAPS = ("claude", "reviewer", "reviewer_memory_limit_models", "capacity_wait", "broker_outage_wait")
+# Capacity-wait lines (workflow-optimization-2026-12-30 S2, Refs #12631).
+# `AI_ENGINE_CAPACITY_WAIT role= reason=` comes from scripts/ai_engine.sh (no
+# outcome=; counted as outcome `wait`); the `role= outcome= [reason=]` form
+# with optional trailing stage=/pr=/repo=/kept_first_report= fields comes from
+# callers such as scripts/implement_step_run_codex_implementation.sh,
+# scripts/review_autofix_step_claude_capacity_wait.sh (some lines carry a
+# "::warning::" prefix, shown as "##[warning]" in the log archive),
+# scripts/validate_process.sh and scripts/review_conflict_resolve.sh. Only
+# role, outcome and reason are captured; trailing values (PR numbers, repo
+# names) are matched but never kept. A line with neither outcome nor reason
+# is not counted, and an invalid outcome= or reason= value makes the whole
+# line not match (trailing fields never take those names). `AI_ENGINE_BROKER_OUTAGE_WAIT role= stage= pool_reason=`
+# also comes from scripts/ai_engine.sh and goes into its own map. Both
+# patterns are anchored, bounded and used with fullmatch, so `+ echo ...`
+# xtrace lines never match. scripts/analyze_workflow_logs.py repeats the two
+# key patterns inline; a parity test keeps them equal.
+AI_ENGINE_CAPACITY_WAIT_PREFIX = "AI_ENGINE_CAPACITY_WAIT "
+AI_ENGINE_CAPACITY_WAIT_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::warning::|##\[warning\])?AI_ENGINE_CAPACITY_WAIT "
+    r"role=(?P<role>[A-Z][A-Z0-9_]{0,63})(?: outcome=(?P<outcome>[a-z_]{1,32}))?"
+    r"(?: reason=(?P<reason>[a-z0-9_]{1,64}))?(?: (?!(?:outcome|reason)=)[a-z_]{1,32}=[A-Za-z0-9._/:-]{0,128}){0,6}$"
+)
+AI_ENGINE_BROKER_OUTAGE_WAIT_PREFIX = "AI_ENGINE_BROKER_OUTAGE_WAIT "
+AI_ENGINE_BROKER_OUTAGE_WAIT_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::warning::|##\[warning\])?AI_ENGINE_BROKER_OUTAGE_WAIT "
+    r"role=(?P<role>[A-Z][A-Z0-9_]{0,63}) stage=(?P<stage>[a-z_]{1,32}) pool_reason=(?P<pool_reason>[a-z0-9_]{1,64})$"
+)
+ENGINE_ATTEMPTS_CAPACITY_WAIT_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}:[a-z_]{1,32}(?::[a-z0-9_]{1,64})?")
+ENGINE_ATTEMPTS_BROKER_OUTAGE_WAIT_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}:[a-z_]{1,32}:[a-z0-9_]{1,64}")
+# Workflow families whose rows get slowest_step_unattributed_s: the slowest
+# step's seconds minus the run's Claude duration (workflow-optimization-
+# 2026-12-30 S2, Refs #12631). Implement only: there the Claude calls run
+# inside the slowest step, so the run-wide Claude duration matches its scope.
+# review_autofix is left out: its run-wide total also holds reviewer and
+# editor calls of other steps and jobs while its slowest step (often "Enable
+# auto-merge on PR") makes none, so the value would shrink or clamp to 0 and
+# read as "no unattributed wait".
+SLOWEST_STEP_UNATTRIBUTED_FAMILIES = frozenset({"implement"})
 # IMPLEMENT_COMMIT_RESULT line printed by the EXIT trap of
 # scripts/implement_commit_changes.sh (workflow-optimization-2026-12-14 R4,
 # Refs #11324). Anchored at both ends: if the emitter later adds key=value
@@ -531,6 +589,39 @@ IMPLEMENT_COMMIT_RESULT_LINE = re.compile(
 IMPLEMENT_COMMIT_GUARD_TOKEN_RE = re.compile(r"[a-z0-9_]{1,64}")
 IMPLEMENT_COMMIT_OUTCOMES = frozenset({"ok", "refused"})
 IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
+# AUTOFIX_AUTO_MERGE_CHECKS line printed by _pr_wait_for_required_checks in
+# scripts/pr_checks_lib.sh (workflow-optimization-2026-12-30 S1, Refs #12628).
+# Some lines carry a "::warning::" prefix, which the downloaded log archive
+# shows as "##[warning]" (both accepted, like the ##[error] siblings above).
+# check= and ci_check= hold check-run
+# names that may contain spaces, so they are matched but never captured; the
+# greedy ci_check=.* reaches the line's real trailing ci_state=. Only outcome,
+# waited_s, reason (optional) and ci_state are kept: no head SHA, PR number or
+# check name enters the report.
+AUTOFIX_AUTO_MERGE_CHECKS_PREFIX = "AUTOFIX_AUTO_MERGE_CHECKS "
+AUTOFIX_AUTO_MERGE_CHECKS_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::warning::|##\[warning\])?AUTOFIX_AUTO_MERGE_CHECKS "
+    r"pr=\S+ head_sha=\S+ outcome=([a-z_]{1,32}) waited_s=([0-9]{1,6}) pending=\S+"
+    r"(?: reason=([a-z_]{1,32}))?(?: check=.*)? ci_check=.* ci_state=([a-z_]{1,32})"
+    r"(?: ci_attempt=[a-z_]{1,32})?$"
+)
+AUTO_MERGE_WAIT_TOKEN_RE = re.compile(r"[a-z_]{1,32}")
+AUTO_MERGE_WAIT_WAITED_S_MAX = 86400
+# MERGE_DETECT_RESULT line printed by the ERR trap (and the explicit base-fetch
+# failure path) of scripts/review_autofix_step_detect_merge_conflicts.sh
+# (workflow-optimization-2026-12-30 R1, Refs #12628). Anchored at both ends.
+MERGE_DETECT_RESULT_PREFIX = "MERGE_DETECT_RESULT "
+MERGE_DETECT_RESULT_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?MERGE_DETECT_RESULT "
+    r"outcome=([a-z_]{1,32}) rc=([0-9]{1,3}) line=([0-9]{1,6})$"
+)
+MERGE_DETECT_RESULT_RC_MAX = 255
+MERGE_DETECT_RESULT_LINE_MAX = 100000
+# Loose head of a marker line (optional Actions timestamp, optional warning
+# annotation): _last_marker_match uses it to pick the LAST marker line before
+# the strict pattern is applied, so a malformed last line drops the field
+# instead of letting an older valid line report a stale value (Refs #12628).
+MARKER_LINE_HEAD_RE = re.compile(r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::warning::|##\[warning\])?")
 # WORKFLOW_HEAL prompt_bytes= line printed by
 # scripts/workflow_failure_heal_intake.sh before the heal agent runs
 # (emitter added in PR 11749; collector reader from
@@ -926,6 +1017,9 @@ def _sanitized_engine_attempts(value: Any) -> dict[str, dict[str, int]] | None:
         "claude": ENGINE_ATTEMPTS_CLAUDE_KEY_RE,
         "reviewer": ENGINE_ATTEMPTS_REVIEWER_KEY_RE,
         "reviewer_memory_limit_models": ENGINE_ATTEMPTS_REVIEWER_MEMORY_LIMIT_MODEL_KEY_RE,
+        # Refs #12631 (workflow-optimization-2026-12-30 S2).
+        "capacity_wait": ENGINE_ATTEMPTS_CAPACITY_WAIT_KEY_RE,
+        "broker_outage_wait": ENGINE_ATTEMPTS_BROKER_OUTAGE_WAIT_KEY_RE,
     }
     cleaned: dict[str, dict[str, int]] = {}
     for map_name in ENGINE_ATTEMPTS_MAPS:
@@ -986,6 +1080,67 @@ def _cached_implement_commit(row: dict[str, Any] | None) -> dict[str, Any] | Non
     if not isinstance(row, dict):
         return None
     return _sanitized_implement_commit(row.get("implement_commit"))
+
+
+def _sanitized_auto_merge_wait(value: Any) -> dict[str, Any] | None:
+    """Rebuild an auto_merge_wait dict holding only outcome, waited_s,
+    ci_state and the optional reason (Refs #12628). outcome, ci_state and
+    reason (when present) must fullmatch AUTO_MERGE_WAIT_TOKEN_RE; waited_s
+    must be an int (not a bool) in 0..AUTO_MERGE_WAIT_WAITED_S_MAX. Extra keys
+    are dropped. Returns None when any field fails. Shared by the log parser
+    and every cache path (cached data is untrusted)."""
+    if not isinstance(value, dict):
+        return None
+    outcome = value.get("outcome")
+    waited_s = value.get("waited_s")
+    ci_state = value.get("ci_state")
+    if not isinstance(outcome, str) or AUTO_MERGE_WAIT_TOKEN_RE.fullmatch(outcome) is None:
+        return None
+    if type(waited_s) is not int or not 0 <= waited_s <= AUTO_MERGE_WAIT_WAITED_S_MAX:
+        return None
+    if not isinstance(ci_state, str) or AUTO_MERGE_WAIT_TOKEN_RE.fullmatch(ci_state) is None:
+        return None
+    result: dict[str, Any] = {"outcome": outcome, "waited_s": waited_s, "ci_state": ci_state}
+    if "reason" in value:
+        reason = value.get("reason")
+        if not isinstance(reason, str) or AUTO_MERGE_WAIT_TOKEN_RE.fullmatch(reason) is None:
+            return None
+        result["reason"] = reason
+    return result
+
+
+def _cached_auto_merge_wait(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Re-validate a cached row's auto_merge_wait (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_auto_merge_wait(row.get("auto_merge_wait"))
+
+
+def _sanitized_merge_detect_result(value: Any) -> dict[str, Any] | None:
+    """Rebuild a merge_detect_result dict holding only outcome, rc and line
+    (Refs #12628). outcome must fullmatch AUTO_MERGE_WAIT_TOKEN_RE; rc must be
+    an int (not a bool) in 0..MERGE_DETECT_RESULT_RC_MAX and line an int in
+    1..MERGE_DETECT_RESULT_LINE_MAX. Extra keys are dropped. Returns None when
+    any field fails."""
+    if not isinstance(value, dict):
+        return None
+    outcome = value.get("outcome")
+    rc_value = value.get("rc")
+    line_value = value.get("line")
+    if not isinstance(outcome, str) or AUTO_MERGE_WAIT_TOKEN_RE.fullmatch(outcome) is None:
+        return None
+    if type(rc_value) is not int or not 0 <= rc_value <= MERGE_DETECT_RESULT_RC_MAX:
+        return None
+    if type(line_value) is not int or not 1 <= line_value <= MERGE_DETECT_RESULT_LINE_MAX:
+        return None
+    return {"outcome": outcome, "rc": rc_value, "line": line_value}
+
+
+def _cached_merge_detect_result(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Re-validate a cached row's merge_detect_result (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_merge_detect_result(row.get("merge_detect_result"))
 
 
 def _heal_prompt_count_field(value: Any, maximum: int) -> int | str | None:
@@ -1883,7 +2038,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "validation_durations"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step", "auto_merge_wait", "merge_detect_result", "validation_durations", "slowest_step_unattributed_s", "claude_cost_by_step"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -2016,6 +2171,12 @@ PRE_RUNNER_FAILURE_STEP_NAME = "pre_runner_failure"
 # GitHub's runner-provisioning step; a failure there gets this root failure class.
 RUNNER_SETUP_STEP_NAME = "Set up job"
 RUNNER_SETUP_FAILED_ROOT_FAILURE_CLASS = "runner_setup_failed"
+# A failed review "Detect merge conflicts" step (Refs #12628) gets this class
+# when no stronger class applies. The run summary's default finalize reason
+# clean_review_no_commit is weak and may be replaced.
+MERGE_DETECT_STEP_NAME = "Detect merge conflicts"
+MERGE_DETECT_ERROR_ROOT_FAILURE_CLASS = "merge_detect_error"
+MERGE_DETECT_WEAK_ROOT_FAILURE_CLASSES = frozenset({"clean_review_no_commit"})
 _PRE_RUNNER_STEP_CONCLUSIONS = frozenset(
     {"success", "failure", "cancelled", "neutral", "timed_out", "action_required", "startup_failure"}
 )
@@ -2227,9 +2388,18 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
     carried_engine_attempts = _cached_engine_attempts(cached_row)
     if carried_engine_attempts is not None:
         row["engine_attempts"] = carried_engine_attempts
+    carried_claude_cost_by_step = _cached_claude_cost_by_step(cached_row)
+    if carried_claude_cost_by_step is not None:
+        row["claude_cost_by_step"] = carried_claude_cost_by_step
     carried_implement_commit = _cached_implement_commit(cached_row)
     if carried_implement_commit is not None:
         row["implement_commit"] = carried_implement_commit
+    carried_auto_merge_wait = _cached_auto_merge_wait(cached_row)
+    if carried_auto_merge_wait is not None:
+        row["auto_merge_wait"] = carried_auto_merge_wait
+    carried_merge_detect_result = _cached_merge_detect_result(cached_row)
+    if carried_merge_detect_result is not None:
+        row["merge_detect_result"] = carried_merge_detect_result
     carried_heal_prompt = _cached_heal_prompt(cached_row)
     if carried_heal_prompt is not None:
         row["heal_prompt"] = carried_heal_prompt
@@ -3416,6 +3586,16 @@ def _apply_root_failure_class_from_full_logs(run: dict[str, Any], full_logs: lis
             and failure_point.get("step_name") == RUNNER_SETUP_STEP_NAME
         ):
             root_failure_class = _root_failure_class_from_value(RUNNER_SETUP_FAILED_ROOT_FAILURE_CLASS)
+        # Refs #12628: a failed "Detect merge conflicts" step was labelled with
+        # the summary's default clean_review_no_commit. Replace only that weak
+        # class (or None); any other class is stronger and wins.
+        if (
+            (root_failure_class is None or root_failure_class in MERGE_DETECT_WEAK_ROOT_FAILURE_CLASSES)
+            and (run.get("conclusion") or "").lower() == "failure"
+            and isinstance(failure_point, dict)
+            and failure_point.get("step_name") == MERGE_DETECT_STEP_NAME
+        ):
+            root_failure_class = _root_failure_class_from_value(MERGE_DETECT_ERROR_ROOT_FAILURE_CLASS)
     run["root_failure_class"] = root_failure_class
     run["symptom_step"] = (
         _symptom_step_from_row(run) if run.get("origin_trust", "trusted") == "trusted" else None
@@ -4000,6 +4180,11 @@ def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
         stderr_category = raw.get("stderr_category")
         if isinstance(stderr_category, str) and AI_MEMORY_TELEMETRY_TOKEN_RE.fullmatch(stderr_category) is not None:
             payload["stderr_category"] = stderr_category
+        # Refs #12631 (workflow-optimization-2026-12-30 R3): force-tick-get/put
+        # clone fail-opens carry a clone_detail category.
+        clone_detail = raw.get("clone_detail")
+        if isinstance(clone_detail, str) and AI_MEMORY_TELEMETRY_TOKEN_RE.fullmatch(clone_detail) is not None:
+            payload["clone_detail"] = clone_detail
         raw_retry_reasons = raw.get("push_retry_reasons")
         if isinstance(raw_retry_reasons, list):
             retry_reasons = [
@@ -4059,6 +4244,7 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
         fail_open_ops: dict[str, int] = {}
         fail_open_stderr_categories: dict[str, int] = {}
         push_retry_reason_counts: dict[str, int] = {}
+        fail_open_clone_details: dict[str, int] = {}
         accepted = 0
         scanned = 0
         for step in steps:
@@ -4102,6 +4288,9 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
                     stderr_category = payload.get("stderr_category")
                     if isinstance(stderr_category, str):
                         _ai_memory_bump_capped(fail_open_stderr_categories, stderr_category)
+                    clone_detail = payload.get("clone_detail")
+                    if isinstance(clone_detail, str):
+                        _ai_memory_bump_capped(fail_open_clone_details, clone_detail)
                 for reason in payload.get("push_retry_reasons", []):
                     # Counted on every payload: retries also precede pushes that succeed.
                     _ai_memory_bump_capped(push_retry_reason_counts, reason)
@@ -4140,6 +4329,7 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
             ("fail_open_ops", fail_open_ops),
             ("fail_open_stderr_categories", fail_open_stderr_categories),
             ("push_retry_reasons", push_retry_reason_counts),
+            ("fail_open_clone_details", fail_open_clone_details),
         ):
             if map_counts:
                 summary[map_name] = dict(map_counts)
@@ -4170,7 +4360,11 @@ def _engine_attempts_from_full_logs(full_logs: Any) -> dict[str, dict[str, int]]
     captured); reviewer keys are the failure_class. A reviewer line with
     failure_class=memory_limit also counts its model into
     reviewer_memory_limit_models (R5 in workflow-optimization-2026-12-23-3,
-    Refs #11898), independently of the reviewer map's cap. The parent/child dedup of
+    Refs #11898), independently of the reviewer map's cap. AI_ENGINE_CAPACITY_WAIT
+    lines count into capacity_wait keyed "<ROLE>:<outcome>[:<reason>]" (outcome
+    `wait` when the line has none) and AI_ENGINE_BROKER_OUTAGE_WAIT lines into
+    broker_outage_wait keyed "<ROLE>:<stage>:<pool_reason>"
+    (workflow-optimization-2026-12-30 S2, Refs #12631). The parent/child dedup of
     _ai_memory_from_full_logs applies. At most ENGINE_ATTEMPTS_MAX_LINES_PER_RUN
     prefixed lines are read, lines over ENGINE_ATTEMPTS_MAX_LINE_BYTES or
     matching neither pattern are skipped, and a map takes no new key once it
@@ -4180,7 +4374,12 @@ def _engine_attempts_from_full_logs(full_logs: Any) -> dict[str, dict[str, int]]
     try:
         if not isinstance(full_logs, list):
             return None
-        prefixes = (CLAUDE_POOL_RUN_PREFIX, REVIEWER_ATTEMPT_RESULT_PREFIX)
+        prefixes = (
+            CLAUDE_POOL_RUN_PREFIX,
+            REVIEWER_ATTEMPT_RESULT_PREFIX,
+            AI_ENGINE_CAPACITY_WAIT_PREFIX,
+            AI_ENGINE_BROKER_OUTAGE_WAIT_PREFIX,
+        )
         steps: list[dict[str, str]] = []
         line_step_names: dict[str, set[str]] = {}
         scanned = 0
@@ -4236,6 +4435,25 @@ def _engine_attempts_from_full_logs(full_logs: Any) -> dict[str, dict[str, int]]
                                 memory_limit_target[memory_limit_model] += 1
                             elif len(memory_limit_target) < ENGINE_ATTEMPTS_MAX_KEYS:
                                 memory_limit_target[memory_limit_model] = 1
+                    else:
+                        # Refs #12631 (workflow-optimization-2026-12-30 S2).
+                        capacity_match = AI_ENGINE_CAPACITY_WAIT_LINE.fullmatch(line_text)
+                        if capacity_match is not None:
+                            capacity_outcome = capacity_match.group("outcome")
+                            capacity_reason = capacity_match.group("reason")
+                            if capacity_outcome is not None or capacity_reason is not None:
+                                map_name = "capacity_wait"
+                                count_key = f"{capacity_match.group('role')}:{capacity_outcome or 'wait'}"
+                                if capacity_reason is not None:
+                                    count_key += f":{capacity_reason}"
+                        else:
+                            broker_match = AI_ENGINE_BROKER_OUTAGE_WAIT_LINE.fullmatch(line_text)
+                            if broker_match is not None:
+                                map_name = "broker_outage_wait"
+                                count_key = (
+                                    f"{broker_match.group('role')}:{broker_match.group('stage')}"
+                                    f":{broker_match.group('pool_reason')}"
+                                )
                 if not map_name:
                     continue
                 target = counts[map_name]
@@ -4246,6 +4464,48 @@ def _engine_attempts_from_full_logs(full_logs: Any) -> dict[str, dict[str, int]]
         return _sanitized_engine_attempts(counts)
     except Exception:  # noqa: BLE001
         return None
+
+
+def _slowest_step_unattributed_seconds(row: Any) -> int | None:
+    """Seconds of the slowest step not covered by the run's Claude duration
+    (workflow-optimization-2026-12-30 S2, Refs #12631).
+
+    Only implement rows (SLOWEST_STEP_UNATTRIBUTED_FAMILIES)
+    with a valid slowest_step and cost_telemetry holding claude_calls >= 1 and
+    claude_duration_ms >= 0 (real ints, not bools) qualify; cost_audit defaults
+    claude_duration_ms to 0, so a run without Claude calls is omitted. Returns
+    max(0, floor((seconds * 1000 - claude_duration_ms) / 1000)) or None.
+    Never raises.
+    """
+    try:
+        if not isinstance(row, dict) or row.get("workflow_family") not in SLOWEST_STEP_UNATTRIBUTED_FAMILIES:
+            return None
+        slowest = _valid_cached_slowest_step(row.get("slowest_step"))
+        if slowest is None:
+            return None
+        telemetry = row.get("cost_telemetry")
+        if not isinstance(telemetry, dict):
+            return None
+        claude_calls = telemetry.get("claude_calls")
+        claude_duration_ms = telemetry.get("claude_duration_ms")
+        if type(claude_calls) is not int or claude_calls < 1:
+            return None
+        if type(claude_duration_ms) is not int or claude_duration_ms < 0:
+            return None
+        return max(0, (slowest["seconds"] * 1000 - claude_duration_ms) // 1000)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_slowest_step_unattributed(row: dict[str, Any]) -> None:
+    """Drop any carried slowest_step_unattributed_s and recompute it from the
+    row's revalidated inputs, so a cached value is never trusted (Refs #12631)."""
+    if not isinstance(row, dict):
+        return
+    row.pop("slowest_step_unattributed_s", None)
+    unattributed_seconds = _slowest_step_unattributed_seconds(row)
+    if unattributed_seconds is not None:
+        row["slowest_step_unattributed_s"] = unattributed_seconds
 
 
 def _apply_engine_attempts_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
@@ -4260,6 +4520,131 @@ def _apply_engine_attempts_from_full_logs(run: dict[str, Any], full_logs: list[d
         run["engine_attempts"] = attempts
     else:
         run.pop("engine_attempts", None)
+
+
+def _finalize_claude_cost_by_step(buckets: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
+    """Order claude_cost_by_step buckets by cost (desc, then name), keep the
+    top CLAUDE_COST_BY_STEP_MAX_STEPS and round costs to 6 decimals.
+
+    Shared by the full-log parser and the cached-row revalidation. Returns a
+    fresh insertion-ordered dict, or None when there is nothing to keep.
+    """
+    if not buckets:
+        return None
+    ordered = sorted(buckets.items(), key=lambda item: (-float(item[1]["claude_cost_usd"]), item[0]))
+    finalized: dict[str, dict[str, Any]] = {}
+    for step_key, totals in ordered[:CLAUDE_COST_BY_STEP_MAX_STEPS]:
+        finalized[step_key] = {
+            "claude_cost_usd": round(float(totals["claude_cost_usd"]), 6),
+            "claude_num_turns": int(totals["claude_num_turns"]),
+            "claude_duration_ms": int(totals["claude_duration_ms"]),
+        }
+    return finalized or None
+
+
+def _claude_cost_by_step_from_full_logs(full_logs: Any) -> dict[str, dict[str, Any]] | None:
+    """Per-step sums of Claude stream-json result events (Refs #12635).
+
+    Reuses cost_audit's parse_claude_result_line / _claude_cost /
+    _claude_count, so the per-step numbers follow the run-level
+    claude_cost_usd / claude_num_turns / claude_duration_ms rules. A result
+    line present in a parent job file and a child step file (compared without
+    its timestamp) is credited only to the child step, the descendant rule
+    _dedupe_structured_cost_telemetry_full_logs uses. Step names go through
+    the slowest_step sanitizer and cap (_slowest_step_name); names that
+    sanitize to the same key are summed. Returns None when no step has a
+    Claude result line.
+    """
+    if not isinstance(full_logs, list):
+        return None
+    step_events: list[tuple[str, list[tuple[str, dict[str, Any]]]]] = []
+    line_key_steps: dict[str, set[str]] = {}
+    for raw_step in full_logs:
+        step = _normalized_full_log_step(raw_step)
+        if step is None or '"result"' not in step["content"]:
+            continue
+        step_name = step["step_name"]
+        events: list[tuple[str, dict[str, Any]]] = []
+        for line in step["content"].splitlines():
+            event = parse_claude_result_line(line)
+            if event is None:
+                continue
+            line_key = _strip_structured_cost_telemetry_key_timestamp(line.rstrip())
+            events.append((line_key, event))
+            line_key_steps.setdefault(line_key, set()).add(step_name)
+        if events:
+            step_events.append((step_name, events))
+    buckets: dict[str, dict[str, Any]] = {}
+    for step_name, events in step_events:
+        for line_key, event in events:
+            if _step_name_has_descendant_match(step_name, line_key_steps.get(line_key, set())):
+                continue
+            bucket = buckets.setdefault(
+                _slowest_step_name(step_name),
+                {"claude_cost_usd": 0.0, "claude_num_turns": 0, "claude_duration_ms": 0},
+            )
+            event_cost = _claude_cost(event.get("total_cost_usd"))
+            # Same 1e9 bound as _sanitized_claude_cost_by_step (cached path).
+            bucket["claude_cost_usd"] += event_cost if event_cost <= 1e9 else 0.0
+            bucket["claude_num_turns"] += _claude_count(event.get("num_turns"))
+            bucket["claude_duration_ms"] += _claude_count(event.get("duration_ms"))
+    return _finalize_claude_cost_by_step(buckets)
+
+
+def _sanitized_claude_cost_by_step(value: Any) -> dict[str, dict[str, Any]] | None:
+    """Rebuild a claude_cost_by_step map from untrusted (cached) data.
+
+    Keys are re-sanitized with _slowest_step_name (first wins on a repeat);
+    each value must be a dict whose claude_cost_usd is a finite, non-negative
+    int/float (not bool) and whose claude_num_turns / claude_duration_ms are
+    non-negative ints (not bool). Other keys are dropped, failing entries are
+    skipped, and the result is re-capped and re-rounded. Fresh dict or None.
+    """
+    if not isinstance(value, dict) or not value:
+        return None
+    buckets: dict[str, dict[str, Any]] = {}
+    for raw_step_name, totals in value.items():
+        if not isinstance(raw_step_name, str) or not isinstance(totals, dict):
+            continue
+        cost = totals.get("claude_cost_usd")
+        turns = totals.get("claude_num_turns")
+        duration_ms = totals.get("claude_duration_ms")
+        # Bound the value before math.isfinite / float(): an oversized JSON int
+        # (e.g. 10**400) would raise OverflowError there instead of being dropped.
+        if type(cost) not in (int, float) or not 0 <= cost <= 1e9 or not math.isfinite(cost):
+            continue
+        if type(turns) is not int or turns < 0 or type(duration_ms) is not int or duration_ms < 0:
+            continue
+        step_key = _slowest_step_name(raw_step_name)
+        if step_key in buckets:
+            continue
+        buckets[step_key] = {
+            "claude_cost_usd": float(cost),
+            "claude_num_turns": turns,
+            "claude_duration_ms": duration_ms,
+        }
+    return _finalize_claude_cost_by_step(buckets)
+
+
+def _cached_claude_cost_by_step(row: dict[str, Any] | None) -> dict[str, dict[str, Any]] | None:
+    """Re-validate a cached row's claude_cost_by_step (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_claude_cost_by_step(row.get("claude_cost_by_step"))
+
+
+def _apply_claude_cost_by_step_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["claude_cost_by_step"] for a trusted-origin run with Claude result lines; otherwise drop the key."""
+    cost_by_step: dict[str, dict[str, Any]] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        cost_by_step = _claude_cost_by_step_from_full_logs(full_logs)
+    if cost_by_step is not None:
+        run["claude_cost_by_step"] = cost_by_step
+    else:
+        run.pop("claude_cost_by_step", None)
 
 
 def _implement_commit_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
@@ -4314,6 +4699,96 @@ def _apply_implement_commit_from_full_logs(run: dict[str, Any], full_logs: list[
         run["implement_commit"] = commit_result
     else:
         run.pop("implement_commit", None)
+
+
+def _last_marker_match(full_logs: Any, prefix: str, line_re: "re.Pattern[str]") -> "re.Match[str] | None":
+    """Pick the LAST marker line across all steps (a line whose text after
+    the optional timestamp and warning annotation starts with prefix) and
+    return its line_re fullmatch, or None when that last line does not match
+    (Refs #12628). An older valid line is never used. Steps without prefix
+    are skipped quickly; echoed text such as "+ echo ..." is not a marker."""
+    if not isinstance(full_logs, list):
+        return None
+    last_line = None
+    for step in full_logs:
+        if not isinstance(step, dict):
+            continue
+        content = step.get("content")
+        if not isinstance(content, str) or prefix not in content:
+            continue
+        for line in content.splitlines():
+            stripped = line.rstrip()
+            head = MARKER_LINE_HEAD_RE.match(stripped)
+            if head is not None and stripped.startswith(prefix, head.end()):
+                last_line = stripped
+    if last_line is None:
+        return None
+    return line_re.fullmatch(last_line)
+
+
+def _auto_merge_wait_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
+    """Parse the LAST AUTOFIX_AUTO_MERGE_CHECKS line (Refs #12628).
+
+    The last matching line decides: when its values fail validation the
+    result is None, and an older valid line is never used (it would report a
+    stale outcome). Fails open: any error yields None.
+    """
+    try:
+        match = _last_marker_match(full_logs, AUTOFIX_AUTO_MERGE_CHECKS_PREFIX, AUTOFIX_AUTO_MERGE_CHECKS_LINE)
+        if match is None:
+            return None
+        candidate: dict[str, Any] = {
+            "outcome": match.group(1),
+            "waited_s": int(match.group(2)),
+            "ci_state": match.group(4),
+        }
+        if match.group(3) is not None:
+            candidate["reason"] = match.group(3)
+        return _sanitized_auto_merge_wait(candidate)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _merge_detect_result_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
+    """Parse the LAST MERGE_DETECT_RESULT line (Refs #12628); same rules as
+    _auto_merge_wait_from_full_logs."""
+    try:
+        match = _last_marker_match(full_logs, MERGE_DETECT_RESULT_PREFIX, MERGE_DETECT_RESULT_LINE)
+        if match is None:
+            return None
+        return _sanitized_merge_detect_result(
+            {"outcome": match.group(1), "rc": int(match.group(2)), "line": int(match.group(3))}
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_auto_merge_wait_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["auto_merge_wait"] for a trusted-origin run with a valid last line; otherwise drop the key."""
+    wait_result: dict[str, Any] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        wait_result = _auto_merge_wait_from_full_logs(full_logs)
+    if wait_result is not None:
+        run["auto_merge_wait"] = wait_result
+    else:
+        run.pop("auto_merge_wait", None)
+
+
+def _apply_merge_detect_result_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["merge_detect_result"] for a trusted-origin run with a valid last line; otherwise drop the key."""
+    detect_result: dict[str, Any] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        detect_result = _merge_detect_result_from_full_logs(full_logs)
+    if detect_result is not None:
+        run["merge_detect_result"] = detect_result
+    else:
+        run.pop("merge_detect_result", None)
 
 
 def _heal_prompt_value(group: str) -> int | str:
@@ -4628,7 +5103,10 @@ def export_categorized_logs(
                 _apply_validation_summary_from_full_logs(run, full_logs)
                 _apply_validation_durations_from_full_logs(run, full_logs)
                 _apply_engine_attempts_from_full_logs(run, full_logs)
+                _apply_claude_cost_by_step_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
+                _apply_auto_merge_wait_from_full_logs(run, full_logs)
+                _apply_merge_detect_result_from_full_logs(run, full_logs)
                 _apply_heal_prompt_from_full_logs(run, full_logs)
         except Exception as exc:  # noqa: BLE001
             _apply_log_download_exception(run, exc)
@@ -5014,11 +5492,26 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["engine_attempts"] = reused_engine_attempts
                 else:
                     row_copy.pop("engine_attempts", None)
+                reused_claude_cost_by_step = _cached_claude_cost_by_step(row_copy)
+                if reused_claude_cost_by_step is not None:
+                    row_copy["claude_cost_by_step"] = reused_claude_cost_by_step
+                else:
+                    row_copy.pop("claude_cost_by_step", None)
                 reused_implement_commit = _cached_implement_commit(row_copy)
                 if reused_implement_commit is not None:
                     row_copy["implement_commit"] = reused_implement_commit
                 else:
                     row_copy.pop("implement_commit", None)
+                reused_auto_merge_wait = _cached_auto_merge_wait(row_copy)
+                if reused_auto_merge_wait is not None:
+                    row_copy["auto_merge_wait"] = reused_auto_merge_wait
+                else:
+                    row_copy.pop("auto_merge_wait", None)
+                reused_merge_detect_result = _cached_merge_detect_result(row_copy)
+                if reused_merge_detect_result is not None:
+                    row_copy["merge_detect_result"] = reused_merge_detect_result
+                else:
+                    row_copy.pop("merge_detect_result", None)
                 reused_slowest_step = _valid_cached_slowest_step(row_copy.get("slowest_step"))
                 if reused_slowest_step is not None:
                     row_copy["slowest_step"] = reused_slowest_step
@@ -5248,9 +5741,18 @@ def main(argv: list[str] | None = None) -> int:
                     cached_engine_attempts = _cached_engine_attempts(cached_row)
                     if cached_engine_attempts is not None:
                         run["engine_attempts"] = _sanitized_engine_attempts(cached_engine_attempts)
+                    cached_claude_cost_by_step = _cached_claude_cost_by_step(cached_row)
+                    if cached_claude_cost_by_step is not None:
+                        run["claude_cost_by_step"] = _sanitized_claude_cost_by_step(cached_claude_cost_by_step)
                     cached_implement_commit = _cached_implement_commit(cached_row)
                     if cached_implement_commit is not None:
                         run["implement_commit"] = dict(cached_implement_commit)
+                    cached_auto_merge_wait = _cached_auto_merge_wait(cached_row)
+                    if cached_auto_merge_wait is not None:
+                        run["auto_merge_wait"] = dict(cached_auto_merge_wait)
+                    cached_merge_detect_result = _cached_merge_detect_result(cached_row)
+                    if cached_merge_detect_result is not None:
+                        run["merge_detect_result"] = dict(cached_merge_detect_result)
                     cached_heal_prompt = _cached_heal_prompt(cached_row)
                     if cached_heal_prompt is not None:
                         run["heal_prompt"] = dict(cached_heal_prompt)
@@ -5274,8 +5776,14 @@ def main(argv: list[str] | None = None) -> int:
                             canonical["validation_durations"] = _sanitized_validation_durations(cached_validation_durations)
                         if cached_engine_attempts is not None:
                             canonical["engine_attempts"] = _sanitized_engine_attempts(cached_engine_attempts)
+                        if cached_claude_cost_by_step is not None:
+                            canonical["claude_cost_by_step"] = _sanitized_claude_cost_by_step(cached_claude_cost_by_step)
                         if cached_implement_commit is not None:
                             canonical["implement_commit"] = dict(cached_implement_commit)
+                        if cached_auto_merge_wait is not None:
+                            canonical["auto_merge_wait"] = dict(cached_auto_merge_wait)
+                        if cached_merge_detect_result is not None:
+                            canonical["merge_detect_result"] = dict(cached_merge_detect_result)
                         if cached_heal_prompt is not None:
                             canonical["heal_prompt"] = dict(cached_heal_prompt)
                         canonical["log_download_status"] = "cached"
@@ -5296,7 +5804,10 @@ def main(argv: list[str] | None = None) -> int:
                 _apply_validation_summary_from_full_logs(run, full_logs)
                 _apply_validation_durations_from_full_logs(run, full_logs)
                 _apply_engine_attempts_from_full_logs(run, full_logs)
+                _apply_claude_cost_by_step_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
+                _apply_auto_merge_wait_from_full_logs(run, full_logs)
+                _apply_merge_detect_result_from_full_logs(run, full_logs)
                 _apply_heal_prompt_from_full_logs(run, full_logs)
                 run["log_excerpts"] = log_excerpts
             else:
@@ -5308,7 +5819,10 @@ def main(argv: list[str] | None = None) -> int:
                 run.pop("validation_summary", None)
                 run.pop("validation_durations", None)
                 run.pop("engine_attempts", None)
+                run.pop("claude_cost_by_step", None)
                 run.pop("implement_commit", None)
+                run.pop("auto_merge_wait", None)
+                run.pop("merge_detect_result", None)
                 run.pop("heal_prompt", None)
             identity = (repository, run_id)
             canonical = run_rows_by_identity.get(identity)
@@ -5349,10 +5863,20 @@ def main(argv: list[str] | None = None) -> int:
                     canonical["engine_attempts"] = _sanitized_engine_attempts(run["engine_attempts"])
                 else:
                     canonical.pop("engine_attempts", None)
+                synced_claude_cost_by_step = _sanitized_claude_cost_by_step(run.get("claude_cost_by_step"))
+                if synced_claude_cost_by_step is not None:
+                    canonical["claude_cost_by_step"] = synced_claude_cost_by_step
+                else:
+                    canonical.pop("claude_cost_by_step", None)
                 if "implement_commit" in run:
                     canonical["implement_commit"] = dict(run["implement_commit"])
                 else:
                     canonical.pop("implement_commit", None)
+                for log_signal_key in ("auto_merge_wait", "merge_detect_result"):
+                    if log_signal_key in run:
+                        canonical[log_signal_key] = dict(run[log_signal_key])
+                    else:
+                        canonical.pop(log_signal_key, None)
                 if "heal_prompt" in run:
                     canonical["heal_prompt"] = dict(run["heal_prompt"])
                 else:
@@ -5397,10 +5921,20 @@ def main(argv: list[str] | None = None) -> int:
                             merged_row["engine_attempts"] = _sanitized_engine_attempts(run["engine_attempts"])
                         else:
                             merged_row.pop("engine_attempts", None)
+                        merged_claude_cost_by_step = _sanitized_claude_cost_by_step(run.get("claude_cost_by_step"))
+                        if merged_claude_cost_by_step is not None:
+                            merged_row["claude_cost_by_step"] = merged_claude_cost_by_step
+                        else:
+                            merged_row.pop("claude_cost_by_step", None)
                         if "implement_commit" in run:
                             merged_row["implement_commit"] = dict(run["implement_commit"])
                         else:
                             merged_row.pop("implement_commit", None)
+                        for merged_signal_key in ("auto_merge_wait", "merge_detect_result"):
+                            if merged_signal_key in run:
+                                merged_row[merged_signal_key] = dict(run[merged_signal_key])
+                            else:
+                                merged_row.pop(merged_signal_key, None)
                         if "heal_prompt" in run:
                             merged_row["heal_prompt"] = dict(run["heal_prompt"])
                         else:
@@ -5423,6 +5957,10 @@ def main(argv: list[str] | None = None) -> int:
                 canonical["diagnostic_failure_reason"] = run["diagnostic_failure_reason"]
             _append_log_error(errors, repository, run_id, exc)
 
+    # Refs #12631: slowest_step can arrive after the log pass (slow-run jobs
+    # fetch), so the unattributed seconds are recomputed once for every row.
+    for unattributed_row in run_rows:
+        _apply_slowest_step_unattributed(unattributed_row)
     run_rows.sort(key=lambda item: (item.get("created_at") or ""), reverse=True)
     if pat_budget_day_utc is not None:
         budget_report = build_pat_budget_report(

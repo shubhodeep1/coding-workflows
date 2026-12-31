@@ -1161,6 +1161,78 @@ def test_engine_attempts_cap_matches_collector():
 	assert int(match.group(1)) == analyzer.ENGINE_ATTEMPTS_MAX_KEYS
 
 
+# ---------- auto_merge_wait + merge_detect_result passthrough (Refs #12628) --
+
+
+def test_normalized_run_view_passes_through_auto_merge_wait_and_merge_detect_result():
+	wait_value = {"outcome": "timeout", "waited_s": 2700, "ci_state": "pending", "reason": "ci_run_pending", "head_sha": "abc"}
+	wait_expected = {"outcome": "timeout", "waited_s": 2700, "ci_state": "pending", "reason": "ci_run_pending"}
+	detect_value = {"outcome": "error", "rc": 128, "line": 162, "extra": "dropped"}
+	detect_expected = {"outcome": "error", "rc": 128, "line": 162}
+	view = analyzer._normalized_run_view(
+		{"repository": "o/r", "run_id": 1, "auto_merge_wait": wait_value, "merge_detect_result": detect_value}
+	)
+	assert view["auto_merge_wait"] == wait_expected
+	assert view["merge_detect_result"] == detect_expected
+	assert view["auto_merge_wait"] is not wait_value
+	assert view["merge_detect_result"] is not detect_value
+	view["auto_merge_wait"]["outcome"] = "mutated"
+	view["merge_detect_result"]["rc"] = 1
+	assert wait_value["outcome"] == "timeout"
+	assert detect_value["rc"] == 128
+	partial = analyzer._normalized_run_view(
+		{"run_id": 1, "auto_merge_wait": {"outcome": "BAD", "waited_s": True, "ci_state": "success", "reason": 5},
+			"merge_detect_result": {"outcome": "x; rm", "rc": 256, "line": 10}}
+	)
+	assert partial["auto_merge_wait"] == {"ci_state": "success"}
+	assert partial["merge_detect_result"] == {"line": 10}
+	bounds = analyzer._normalized_run_view(
+		{"run_id": 1, "auto_merge_wait": {"waited_s": analyzer.AUTO_MERGE_WAIT_WAITED_S_MAX},
+			"merge_detect_result": {"rc": 0, "line": analyzer.MERGE_DETECT_RESULT_LINE_MAX}}
+	)
+	assert bounds["auto_merge_wait"] == {"waited_s": analyzer.AUTO_MERGE_WAIT_WAITED_S_MAX}
+	assert bounds["merge_detect_result"] == {"rc": 0, "line": analyzer.MERGE_DETECT_RESULT_LINE_MAX}
+	for bad_wait in (
+		{}, [wait_expected], "timeout", None, 5, {"extra": "x"},
+		{"outcome": "a" * 33, "waited_s": analyzer.AUTO_MERGE_WAIT_WAITED_S_MAX + 1, "ci_state": "Weird-1"},
+		{"waited_s": -1, "reason": None},
+	):
+		bad_view = analyzer._normalized_run_view({"run_id": 1, "auto_merge_wait": bad_wait})
+		assert "auto_merge_wait" not in bad_view, bad_wait
+	for bad_detect in (
+		{}, [detect_expected], "error", None, 5, {"extra": "x"},
+		{"outcome": "Error", "rc": -1, "line": 0},
+		{"rc": True, "line": analyzer.MERGE_DETECT_RESULT_LINE_MAX + 1},
+	):
+		bad_view = analyzer._normalized_run_view({"run_id": 1, "merge_detect_result": bad_detect})
+		assert "merge_detect_result" not in bad_view, bad_detect
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "auto_merge_wait" not in plain
+	assert "merge_detect_result" not in plain
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure",
+			"root_failure_class": "merge_detect_error", "auto_merge_wait": wait_value, "merge_detect_result": detect_value}]}}
+	)
+	assert context["failing_runs"][0]["auto_merge_wait"] == wait_expected
+	assert context["failing_runs"][0]["merge_detect_result"] == detect_expected
+	assert context["failing_runs"][0]["root_failure_class"] == "merge_detect_error"
+
+
+def test_auto_merge_wait_and_merge_detect_bounds_match_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	analyzer_text = ANALYZER_PATH.read_text(encoding="utf-8")
+	for name in ("AUTO_MERGE_WAIT_WAITED_S_MAX", "MERGE_DETECT_RESULT_RC_MAX", "MERGE_DETECT_RESULT_LINE_MAX"):
+		match = re.search(rf"^{name} = ([0-9_]+)$", collector_text, re.MULTILINE)
+		assert match is not None, name
+		assert int(match.group(1)) == getattr(analyzer, name), name
+	token = re.search(r'^AUTO_MERGE_WAIT_TOKEN_RE = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE)
+	assert token is not None
+	assert f're.fullmatch(r"{token.group(1)}", wait_token_value)' in analyzer_text
+	assert f're.fullmatch(r"{token.group(1)}", detect_outcome)' in analyzer_text
+
+
 # ---------- slowest_step passthrough (wfopt-2026-12-24 S1, Refs #11905) ----
 
 
@@ -1310,6 +1382,81 @@ def test_normalized_run_view_passes_through_combined_prior():
 	assert view["resolver_terminal"][0] is not entry
 
 
+# ---------- capacity_wait + slowest_step_unattributed_s (workflow-optimization-2026-12-30 S2, Refs #12631)
+
+
+def test_normalized_run_view_passes_through_capacity_wait_and_unattributed():
+	attempts = {
+		"capacity_wait": {"IMPLEMENT:deferred": 2, "IMPLEMENT:wait:all_gated": 1},
+		"broker_outage_wait": {"PLAN:plan:broker_unavailable_5xx": 1},
+	}
+	slowest = {"job": "implement", "step": "Run Codex implementation", "seconds": 8015}
+	run = {"repository": "o/r", "run_id": 1, "engine_attempts": attempts, "slowest_step": slowest, "slowest_step_unattributed_s": 7966}
+	view = analyzer._normalized_run_view(run)
+	assert view["engine_attempts"] == attempts
+	assert view["engine_attempts"]["capacity_wait"] is not attempts["capacity_wait"]
+	view["engine_attempts"]["capacity_wait"]["IMPLEMENT:deferred"] = 99
+	assert attempts["capacity_wait"]["IMPLEMENT:deferred"] == 2
+	assert view["slowest_step_unattributed_s"] == 7966
+	zero = analyzer._normalized_run_view(dict(run, slowest_step_unattributed_s=0))
+	assert zero["slowest_step_unattributed_s"] == 0
+	filtered = analyzer._normalized_run_view(
+		{"run_id": 1, "engine_attempts": {
+			"capacity_wait": {
+				"IMPLEMENT:deferred": 1, "implement:deferred": 1, "IMPLEMENT": 1, "IMPLEMENT:deferred:Bad Reason": 1,
+				"REVIEW:skip": True, "VALIDATE:deferred": "2", 7: 1,
+			},
+			"broker_outage_wait": {"PLAN:plan": 1, "PLAN:plan:Bad": 1, "PLAN:plan:broker_unavailable_429": 3},
+		}}
+	)
+	assert filtered["engine_attempts"] == {
+		"capacity_wait": {"IMPLEMENT:deferred": 1},
+		"broker_outage_wait": {"PLAN:plan:broker_unavailable_429": 3},
+	}
+	for bad in (
+		{"capacity_wait": {}},
+		{"capacity_wait": "IMPLEMENT:deferred"},
+		{"capacity_wait": {"bad key": 1}},
+		{"broker_outage_wait": {"PLAN:plan:x": False}},
+	):
+		bad_view = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": bad})
+		assert "engine_attempts" not in bad_view, bad
+	cap = analyzer.ENGINE_ATTEMPTS_MAX_KEYS
+	many = {"capacity_wait": {f"ROLE_{chr(65 + i)}:deferred": 1 for i in range(cap + 4)}}
+	capped = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": many})
+	assert list(capped["engine_attempts"]["capacity_wait"]) == [f"ROLE_{chr(65 + i)}:deferred" for i in range(cap)]
+	# 8016 exceeds the slowest step's own 8015 seconds.
+	for bad_seconds in (True, -1, "7966", 1.5, None, 8016):
+		bad_view = analyzer._normalized_run_view(dict(run, slowest_step_unattributed_s=bad_seconds))
+		assert "slowest_step_unattributed_s" not in bad_view, bad_seconds
+	# Without a valid slowest_step the value is dropped.
+	no_slowest = analyzer._normalized_run_view({"run_id": 1, "slowest_step_unattributed_s": 5})
+	assert "slowest_step_unattributed_s" not in no_slowest
+	bad_slowest = analyzer._normalized_run_view(
+		{"run_id": 1, "slowest_step": dict(slowest, seconds=-1), "slowest_step_unattributed_s": 5}
+	)
+	assert "slowest_step_unattributed_s" not in bad_slowest
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [dict(run, conclusion="failure", workflow_family="implement")]}}
+	)
+	assert context["failing_runs"][0]["engine_attempts"] == attempts
+	assert context["failing_runs"][0]["slowest_step_unattributed_s"] == 7966
+
+
+def test_capacity_wait_key_regex_matches_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	analyzer_text = ANALYZER_PATH.read_text(encoding="utf-8")
+	for collector_name, map_name in (
+		("ENGINE_ATTEMPTS_CAPACITY_WAIT_KEY_RE", "capacity_wait"),
+		("ENGINE_ATTEMPTS_BROKER_OUTAGE_WAIT_KEY_RE", "broker_outage_wait"),
+	):
+		match = re.search(rf'^{collector_name} = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE)
+		assert match is not None, collector_name
+		assert f'("{map_name}", r"{match.group(1)}")' in analyzer_text, collector_name
+
+
 # ---------- script-mode entry point ---------------------------------------
 # CI's "Workflow log analyzer coverage gate" invokes this file directly:
 #   python3 -m coverage run tests/test_analyze_workflow_logs.py
@@ -1317,6 +1464,63 @@ def test_normalized_run_view_passes_through_combined_prior():
 # in-process without any pytest dependency. It walks `test_*` callables
 # in module globals and calls each one; assertion failures abort with a
 # non-zero exit so the coverage gate fails loudly on regressions.
+
+
+# ---------- claude_cost_by_step passthrough (workflow-optimization-2026-12-30 C1, Refs #12635)
+
+
+def test_normalized_run_view_passes_through_claude_cost_by_step():
+	entry = {"claude_cost_usd": 1.5, "claude_num_turns": 3, "claude_duration_ms": 100}
+	source = {
+		"Apply fixes with editor model": dict(entry, claude_cost_usd=34.3, extra="dropped"),
+		"Run reviewers": dict(entry),
+	}
+	view = analyzer._normalized_run_view({"run_id": 1, "claude_cost_by_step": source})
+	assert view["claude_cost_by_step"] == {
+		"Apply fixes with editor model": {"claude_cost_usd": 34.3, "claude_num_turns": 3, "claude_duration_ms": 100},
+		"Run reviewers": entry,
+	}
+	assert list(view["claude_cost_by_step"]) == ["Apply fixes with editor model", "Run reviewers"]
+	assert view["claude_cost_by_step"]["Run reviewers"] is not source["Run reviewers"]
+	forged = {
+		"bad=name": dict(entry),
+		"bad;name": dict(entry),
+		"bad\nname": dict(entry),
+		"": dict(entry),
+		"x" * (analyzer.SLOWEST_STEP_NAME_MAX_CHARS + 1): dict(entry),
+		"bool cost": dict(entry, claude_cost_usd=True),
+		"str cost": dict(entry, claude_cost_usd="1"),
+		"neg cost": dict(entry, claude_cost_usd=-1.0),
+		"nan cost": dict(entry, claude_cost_usd=float("nan")),
+		"inf cost": dict(entry, claude_cost_usd=float("inf")),
+		"huge int cost": dict(entry, claude_cost_usd=10**400),
+		"float turns": dict(entry, claude_num_turns=1.0),
+		"bool turns": dict(entry, claude_num_turns=True),
+		"neg duration": dict(entry, claude_duration_ms=-5),
+		"missing": {"claude_cost_usd": 1.0},
+		"not a dict": "entry",
+	}
+	assert "claude_cost_by_step" not in analyzer._normalized_run_view({"run_id": 2, "claude_cost_by_step": forged})
+	mixed = dict(forged, good=dict(entry))
+	assert analyzer._normalized_run_view({"run_id": 3, "claude_cost_by_step": mixed})["claude_cost_by_step"] == {"good": entry}
+	many = {f"s{i}": dict(entry, claude_cost_usd=float(i)) for i in range(8)}
+	capped = analyzer._normalized_run_view({"run_id": 4, "claude_cost_by_step": many})["claude_cost_by_step"]
+	assert list(capped) == ["s7", "s6", "s5", "s4", "s3"]
+	for bad_value in ("x", [entry], None, 5, {}):
+		assert "claude_cost_by_step" not in analyzer._normalized_run_view({"run_id": 5, "claude_cost_by_step": bad_value})
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "claude_cost_by_step": source}]}}
+	)
+	assert context["failing_runs"][0]["claude_cost_by_step"]["Run reviewers"] == entry
+
+
+def test_claude_cost_by_step_cap_matches_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	match = re.search(r"^CLAUDE_COST_BY_STEP_MAX_STEPS = (\d+)$", collector_text, re.MULTILINE)
+	assert match is not None
+	assert int(match.group(1)) == analyzer.CLAUDE_COST_BY_STEP_MAX_STEPS == 5
 
 
 def main() -> int:
