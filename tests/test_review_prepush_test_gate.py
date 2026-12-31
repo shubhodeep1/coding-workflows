@@ -2226,6 +2226,9 @@ def test_review_gate_walls_reserve_baseline_floor_and_start_up():
 
 # --- issue #11935: selected / ran / not_run on the final line -----------------
 
+# wfopt-2026-12-31-2: five integer timing keys close the final line.
+REVIEW_TIMING_TAIL = r" elapsed_secs=\d+ run1_secs=\d+ repair_secs=\d+ run2_secs=\d+ timeout_secs=\d+$"
+
 def _final_review_gate_line(proc: subprocess.CompletedProcess) -> str:
 	final = [line for line in proc.stderr.splitlines() if line.startswith("PREPUSH_TEST_GATE phase=review outcome=") and " initial=" in line]
 	assert len(final) == 1, proc.stderr
@@ -2278,3 +2281,61 @@ def test_gate_counts_helper_matches_in_both_step_scripts():
 	review = STEP_SCRIPT.read_text(encoding="utf-8")
 	block = review.split('\telif mode == "gate_counts":\n', 1)[1].split("\telif mode ==", 1)[0]
 	assert "unknown" in block and block in implement
+
+
+# --- wfopt-2026-12-31-2: timing keys on the final line ------------------------
+
+REVIEW_TIMING_KEYS = ("elapsed_secs", "run1_secs", "repair_secs", "run2_secs", "timeout_secs")
+
+
+def _review_timing(line: str) -> dict[str, int]:
+	"""The five timing keys, which must be the last tokens, right after not_run=."""
+	tokens = line.split(" ")
+	assert tokens[-6].startswith("not_run="), line
+	tail = [token.split("=", 1) for token in tokens[-5:]]
+	assert [key for key, _ in tail] == list(REVIEW_TIMING_KEYS), line
+	assert all(re.fullmatch(r"\d+", value) for _, value in tail), line
+	return {key: int(value) for key, value in tail}
+
+
+def test_review_final_line_times_run1_repair_and_run2(tmp_path):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	(_work(tmp_path) / "edit.sh").write_text("printf 'X = 3\\n' > lib/a.py\n", encoding="utf-8")
+	env["PREPUSH_TEST_GATE_TIMEOUT_MINUTES"] = "7"
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _editor_calls(tmp_path) == 1 and _docker_runs(tmp_path) == 2
+	line = _final_review_gate_line(proc)
+	assert line.startswith("PREPUSH_TEST_GATE phase=review outcome=pass initial=fail failures=0 inherited=0 mode=repair repair=ran")
+	timing = _review_timing(line)
+	assert timing["timeout_secs"] == 420
+	assert timing["elapsed_secs"] >= timing["run1_secs"] + timing["repair_secs"] + timing["run2_secs"]
+
+
+def test_review_final_line_reports_zero_for_unmeasured_parts(tmp_path):
+	repo, env = _setup(tmp_path, [PASS])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	timing = _review_timing(_final_review_gate_line(proc))
+	assert timing["repair_secs"] == 0 and timing["run2_secs"] == 0
+	assert timing["timeout_secs"] == 15 * 60
+
+
+def test_review_final_line_carries_timing_with_the_repair_loop_on(tmp_path):
+	repo, env = _setup(tmp_path, [_fail_n(3), _fail_n(1), PASS])
+	env["PERSIST_REPAIR_LOOP_ENABLED"] = "true"
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _editor_calls(tmp_path) == 2 and _docker_runs(tmp_path) == 3
+	timing = _review_timing(_final_review_gate_line(proc))
+	assert timing["elapsed_secs"] >= timing["run1_secs"] + timing["repair_secs"] + timing["run2_secs"]
+
+
+def test_review_final_line_timeout_secs_is_the_clamped_timeout(tmp_path):
+	repo, env = _setup(tmp_path, [PASS])
+	env["PREPUSH_TEST_GATE_TIMEOUT_MINUTES"] = "53"
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	budget = re.search(r"outcome=warning reason=step_budget timeout_clamped=(\d+)", proc.stderr)
+	assert budget, proc.stderr
+	assert _review_timing(_final_review_gate_line(proc))["timeout_secs"] == int(budget.group(1)) * 60
