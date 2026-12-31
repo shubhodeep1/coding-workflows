@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  file: tests/test_mark_stable_release_tag_refspec_contract.py\n  location: test_release_path_tag_fetches_use_an_explicit_tag_refspec, the `fetch_command` regex (line 1473 area)\n  issue: The check only looks at lines that start with `git fetch`, optionally after `||`, `if` or `!`. A fetch with no refspec written another way would not be checked, for example `out=\"$(git fetch origin)\"`, `timeout 60 git fetch origin` or `retry git fetch origin`. None of these forms exists in the current files.\n  suggested minimal fix: Remove the line-start anchor. Skip lines whose stripped text starts with `#` or `echo`, and run the bare-`--tags` and no-refspec checks on every `git\\s+fetch\\b` match in the remaining lines. Estimated lines changed: 3.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  file: tests/test_mark_stable_release_tag_refspec_contract.py\n  location: `fetch_command` regex in `test_release_path_tag_fetches_use_an_explicit_tag_refspec`\n  issue: it only inspects lines that start with `git fetch`, so a form like `out=\"$(git fetch origin)\"` or `timeout 60 git fetch origin` would not be checked. No such form exists today.\n  suggested minimal fix: run the checks on every `git\\s+fetch\\b` match in non-comment lines instead of anchoring at line start. Estimated lines changed: 3.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  File: tests/test_mark_stable_release_tag_refspec_contract.py\n  Location: Line 1472\n  Issue: The line-start matcher only checks fetch commands with a small set of prefixes. A future command such as `timeout 60 git fetch origin` or `result=\"$(git fetch origin)\"` would bypass the no-refspec assertion.\n  Suggested minimal fix: Match `git fetch\\b` anywhere in each non-comment line, then apply the existing refspec checks to each match. Estimated lines changed: 3.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  File: tests/test_mark_stable_release_tag_refspec_contract.py\n  Location: line 1472, fetch_command regex in test_release_path_tag_fetches_use_an_explicit_tag_refspec\n  Issue: The scanner only examines lines whose `git fetch` appears at line start (optionally after `||`, `if`, `!`). A no-refspec fetch written as `out=\"$(git fetch origin)\"` or `timeout 60 git fetch origin` would escape the check. No such form exists in the four scanned workflows or scripts/rollback_stable.sh today.\n  Suggested minimal fix: drop the line-start anchor, match `git\\s+fetch\\b` anywhere in non-comment lines, and run the bare-`--tags` and no-refspec checks on each match. Estimated lines changed: 3.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3a8ce3f96bc357eec9e467ada37a7e77c70359d47eee88ab4f423a733855ec91",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12652,
+    "run_id": "52912187242",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52912187242",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231061413_860c90c194",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12652,
+    "run_id": "52912187242"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-31T06:14:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
