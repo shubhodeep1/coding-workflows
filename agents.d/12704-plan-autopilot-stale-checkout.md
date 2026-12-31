@@ -26,7 +26,9 @@ SHA, every commit's author and committer is the pipeline login or
 lines, or is a review autofix commit (GitHub author and committer null,
 both git emails in `PIPELINE_FIX_COMMIT_EMAILS`, the `.invalid` claude-bot and
 codex-bot addresses, and the whole first line `PIPELINE_FIX_COMMIT_SUBJECT`
-`[ai-autofix] apply PR fixes`; `Apply the review fix to <path> (PR #<n>)` is a
+`[ai-autofix] apply PR fixes` or the conflict resolver's
+`PIPELINE_RESOLVE_COMMIT_SUBJECT` `[ai-merge-resolve] resolve merge conflicts`;
+`Apply the review fix to <path> (PR #<n>)` is a
 command a person runs by hand and never counts), and no `type=User` account
 left a review comment. A review comment by the pipeline login counts as a
 person's too (it can be a person's account), unless it starts with the

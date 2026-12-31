@@ -235,6 +235,10 @@ MAINTENANCE_COMMIT_SUBJECTS = {
 # hand, so it is never accepted.)
 PIPELINE_FIX_COMMIT_SUBJECT = "[ai-autofix] apply PR fixes"
 PIPELINE_FIX_COMMIT_EMAILS = frozenset({"claude-bot@users.noreply.invalid", "codex-bot@users.noreply.invalid"})
+# The review conflict resolver (scripts/review_conflict_prepare.sh,
+# scripts/review_conflict_resolve.sh) commits with the same .invalid identity
+# and this exact first line; it is accepted under the same email check.
+PIPELINE_RESOLVE_COMMIT_SUBJECT = "[ai-merge-resolve] resolve merge conflicts"
 # The only inline review comments the pipeline posts are its thread
 # resolution replies (scripts/review_resolve_review_threads.sh), which start
 # with this marker. Any other review comment by a User account, the pipeline
@@ -1481,7 +1485,7 @@ def _maintenance_pr_conflict(repo: str, pr: dict[str, Any], prior_state: dict[st
 			# A review autofix commit: linked to no account (see
 			# PIPELINE_FIX_COMMIT_EMAILS).
 			emails = [str((git_commit.get(k) or {}).get("email") or "") if isinstance(git_commit.get(k), dict) else "" for k in ("author", "committer")]
-			if subject != PIPELINE_FIX_COMMIT_SUBJECT or not all(e in PIPELINE_FIX_COMMIT_EMAILS for e in emails):
+			if subject not in (PIPELINE_FIX_COMMIT_SUBJECT, PIPELINE_RESOLVE_COMMIT_SUBJECT) or not all(e in PIPELINE_FIX_COMMIT_EMAILS for e in emails):
 				own_commits = False
 				break
 			continue

@@ -2943,7 +2943,7 @@ def _autofix_commit(subject: str | None = None, author_email: str = "claude-bot@
 
 
 def test_gate_closes_conflicting_pr_with_pipeline_review_fix_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-	commits = [_bot_commit(), _autofix_commit()]
+	commits = [_bot_commit(), _autofix_commit(), _autofix_commit(subject=pa.PIPELINE_RESOLVE_COMMIT_SUBJECT)]
 	fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=commits))
 	monkeypatch.setattr(pa, "gh_api", fake)
 	out = pa.run_gate("o/r", _workdir(tmp_path / "1"), 24, NOW)
@@ -2959,6 +2959,7 @@ def test_gate_closes_conflicting_pr_with_pipeline_review_fix_commits(tmp_path: P
 		# An unlinked commit with another email or another subject.
 		_autofix_commit(author_email="alice@example.com"),
 		_autofix_commit(subject="[ai-autofix] apply PR fixes and more"),
+		_autofix_commit(subject=pa.PIPELINE_RESOLVE_COMMIT_SUBJECT, author_email="alice@example.com"),
 	)):
 		fake = FakeGh(_conflict_routes(False, prior=_observed(20), commits=[_bot_commit(), foreign]))
 		monkeypatch.setattr(pa, "gh_api", fake)
