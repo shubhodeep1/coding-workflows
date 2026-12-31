@@ -27,8 +27,18 @@ Subcommands, in job order:
             and finished_projects) and pick the orchestrate wrapper. Skips
             with save_marker=true for deterministic reasons (no_plans,
             no_orchestrator, project_open, maintenance_pr_open,
-            dispatch_pending, own_maintenance_only) and save_marker=false on
-            read_failed, or on a project_open verdict built on a failed read.
+            dispatch_pending) and save_marker=false on read_failed, or on a
+            project_open verdict built on a failed read. Since issue #12704
+            it skips with stale_checkout (save_marker=false) when the
+            checked-out commit is not the default branch's tip, and it
+            closes the oldest maintenance PR (comment, branch kept) when the
+            pipeline login opened it, GitHub reported mergeable=false on two
+            gate runs at least MAINTENANCE_CONFLICT_MIN_SECONDS apart on the
+            same head SHA (first observation in the state marker under
+            maintenance_pr_conflict, save_marker=false while it waits;
+            mergeable=null is no observation), every commit is a pipeline or
+            github-actions[bot] commit with an autopilot subject and no
+            person left a review comment.
             own_maintenance_only (issue #12682): the last audit ran on the
             same UTC day, did not end with recommended_plan_edited, and every
             commit since its SHA belongs to a merged autopilot maintenance
@@ -46,6 +56,11 @@ Subcommands, in job order:
             result, commit (refresh / archive / sweep), push
             ai/plan-autopilot-<YYYYMMDD>-<sha7>, lint the PR body with
             scripts/lint_pr_body_auto_close.py and open the maintenance PR.
+            Since issue #12704 it first drops the audit result (outcome
+            skip, reason default_branch_moved: no push, PR, decisions,
+            dispatch or marker) when the default branch moved past the
+            audited commit with a change under docs/plans/, docs/completed/
+            or docs/scripts-pending-removal.md.
   decisions Upsert one ai:plan-decision issue per NEEDS DECISION plan and
             close the ones whose answers this run applied. Unless
             PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED is `false` (issue #10848), it
@@ -82,6 +97,13 @@ with GH_TOKEN (the GH_PAT); listings follow at most PAGE_CAP pages of 100.
              comments listing per such project; the sub-issue listing also
              runs at MAX_OPEN_PROJECTS or more open when a project carries
              ai:validated (with none, the cap still reads nothing).
+             Issue #12704: one git/ref/heads/<default> read only when the
+             gate would proceed. With a maintenance PR open whose author is
+             set: one GET user and, when that is the pipeline login, one GET
+             pulls/{n} (the pulls listing has no mergeable field); the
+             pulls/{n}/commits and pulls/{n}/comments listings only on a
+             second mergeable=false at least 15 minutes after the first, and
+             one PATCH pulls/{n} plus one issue comment only on a close.
   projects:  the same reads as the gate's open-project check, plus one
              tracking re-listing for the bodies and one state=open pulls
              listing, both only when every open sub-issue is ai:blocked or
@@ -98,7 +120,10 @@ with GH_TOKEN (the GH_PAT); listings follow at most PAGE_CAP pages of 100.
   apply:     one ai:orchestrator-tracking re-listing (projects started
              during the audit own their plans), one GET /issues/{n} per
              archived plan's Refs issue (at most MAX_REFS_LOOKUPS), the
-             lint's own lookups, one PR create; on the first run only (no
+             lint's own lookups, one PR create, and (#12704) two
+             git/ref/heads/<default> reads (before staging and again right
+             before the push), each followed by one compare/{sha}...{tip}
+             read only when the tip moved; on the first run only (no
              status issue yet) one label create and one status-issue create,
              so the PR body and commits can carry `Refs #N`.
   decisions: one label create per label, one create or edit per decision
@@ -177,6 +202,60 @@ ENGINE_LABEL_WAIT_SECONDS = 60
 # pending even when its run is not listed yet (closes the double-dispatch
 # window between the dispatch POST and the run / tracking issue appearing).
 DISPATCH_GRACE_SECONDS = 30 * 60
+# Issue #12704: an own maintenance PR GitHub reports as not mergeable on two
+# gate runs at least this far apart (same head SHA) is closed so the audit can
+# run again; the first observation is kept in the status issue's state marker
+# under MAINTENANCE_CONFLICT_KEY.
+MAINTENANCE_CONFLICT_MIN_SECONDS = 15 * 60
+MAINTENANCE_CONFLICT_KEY = "maintenance_pr_conflict"
+# Issue #12704: a default-branch commit after the audited SHA that touched one
+# of these paths (or REGISTRY_PATH) supersedes the audit result.
+SUPERSEDING_PATH_PREFIXES = ("docs/plans/", "docs/completed/")
+# GitHub lists at most this many files in a compare response.
+COMPARE_FILES_CAP = 300
+# The commit subjects run_apply writes (refresh / archive / sweep); the
+# conflicting-PR close accepts only commits with one of these first lines
+# (author and committer the pipeline login or github-actions[bot]), or the
+# review autofix pipeline's own fix commits below.
+MAINTENANCE_COMMIT_SUBJECTS = {
+	"refresh": "docs(plans): refresh stale plans (plan autopilot)",
+	"archive": "docs(plans): archive verified-complete plans (plan autopilot)",
+	"sweep": "chore: remove scripts whose removal trigger is met (plan autopilot)",
+}
+# The review autofix pipeline also commits to the PRs it reviews (the
+# maintenance branch is not exempt): scripts/review_commit_changes.sh commits
+# "[ai-autofix] apply PR fixes" as claude-bot or codex-bot on the reserved
+# .invalid domain, so GitHub links the commit to no account (author and
+# committer come back null). Such a commit counts as the pipeline's only when
+# both git-level emails are in PIPELINE_FIX_COMMIT_EMAILS and the whole first
+# line is PIPELINE_FIX_COMMIT_SUBJECT. A git email can be set by anyone who
+# can push to the branch, but push access already implies write access, and
+# the exact subject is required as well. ("Apply the review fix to <path>
+# (PR #<n>)" from scripts/review_apply_fixes.sh is a command a person runs by
+# hand, so it is never accepted.)
+PIPELINE_FIX_COMMIT_SUBJECT = "[ai-autofix] apply PR fixes"
+PIPELINE_FIX_COMMIT_EMAILS = frozenset({"claude-bot@users.noreply.invalid", "codex-bot@users.noreply.invalid"})
+# The review conflict resolver (scripts/review_conflict_prepare.sh,
+# scripts/review_conflict_resolve.sh) commits with the same .invalid identity
+# and this exact first line; it is accepted under the same email check.
+PIPELINE_RESOLVE_COMMIT_SUBJECT = "[ai-merge-resolve] resolve merge conflicts"
+# The only inline review comments the pipeline posts are its thread
+# resolution replies (scripts/review_resolve_review_threads.sh), which start
+# with this marker. Any other review comment by a User account, the pipeline
+# login included (it can be a person's account), counts as a person's.
+PIPELINE_REVIEW_REPLY_MARKER = "<!-- ai-autofix-review-resolution:"
+BOT_COMMIT_LOGIN = "github-actions[bot]"
+# The review pipeline's merge-freshness gate (scripts/pr_checks_lib.sh,
+# _pr_base_sync_for_fresh_ci) calls PUT pulls/{n}/update-branch, which makes
+# GitHub write a verified two-parent merge commit committed by this login,
+# authored by the account whose token asked for it, with the first line
+# "Merge branch '<default>' into <head ref>". The conflicting-PR close accepts
+# such a commit only with all of these properties and the pipeline login as
+# author. Residual: the web UI's "Update branch" button or conflict editor
+# used from the pipeline login's own account looks the same; the close keeps
+# the branch, so it can be undone.
+UPDATE_BRANCH_COMMITTER_LOGIN = "web-flow"
+SHA_RE = re.compile(r"[0-9a-f]{40}")
 # Issue #12682: at most this many commits since the last audit are looked up
 # for the own_maintenance_only gate skip; more commits run the audit.
 OWN_MAINTENANCE_MAX_COMMITS = 5
@@ -615,6 +694,21 @@ def gh_list(path: str) -> list[dict[str, Any]]:
 		if len(chunk) < 100:
 			return items
 	raise ReadError(f"GET {path.split('?')[0]}: listing truncated at {PAGE_CAP} pages")
+
+
+def read_default_branch_tip(repo: str, branch: str) -> str:
+	"""Issue #12704: the default branch's current tip SHA (one call).
+
+	Raises ReadError unless the ref resolves to a 40-hex commit SHA, so a
+	caller never builds a path from an unvalidated value.
+	"""
+	if not valid_branch(branch):
+		raise ReadError("default branch name is not valid")
+	ref = gh_api(f"repos/{repo}/git/ref/heads/{branch}")
+	sha = str(((ref or {}).get("object") or {}).get("sha") or "") if isinstance(ref, dict) else ""
+	if not SHA_RE.fullmatch(sha):
+		raise ReadError(f"GET repos/{repo}/git/ref/heads/{branch}: no commit SHA in the response")
+	return sha
 
 
 def trusted(item: dict[str, Any]) -> bool:
@@ -1262,14 +1356,61 @@ def run_gate(repo: str, workdir: Path, stale_hours: int, now: dt.datetime | None
 		created = _parse_ts(oldest.get("created_at"))
 		if created is not None and (now - created).total_seconds() >= stale_hours * 3600:
 			result["stale_pr"] = str(oldest.get("number") or "")
-		result.update(reason="maintenance_pr_open", save_marker=True)
-		return result
+		# Issue #12704: an own maintenance PR that conflicts with the default
+		# branch would otherwise stop every later audit until a person closed
+		# it. Only the oldest one is handled per run.
+		try:
+			conflict = _maintenance_pr_conflict(repo, oldest, result["prior_state"] or {}, now)
+		except ReadError as exc:
+			print(f"::warning::plan autopilot maintenance PR check failed: {_one_line(exc, 300)}")
+			result.update(reason="read_failed", save_marker=False)
+			return result
+		if "observation" in conflict:
+			result[MAINTENANCE_CONFLICT_KEY] = conflict["observation"]
+		if not conflict["close"]:
+			result.update(reason="maintenance_pr_open", save_marker=bool(conflict["save_marker"]))
+			return result
+		closed_number = _as_int(oldest.get("number"))
+		print(f"::notice::plan autopilot closed conflicting maintenance PR #{closed_number}")
+		# The audit input must not list the PR just closed as open.
+		result["open_prs"] = [p for p in result["open_prs"] if _as_int(p.get("number")) != closed_number]
+		remaining = [p for p in maintenance if p is not oldest]
+		result["stale_pr"] = ""
+		if remaining:
+			next_oldest = min(remaining, key=lambda p: str(p.get("created_at") or ""))
+			next_created = _parse_ts(next_oldest.get("created_at"))
+			if next_created is not None and (now - next_created).total_seconds() >= stale_hours * 3600:
+				result["stale_pr"] = str(next_oldest.get("number") or "")
+			# Another maintenance PR is still open: a later tick checks it.
+			result.update(reason="maintenance_pr_open", save_marker=False)
+			return result
+	elif MAINTENANCE_CONFLICT_KEY in (result["prior_state"] or {}):
+		# The PR was merged or closed by someone else: drop the dead record.
+		result[MAINTENANCE_CONFLICT_KEY] = None
 	if any(str(r.get("status") or "") in PENDING_RUN_STATUSES for r in runs["workflow_runs"] if isinstance(r, dict)):
 		result.update(reason="dispatch_pending", save_marker=True)
 		return result
 	dispatched_at = _parse_ts((result["prior_state"] or {}).get("dispatched_at"))
 	if dispatched_at is not None and 0 <= (now - dispatched_at).total_seconds() < DISPATCH_GRACE_SECONDS:
 		result.update(reason="dispatch_pending", save_marker=False)
+		return result
+	# Issue #12704: the poll run's commit can be older than the default branch
+	# by the time this job starts (it waits in the plan-autopilot concurrency
+	# group behind an audit of up to AUDIT_TIMEOUT_SECONDS). Audit only the
+	# current tip; the next poll run checks out the new commit. This check
+	# runs before every proceed=True exit.
+	head = _git_head(workdir)
+	try:
+		if not head:
+			raise ReadError("git rev-parse HEAD gave no commit SHA")
+		tip = read_default_branch_tip(repo, _default_branch())
+	except ReadError as exc:
+		print(f"::warning::plan autopilot default-branch tip read failed: {_one_line(exc, 300)}")
+		result.update(reason="read_failed", save_marker=False)
+		return result
+	if head != tip:
+		print(f"::notice::plan autopilot checkout {head[:7]} is not the default-branch tip {tip[:7]}; the next poll run audits the new commit")
+		result.update(reason="stale_checkout", save_marker=False)
 		return result
 	# Issue #12682: checked last, so its reads run only when the gate would
 	# otherwise start an audit.
@@ -1278,6 +1419,145 @@ def run_gate(repo: str, workdir: Path, stale_hours: int, now: dt.datetime | None
 		return result
 	result.update(proceed=True, reason="idle")
 	return result
+
+
+def _conflict_first_seen(raw: Any, number: int, head_sha: str, now: dt.datetime) -> dt.datetime | None:
+	"""The recorded first not-mergeable observation, when it is for this PR and head."""
+	if not isinstance(raw, dict) or number <= 0:
+		return None
+	if _as_int(raw.get("pr")) != number or str(raw.get("head_sha") or "") != head_sha:
+		return None
+	seen = _parse_ts(raw.get("first_seen_at"))
+	if seen is None or seen > now:
+		return None
+	return seen
+
+
+def _maintenance_pr_conflict(repo: str, pr: dict[str, Any], prior_state: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
+	"""Issue #12704: decide whether the oldest maintenance PR is closed.
+
+	Returns {"close": bool, "save_marker": bool} plus, when the stored
+	observation changes, "observation" (a dict to store, or None to remove
+	it). Closes the PR (and comments on it) only when it was opened by the
+	pipeline login, GitHub reported mergeable=false on two gate runs at least
+	MAINTENANCE_CONFLICT_MIN_SECONDS apart on the same head SHA, every commit
+	is a pipeline or github-actions[bot] commit with one of the autopilot's
+	subjects or a review autofix commit (null GitHub author and committer,
+	PIPELINE_FIX_COMMIT_EMAILS, PIPELINE_FIX_COMMIT_SUBJECT) or GitHub's
+	update-branch merge asked for by the pipeline login (verified, two
+	parents, UPDATE_BRANCH_COMMITTER_LOGIN committer, the exact "Merge branch
+	'<default>' into <head ref>" first line), and no person left a review
+	comment. A review comment by the pipeline login counts as
+	a person's unless it is a pipeline thread-resolution reply
+	(PIPELINE_REVIEW_REPLY_MARKER), because the pipeline login can be a
+	person's account. mergeable=null is no observation. The branch is never
+	deleted. Raises ReadError on a failed read or close (nothing is closed
+	then).
+	"""
+	wait_daily = {"close": False, "save_marker": True, "observation": None}
+	number = _as_int(pr.get("number"))
+	author = str(((pr.get("user") or {}) if isinstance(pr.get("user"), dict) else {}).get("login") or "")
+	if number <= 0 or not author:
+		return wait_daily
+	user = gh_api("user")
+	login = str(user.get("login") or "") if isinstance(user, dict) else ""
+	if not login:
+		raise ReadError("GET user: no login")
+	if author != login:
+		return wait_daily
+	detail = gh_api(f"repos/{repo}/pulls/{number}")
+	if not isinstance(detail, dict):
+		raise ReadError(f"GET repos/{repo}/pulls/{number}: not an object")
+	mergeable = detail.get("mergeable")
+	if mergeable is None:
+		# GitHub has not computed it yet: no observation; ask again next tick.
+		return {"close": False, "save_marker": False}
+	if mergeable is not False:
+		return wait_daily
+	head_sha = str((detail.get("head") or {}).get("sha") or "") if isinstance(detail.get("head"), dict) else ""
+	if not SHA_RE.fullmatch(head_sha):
+		raise ReadError(f"GET repos/{repo}/pulls/{number}: no head SHA")
+	prior = prior_state.get(MAINTENANCE_CONFLICT_KEY)
+	first_seen = _conflict_first_seen(prior, number, head_sha, now)
+	if first_seen is None:
+		# First observation: record it, and keep the marker unsaved so the
+		# next poll tick (not the next day) makes the second observation.
+		return {"close": False, "save_marker": False, "observation": {"pr": number, "head_sha": head_sha, "first_seen_at": _iso(now)}}
+	if (now - first_seen).total_seconds() < MAINTENANCE_CONFLICT_MIN_SECONDS:
+		return {"close": False, "save_marker": False}
+	allowed = {login, BOT_COMMIT_LOGIN}
+	subjects = set(MAINTENANCE_COMMIT_SUBJECTS.values())
+	head_ref = str((pr.get("head") or {}).get("ref") or "") if isinstance(pr.get("head"), dict) else ""
+	base_name = _default_branch()
+	update_merge_subject = f"Merge branch '{base_name}' into {head_ref}" if valid_branch(head_ref) else ""
+	commits = gh_list(f"repos/{repo}/pulls/{number}/commits")
+	own_commits = bool(commits)
+	for commit in commits:
+		git_commit = commit.get("commit") if isinstance(commit.get("commit"), dict) else {}
+		message = str(git_commit.get("message") or "")
+		subject = (message.splitlines() or [""])[0].strip()
+		people = [commit.get("author"), commit.get("committer")]
+		parents = commit.get("parents") if isinstance(commit.get("parents"), list) else []
+		verification = git_commit.get("verification") if isinstance(git_commit.get("verification"), dict) else {}
+		if (
+			update_merge_subject
+			and subject == update_merge_subject
+			and len(parents) == 2
+			and verification.get("verified") is True
+			and isinstance(people[0], dict) and str(people[0].get("login") or "") == login
+			and isinstance(people[1], dict) and str(people[1].get("login") or "") == UPDATE_BRANCH_COMMITTER_LOGIN
+		):
+			# GitHub's update-branch merge asked for by the pipeline (see
+			# UPDATE_BRANCH_COMMITTER_LOGIN).
+			continue
+		if all(p is None for p in people):
+			# A review autofix commit: linked to no account (see
+			# PIPELINE_FIX_COMMIT_EMAILS).
+			emails = [str((git_commit.get(k) or {}).get("email") or "") if isinstance(git_commit.get(k), dict) else "" for k in ("author", "committer")]
+			if subject not in (PIPELINE_FIX_COMMIT_SUBJECT, PIPELINE_RESOLVE_COMMIT_SUBJECT) or not all(e in PIPELINE_FIX_COMMIT_EMAILS for e in emails):
+				own_commits = False
+				break
+			continue
+		if not all(isinstance(p, dict) and str(p.get("login") or "") in allowed for p in people):
+			own_commits = False
+			break
+		if subject not in subjects:
+			own_commits = False
+			break
+	if not own_commits:
+		print(f"::notice::plan autopilot maintenance PR #{number} conflicts but has a commit from someone else; waiting for a person")
+		return wait_daily
+	comments = gh_list(f"repos/{repo}/pulls/{number}/comments")
+	for comment in comments:
+		who = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+		if str(who.get("type") or "") != "User":
+			continue
+		if str(who.get("login") or "") == login and str(comment.get("body") or "").lstrip().startswith(PIPELINE_REVIEW_REPLY_MARKER):
+			continue
+		print(f"::notice::plan autopilot maintenance PR #{number} conflicts but has a review comment by a person; waiting for a person")
+		return wait_daily
+	# Re-read the PR right before the close so a push or a review comment that
+	# landed after the reads above is not missed: a moved head, a closed PR or
+	# more review comments than were checked closes nothing (the next tick
+	# observes again). The remaining window is the PATCH call itself.
+	again = gh_api(f"repos/{repo}/pulls/{number}")
+	if not isinstance(again, dict):
+		raise ReadError(f"GET repos/{repo}/pulls/{number}: not an object")
+	again_head = str((again.get("head") or {}).get("sha") or "") if isinstance(again.get("head"), dict) else ""
+	if again_head != head_sha or str(again.get("state") or "open") != "open" or _as_int(again.get("review_comments")) > len(comments):
+		print(f"::notice::plan autopilot maintenance PR #{number} changed during the conflict check; not closing it")
+		return {"close": False, "save_marker": False}
+	gh_api(f"repos/{repo}/pulls/{number}", "PATCH", {"state": "closed"})
+	body = (
+		f"The plan autopilot closed this maintenance pull request. GitHub has reported it as not mergeable since {_iso(first_seen)} "
+		f"(two gate runs at least {MAINTENANCE_CONFLICT_MIN_SECONDS // 60} minutes apart on the same head commit), so it conflicts with the default branch. "
+		"The autopilot will audit the current default branch again. The branch is not deleted."
+	)
+	try:
+		gh_api(f"repos/{repo}/issues/{number}/comments", "POST", {"body": body})
+	except ReadError as exc:
+		print(f"::warning::plan autopilot could not comment on closed maintenance PR #{number}: {_one_line(exc, 300)}")
+	return {"close": True, "save_marker": True, "observation": None}
 
 
 _SHA40_RE = re.compile(r"[0-9a-f]{40}")
@@ -2369,6 +2649,35 @@ def run_lint(support: Path, body: str, commits: str, repo: str) -> bool:
 	return proc.returncode == 0
 
 
+def audit_base_superseded(repo: str, sha: str) -> bool:
+	"""Issue #12704: True when the default branch moved past the audited SHA
+	with a change under docs/plans/, docs/completed/ or REGISTRY_PATH.
+
+	One git/ref read, plus one compare read only when the tip moved. Fails
+	safe: a non-`ahead` status (force push), a missing or possibly truncated
+	file list also count as superseded. Raises ReadError on a failed read.
+	"""
+	if not SHA_RE.fullmatch(sha or ""):
+		raise ReadError("audited commit SHA is not valid")
+	tip = read_default_branch_tip(repo, _default_branch())
+	if tip == sha:
+		return False
+	compare = gh_api(f"repos/{repo}/compare/{sha}...{tip}")
+	if not isinstance(compare, dict):
+		raise ReadError(f"GET repos/{repo}/compare: not an object")
+	files = compare.get("files")
+	if str(compare.get("status") or "") != "ahead" or not isinstance(files, list) or len(files) >= COMPARE_FILES_CAP:
+		return True
+	for item in files:
+		if not isinstance(item, dict):
+			return True
+		for key in ("filename", "previous_filename"):
+			name = str(item.get(key) or "")
+			if name == REGISTRY_PATH or name.startswith(SUPERSEDING_PATH_PREFIXES):
+				return True
+	return False
+
+
 def run_apply(repo: str, workdir: Path, support: Path, state: dict[str, Any], token: str, today: str) -> dict[str, Any]:
 	result = (state.get("audit") or {}).get("result")
 	if not isinstance(result, dict):
@@ -2390,6 +2699,12 @@ def run_apply(repo: str, workdir: Path, support: Path, state: dict[str, Any], to
 	elif input_dir.is_dir():
 		shutil.rmtree(input_dir)
 	sha = _git(workdir, "rev-parse", "HEAD").stdout.strip()
+	# Issue #12704: checked before anything is written, so a superseded audit
+	# pushes, opens, dispatches and records nothing (also when it changed no
+	# file: its recommendation is just as stale).
+	if audit_base_superseded(repo, sha):
+		print(f"::notice::plan autopilot dropped the audit result: the default branch changed plan files since {sha[:7]}")
+		return {"pr_number": "", "edited_plans": [], "branch": "", "dropped": "default_branch_moved"}
 	_git(workdir, "add", "-A")
 	changes = staged_changes(workdir)
 	if not changes:
@@ -2419,11 +2734,7 @@ def run_apply(repo: str, workdir: Path, support: Path, state: dict[str, Any], to
 			gate["status_issue"] = status_issue
 			state["gate"] = gate
 	ref_suffix = f"\n\nRefs #{status_issue}" if status_issue else ""
-	messages = {
-		"refresh": "docs(plans): refresh stale plans (plan autopilot)",
-		"archive": "docs(plans): archive verified-complete plans (plan autopilot)",
-		"sweep": "chore: remove scripts whose removal trigger is met (plan autopilot)",
-	}
+	messages = MAINTENANCE_COMMIT_SUBJECTS
 	commit_log: list[str] = []
 	for key in ("refresh", "archive", "sweep"):
 		paths = groups[key]
@@ -2448,6 +2759,11 @@ def run_apply(repo: str, workdir: Path, support: Path, state: dict[str, Any], to
 			break
 	if not branch:
 		raise ApplyError("push_failed", "branch name collision")
+	# Issue #12704: read the tip again right before the push, so a plan
+	# change that landed during the lookups and lint above is not missed.
+	if audit_base_superseded(repo, sha):
+		print(f"::notice::plan autopilot dropped the audit result before the push: the default branch changed plan files since {sha[:7]}")
+		return {"pr_number": "", "edited_plans": [], "branch": "", "dropped": "default_branch_moved"}
 	if _git(workdir, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", env=env, check=False).returncode != 0:
 		raise ApplyError("push_failed", "git push failed")
 	title = "Plan autopilot: refresh, archive and sweep plans"
@@ -2914,6 +3230,9 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None,
 
 def cmd_decisions(args: argparse.Namespace) -> int:
 	state = load_state()
+	if (state.get("apply") or {}).get("dropped"):
+		# Issue #12704: a superseded audit result is never acted on.
+		return 0
 	applied_partial: dict[str, dict[str, Any]] = {}
 	try:
 		state["decisions"] = run_decisions(args.repo, state, Path(args.workdir), applied_partial)
@@ -2976,6 +3295,10 @@ def run_dispatch(repo: str, workdir: Path, state: dict[str, Any], start: dt.date
 	edited = set((state.get("apply") or {}).get("edited_plans") or [])
 	wrapper = str((state.get("gate") or {}).get("wrapper") or "")
 	out: dict[str, Any] = {"dispatched_run": "", "dispatched_plans": [], "skip_reason": "", "engine_label_pending": False}
+	if (state.get("apply") or {}).get("dropped"):
+		# Issue #12704: apply dropped a superseded audit; start nothing.
+		out["skip_reason"] = "default_branch_moved"
+		return out
 	plans = [p for p in rec.get("plans") or [] if isinstance(p, str)]
 	if rec.get("kind") == "none" or not plans:
 		out["skip_reason"] = "no_recommendation"
@@ -3095,6 +3418,9 @@ def decide_outcome(state: dict[str, Any]) -> tuple[str, str]:
 	error = state.get("error") or {}
 	if error:
 		return "error", str(error.get("reason") or "unknown")
+	dropped = (state.get("apply") or {}).get("dropped")
+	if dropped:
+		return "skip", str(dropped)
 	audit = state.get("audit") or {}
 	if audit.get("capacity_wait"):
 		return "skip", "capacity_wait"
@@ -3119,7 +3445,8 @@ def next_state(state: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
 	data = dict(gate.get("prior_state") or {})
 	audit = state.get("audit") or {}
 	collect_seen = (state.get("collect") or {}).get("decision_issues")
-	if audit.get("completed") and not state.get("error"):
+	dropped = bool((state.get("apply") or {}).get("dropped"))
+	if audit.get("completed") and not state.get("error") and not dropped:
 		data["last_audit_sha"] = str(((state.get("collect") or {}).get("input") or {}).get("head_sha") or "")
 		data["last_audit_at"] = _iso(now)
 		decisions = (state.get("decisions") or {}).get("decision_issues")
@@ -3158,6 +3485,13 @@ def next_state(state: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
 			data[RECENT_APPLIED_KEY] = recent_kept
 		else:
 			data.pop(RECENT_APPLIED_KEY, None)
+	if MAINTENANCE_CONFLICT_KEY in gate:
+		# Issue #12704: the first not-mergeable observation of the own
+		# maintenance PR (None removes it).
+		if gate[MAINTENANCE_CONFLICT_KEY] is None:
+			data.pop(MAINTENANCE_CONFLICT_KEY, None)
+		else:
+			data[MAINTENANCE_CONFLICT_KEY] = gate[MAINTENANCE_CONFLICT_KEY]
 	return data
 
 
@@ -3277,9 +3611,14 @@ def run_report(repo: str, state: dict[str, Any], now: dt.datetime | None = None)
 	outcome, reason = decide_outcome(state)
 	data = next_state(state, now)
 	gate = state.get("gate") or {}
+	dropped = bool((state.get("apply") or {}).get("dropped"))
 	body = None
-	if not gate.get("proceed"):
+	if not gate.get("proceed") or dropped:
 		body = render_skip_report(str(gate.get("status_issue_body") or ""), gate, reason, data, now)
+	if body is None and dropped:
+		# Issue #12704: never show the superseded audit's classification.
+		hidden = dict(state, audit={k: v for k, v in (state.get("audit") or {}).items() if k != "result"})
+		body = render_report(hidden, outcome, reason, data, now)
 	if body is None:
 		body = render_report(state, outcome, reason, data, now)
 	status_issue = str(gate.get("status_issue") or "")
@@ -3304,7 +3643,7 @@ def run_report(repo: str, state: dict[str, Any], now: dt.datetime | None = None)
 		with open(summary, "a", encoding="utf-8") as fh:
 			fh.write(body.split(TRACKER_MARKER)[0])
 	# An unpublished report (and its state marker) is retried by a later tick.
-	save_marker = (bool(gate.get("save_marker")) and not write_failed) if not gate.get("proceed") else (audit_ran and not state.get("error") and not write_failed)
+	save_marker = (bool(gate.get("save_marker")) and not write_failed) if not gate.get("proceed") else (audit_ran and not state.get("error") and not write_failed and not dropped)
 	pending = (state.get("decisions") or {}).get("decision_issues") or data.get("decision_issues") or {}
 	line = log_line(outcome, reason, pr=(state.get("apply") or {}).get("pr_number") or "none",
 		dispatched=(state.get("dispatch") or {}).get("dispatched_run") or "none", decisions_open=len(pending))
