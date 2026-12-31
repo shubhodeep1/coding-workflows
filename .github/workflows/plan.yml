@@ -2599,6 +2599,70 @@ jobs:
           fi
           echo "CODEX_OUTPUT_PARSE_FILE=${CODEX_OUTPUT_PARSE_FILE}" >> "$GITHUB_ENV"
 
+          # Issue #12702 (run 52921149597): a reply line that says there is no
+          # blocker ("BLOCKED: none", "n/a", "no blocker(s)", any case) must not
+          # park a finished plan on ai:blocked. Such a line is skipped when the
+          # reason ends there or after a full stop (a dot followed by a space or
+          # the end, so "none.txt" is kept); text after the full stop is
+          # skipped only when the reply also holds a plan body (the approval
+          # gate's "Files ... change" heading, fences already stripped).
+          # "none of the named files exist" stays a block. A later real line
+          # still counts. Same rule for PLAN_SELF_CHECK: BLOCKER:. Only the
+          # issue number and source are logged, never reply text.
+          PLAN_REPLY_HAS_BODY="false"
+          if perl -ne '
+            if (/^\s{0,3}#{1,6}\s*Files\b[^\n]*\bchange\b/i) { $found = 1; last; }
+            END { exit($found ? 0 : 1); }
+          ' "${CODEX_OUTPUT_PARSE_FILE}"; then
+            PLAN_REPLY_HAS_BODY="true"
+          fi
+          PLAN_NONE_ISSUE_LOG="$(printf '%s' "${ISSUE_NUMBER:-}" | tr -cd '0-9')"
+          PLAN_NONE_ISSUE_LOG="${PLAN_NONE_ISSUE_LOG:-unknown}"
+          # Prints "<skipped> <kept>" on line 1 and the first kept reason on
+          # line 2 (empty when none). A perl error fails the step (fail closed).
+          plan_none_scan()
+          {
+            PLAN_NONE_SOURCE="$1" PLAN_NONE_HAS_BODY="${PLAN_REPLY_HAS_BODY}" perl -ne '
+              BEGIN { $skipped = 0; $kept = 0; $first = ""; }
+              my $reason;
+              if ($ENV{PLAN_NONE_SOURCE} eq "self_check") {
+                next unless /^\s*PLAN_SELF_CHECK:\s*BLOCKER:\s*(.*\S)\s*$/i;
+                $reason = $1;
+              } else {
+                next unless /^\s*BLOCKED:\s*(.*\S)\s*$/i;
+                $reason = $1;
+              }
+              $reason =~ s/^\s+|\s+$//g;
+              if ($reason =~ /^(?:none|n\/a|no\s+blockers?)(?:\.(\s.*)?)?$/i) {
+                my $tail = defined $1 ? $1 : "";
+                if ($tail !~ /\S/ || $ENV{PLAN_NONE_HAS_BODY} eq "true") { $skipped++; next; }
+              }
+              $kept++;
+              $first = $reason if $kept == 1;
+              END { print "$skipped $kept\n$first\n"; }
+            ' "${CODEX_OUTPUT_PARSE_FILE}"
+          }
+          # Sets PLAN_NONE_SKIPPED, PLAN_NONE_KEPT and PLAN_NONE_REASON.
+          plan_none_apply()
+          {
+            local scan_out scan_counts
+            scan_out="$(plan_none_scan "$1")"
+            scan_counts="${scan_out%%$'\n'*}"
+            PLAN_NONE_REASON=""
+            case "${scan_out}" in
+              *$'\n'*) PLAN_NONE_REASON="${scan_out#*$'\n'}" ;;
+            esac
+            PLAN_NONE_SKIPPED="${scan_counts%% *}"
+            PLAN_NONE_KEPT="${scan_counts##* }"
+            if ! [[ "${PLAN_NONE_SKIPPED}" =~ ^[0-9]+$ && "${PLAN_NONE_KEPT}" =~ ^[0-9]+$ ]]; then
+              echo "::error::Failed to scan planning output for $1 lines"
+              exit 1
+            fi
+            if [ "${PLAN_NONE_SKIPPED}" -gt 0 ]; then
+              echo "PLAN_BLOCKED_NONE_IGNORED issue=${PLAN_NONE_ISSUE_LOG} source=$1"
+            fi
+          }
+
           # Stuck-states P8a-2 (Refs #8291): a WAITING: line is a sequencing wait
           # on another PR, an upstream @stable release or a same-repo issue. It
           # is a sub-case of blocked=true, so every gate keyed on `blocked`
@@ -2653,10 +2717,9 @@ jobs:
 
           # Scan the sanitized parse file so malformed or unclosed fences
           # cannot hide a real BLOCKED line before the clarification/self-check
-          # gates run.
-          BLOCKED_REASON="$(perl -ne '
-            if (/^\s*BLOCKED:\s*(.*\S)\s*$/i) { print $1; exit; }
-          ' "${CODEX_OUTPUT_PARSE_FILE}")"
+          # gates run. Issue #12702: "no blocker" lines are skipped.
+          plan_none_apply blocked
+          BLOCKED_REASON="${PLAN_NONE_REASON}"
 
           # Stuck-states P8a-2: a valid WAITING: line wins over BLOCKED:; any
           # other WAITING: line keeps the BLOCKED reason, or becomes the reason.
@@ -2708,10 +2771,10 @@ jobs:
             END { print $count + 0; }
           ' "${CODEX_OUTPUT_PARSE_FILE}")"
 
-          SELF_CHECK_BLOCKER_COUNT="$(perl -ne '
-            if (/^\s*PLAN_SELF_CHECK:\s*BLOCKER:\s*(.*\S)\s*$/i) { $count++; }
-            END { print $count + 0; }
-          ' "${CODEX_OUTPUT_PARSE_FILE}")"
+          # Issue #12702: count only blocker lines that are not "no blocker".
+          plan_none_apply self_check
+          SELF_CHECK_BLOCKER_COUNT="${PLAN_NONE_KEPT}"
+          PLAN_NONE_SELF_CHECK_REASON="${PLAN_NONE_REASON}"
 
           SELF_CHECK_REOPEN_CLARIFICATION="false"
           if [ "${PLAN_SELF_CHECK_GATE_ENABLED}" = "true" ] && [ "${SELF_CHECK_BLOCKER_COUNT}" -gt 0 ]; then
@@ -2776,9 +2839,7 @@ jobs:
             # once, stall recovery skips the issue). Later same-key writes
             # override the blocked=false defaults above in both
             # GITHUB_OUTPUT and GITHUB_ENV.
-            SELF_CHECK_BLOCKED_REASON="$(perl -ne '
-              if (/^\s*PLAN_SELF_CHECK:\s*BLOCKER:\s*(.*\S)\s*$/i) { print $1; exit; }
-            ' "${CODEX_OUTPUT_PARSE_FILE}")"
+            SELF_CHECK_BLOCKED_REASON="${PLAN_NONE_SELF_CHECK_REASON}"
             if [ -z "${SELF_CHECK_BLOCKED_REASON}" ]; then
               SELF_CHECK_BLOCKED_REASON="plan self-check reported blockers with no answerable clarification questions"
             fi
