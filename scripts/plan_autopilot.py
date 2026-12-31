@@ -162,6 +162,9 @@ DECISION_REASK_ENV = "PLAN_AUTOPILOT_DECISION_REASK_HOURS"
 DEFAULT_DECISION_REASK_HOURS = 72
 MAX_DECISION_REASK_HOURS = 720
 DECISION_LOG_PREFIX = "PLAN_AUTOPILOT_DECISION"
+# Issue #12671: one line per stored keyword-guard hold released because the
+# current HUMAN_ONLY_GUARD_RE no longer matches its unchanged question.
+GUARD_HOLD_LOG_PREFIX = "PLAN_AUTOPILOT_GUARD_HOLD"
 # Key in the status-issue state marker: {plan: {issue, pr, closed_at, blob_before, blob_after}}.
 RECENT_APPLIED_KEY = "recent_applied_decisions"
 RECENT_APPLIED_MAX = 50
@@ -516,6 +519,35 @@ def decision_log_line(outcome: str, reason: str, plan: str, issue: Any) -> str:
 	line = f"{DECISION_LOG_PREFIX} outcome={outcome} reason={reason or 'none'} plan={plan} issue={issue or 'none'}"
 	print(line)
 	return line
+
+
+def guard_hold_log_line(plan: str, issue: Any, qid: str) -> str:
+	"""Issue #12671: one line per guard-only hold released after the guard stopped matching."""
+	line = f"{GUARD_HOLD_LOG_PREFIX} outcome=released plan={plan} issue={issue or 'none'} qid={qid}"
+	print(line)
+	return line
+
+
+def _released_guard_holds(body: str, stored_guard: list[str], model_tagged: Any, member_qids: Any) -> list[str]:
+	"""Stored guard-only holds the current keyword guard no longer matches (issue #12671); no GitHub call.
+
+	stored_guard holds Q-IDs recorded in guard_hold_ids: questions held only
+	because HUMAN_ONLY_GUARD_RE matched them. One is released when the guard
+	in the current code does not match the current question text, the model
+	did not tag it human_only in this run, and no member answered it. The
+	model tag (#10848) and member answers stay sticky. With auto-decide off
+	or the helper missing nothing is released (fail closed).
+	"""
+	if not stored_guard or not auto_decide_enabled():
+		return []
+	helper = _auto_decisions_module()
+	if helper is None:
+		return []
+	body_questions = decision_questions(body)
+	current = _guard_terms(helper.parse_questions(body_questions), body_questions)
+	tagged = {str(q) for q in (model_tagged or [])}
+	members = {str(q) for q in member_qids} if isinstance(member_qids, list) else set()
+	return [q for q in dict.fromkeys(stored_guard) if q not in current and q not in tagged and q not in members]
 
 
 # --------------------------------------------------------------------------
@@ -1177,7 +1209,7 @@ def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, hea
 		# The auto fields describe one issue: a replaced issue for the same
 		# plan starts clean, and an issue with no comment has no auto comment.
 		if helper is not None and int(before.get("number") or 0) == number:
-			for field in ("auto_comment_id", "auto_hash", "auto_decided", "human_only_open", "human_only_ids", "member_qids", "auto_refused", "auto_unclassified"):
+			for field in ("auto_comment_id", "auto_hash", "auto_decided", "human_only_open", "human_only_ids", "guard_hold_ids", "member_qids", "auto_refused", "auto_unclassified"):
 				if field in before:
 					seen[path][field] = before[field]
 			if count == 0:
@@ -2189,7 +2221,7 @@ def _auto_intro(waiting: list[str]) -> str:
 	)
 
 
-def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: dict[str, Any], same_questions: bool, full_questions: str = "", refused: bool = False, refused_now: bool = False) -> dict[str, Any]:
+def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: dict[str, Any], same_questions: bool, full_questions: str = "", refused: bool = False, refused_now: bool = False, sticky_human: list[str] | None = None) -> dict[str, Any]:
 	"""What auto-decide writes for one decision issue (issue #10848); no GitHub call.
 
 	outcome is "disabled" (switch off), "skipped" (helper missing) or "pending"
@@ -2199,13 +2231,16 @@ def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: di
 	questions change) instead of re-forwarding the same picks. refused_now:
 	this run is the one that refused (collect forwarded the set); only then
 	are the carried member answers dropped, so answers members give after
-	the refusal still count.
+	the refusal still count. sticky_human (issue #12671): the holds that did
+	not come from the keyword guard (this run's model tags plus stored holds
+	not in guard_hold_ids); guard_hold lists the guard-only holds a later
+	run may release. None (no origin known) records no guard-only hold.
 	"""
 	if not auto_decide_enabled():
-		return {"outcome": "disabled", "status": None, "decided": [], "human": set()}
+		return {"outcome": "disabled", "status": None, "decided": [], "human": set(), "guard_hold": []}
 	helper = _auto_decisions_module()
 	if helper is None:
-		return {"outcome": "skipped", "status": None, "decided": [], "human": set()}
+		return {"outcome": "skipped", "status": None, "decided": [], "human": set(), "guard_hold": []}
 	# The text collect parses later: the issue body's own Questions section.
 	body_questions = decision_questions(plain_body)
 	parsed = helper.parse_questions(body_questions)
@@ -2226,6 +2261,20 @@ def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: di
 	decided = [d for d in parsed.get("decisions") or [] if str(d["qid"]) not in human]
 	answered = set(entry.get("member_qids") or []) if same_questions and not refused_now else set()
 	waiting = [q for q in order if q in human and q not in answered]
+	guard_hold: list[str] = []
+	if sticky_human is not None:
+		# Issue #12671: holds that came only from HUMAN_ONLY_GUARD_RE. A
+		# model tag, a member answer (current or carried), a question with
+		# no RECOMMENDED pick, a combined pick or an unreadable Q-ID keeps
+		# the hold sticky instead.
+		sticky = {str(q) for q in sticky_human}
+		sticky.update(str(q) for q in entry.get("member_qids") or [])
+		sticky.update(answered)
+		sticky.update(str(q) for q in parsed.get("undecided") or [])
+		for decision in parsed.get("decisions") or []:
+			if len(decision.get("picked") or []) != 1:
+				sticky.add(str(decision["qid"]))
+		guard_hold = sorted((q for q in guard_terms if q in human and q not in sticky and QUESTION_ID_RE.fullmatch(q)), key=lambda q: int(q[1:]))
 	if not parsed.get("decisions"):
 		# No question carries a RECOMMENDED option (a question set written
 		# before #10848): nothing to decide and no waiting list to announce.
@@ -2251,6 +2300,7 @@ def _auto_decide_plan(path: str, plain_body: str, declared: list[str], entry: di
 		"body": body,
 		"plain_body": plain_body,
 		"refused": refused,
+		"guard_hold": guard_hold,
 	}
 
 
@@ -2323,6 +2373,9 @@ def _auto_decide_write(repo: str, path: str, number: int, plan: dict[str, Any], 
 			# Never stripped when a member answers (human_only_open is): the
 			# hold outlives the reply while the question is unchanged.
 			"human_only_ids": sorted((str(q) for q in plan["human"] if QUESTION_ID_RE.fullmatch(str(q))), key=lambda q: int(q[1:])),
+			# Issue #12671: the subset held only by the keyword guard; a
+			# later run releases one once the guard stops matching it.
+			"guard_hold_ids": list(plan.get("guard_hold") or []),
 			"member_qids": list(plan["member_qids"]),
 		})
 		if plan.get("refused"):
@@ -2421,6 +2474,9 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None,
 		same_questions = bool(existing) and asked_questions.get(path) == decision_questions(body)
 		refused = same_questions and (path in forwarded or bool((existing or {}).get("auto_refused")))
 		declared_human = list(item.get("human_only") or [])
+		# Issue #12671: holds that are not guard-only (model tags and stored
+		# holds outside guard_hold_ids) never become releasable.
+		sticky_human = list(declared_human)
 		if existing:
 			# A human-only hold lasts while its question is unchanged, also
 			# after a member answered it (human_only_ids keeps it) and when
@@ -2429,8 +2485,19 @@ def run_decisions(repo: str, state: dict[str, Any], workdir: Path | None = None,
 			stored_hold = [str(q) for q in [*(existing.get("human_only_open") or []), *(existing.get("human_only_ids") or [])] if QUESTION_ID_RE.fullmatch(str(q))]
 			if not same_questions:
 				stored_hold = _unchanged_question_ids(str(asked_questions.get(path) or ""), decision_questions(body), stored_hold)
+			# Issue #12671: a stored hold recorded as guard-only is released
+			# when the current guard no longer matches its unchanged question.
+			# State without guard_hold_ids releases nothing (fail closed).
+			raw_guard = existing.get("guard_hold_ids")
+			stored_guard = [str(q) for q in raw_guard if QUESTION_ID_RE.fullmatch(str(q))] if isinstance(raw_guard, list) else []
+			stored_guard = [q for q in stored_guard if q in stored_hold]
+			released = _released_guard_holds(body, stored_guard, item.get("human_only"), existing.get("member_qids"))
+			for qid in released:
+				guard_hold_log_line(path, existing.get("number"), qid)
+			stored_hold = [q for q in stored_hold if q not in released]
 			declared_human += [q for q in dict.fromkeys(stored_hold) if q not in declared_human]
-		auto_plan = _auto_decide_plan(path, body, declared_human, existing or {}, same_questions, str(item["questions"]), refused, refused_now=same_questions and path in forwarded)
+			sticky_human += [q for q in dict.fromkeys(stored_hold) if q not in stored_guard and q not in sticky_human]
+		auto_plan = _auto_decide_plan(path, body, declared_human, existing or {}, same_questions, str(item["questions"]), refused, refused_now=same_questions and path in forwarded, sticky_human=sticky_human)
 		if _auto_status_shown(auto_plan):
 			body = decision_body(path, item["questions"], auto_plan["status"])
 		if existing and int(existing.get("number") or 0) > 0:
