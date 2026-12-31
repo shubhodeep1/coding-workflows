@@ -34,6 +34,19 @@
 #      runs, read from the scope-commit tree, never from the diagnosis.
 #      WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED=false (default true)
 #      turns that scope part off and leaves the frozen inputs as before.
+#      Linked-run scope (P1, Refs #12667): for any report of this repository,
+#      a linked run whose id a failed job's own log names, that is this
+#      repository's, ended failure / cancelled / timed_out, was created inside
+#      that job's [started_at, completed_at] window and has the parent run's
+#      triggering actor also adds its workflow files, its `runs=` ref (3 refs
+#      at most, parent runs first) and, through the script closure, the
+#      scripts of its failing step. `heal-scope linked-scope` decides from the
+#      cached run and jobs JSON only (no API call) and writes
+#      ${RUNTIME_DIR}/linked_scope.json (0444) before the freeze, with one
+#      `WORKFLOW_HEAL linked_run_scope run=<id> outcome=added|rejected
+#      reason=<token> paths=<n>` line per linked run.
+#      WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED: unset, empty or "true" is on;
+#      "false" is off; any other value is off with one ::warning::.
 #      After the scope freeze, WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED=true
 #      (default false) renders an `## Evidence pack` for the issue body: the
 #      failed runs' step timelines and the linked runs' timelines with their
@@ -381,6 +394,19 @@ case "${SCOPE_RECOVERY_SWITCH,,}" in
 		;;
 esac
 unset SCOPE_RECOVERY_SWITCH
+# Linked-run scope (P1, Refs #12667): on by default; "false" turns it off and
+# any other value also turns it off with a warning (the value is not echoed).
+# See _heal_scope_linked_run_scope.
+LINKED_RUN_SCOPE_SWITCH="${WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED-}"
+case "${LINKED_RUN_SCOPE_SWITCH,,}" in
+	''|true) LINKED_RUN_SCOPE_ENABLED="true" ;;
+	false) LINKED_RUN_SCOPE_ENABLED="false" ;;
+	*)
+		LINKED_RUN_SCOPE_ENABLED="false"
+		echo "::warning::WORKFLOW_HEAL linked_run_scope outcome=skip reason=invalid_switch" >&2
+		;;
+esac
+unset LINKED_RUN_SCOPE_SWITCH
 # Re-issue lineage (Q147): on by default; "false" turns it off and any other
 # value also turns it off with a warning. See _heal_reissue_lookup.
 REISSUE_DEDUPE_SWITCH="${HEAL_REISSUE_DEDUPE_ENABLED-}"
@@ -4658,10 +4684,17 @@ _heal_fetch_linked_runs()
 	mapfile -t parent_logs < <(jq -r '.[] | .log_file // empty' "${SUMMARIES_FILE:-}" 2>/dev/null)
 	[ "${#parent_logs[@]}" -gt 0 ] || return 0
 	exclude_ids="$(jq -r '[.run_refs[]?.run_id | tostring] | join(",")' "${PAYLOAD_FILE:-}" 2>/dev/null || true)"
+	# --summaries-json (Refs #12667) only adds each entry's `parents` (the failed
+	# jobs whose own log names the run); selection, order and cap are unchanged.
 	linked_json="$(python3 "${HEAL_PY}" linked-runs --log-files "${parent_logs[@]}" --repo "${SOURCE_REPO}" \
-		--exclude-run-ids "${exclude_ids}" --limit "${MAX_LINKED_RUNS:-0}" 2>/dev/null)" || return 1
+		--exclude-run-ids "${exclude_ids}" --limit "${MAX_LINKED_RUNS:-0}" --summaries-json "${SUMMARIES_FILE:-}" 2>/dev/null)" || return 1
 	jq -e 'type == "array" and length > 0' <<< "${linked_json}" >/dev/null 2>&1 || return 0
 	mkdir -p "${linked_dir}" || return 1
+	# Parent log map for _heal_scope_linked_run_scope; a failure leaves no map,
+	# which only means no linked-run scope.
+	rm -f "${linked_dir}/parent_log_map.json"
+	jq -c '[.[] | {key: (.run_id | tostring), value: (.parents // [])}] | from_entries' <<< "${linked_json}" > "${linked_dir}/parent_log_map.json" 2>/dev/null \
+		|| rm -f "${linked_dir}/parent_log_map.json"
 	: > "${fetched_ids_file}" || return 1
 	while IFS= read -r linked_id; do
 		[[ "${linked_id}" =~ ^[0-9]+$ ]] || continue
@@ -4754,6 +4787,74 @@ _heal_scope_linked_paths()
 }
 _heal_scope_linked_paths || { LINKED_SCOPE_PATHS_JSON='[]'; log "scope_linked outcome=skipped paths=0 runs=0"; }
 jq -e 'type == "array" and all(.[]; type == "string")' <<< "${LINKED_SCOPE_PATHS_JSON}" >/dev/null 2>&1 || LINKED_SCOPE_PATHS_JSON='[]'
+
+# _heal_scope_linked_run_scope (P1, Refs #12667)
+#   Sets LINKED_RUN_SCOPE_WORKFLOWS_JSON and LINKED_RUN_SCOPE_RUNS_JSON from the
+#   linked runs that pass every provenance rule of `heal-scope linked-scope`
+#   (named in a failed job's own log, this repository's run, conclusion
+#   failure / cancelled / timed_out, created inside that job's window, same
+#   triggering actor as the parent, self-repo heal). Reads only the cached
+#   files: ${RUNTIME_DIR}/linked_runs/ (fetched_ids.txt, parent_log_map.json,
+#   run-<id>.json, -jobs.json) and the run loop's ${LOG_DIR}/run-<id>-info.json
+#   and -jobs.json copies. No gh or API call (CLAUDE.md §14). The run room is 3
+#   minus the unique parent, engine and blocker refs, so runs= never exceeds
+#   what _heal_scope_marker_shape_ok accepts; a run that does not fit is logged
+#   `reason=run_cap` by the helper and left out with its paths. Only with the
+#   switch on, a self-repo report and at least one qualifying run, it writes
+#   ${RUNTIME_DIR}/linked_scope.json (0444), which the script closure reads as
+#   extra seeds. A stale file is always removed first. Fails open: any failure
+#   leaves both lists `[]` and no file, today's scope. Defaults keep the freeze
+#   block runnable on its own (_run_scope_freeze, #8377).
+LINKED_RUN_SCOPE_WORKFLOWS_JSON='[]'
+LINKED_RUN_SCOPE_RUNS_JSON='[]'
+LINKED_RUN_SCOPE_FILE="${RUNTIME_DIR}/linked_scope.json"
+_heal_scope_linked_run_scope()
+{
+	local linked_run_scope_dir="${RUNTIME_DIR}/linked_runs"
+	local linked_run_scope_switch="${LINKED_RUN_SCOPE_ENABLED:-true}" linked_run_scope_self_repo="${SELF_REPO:-}"
+	local linked_run_scope_source_repo="${SOURCE_REPO:-}"
+	local linked_run_scope_verified="" linked_run_scope_run_id="" linked_run_scope_parent_refs='[]' linked_run_scope_room=0
+	local linked_run_scope_out=""
+	local -a linked_run_scope_pairs=()
+	LINKED_RUN_SCOPE_WORKFLOWS_JSON='[]'
+	LINKED_RUN_SCOPE_RUNS_JSON='[]'
+	LINKED_RUN_SCOPE_FILE="${RUNTIME_DIR}/linked_scope.json"
+	rm -f "${LINKED_RUN_SCOPE_FILE}"
+	[ -s "${linked_run_scope_dir}/fetched_ids.txt" ] || return 0
+	[ -s "${linked_run_scope_dir}/parent_log_map.json" ] || return 0
+	for linked_run_scope_verified in "${LOG_DIR:-}"/*.verified; do
+		[ -f "${linked_run_scope_verified}" ] || continue
+		linked_run_scope_run_id="$(jq -r '(.run_id // "") | tostring' "${linked_run_scope_verified}" 2>/dev/null || true)"
+		[[ "${linked_run_scope_run_id}" =~ ^[1-9][0-9]{0,19}$ ]] || continue
+		if [ -s "${LOG_DIR:-}/run-${linked_run_scope_run_id}-info.json" ] && [ -s "${LOG_DIR:-}/run-${linked_run_scope_run_id}-jobs.json" ]; then
+			linked_run_scope_pairs+=(--parent-run-json "${LOG_DIR:-}/run-${linked_run_scope_run_id}-info.json" --parent-jobs-json "${LOG_DIR:-}/run-${linked_run_scope_run_id}-jobs.json")
+		fi
+	done
+	# The same parent refs the freeze writes to runs=.
+	linked_run_scope_parent_refs="$(jq -cn --argjson runs "$(_heal_slurp_verified_runs '[.[] | select(.run_id != null) | "'"${linked_run_scope_source_repo}"'" + ":" + (.run_id | tostring)] | unique')" \
+		--argjson engine_runs "${ENGINE_SCOPE_RUNS_JSON:-[]}" --argjson blocker_runs "${RELEASE_BLOCKER_SCOPE_RUNS_JSON:-[]}" \
+		'($runs + $engine_runs + $blocker_runs) | unique' 2>/dev/null)" || linked_run_scope_parent_refs=''
+	jq -e 'type == "array"' <<< "${linked_run_scope_parent_refs}" >/dev/null 2>&1 || return 0
+	linked_run_scope_room="$(jq -r '[3 - length, 0] | max' <<< "${linked_run_scope_parent_refs}" 2>/dev/null || echo 0)"
+	[[ "${linked_run_scope_room}" =~ ^[0-3]$ ]] || linked_run_scope_room=0
+	# stderr reaches the job log: one `linked_run_scope` line per linked run.
+	linked_run_scope_out="$(python3 "${HEAL_PY:-}" heal-scope linked-scope --linked-dir "${linked_run_scope_dir}" \
+		--parent-log-map "${linked_run_scope_dir}/parent_log_map.json" --repo "${linked_run_scope_source_repo}" \
+		--self-repo "${linked_run_scope_self_repo}" --enabled "${linked_run_scope_switch}" --max-runs "${linked_run_scope_room}" \
+		"${linked_run_scope_pairs[@]}")" || return 0
+	[ "${linked_run_scope_switch}" = "true" ] || return 0
+	[ -n "${linked_run_scope_self_repo}" ] && [ "${linked_run_scope_source_repo,,}" = "${linked_run_scope_self_repo,,}" ] || return 0
+	jq -e --argjson room "${linked_run_scope_room}" '.schema == "heal_linked_scope.v1" and (.runs | type == "array") and (.runs | length) > 0 and (.runs | length) <= $room
+		and all(.runs[]; (.ref | type == "string" and test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:[1-9][0-9]*$")) and (.workflow_paths | type == "array") and all(.workflow_paths[]; type == "string"))' \
+		<<< "${linked_run_scope_out}" >/dev/null 2>&1 || return 0
+	printf '%s\n' "${linked_run_scope_out}" > "${LINKED_RUN_SCOPE_FILE}" && chmod 0444 "${LINKED_RUN_SCOPE_FILE}" || { rm -f "${LINKED_RUN_SCOPE_FILE}"; return 0; }
+	LINKED_RUN_SCOPE_WORKFLOWS_JSON="$(jq -c '[.runs[].workflow_paths[]] | reduce .[] as $p ([]; if index([$p]) then . else . + [$p] end)' <<< "${linked_run_scope_out}" 2>/dev/null || echo '[]')"
+	LINKED_RUN_SCOPE_RUNS_JSON="$(jq -c '[.runs[].ref]' <<< "${linked_run_scope_out}" 2>/dev/null || echo '[]')"
+	return 0
+}
+_heal_scope_linked_run_scope || { LINKED_RUN_SCOPE_WORKFLOWS_JSON='[]'; LINKED_RUN_SCOPE_RUNS_JSON='[]'; rm -f "${RUNTIME_DIR}/linked_scope.json"; }
+jq -e 'type == "array" and all(.[]; type == "string")' <<< "${LINKED_RUN_SCOPE_WORKFLOWS_JSON:-[]}" >/dev/null 2>&1 || LINKED_RUN_SCOPE_WORKFLOWS_JSON='[]'
+jq -e 'type == "array" and length <= 3 and all(.[]; type == "string")' <<< "${LINKED_RUN_SCOPE_RUNS_JSON:-[]}" >/dev/null 2>&1 || LINKED_RUN_SCOPE_RUNS_JSON='[]'
 
 # _heal_scope_suspect_paths (P4 of the heal evidence plan, Refs #8434)
 #   Behind WORKFLOW_HEAL_SUSPECT_SCOPE_ENABLED (only the literal 'true'), sets
@@ -5040,6 +5141,11 @@ _heal_scope_source_step_scripts()
 	# Script closure (#12242): self-repo reports only; the Python side ignores it for a consumer.
 	if [ "${script_closure_self}" = true ] && [ "${script_closure_on}" = true ]; then
 		step_helpers_args+=(--closure-enabled true --default-branch "${script_closure_default_branch}")
+		# Linked-run scope (Refs #12667): qualifying linked runs seed the same walk.
+		if [ -f "${RUNTIME_DIR:-}/linked_scope.json" ] && [ ! -L "${RUNTIME_DIR:-}/linked_scope.json" ] && [ -s "${RUNTIME_DIR:-}/linked_scope.json" ]; then
+			# --closure-known-json: the #8360 linked paths go last before the closure cap (dedupe, not removal).
+			step_helpers_args+=(--linked-scope-json "${RUNTIME_DIR:-}/linked_scope.json" --linked-dir "${RUNTIME_DIR:-}/linked_runs" --closure-known-json "${LINKED_SCOPE_PATHS_JSON:-[]}")
+		fi
 	fi
 	if [ "${#step_helpers_logs[@]}" -gt 0 ]; then
 		step_helpers_args+=(--log-files "${step_helpers_logs[@]}")
@@ -5059,6 +5165,13 @@ _heal_scope_source_step_scripts()
 				script_closure_reads=0
 				script_closure_reason="helper_failed"
 			fi
+			# Linked closure seeds the helper skipped (Refs #12667); malformed entries are dropped.
+			jq -r '(.linked_seeds.skipped // []) | if type == "array" then .[] else empty end | select(type == "object")
+				| [((.run_id // "") | tostring), ((.reason // "") | tostring)] | @tsv' <<< "${step_scripts_out}" 2>/dev/null \
+				| while IFS=$'\t' read -r script_closure_seed_run script_closure_seed_reason; do
+					[[ "${script_closure_seed_run}" =~ ^[0-9]+$ ]] && [[ "${script_closure_seed_reason}" =~ ^[a-z_]+$ ]] || continue
+					log "scope_closure_seed_skipped run=${script_closure_seed_run} reason=${script_closure_seed_reason}" || true
+				done
 		fi
 		if [ "${step_helpers_consumer}" = true ]; then
 			step_helpers_added="$(jq -r '(.helpers_added // 0) | tostring' <<< "${step_scripts_out}" 2>/dev/null || true)"
@@ -5123,6 +5236,13 @@ CLOSURE_SCOPE_RESERVE="$((10#${CLOSURE_SCOPE_RESERVE}))"
 # HEAL_SCOPE_CLOSURE_MAX_PATHS (#12242); closure_paths and closure_reserve are
 # written only when the closure is non-empty, so with the switch off or an empty
 # closure the snapshot is byte-identical. The renderer applies the reserve.
+# linked_workflows / linked_runs (Refs #12667) are the qualifying linked runs'
+# workflow paths and refs (_heal_scope_linked_run_scope), written only when
+# non-empty, so with the switch off or nothing linked the snapshot is
+# byte-identical. linked_runs repeats the 3-ref cap after the parent refs; the
+# self-repo render input appends both, the consumer render input never reads them.
+# linked_workflows take what is left of $linked_room after the step scripts and
+# the #8360 linked paths, so the subject reserve and the 20 cap still hold.
 jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	--argjson failing_tests "${FAILING_TESTS_JSON}" \
 	--argjson engine_runs "${ENGINE_SCOPE_RUNS_JSON:-[]}" \
@@ -5134,6 +5254,8 @@ jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	--argjson step_scripts "${STEP_SCRIPTS_SCOPE_JSON:-[]}" \
 	--argjson closure_paths "${CLOSURE_SCOPE_JSON:-[]}" \
 	--argjson closure_reserve "${CLOSURE_SCOPE_RESERVE:-10}" \
+	--argjson linked_workflows "${LINKED_RUN_SCOPE_WORKFLOWS_JSON:-[]}" \
+	--argjson linked_runs "${LINKED_RUN_SCOPE_RUNS_JSON:-[]}" \
 	--argjson runs "$(_heal_slurp_verified_runs '[.[] | select(.run_id != null) | "'"${SOURCE_REPO}"'" + ":" + (.run_id | tostring)] | unique')" \
 	--argjson self_workflows "$(_heal_slurp_verified_runs '[.[] | .referenced_paths[]?] | unique')" \
 	--argjson consumer_workflows "$(_heal_slurp_verified_runs '[.[] | .path | select(type == "string" and . != "")] | unique')" \
@@ -5146,6 +5268,12 @@ jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	| (if ($step_kept | length) > 0 then {step_scripts: $step_kept} else {} end)
 	+ ((($ARGS.named.closure_paths // []) - $base - [$crash] - $step_kept)[:20] as $cp | if ($cp | length) > 0 then {closure_paths: $cp, closure_reserve: ($ARGS.named.closure_reserve // 10)} else {} end)
 	+ (($ARGS.named.suspect_files // [])[:8] as $sf | if ($sf | length) > 0 then {suspect_files: $sf} else {} end)
+	+ ((($runs + $engine_runs + $blocker_runs) | unique) as $parent_runs
+		| (($base + (($linked_paths - $base)[:$linked_room])) as $self_kept
+			| ([$linked_room - (($self_kept | length) - ($base | length)), 0] | max) as $lw_room
+			| ((($ARGS.named.linked_workflows // []) - $self_kept - [$crash] - $step_kept)[:$lw_room]) as $lw
+			| if ($lw | length) > 0 then {linked_workflows: $lw} else {} end)
+		+ (((($ARGS.named.linked_runs // []) - $parent_runs)[: ([3 - ($parent_runs | length), 0] | max)]) as $lr | if ($lr | length) > 0 then {linked_runs: $lr} else {} end))
 	+ {crash_file: $crash, runs: (($runs + $engine_runs + $blocker_runs) | unique), self_workflows: ($base + (($linked_paths - $base)[:$linked_room])), consumer_workflows: $consumer_workflows, changed_files: $changed, failing_tests: $failing_tests}' > "${SCOPE_INPUTS_FROZEN}" \
 	&& jq -e '(.runs | type == "array") and (.changed_files | type == "array") and (.self_workflows | type == "array") and (.consumer_workflows | type == "array")' "${SCOPE_INPUTS_FROZEN}" >/dev/null 2>&1 \
 	&& chmod 0444 "${SCOPE_INPUTS_FROZEN}" || { rm -f "${SCOPE_INPUTS_FROZEN}"; log "warn scope_inputs_freeze_failed"; }
@@ -7095,7 +7223,11 @@ _open_issue()
 	# A missing pre-diagnosis snapshot leaves the scope unresolved (fail closed).
 	if [ -n "${scope_ref}" ] && [ -s "${SCOPE_INPUTS_FROZEN:-}" ] && git -C "${scope_checkout}" rev-parse --verify "${scope_ref}^{commit}" >/dev/null 2>&1; then
 		# suspect_files (P4), step_scripts (AUD-003) and closure_paths (#12242) feed a self-repo scope only; a consumer scope never gets them.
+		# linked_workflows / linked_runs (Refs #12667) join a self-repo scope only.
 		jq --arg key "${scope_workflows_key}" '{crash_file: .crash_file, runs: .runs, workflow_paths: .[$key], changed_files: .changed_files, failing_tests: (.failing_tests // {names: [], files: []})}
+			+ (if $key == "self_workflows" and (((.linked_workflows // []) | length) > 0 or ((.linked_runs // []) | length) > 0)
+				then {workflow_paths: (.self_workflows + (((.linked_workflows // []) - .self_workflows) | reduce .[] as $p ([]; if index([$p]) then . else . + [$p] end))),
+					runs: (.runs + ((.linked_runs // []) - .runs))} else {} end)
 			+ (if $key == "self_workflows" and ((.suspect_files // []) | length) > 0 then {suspect_files: .suspect_files} else {} end)
 			+ (if $key == "self_workflows" and ((.step_scripts // []) | length) > 0 then {step_scripts: .step_scripts} else {} end)
 			+ (if $key == "self_workflows" and ((.closure_paths // []) | length) > 0 then {closure_paths: .closure_paths, closure_reserve: (.closure_reserve // 0)} else {} end)' \
