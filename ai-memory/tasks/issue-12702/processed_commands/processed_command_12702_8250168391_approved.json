@@ -5,13 +5,27 @@
   "entry_id": "processed_command_12702_8250168391_approved",
   "issue_number": 12702,
   "metadata": {
+    "branch": "ai/issue-12702",
+    "changed_files": [
+      ".github/workflows/plan.yml",
+      "agents.d/12702-plan-blocked-none.md",
+      "changelog.d/12702-plan-blocked-none.md",
+      "prompts/_templates/mode-plan.txt",
+      "prompts/mode-plan.txt",
+      "tests/test_plan_clarify_blocked_output.py"
+    ],
+    "issue_number": 12702,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12702",
+    "pr_number": 12726,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12726",
+    "run_attempt": "1",
+    "run_id": "52940179711",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52940179711"
   },
   "run_attempt": 1,
   "run_id": "52940179711",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-31T09:34:58Z",
+  "status": "completed",
+  "timestamp": "2026-12-31T10:18:43Z",
   "workflow": "implement"
 }
