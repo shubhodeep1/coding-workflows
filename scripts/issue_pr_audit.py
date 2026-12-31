@@ -148,7 +148,7 @@ NEVER_BLOCKED_LABEL = "ai:waiting-on-dependency"
 # (below) and its job is skipped, not failed, while a project is open, so
 # nothing else reports the silence. collect flags the status issue (written by
 # the pipeline login) when its ai:plan-autopilot-state:v1 last_audit_at is
-# AUTOPILOT_SILENT_HOURS old, no ai:orchestrator-tracking issue was updated
+# more than AUTOPILOT_SILENT_HOURS old, no ai:orchestrator-tracking issue was updated
 # within AUTOPILOT_PROJECT_ACTIVE_HOURS and PLAN_AUTOPILOT_ENABLED is on (or
 # unreadable); blocked_latch then latches it before the tracker exclusion.
 # Constants, not settings (the issue asks for no new setting).
@@ -1802,7 +1802,7 @@ def evaluate_autopilot(transport: Any, record: dict[str, Any], details: dict[str
 	``project_running``, ``switched_off``, ``variable_missing`` or ``silent``.
 	On ``silent`` the status issue's dict in ``record["open"]`` gets
 	``autopilot_silent = True`` (blocked_latch reads it). At most one API call,
-	only for a status issue whose last audit is AUTOPILOT_SILENT_HOURS old with
+	only for a status issue whose last audit is more than AUTOPILOT_SILENT_HOURS old with
 	no tracking issue updated within AUTOPILOT_PROJECT_ACTIVE_HOURS.
 	"""
 	display = record.get("display") or record.get("name") or ""
