@@ -13,7 +13,12 @@ refusal, so it is never started twice. A candidate that misses a condition
 keeps `reason=no_open_subissue` (existing verdicts and reasons keep their
 names); a failed or truncated read gives `read_failed` (marker unsaved,
 dispatch re-check raises). A final-merge comment by another account
-(including OWNER or `github-actions[bot]`, e.g. a signed post) does not count.
+(including OWNER, or an unsigned or unverified `github-actions[bot]` post) does
+not count; a signed job-token post (`scripts/comment_signature.py`) counts as
+its signing login only when `AI_COMMENT_SIGNING_SECRET` is in the step's
+environment and the signature verifies for that tracking issue
+(`_verified_comment`). More than `MAX_WAIT_COMMENT_READS` candidates read no
+comments and block.
 Read cost: the comments of a project are read only when it has no open
 sub-issue and carries `ai:validated` (one listing each); the tracking
 re-listing, pulls listing and `GET user` are read at most once per check and

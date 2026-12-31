@@ -2151,6 +2151,52 @@ def test_projects_subcommand_counts_finished_project_from_tracking_file(tmp_path
 	assert pa._tracking_from_file(str(tracking_file)) == [{"number": 5, "title": "p", "labels": [{"name": "x"}]}, {"number": 7, "title": "q", "labels": []}]
 
 
+def _signed_final_merge(secret: str, issue: int = 5, login: str = WAIT_LOGIN, issue_url: str | None = "https://api.github.com/repos/o/r/issues/5") -> dict[str, Any]:
+	spec = importlib.util.spec_from_file_location("test_plan_autopilot_comment_signature", REPO_ROOT / "scripts" / "comment_signature.py")
+	assert spec is not None and spec.loader is not None
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	comment = _final_merge(login="github-actions[bot]", body=module.sign_body(secret, "o/r", issue, login, "User", FINAL_MERGE_BODY))
+	if issue_url is not None:
+		comment["issue_url"] = issue_url
+	return comment
+
+
+def test_finished_project_counts_validly_signed_final_merge_comment(monkeypatch: pytest.MonkeyPatch) -> None:
+	# post_tracking_comment's final-merge comment is posted signed as github-actions[bot] when the poller signs comments.
+	tracking = [_tracking(5, labels=VALIDATED_LABELS)]
+
+	def reason(comment: dict[str, Any]) -> str:
+		monkeypatch.setattr(pa, "gh_api", FakeGh(_wait_routes(tracking, [], {5: [comment]})))
+		return pa.classify_open_projects("o/r", tracking, NOW, prs=[], default_branch="main")["projects"][0]["reason"]
+
+	monkeypatch.setenv("AI_COMMENT_SIGNING_SECRET", "s3cret")
+	assert reason(_signed_final_merge("s3cret")) == "project_complete"
+	# No issue_url on the object: the signature is still bound to this issue.
+	assert reason(_signed_final_merge("s3cret", issue_url=None)) == "project_complete"
+	assert reason(_signed_final_merge("s3cret", issue=6, issue_url=None)) == "no_open_subissue"
+	# Wrong key, another signing login, or a signature for another issue: not counted.
+	assert reason(_signed_final_merge("other")) == "no_open_subissue"
+	assert reason(_signed_final_merge("s3cret", login="alice")) == "no_open_subissue"
+	assert reason(_signed_final_merge("s3cret", issue=6, issue_url="https://api.github.com/repos/o/r/issues/6")) == "no_open_subissue"
+	# Without the secret a signed comment stays an unverified bot comment.
+	monkeypatch.delenv("AI_COMMENT_SIGNING_SECRET")
+	assert reason(_signed_final_merge("s3cret")) == "no_open_subissue"
+
+
+def test_finished_project_comment_reads_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+	count = pa.MAX_WAIT_COMMENT_READS + 1
+	tracking = [_tracking(n, f"docs/plans/p{n}.md", labels=VALIDATED_LABELS) for n in range(1, count + 1)]
+	fake = FakeGh(_wait_routes(tracking, [], {n: [_final_merge()] for n in range(1, count + 1)}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	verdict = pa.classify_open_projects("o/r", tracking, NOW, prs=[], default_branch="main")
+	assert verdict["proceed"] is False
+	# Every candidate is capped before any read; with more than MAX_OPEN_PROJECTS active the cap reason wins.
+	assert {p["verdict"] for p in verdict["projects"]} == {"blocking"}
+	assert {p["reason"] for p in verdict["projects"]} == {"open_cap"}
+	assert not [p for p in _paths(fake) if "/comments" in p or p == "user"]
+
+
 # ---------------------------------------------------------------- decision re-ask guard (#12598)
 
 def _git_out(work: Path, *args: str) -> str:

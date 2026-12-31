@@ -24,8 +24,9 @@ Subcommands, in job order:
             is waiting or finished; any error writes proceed=false.
   gate      Re-check that no open project blocks (waiting projects are kept
             in in_flight and waiting_projects, finished ones in in_flight
-            and finished_projects) and pick the orchestrate wrapper. Skips with save_marker=true for deterministic reasons
-            (no_plans, no_orchestrator, project_open, maintenance_pr_open,
+            and finished_projects) and pick the orchestrate wrapper. Skips
+            with save_marker=true for deterministic reasons (no_plans,
+            no_orchestrator, project_open, maintenance_pr_open,
             dispatch_pending) and save_marker=false on read_failed, or on a
             project_open verdict built on a failed read.
   collect   Write the model's input bundle (.plan-autopilot/audit_input.json
@@ -774,13 +775,74 @@ def _issue_label_names(issue: dict[str, Any]) -> set[str]:
 	return names
 
 
-def _final_merge_commented(comments: list[dict[str, Any]], login: str) -> bool:
-	"""True when a comment by the pipeline login opens with the final-merge heading (#12665)."""
+_COMMENT_SIGNATURE_CACHE: dict[str, Any] = {}
+
+
+def _comment_signature_module() -> Any:
+	"""scripts/comment_signature.py next to this script, loaded once; None when it cannot load.
+
+	Mirrors _unblock_ledger_module. None means a signed comment stays an
+	unverified `github-actions[bot]` comment (the blocking side).
+	"""
+	if "module" in _COMMENT_SIGNATURE_CACHE:
+		return _COMMENT_SIGNATURE_CACHE["module"]
+	module = None
+	try:
+		spec = importlib.util.spec_from_file_location("plan_autopilot_comment_signature", Path(__file__).resolve().parent / "comment_signature.py")
+		if spec is None or spec.loader is None:
+			raise ImportError("no loader")
+		module = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(module)
+		if not callable(getattr(module, "normalize_comment", None)):
+			raise ImportError("normalize_comment missing")  # noqa: TRY004 - caught below as a load failure
+	except Exception as exc:  # noqa: BLE001 - any load failure leaves signed comments unverified
+		print(f"::warning::plan autopilot: scripts/comment_signature.py could not be loaded ({type(exc).__name__}); signed comments stay unverified.")
+		module = None
+	_COMMENT_SIGNATURE_CACHE["module"] = module
+	return module
+
+
+def _verified_comment(comment: dict[str, Any], repo: str, number: int) -> dict[str, Any]:
+	"""A signed job-token comment as the signing (PAT) login wrote it; anything else unchanged.
+
+	Signed comments (scripts/comment_signature.py) are posted as
+	`github-actions[bot]` and name the real login only in their signature
+	line; post_tracking_comment's final-merge comment is signed that way when
+	the poller signs comments. With AI_COMMENT_SIGNING_SECRET set, the
+	signature is verified (and bound to the issue whose comments were listed:
+	`issue_url` is set to it, so a signature for another issue fails); without the secret, a
+	missing module or an invalid signature the comment stays a bot comment,
+	which never counts. No API call.
+	"""
+	user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+	secret = os.environ.get("AI_COMMENT_SIGNING_SECRET", "")
+	if not secret or user.get("login") != "github-actions[bot]":
+		return comment
+	module = _comment_signature_module()
+	if module is None:
+		return comment
+	bound = dict(comment)
+	if repo and number > 0:
+		bound["issue_url"] = f"https://api.github.com/repos/{repo}/issues/{number}"
+	try:
+		normalized = module.normalize_comment(bound, secret)
+	except Exception:  # noqa: BLE001 - an unexpected shape stays unverified
+		return comment
+	return normalized if isinstance(normalized, dict) else comment
+
+
+def _final_merge_commented(comments: list[dict[str, Any]], login: str, repo: str = "", number: int = 0) -> bool:
+	"""True when a comment by the pipeline login opens with the final-merge heading (#12665).
+
+	A validly signed job-token comment counts as written by its signing
+	login (_verified_comment); an unsigned or unverified bot comment does not.
+	"""
 	if not login:
 		return False
 	for comment in comments:
 		if not isinstance(comment, dict):
 			continue
+		comment = _verified_comment(comment, repo, number)
 		user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
 		if str(user.get("login") or "") != login:
 			continue
@@ -954,6 +1016,12 @@ def classify_open_projects(repo: str, tracking: list[dict[str, Any]], now: dt.da
 			for number in candidates:
 				by_number[number]["reason"] = "read_failed"
 		else:
+			if len(candidates) > MAX_WAIT_COMMENT_READS:
+				# Bounded like the hold reads: too many candidates read
+				# nothing and block (the outcome before issue #12665).
+				for number in candidates:
+					by_number[number]["reason"] = "read_capped"
+				candidates = []
 			for number in candidates:
 				project = by_number[number]
 				entry = bodies[number]
@@ -971,7 +1039,7 @@ def classify_open_projects(repo: str, tracking: list[dict[str, Any]], now: dt.da
 					print(f"::warning::plan autopilot final-merge comment read failed for #{number}: {_one_line(exc, 300)}")
 					project["reason"] = "read_failed"
 					continue
-				project["reason"] = "project_complete" if _final_merge_commented(comments, login) else "no_open_subissue"
+				project["reason"] = "project_complete" if _final_merge_commented(comments, login, repo, number) else "no_open_subissue"
 	# c3. The cap counts only the projects that are not finished.
 	active = [p for p in projects if p["reason"] != "project_complete"]
 	if len(active) >= MAX_OPEN_PROJECTS:
@@ -1052,8 +1120,7 @@ def classify_open_projects(repo: str, tracking: list[dict[str, Any]], now: dt.da
 	return finish()
 
 
-def _waiting_project_summaries(
-projects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _waiting_project_summaries(projects: list[dict[str, Any]]) -> list[dict[str, Any]]:
 	"""The fields of the waiting projects the later subcommands and the report keep."""
 	return [
 		{"number": p["number"], "title": p["title"], "plans": list(p["plans"]), "holds": list(p["holds"])}
@@ -3119,7 +3186,7 @@ def _tracking_from_file(path: str) -> list[dict[str, Any]] | None:
 
 
 def cmd_projects(args: argparse.Namespace) -> int:
-	"""Poll step: proceed=true only when every open project is waiting.
+	"""Poll step: proceed=true only when every open project is waiting or finished.
 
 	Runs only after the day's marker lookup missed. Never fails on a verdict:
 	any error writes proceed=false, so the plan_autopilot job is not due.
