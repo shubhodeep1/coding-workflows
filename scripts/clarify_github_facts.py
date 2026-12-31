@@ -191,6 +191,10 @@ def _load_heal_scope_re() -> tuple[re.Pattern, str]:
 	"""HEAL_SCOPE_RE from workflow_failure_heal, else the pinned parity copy."""
 	try:
 		here = str(Path(__file__).resolve().parent)
+		module_file = Path(here, "workflow_failure_heal.py")
+		# Import only a regular module file, never a symlink (the step env holds secrets).
+		if module_file.is_symlink() or not module_file.is_file():
+			return HEAL_SCOPE_RE_PARITY, "parity"
 		if here not in sys.path:
 			sys.path.insert(0, here)
 		from workflow_failure_heal import HEAL_SCOPE_RE  # type: ignore[import-not-found]
