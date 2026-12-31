@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Every implementation PR in this repo ships a changelog fragment in changelog.d/, and a behavior change often adds an agents.d/<issue>-<slug>.md fragment as well.",
   "timestamps": {
     "created_at": "2026-12-31T06:10:18Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-31T06:11:03Z",
     "superseded_at": null
   }
 }
