@@ -1,0 +1,96 @@
+{
+  "deferred": [],
+  "running": [
+    {
+      "github_issue": 12697,
+      "head_branch": "ai/issue-12697",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52929549611",
+      "issue_status": "done",
+      "local_id": "env-gap-run-jobs-cache",
+      "phase": "ai:done",
+      "run_id": 52929549611,
+      "run_status": "in_progress",
+      "started_at": "2026-12-31T08:14:13Z",
+      "tracking_issue": 12690,
+      "wave": 1,
+      "workflow": "CI quick"
+    }
+  ],
+  "schema_version": "state_snapshot.v1",
+  "tick_at": "2026-12-31T08:27:07Z",
+  "totals": {
+    "deferred": 0,
+    "running": 1,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "total": 0
+    },
+    "tracking_issues": 3
+  },
+  "tracking_issues": [
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "1",
+      "issue_counts": {
+        "closed": 0,
+        "done": 0,
+        "implementation_failed": 0,
+        "in_progress": 1,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12667,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Workflow-failure heals reach dispatched child runs and the scripts the failing step runs (plan: heal-scope-linked-runs-script-closure)",
+      "total_waves": 3,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "0",
+      "issue_counts": {
+        "closed": 0,
+        "done": 2,
+        "implementation_failed": 0,
+        "in_progress": 6,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12690,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-31.md",
+      "total_waves": 4,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "0",
+      "issue_counts": {
+        "closed": 0,
+        "done": 0,
+        "implementation_failed": 0,
+        "in_progress": 2,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12709,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-31-2.md",
+      "total_waves": 3,
+      "wave_complete": false
+    }
+  ]
+}
