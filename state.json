@@ -4,21 +4,20 @@
     {
       "github_issue": 12744,
       "head_branch": "ai/issue-12744",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53030086631",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53033397621",
       "issue_status": "done",
       "local_id": "p4-clarify-scope-facts",
       "phase": "ai:done",
-      "run_id": 53030086631,
+      "run_id": 53033397621,
       "run_status": "in_progress",
-      "started_at": "2026-12-31T20:03:36Z",
-      "substate": "LaunchingAgentProcess",
+      "started_at": "2026-12-31T20:28:21Z",
       "tracking_issue": 12667,
       "wave": 3,
-      "workflow": "Internal: AI Review & Autofix"
+      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-31T20:26:05Z",
+  "tick_at": "2026-12-31T20:33:43Z",
   "totals": {
     "deferred": 0,
     "running": 1,
