@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12676,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12676\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12701\",\"pr_number\":12701,\"branch\":\"ai/issue-12676\",\"run_id\":\"52922587095\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52922587095\",\"changed_files\":[\"README.md\",\"agents.d/12676-wip-idle-lease-labels.md\",\"changelog.d/12676-wip-idle-lease-labels.md\",\"scripts/plan_base_ci_gate.sh\",\"tests/test_plan_base_ci_gate.py\"]}",
+  "fingerprint": "795938d860c0b0fc8c33f8e92c9c0b84b600826fbbd33177d4d01a6071158576",
+  "lineage": {
+    "issue_number": 12676,
+    "parent_ids": [],
+    "pr_number": 12701,
+    "run_id": "52922587095",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52922587095",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12701"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261231074810_22e6e5b697",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12676,
+    "level": "run",
+    "pr_number": 12701,
+    "run_id": "52922587095"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12676: https://github.com/shubhodeep1/coding-workflows/pull/12701",
+  "timestamps": {
+    "created_at": "2026-12-31T07:48:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
