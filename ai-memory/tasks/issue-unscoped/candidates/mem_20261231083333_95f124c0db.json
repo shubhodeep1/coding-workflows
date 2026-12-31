@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_judge.sh:2732-2746 | severity=high | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: For a project PR whose verdict is `accept_with_followup`, a `review_findings` match now posts the op body as a comment on the PR's review-findings issue and stops there. The `- Integration branch: orchestrator/project-<n>` line from #11795 then sits only in a comment, and the branch readers only read the issue body.\n  WHY: The renderer in scripts/review_apply_fixes.sh (lines 2080-2122) writes no branch line in its default after-merge route. `INTEGRATION_BRANCH_LINE_RE` / `_branch_lines` in scripts/dependency_wait_resume.py lines 224-231 and 879-883, and `extract_integration_branch`, read the body only. So the follow-up is planned on the default branch, not on `orchestrator/project-<n>`. Source severity: MAJOR.\n- scripts/unblock_judge.sh:2734-2737 | severity=high | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The new comment path posts the judge's model-written `Follow-up: {verdict['instructions']}` text (scripts/unblock_actions.py line 3772) as the pipeline login, with nothing escaped. It skips the `neutral()` step in scripts/review_apply_fixes.sh (lines 2034-2043), which strips blocking bullets and the colons on branch lines.\n  WHY: `unreachable_followup_route` in scripts/dependency_wait_resume.py (lines 903-905) counts `UNREACHABLE_BLOCKING_LINE_RE` lines (line 220) in trusted pipeline-login comments. An instruction line starting `- Must-fix:` would therefore move an after-merge review-findings issue to the PR's head branch and resume it early. Source severity: MAJOR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/unblock_judge.sh:unblock_run_ops, create_issue branch, lines 2732-2746 | severity=MAJOR | confidence=3\n  PROBLEM: A `review_findings` match comments the op body on the PR's review-findings issue and does `continue`. For a project PR, the `- Integration branch: `{followup_branch}`` line (scripts/unblock_actions.py lines 3777-3783, #11795) then sits only in a comment. The after-merge renderer (scripts/review_apply_fixes.sh lines 2080-2122) writes no branch line into the issue body. `INTEGRATION_BRANCH_LINE_RE` / `_branch_lines` (scripts/dependency_wait_resume.py lines 224-231, 879-883) and `extract_integration_branch` read only the issue body.\n  WHY: An `accept_with_followup` verdict on a project PR that already has an open after-merge review-findings issue loses the #11795 routing. The instructions get planned on the default branch, not `orchestrator/project-<n>`. Suggested fix: skip the `review_findings` match when the op body carries an `Integration branch:` line, or when `ctx.tracking` is set, and fall through to create.\n- scripts/unblock_judge.sh:lines 2734-2737, `gh api \"repos/${REPOSITORY}/issues/${followup_found}/comments\" -f body=\"The unblock judge accepted #${ITEM} ... $(jq -r \".ops[${idx}].body\" \"${ops_file}\")\"` | severity=MAJOR | confidence=3\n  PROBLEM: The pipeline login writes model-written text (`Follow-up: {verdict['instructions']}`, scripts/unblock_actions.py line 3772) into a review-findings issue comment with nothing escaped. This skips `neutral()` in scripts/review_apply_fixes.sh (lines 2034-2043, #11514).\n  WHY: `unreachable_followup_route` in scripts/dependency_wait_resume.py (lines 903-905) counts `UNREACHABLE_BLOCKING_LINE_RE` (line 220) in trusted pipeline-login comments. An instruction line starting `- Must-fix:` would move an after-merge issue to the PR's head branch and resume it early. Suggested fix of about 2 lines: apply the same substitutions `neutral()` applies before posting.\n- HARDENING: scripts/unblock_judge.sh, unblock_followup_existing jq filter, `[$own[] | select(.title == $review_title) ... | .number] | min`\n  PROBLEM: The judge comments on the oldest findings issue (`min`). The review loop at scripts/review_apply_fixes.sh line 1360 (`sort_by(.number) | .[-1].number`) appends to the newest one.\n  WHY: If two findings issues are open for one PR, the judge comments on the one the review loop no longer updates. Suggested fix: use `max` for `$review`, keep `min` for `$unblock`, and change \"oldest\" to \"newest\" in the comments, agents fragment and docstring. Estimated change: 1 line of code, 3 lines of comments and docs.\n- HARDENING: tests/test_unblock_judge.py, after test_accept_with_followup_pr_review_findings_comment_failure_fails_closed\n  PROBLEM: No test checks that UNBLOCK_FOLLOWUP_DEDUPE_ENABLED=false also turns off the review-findings match.\n  WHY: The agents fragment says the switch does this. Suggested fix: add a case with PR_ITEM_12673, one review-findings record and UNBLOCK_FOLLOWUP_DEDUPE_ENABLED=\"false\" that asserts one issue is created and no comment is posted on 420. Estimated change: 8 lines.\n- NOTE: The pre-push gate shows tests/test_unblock_judge.py as timed out and unverified, so the new tests have not been confirmed passing. HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d2b587f63fb1f24ce8c9fd77b051a962d6f4e4a2a3e6be04a361572dea9b5121",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12707,
+    "run_id": "52928320624",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52928320624",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231083333_95f124c0db",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12707,
+    "run_id": "52928320624"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-31T08:33:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
