@@ -530,6 +530,7 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src-main
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Stage workflow support files
         if: steps.check_orchestrator.outputs.respond == 'true'

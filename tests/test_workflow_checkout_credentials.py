@@ -9,12 +9,14 @@ PR-derived steps in the same job can read it from disk. The SEC-001 batches
 added ``persist-credentials: false`` to every such checkout; per-workflow
 tests only cover single workflows, so this module checks every
 ``.github/workflows/*.yml`` / ``*.yaml`` file and fails when a GH_PAT
-checkout into ``.codex-workflow-src`` leaves the token persisted.
+checkout into ``.codex-workflow-src`` (or a ``.codex-workflow-src-*``
+snapshot) leaves the token persisted.
 
 Scope (by design): only steps whose ``uses`` starts with ``actions/checkout@``,
-whose ``with.path`` is exactly ``.codex-workflow-src`` and whose ``with.token``
-contains ``secrets.GH_PAT``. Checkouts using ``github.token`` and other paths
-(for example ``.codex-workflow-src-main`` snapshots) are not selected.
+whose ``with.path`` is ``.codex-workflow-src`` or starts with
+``.codex-workflow-src-`` (for example the ``.codex-workflow-src-main``
+snapshots, issue #12743) and whose ``with.token`` contains ``secrets.GH_PAT``.
+Checkouts using only ``github.token`` and other paths are not selected.
 """
 
 from __future__ import annotations
@@ -28,6 +30,10 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 SUPPORT_SOURCE_CHECKOUT_PATH = ".codex-workflow-src"
+SUPPORT_SOURCE_SNAPSHOT_PREFIX = ".codex-workflow-src-"
+# Floor on selected checkouts (51 when issue #12743 widened the selector), so
+# a parser or selector regression cannot pass the guard on zero matches.
+MIN_EXPECTED_SUPPORT_CHECKOUTS = 40
 CHECKOUT_ACTION_PREFIX = "actions/checkout@"
 GH_PAT_TOKEN_MARKER = "secrets.GH_PAT"
 
@@ -36,6 +42,13 @@ GH_PAT_TOKEN_MARKER = "secrets.GH_PAT"
 # YAML with a `# persist-credentials kept: <reason>` comment. An entry covers
 # every step with that name in that file. Empty: no step keeps the credential.
 PERSIST_CREDENTIALS_ALLOWLIST: dict[tuple[str, str], str] = {}
+
+
+def _is_support_source_path(value: Any) -> bool:
+	return isinstance(value, str) and (
+		value == SUPPORT_SOURCE_CHECKOUT_PATH
+		or value.startswith(SUPPORT_SOURCE_SNAPSHOT_PREFIX)
+	)
 
 
 def _workflow_files() -> list[Path]:
@@ -67,7 +80,7 @@ def _gh_pat_support_checkouts() -> list[tuple[str, str, str, dict[str, Any]]]:
 				with_block = step.get("with")
 				if not isinstance(with_block, dict):
 					continue
-				if with_block.get("path") != SUPPORT_SOURCE_CHECKOUT_PATH:
+				if not _is_support_source_path(with_block.get("path")):
 					continue
 				if GH_PAT_TOKEN_MARKER not in str(with_block.get("token", "")):
 					continue
@@ -85,10 +98,16 @@ def _persist_credentials_disabled(value: Any) -> bool:
 
 def test_selector_finds_gh_pat_support_checkouts() -> None:
 	assert _workflow_files(), f"No workflow files found under {WORKFLOWS_DIR}"
-	assert _gh_pat_support_checkouts(), (
+	matches = _gh_pat_support_checkouts()
+	assert matches, (
 		"Selector found no GH_PAT checkouts into "
-		f"{SUPPORT_SOURCE_CHECKOUT_PATH!r}; a parser or selector regression "
+		f"{SUPPORT_SOURCE_CHECKOUT_PATH!r}[-*]; a parser or selector regression "
 		"would turn the persist-credentials guard into a no-op."
+	)
+	assert len(matches) >= MIN_EXPECTED_SUPPORT_CHECKOUTS, (
+		f"Selector found only {len(matches)} GH_PAT support-source checkout(s); "
+		f"expected at least {MIN_EXPECTED_SUPPORT_CHECKOUTS}. A parser or "
+		"selector regression may be hiding checkouts from the guard."
 	)
 
 
@@ -105,7 +124,7 @@ def test_gh_pat_support_checkouts_disable_persisted_credentials() -> None:
 		)
 	assert not offenders, (
 		"GH_PAT checkout(s) into "
-		f"{SUPPORT_SOURCE_CHECKOUT_PATH} persist the token in .git/config "
+		f"{SUPPORT_SOURCE_CHECKOUT_PATH}[-*] persist the token in .git/config "
 		"(SEC-001):\n  "
 		+ "\n  ".join(offenders)
 		+ "\nAdd `persist-credentials: false` to each step's `with:` block, or, "
