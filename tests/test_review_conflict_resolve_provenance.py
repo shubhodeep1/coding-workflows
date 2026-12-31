@@ -1297,3 +1297,14 @@ def test_prepush_gate_result_file_is_set_on_every_return():
 	assert "RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED: ${{ vars.RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED || 'true' }}" in text
 	idx = text.index("RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED:")
 	assert text.rindex("RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET:", 0, idx) > text.rindex("env:", 0, idx)
+
+
+def test_prepush_gate_result_file_skips_a_stale_repair_result():
+	"""Issue #12670: a kept repair whose re-run was skipped publishes no result file."""
+	body = _function("_resolver_prepush_test_gate")
+	assert body.count("gate_result_stale=true") == 1
+	skipped = body.index('gate_last="re-run skipped: step time budget" gate_stop=budget')
+	assert skipped < body.index("gate_result_stale=true") < body.index('gate_repair="ran x${gate_turn}"')
+	assigned = body.index('_resolver_prepush_gate_result_file="${gate_dir}/run${gate_cur}/result.json"')
+	guard = body.rindex("if ", 0, assigned)
+	assert '[ "${gate_result_stale}" != true ]' in body[guard:assigned]

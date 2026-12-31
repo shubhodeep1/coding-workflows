@@ -1740,6 +1740,9 @@ _resolver_prepush_test_gate()
   local gate_persist_on=false gate_max_turns=1 gate_turn=0 gate_cur=1 gate_stop="" gate_last=""
   local gate_eff=0 gate_prev_eff="" gate_pr_n=0 gate_acc_on=false gate_acc_in="" gate_acc_count=0
   local gate_acc_state=none gate_acc_extra=0 gate_accept_args=()
+  # Issue #12670: true when a kept repair's re-run was skipped for step time,
+  # so the newest result.json predates the staged repair edits.
+  local gate_result_stale=false
   if [ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ]; then
     read -r gate_persist_on gate_max_turns < <(bash "${gate_step}" persist-config 2>/dev/null) || true
     if [ "${gate_persist_on}" != true ] || ! [[ "${gate_max_turns}" =~ ^[1-5]$ ]]; then
@@ -1975,6 +1978,7 @@ _resolver_prepush_test_gate()
       if [ "${gate_repair}" = ran ] && [ $(( gate_budget_end - SECONDS )) -lt "${gate_wall}" ]; then
         gate_repair="ran (re-run skipped: step time budget)"
         gate_last="re-run skipped: step time budget" gate_stop=budget
+        gate_result_stale=true
       fi
       if [ "${gate_repair}" = ran ]; then
         gate_prev_eff="${gate_eff}"
@@ -2015,8 +2019,10 @@ _resolver_prepush_test_gate()
   echo "PREPUSH_TEST_GATE phase=resolver outcome=${gate_status:-unverified} failures=${gate_pr:-0} inherited=${gate_inh:-0} mode=${gate_mode} repair=$(printf '%s' "${gate_repair}" | tr ' ()' '_  ' | tr -d ' ')" >&2
   _resolver_prepush_gate_detail_log "${gate_dir}/run${gate_cur}/result.json" || true
   # Issue #12670: only a regular, non-symlink file; a scope recheck that fell
-  # back to unverified removed it, so the classifier then fails closed.
-  if [ -f "${gate_dir}/run${gate_cur}/result.json" ] && [ ! -L "${gate_dir}/run${gate_cur}/result.json" ]; then
+  # back to unverified removed it, so the classifier then fails closed. A kept
+  # repair whose re-run was skipped leaves a result that never saw the repair
+  # edits, so it is not published either (fails closed).
+  if [ "${gate_result_stale}" != true ] && [ -f "${gate_dir}/run${gate_cur}/result.json" ] && [ ! -L "${gate_dir}/run${gate_cur}/result.json" ]; then
     _resolver_prepush_gate_result_file="${gate_dir}/run${gate_cur}/result.json"
   fi
   case "${gate_status:-unverified}" in
@@ -2182,7 +2188,9 @@ try:
 	if not isinstance(ran, list):
 		raise ValueError("ran")
 	inherited = data.get("inherited", [])
-	passed = {item for item in ran if isinstance(item, str)}
+	if not all(isinstance(item, str) for item in ran):
+		raise ValueError("ran")
+	passed = set(ran)
 	passed -= test_ids(failures) | test_ids(inherited) | BUDGET_EXEMPT_IDS | timed_out
 	if not passed:
 		raise ValueError("no_pass")

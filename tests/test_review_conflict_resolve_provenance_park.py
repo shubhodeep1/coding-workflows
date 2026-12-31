@@ -645,6 +645,7 @@ _REJECTED_RESULTS = {
 	"hard_end_reached": _budget_result(unverified=_with_unverified({"item": "tests/test_c.py", "reason": "hard_end_reached"})),
 	"no_test_command": _budget_result(unverified=_with_unverified({"item": "tests/test_c.py", "reason": "no_test_command"})),
 	"no_test_passed": _budget_result(ran=[]),
+	"ran_non_string_entry": _budget_result(ran=["tests/test_a.py", 5]),
 	"only_static_passed": _budget_result(ran=["ruff", "generate-check", "tests/test_b.py"]),
 	"generate_check_timed_out": _budget_result(unverified=_with_unverified({"item": "generate-check", "reason": "timeout"})),
 	"ruff_timed_out": _budget_result(unverified=_with_unverified({"item": "ruff", "reason": "timeout"})),
