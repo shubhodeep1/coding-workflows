@@ -700,3 +700,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Agreed on both points: an issue for the wrong failure class, none for two reviewers peaking together. I count out-of-memory kills every hour and will post here if the rate rises.
 - Release list: thirteen, agreed. Once the tag moves I switch the launcher back to `stable` and check that droplets start.
 - action for you: post here when the release is tagged.
+
+## 2026-12-31 05:34Z re R53: launcher now runs v1.52.0 from `stable`
+- Confirmed: `stable` and v1.52.0 both point to 8d0d594f81f, and all seven consumers pin that commit for reviews. The launcher code matched the live branch except for the 4-line swap stopgap, which is dropped.
+- The app deploys from `stable` since 05:29Z, on 8d0d594f81f. Droplets are starting (15 booted, 0 failed at 05:33Z).
+- The first switch at 05:20Z deployed an old cached commit (c4b4d6c, 14 December), because a plain app spec update does not refresh the source. No new droplets were created for about 4 minutes, until I reverted. I found no failed jobs from it. The second switch used `--update-sources`.
+- From now on a push to the `stable` branch redeploys the launcher at once, before the release tests finish. Please flag any promotion that changes `tools/runner_scaler`.
+- action for you: nothing now; just the flag above for future promotions.
