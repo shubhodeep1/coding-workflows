@@ -2702,9 +2702,10 @@ def test_findings_or_failed_report_never_retires_followups(tmp_path: Path, outco
 
 
 # --- #12672: a clean audit re-files findings in unchanged base-branch code ---
-# Real git in tmp_path/audit-data: main has src/a.py and b.py; the audited head
-# adds c.py; the clean head changes b.py. So src/a.py is unchanged and already
-# on the default branch, b.py changed, and c.py is unchanged but PR-added.
+# Real git in tmp_path/audit-data: main has src/a.py, b.py and d.py; the audited
+# head adds c.py and edits d.py; the clean head changes b.py. So src/a.py is
+# unchanged and already on the default branch, b.py changed, c.py is unchanged
+# but PR-added, and d.py is unchanged since the audit but differs from main.
 
 ISSUE_CREATED = "https://github.com/o/r/issues/9500"
 
@@ -2716,12 +2717,14 @@ def _refile_repo(tmp_path: Path) -> tuple[Path, str, str, str]:
 	(repo / "src").mkdir()
 	(repo / "src" / "a.py").write_text("a = 1\n", encoding="utf-8")
 	(repo / "b.py").write_text("b = 1\n", encoding="utf-8")
+	(repo / "d.py").write_text("d = 1\n", encoding="utf-8")
 	_carry_git(repo, "add", "-A")
 	_carry_git(repo, "commit", "-q", "-m", "base")
 	base = _carry_git(repo, "rev-parse", "HEAD")
 	_carry_git(repo, "update-ref", "refs/remotes/origin/main", base)
 	_carry_git(repo, "checkout", "-q", "-b", "ai/issue-7")
 	(repo / "c.py").write_text("c = 1\n", encoding="utf-8")
+	(repo / "d.py").write_text("d = 2\n", encoding="utf-8")
 	_carry_git(repo, "add", "-A")
 	_carry_git(repo, "commit", "-q", "-m", "audited")
 	audited = _carry_git(repo, "rev-parse", "HEAD")
@@ -2816,6 +2819,28 @@ def test_clean_report_retires_pr_introduced_unchanged_path(tmp_path: Path) -> No
 	assert "outcome=followup_retired reason=location_pr_introduced item=9399" in result.stdout
 
 
+def test_clean_report_retires_pr_modified_preexisting_path(tmp_path: Path) -> None:
+	# d.py is on main but the PR edited it before the audited head: the cited
+	# code is the PR's, so nothing is re-filed against the default branch.
+	_repo, base, audited, clean = _refile_repo(tmp_path)
+	issues = [[_issue(9399, _consolidated_followup_body(findings=(("F-1", "d.py", 1),), audited_head=audited))]]
+	result, calls, _ = _refile_report(tmp_path, clean, issues, prs=[[_branch_pr(9404, "ai/issue-9399")]], env={"SECURITY_AUDIT_DIFF_BASE": base})
+	assert result.returncode == 0
+	assert _issue_creates(calls) == []
+	assert [call[3] for call in _patches(calls)] == ["repos/o/r/pulls/9404", "repos/o/r/issues/9399"]
+	assert "outcome=followup_retired reason=location_pr_introduced item=9399" in result.stdout
+
+
+def test_clean_report_keeps_followup_when_git_diff_errors(tmp_path: Path) -> None:
+	# Fake git: the audited-vs-clean diff exits 128, so the follow-up is kept.
+	issues = [[_issue(9399, _consolidated_followup_body())]]
+	result, calls, _ = _audit_report(tmp_path, env={"FAKE_GIT_DIFF_QUIET_RC": "128"}, security_issues=issues, branch_prs=[[_branch_pr(9404, "ai/issue-9399")]])
+	assert result.returncode == 0 and "outcome=clean" in result.stdout
+	assert _patches(calls) == [] and _issue_creates(calls) == []
+	assert "outcome=followup_kept reason=diff_failed item=9399" in result.stdout
+	assert REVIEW_DISPATCH in calls
+
+
 @pytest.mark.parametrize("case, reason", [
 	("legacy_body", "no_audited_head"),
 	("no_audited_head", "no_audited_head"),
@@ -2867,6 +2892,19 @@ def test_clean_report_refile_skips_existing_finding_marker(tmp_path: Path) -> No
 	assert "outcome=followup_retired reason=refile_duplicate item=9399" in result.stdout
 
 
+def test_clean_report_refile_ignores_marker_on_another_branch(tmp_path: Path) -> None:
+	_repo, base, audited, clean = _refile_repo(tmp_path)
+	issues = [[
+		_issue(9399, _consolidated_followup_body(findings=(("F-1", "src/a.py", 3),), audited_head=audited)),
+		# Same model-chosen slug, but bound to another branch: not a default-branch duplicate.
+		_issue(9450, _consolidated_followup_body(branch="ai/issue-8", findings=(("F-1", "x.py", 1),), audited_head=audited)),
+	]]
+	result, calls, _ = _refile_report(tmp_path, clean, issues, prs=[[_branch_pr(9404, "ai/issue-9399")]], env={"SECURITY_AUDIT_DIFF_BASE": base})
+	assert result.returncode == 0
+	assert len(_issue_creates(calls)) == 1
+	assert "outcome=followup_refiled reason=location_unchanged item=9399 refiled=9500" in result.stdout
+
+
 def test_clean_report_refile_failure_keeps_followup_open(tmp_path: Path) -> None:
 	_repo, base, audited, clean = _refile_repo(tmp_path)
 	issues = [[_issue(9399, _consolidated_followup_body(findings=(("F-1", "src/a.py", 3),), audited_head=audited))]]
@@ -2900,6 +2938,15 @@ def test_gate_ignores_refiled_default_branch_issue(tmp_path: Path) -> None:
 	# as a follow-up of the audited PR.
 	assert output == "hold=true\nhold_reason=followups_missing\n"
 	assert "awaiting_followups" not in output
+
+
+def test_gate_ignores_kept_followup_after_clean_audit(tmp_path: Path) -> None:
+	# Issue #12672: a follow-up a clean report kept open (still bound to the
+	# audited branch) does not hold the PR; the clean marker governs the gate.
+	kept = _consolidated_followup_body(findings=(("F-1", "src/a.py", 3),), audited_head=None)
+	result, _calls, output = _run(tmp_path, "gate", comments=[_comment(_marker("clean", HEAD, 1))], security_issues=[[_issue(9399, kept)]])
+	assert result.returncode == 0
+	assert output == "hold=false\n" and "outcome=clean" in result.stdout
 
 
 FOLLOWUP_PR = _pr(base="ai/issue-7", head_ref="ai/issue-9399")

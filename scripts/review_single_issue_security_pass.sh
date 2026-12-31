@@ -1112,8 +1112,9 @@ single_pass_delta_source()
 # Issue #12672: an optional second argument `all` keeps every open
 # pipeline-authored ai:security issue (same single listing) and adds a boolean
 # `on_branch` field (the `Integration branch:` test above), so the clean-audit
-# retirement can deduplicate re-filed findings without a second listing. Without
-# it the output is unchanged.
+# retirement can deduplicate re-filed findings without a second listing, plus a
+# boolean `has_branch` (the body names any `Integration branch:`), so only
+# default-branch issues count as duplicates. Without it the output is unchanged.
 single_pass_followup_issues()
 {
 	local followup_ref="$1" followup_mode="${2:-}" followup_file followup_list followup_all="false"
@@ -1140,10 +1141,13 @@ single_pass_followup_issues()
 			| gsub("^\\s+|\\s+$"; "") | sub("^`"; "") | sub("`$"; "")
 			| gsub("^\\s+|\\s+$"; "") | . == $ref)) as $on_branch
 		| select($all or $on_branch)
+		| (.body | split("\n") | any(.[];
+			gsub("^\\s+|\\s+$"; "") | sub("^-\\s*"; "")
+			| startswith("Integration branch:") or startswith("**Integration branch:**"))) as $has_branch
 		| {number: (.number // null),
 		   marker: (.body | split("\n")[0] | if test("^<!-- ai:security-finding:[^<>\\r\\n]+ -->$") then . else "" end),
 		   body: .body}
-		+ (if $all then {on_branch: $on_branch} else {} end)]
+		+ (if $all then {on_branch: $on_branch, has_branch: $has_branch} else {} end)]
 	' "${followup_file}" 2>/dev/null)" || [ -z "${followup_list}" ]; then
 		rm -f "${followup_file}"
 		return 1
@@ -1205,13 +1209,14 @@ single_pass_open_followups()
 #     per-finding body; unparseable location; git error; merge base
 #     unavailable): outcome=followup_kept, the issue and its PRs stay open. The
 #     gate ignores them: it counts only current-head finding IDs;
-#   - a cited file is unchanged and exists at the PR's merge base
+#   - a cited file is unchanged and identical at the PR's merge base
 #     (SECURITY_AUDIT_DIFF_BASE, else the merge base with
 #     refs/remotes/origin/<DEFAULT_BRANCH>): those findings are re-filed as one
 #     new ai:security issue with no `Integration branch:` and no `Pull request:`
 #     line (so it routes to the default branch and never gates or ties to the
 #     audited PR), skipping finding markers already on another open
-#     pipeline-authored issue; outcome=followup_refiled, then the old issue
+#     pipeline-authored issue with no `Integration branch:` line;
+#     outcome=followup_refiled, then the old issue
 #     retires. A failed create logs outcome=followup_refile_failed and keeps it;
 #   - otherwise outcome=followup_retired reason=location_changed |
 #     location_pr_introduced | refile_duplicate.
@@ -1238,6 +1243,7 @@ single_pass_retire_followups()
 		|| ! retire_candidate_numbers="$(jq -r '.[].number' <<< "${retire_candidates}" 2>/dev/null)" \
 		|| ! retire_known_ids="$(jq -r '
 			[.[] | select((.on_branch == true and (.number | type) == "number" and .number >= 1 and (.number | floor) == .number and (.marker | type) == "string" and (.marker | length) > 0) | not)
+			| select(.has_branch != true)
 			| .body | split("\n") | map(gsub("\\s+$"; ""))
 			| (map(test("^<!-- ai:security-finding:[^<>]+ -->$")) | index(false)) as $block_end
 			| .[0:($block_end // length)][] | capture("^<!-- ai:security-finding:(?<id>[^<>]+) -->$").id] | unique | .[]
@@ -1357,6 +1363,18 @@ done({"reason": "", "audited_head": heads[0], "findings": findings})
 					break
 				fi
 				if grep -Fxq -- "${retire_path}" <<< "${retire_tree}"; then
+					# Present at the base is not enough: a file the PR edited before
+					# the audited head carries PR code. Exit 0: same as the base.
+					GIT_LITERAL_PATHSPECS=1 git -C "${retire_checkout}" diff --quiet --no-ext-diff --no-textconv --no-renames "${retire_base}" "${retire_sha}" -- "${retire_path}" >/dev/null 2>&1
+					retire_diff_rc=$?
+					if [ "${retire_diff_rc}" -eq 1 ]; then
+						retire_unchanged_new=$((retire_unchanged_new + 1))
+						continue
+					fi
+					if [ "${retire_diff_rc}" -ne 0 ]; then
+						retire_reason="diff_failed"
+						break
+					fi
 					retire_unchanged_pre="$(jq -c --argjson i "${retire_index}" --argjson acc "${retire_unchanged_pre}" '$acc + [.findings[$i]]' <<< "${retire_parsed}")"
 				else
 					retire_unchanged_new=$((retire_unchanged_new + 1))
@@ -1384,7 +1402,7 @@ done({"reason": "", "audited_head": heads[0], "findings": findings})
 					([.[] | "<!-- ai:security-finding:" + .id + " -->"] | join("\n"))
 					+ "\nRefs #" + $old + "\n\n"
 					+ "Re-filed from #" + $old + ": the clean single-issue security audit of `" + $clean + "` on PR #" + $pr
-					+ " did not repeat these findings, but their cited file is unchanged since `" + $audited + "` and exists on the default branch."
+					+ " did not repeat these findings, but their cited file is unchanged since `" + $audited + "` and is the same on the default branch."
 					+ ([to_entries[] | "\n\n### " + ((.key + 1) | tostring) + ". " + .value.id + "\n\n"
 						+ ([(if .value.category then "- Category: `" + .value.category + "`" else empty end),
 							(if .value.severity then "- Severity: `" + .value.severity + "`" else empty end),
