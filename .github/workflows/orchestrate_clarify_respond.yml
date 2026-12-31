@@ -492,6 +492,7 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Checkout workflow support source fallback
         if: steps.check_orchestrator.outputs.respond == 'true' && steps.checkout_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable'
@@ -502,6 +503,7 @@ jobs:
           token: ${{ secrets.GH_PAT }}
           path: .codex-workflow-src
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Ensure workflow support source checkout
         if: steps.check_orchestrator.outputs.respond == 'true'
