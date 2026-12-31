@@ -24,27 +24,33 @@
     {
       "github_issue": 12737,
       "head_branch": "ai/issue-12737",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53000894256",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53000894215",
       "issue_status": "done",
       "local_id": "checkout-credentials-test",
       "phase": "ai:done",
-      "run_id": 53000894256,
+      "run_id": 53000894215,
       "run_status": "in_progress",
       "started_at": "2026-12-31T16:36:36Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 10,
+        "output": 4050,
+        "total": 4060
+      },
       "tracking_issue": 12690,
       "wave": 3,
-      "workflow": "CI quick"
+      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-31T16:48:13Z",
+  "tick_at": "2026-12-31T16:59:47Z",
   "totals": {
     "deferred": 0,
     "running": 2,
     "tokens": {
-      "input": 12,
-      "output": 4970,
-      "total": 4982
+      "input": 22,
+      "output": 9020,
+      "total": 9042
     },
     "tracking_issues": 3
   },
