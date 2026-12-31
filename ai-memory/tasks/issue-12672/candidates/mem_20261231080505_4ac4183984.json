@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12672,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12672\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12706\",\"pr_number\":12706,\"branch\":\"ai/issue-12672\",\"run_id\":\"52922363444\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52922363444\",\"changed_files\":[\"agents.d/12672-security-followup-refile.md\",\"changelog.d/12672-security-followup-refile.md\",\"scripts/review_single_issue_security_pass.sh\",\"tests/test_single_issue_security_pass.py\"]}",
+  "fingerprint": "4679bd028aa72be72806adbe7fa21c776b1d179ff213691dcaf0e7af88ee3ea9",
+  "lineage": {
+    "issue_number": 12672,
+    "parent_ids": [],
+    "pr_number": 12706,
+    "run_id": "52922363444",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52922363444",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12706"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261231080505_4ac4183984",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12672,
+    "level": "run",
+    "pr_number": 12706,
+    "run_id": "52922363444"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12672: https://github.com/shubhodeep1/coding-workflows/pull/12706",
+  "timestamps": {
+    "created_at": "2026-12-31T08:05:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
