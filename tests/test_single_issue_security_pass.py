@@ -2849,9 +2849,12 @@ def test_clean_report_keeps_followup_when_git_diff_errors(tmp_path: Path) -> Non
 	("duplicate_heading", "location_unparseable"),
 	("missing_commit", "diff_failed"),
 	("merge_base_unavailable", "diff_failed detail=merge_base_unavailable"),
+	("default_branch_changed", "default_branch_changed"),
+	("default_branch_unavailable", "diff_failed detail=default_branch_unavailable"),
 ])
 def test_clean_report_keeps_followup_when_location_unverifiable(tmp_path: Path, case: str, reason: str) -> None:
-	repo, _base, audited, clean = _refile_repo(tmp_path)
+	repo, base, audited, clean = _refile_repo(tmp_path)
+	env: dict = {}
 	body = _consolidated_followup_body(findings=(("F-1", "src/a.py", 3),), audited_head=audited)
 	if case == "legacy_body":
 		body = _followup_body()
@@ -2867,7 +2870,20 @@ def test_clean_report_keeps_followup_when_location_unverifiable(tmp_path: Path, 
 		body = body.replace(audited, "e" * 40)
 	elif case == "merge_base_unavailable":
 		_carry_git(repo, "update-ref", "-d", "refs/remotes/origin/main")
-	result, calls, _ = _refile_report(tmp_path, clean, [[_issue(9399, body)]], prs=[[_branch_pr(9404, "ai/issue-9399")]])
+	elif case == "default_branch_changed":
+		# The default branch edited src/a.py after the PR branched: the merge
+		# base still matches the clean head, but the default branch does not.
+		_carry_git(repo, "checkout", "-q", "-b", "main-tip", base)
+		(repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+		_carry_git(repo, "commit", "-q", "-am", "main fix")
+		_carry_git(repo, "update-ref", "refs/remotes/origin/main", _carry_git(repo, "rev-parse", "HEAD"))
+		_carry_git(repo, "checkout", "-q", "ai/issue-7")
+	elif case == "default_branch_unavailable":
+		# The merge base comes from SECURITY_AUDIT_DIFF_BASE, but the
+		# default-branch ref is missing, so the tip comparison cannot run.
+		_carry_git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+		env = {"SECURITY_AUDIT_DIFF_BASE": base}
+	result, calls, _ = _refile_report(tmp_path, clean, [[_issue(9399, body)]], prs=[[_branch_pr(9404, "ai/issue-9399")]], env=env)
 	assert result.returncode == 0 and "outcome=clean" in result.stdout
 	assert _patches(calls) == []
 	assert _issue_creates(calls) == []

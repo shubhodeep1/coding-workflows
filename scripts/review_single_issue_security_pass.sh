@@ -1207,11 +1207,14 @@ single_pass_open_followups()
 # default $GITHUB_WORKSPACE/audit-data; no API reads):
 #   - a check cannot be made (no audited head, which covers every legacy
 #     per-finding body; unparseable location; git error; merge base
-#     unavailable): outcome=followup_kept, the issue and its PRs stay open. The
+#     unavailable; default-branch ref unavailable; or the default branch
+#     changed the cited file since the merge base, reason=default_branch_changed):
+#     outcome=followup_kept, the issue and its PRs stay open. The
 #     gate ignores them: it counts only current-head finding IDs;
 #   - a cited file is unchanged and identical at the PR's merge base
 #     (SECURITY_AUDIT_DIFF_BASE, else the merge base with
-#     refs/remotes/origin/<DEFAULT_BRANCH>): those findings are re-filed as one
+#     refs/remotes/origin/<DEFAULT_BRANCH>) and at the tip of
+#     refs/remotes/origin/<DEFAULT_BRANCH>: those findings are re-filed as one
 #     new ai:security issue with no `Integration branch:` and no `Pull request:`
 #     line (so it routes to the default branch and never gates or ties to the
 #     audited PR), skipping finding markers already on another open
@@ -1373,6 +1376,28 @@ done({"reason": "", "audited_head": heads[0], "findings": findings})
 					fi
 					if [ "${retire_diff_rc}" -ne 0 ]; then
 						retire_reason="diff_failed"
+						break
+					fi
+					# The merge base is not the default branch's tip: a file the
+					# default branch changed (or fixed) since the PR branched must
+					# not be re-filed as "the same on the default branch". The
+					# workflow fetches refs/remotes/origin/<DEFAULT_BRANCH> into the
+					# audit checkout; a missing ref or a change keeps the item.
+					if [ -z "${DEFAULT_BRANCH:-}" ] \
+						|| ! git -C "${retire_checkout}" check-ref-format --branch "${DEFAULT_BRANCH}" >/dev/null 2>&1; then
+						retire_reason="diff_failed"
+						retire_detail=" detail=default_branch_unavailable"
+						break
+					fi
+					GIT_LITERAL_PATHSPECS=1 git -C "${retire_checkout}" diff --quiet --no-ext-diff --no-textconv --no-renames "${retire_sha}" "refs/remotes/origin/${DEFAULT_BRANCH}" -- "${retire_path}" >/dev/null 2>&1
+					retire_diff_rc=$?
+					if [ "${retire_diff_rc}" -eq 1 ]; then
+						retire_reason="default_branch_changed"
+						break
+					fi
+					if [ "${retire_diff_rc}" -ne 0 ]; then
+						retire_reason="diff_failed"
+						retire_detail=" detail=default_branch_unavailable"
 						break
 					fi
 					retire_unchanged_pre="$(jq -c --argjson i "${retire_index}" --argjson acc "${retire_unchanged_pre}" '$acc + [.findings[$i]]' <<< "${retire_parsed}")"
