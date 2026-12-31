@@ -499,7 +499,11 @@ def test_workflow_contract_structure() -> None:
 	assert wf["permissions"] == {"contents": "write", "actions": "write"}
 	assert wf["concurrency"] == {"group": "stable-rollback", "cancel-in-progress": False}
 	steps = wf["jobs"]["rollback"]["steps"]
-	assert steps[0]["with"]["fetch-depth"] == 0
+	# Issue #12640: only the requested ref's whole history plus tags, never
+	# every branch (fetch-depth 0); the script fetches the tags and stable.
+	assert steps[0]["with"]["fetch-depth"] == 1000000
+	assert steps[0]["with"]["fetch-tags"] is True
+	assert steps[0]["timeout-minutes"] == 5
 	run_step = next(s for s in steps if "run" in s)
 	assert run_step["env"]["STABLE_ROLLBACK_TARGET_VERSION"] == "${{ inputs.target_version }}"
 	assert run_step["env"]["STABLE_ROLLBACK_REASON"] == "${{ inputs.reason }}"
