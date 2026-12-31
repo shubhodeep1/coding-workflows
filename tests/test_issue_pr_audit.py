@@ -3205,3 +3205,235 @@ def test_gh_raw_reads_allow_the_escape_codes_in_a_job_log(monkeypatch) -> None:
 	transport.counts, transport.retries = {"rest": 0, "failed": 0}, 1
 	assert transport.raw("repos/o/r/actions/jobs/1/logs") == "the log"
 	assert seen[0][:3] == ["gh", "api", "repos/o/r/actions/jobs/1/logs"]
+
+
+# --- plan autopilot silence (#12684) ---------------------------------------------
+
+AP_LOGIN = "pipeline-bot"
+AP_VARIABLE = f"repos/{HOST}/actions/variables/PLAN_AUTOPILOT_ENABLED"
+
+
+def _ap_module():
+	module = ipa._plan_autopilot_module()
+	assert module is not None
+	return module
+
+
+def _ap_status(hours_ago: float, *, author: str = AP_LOGIN, body: str | None = None, number: int = 40, repo: str = HOST) -> dict:
+	if body is None:
+		module = _ap_module()
+		# A long classification table puts the marker past the BODY_MAX * 2 cut.
+		body = "## Plan autopilot\n| plan | class |\n" + "| x | y |\n" * 1000 + module.TRACKER_MARKER + "\n" + module.render_state_marker({"last_audit_at": _iso(hours_ago), "head_sha": "abc"})
+	return _issue(number, repo=repo, author=author, labels=["ai:plan-autopilot"], body=body, updated_at=_iso(hours_ago))
+
+
+def _ap_tracking(number: int, hours_ago: float) -> dict:
+	return _issue(number, author="alice", labels=["ai:orchestrator-tracking"], updated_at=_iso(hours_ago))
+
+
+class _NotFoundVariableTransport(FakeTransport):
+	def rest(self, endpoint: str):
+		if endpoint.startswith(AP_VARIABLE):
+			self.calls.append(endpoint)
+			self.counts["rest"] += 1
+			self.counts["failed"] += 1
+			raise ipa.ApiError("gh_api_failed status=404")
+		return super().rest(endpoint)
+
+
+def _ap_transport(open_rows: list[dict], variable=None, fail: set[str] | None = None, cls=FakeTransport) -> FakeTransport:
+	# "user/repos" first: the "user" prefix would match the repository listing too.
+	rest = {"user/repos": [], "user": {"login": AP_LOGIN}, f"repos/{HOST}/issues?state=open": open_rows}
+	if variable is not None:
+		rest[AP_VARIABLE] = variable
+	return cls(rest, fail=fail)
+
+
+def _ap_run(transport: FakeTransport, state: dict | None = None, now: dt.datetime = NOW):
+	logs: list[str] = []
+	raw = ipa.collect(transport, host=HOST, run_id=77, state=state or {}, settings=_settings(), checkout=REPO_ROOT, now=now, log=logs.append)
+	digest, next_state = ipa.classify(raw, state or {}, _settings(), now=now, log=logs.append)
+	return raw, digest, next_state, logs
+
+
+def _ap_entries(digest: dict) -> list[dict]:
+	return [entry for entry in digest["blocked"] if entry.get("latch") == ipa.AUTOPILOT_SILENT_LATCH]
+
+
+def _ap_cov(digest: dict) -> dict:
+	return next(cov for cov in digest["coverage"] if cov["repo"] == HOST)
+
+
+def test_autopilot_silent_49h_quiet_project_is_reported() -> None:
+	maintenance = _issue(13, pr=True, author=AP_LOGIN, title=ipa.AUTOPILOT_MAINTENANCE_PR_TITLE, updated_at=_iso(60))
+	transport = _ap_transport([_ap_status(49), _ap_tracking(12, 30), maintenance], variable={"name": "PLAN_AUTOPILOT_ENABLED", "value": "true"})
+	raw, digest, next_state, logs = _ap_run(transport)
+	entries = _ap_entries(digest)
+	assert [entry["number"] for entry in entries] == [40]
+	entry = entries[0]
+	assert entry["new"] is True and entry["since"] == _iso(49)
+	note = entry["autopilot_note"]
+	assert "has not audited for 2d 1h" in note and f"last audit {_iso(49)}" in note
+	assert "tracking issue #12 (no update for 1d 6h)" in note and "maintenance PR #13" in note
+	assert "could not be read" not in note
+	assert _ap_cov(digest)["autopilot"] == "silent"
+	assert f"{HOST}#40" in next_state["blocked"]
+	assert "ISSUE_PR_AUDIT_AUTOPILOT repo=owner/host outcome=silent issue=40 age_hours=49 switch=on holders=2" in logs
+	model_input = ipa.render_model_input(digest)
+	assert f"- plan autopilot: {note}" in model_input
+	assert "Coverage" in model_input and " autopilot=silent" in model_input
+	# The status issue is a silent alarm, not a run-log failure: no log tail read.
+	assert not any("/actions/runs/" in call for call in transport.calls)
+
+
+def test_autopilot_silent_47h_is_not_reported() -> None:
+	transport = _ap_transport([_ap_status(47), _ap_tracking(12, 30)], variable={"value": "true"})
+	_, digest, next_state, _ = _ap_run(transport)
+	assert _ap_entries(digest) == [] and f"{HOST}#40" not in next_state["blocked"]
+	assert _ap_cov(digest)["autopilot"] == "ok"
+	assert AP_VARIABLE not in transport.calls
+
+
+def test_autopilot_project_updated_within_24h_is_not_reported() -> None:
+	transport = _ap_transport([_ap_status(100), _ap_tracking(12, 10), _ap_tracking(14, 200)], variable={"value": "true"})
+	_, digest, _, logs = _ap_run(transport)
+	assert _ap_entries(digest) == []
+	assert _ap_cov(digest)["autopilot"] == "project_running"
+	assert AP_VARIABLE not in transport.calls
+	assert any(line.startswith("ISSUE_PR_AUDIT_AUTOPILOT repo=owner/host outcome=project_running") and "switch=not_read" in line for line in logs)
+
+
+@pytest.mark.parametrize("variable, cls, outcome", [
+	({"name": "PLAN_AUTOPILOT_ENABLED", "value": "false"}, FakeTransport, "switched_off"),
+	({"name": "PLAN_AUTOPILOT_ENABLED", "value": ""}, FakeTransport, "switched_off"),
+	(None, _NotFoundVariableTransport, "variable_missing"),
+])
+def test_autopilot_switch_off_or_missing_is_not_reported(variable, cls, outcome) -> None:
+	transport = _ap_transport([_ap_status(49), _ap_tracking(12, 30)], variable=variable, cls=cls)
+	_, digest, next_state, _ = _ap_run(transport)
+	assert _ap_entries(digest) == [] and f"{HOST}#40" not in next_state["blocked"]
+	assert _ap_cov(digest)["autopilot"] == outcome
+	assert transport.calls.count(AP_VARIABLE) == 1
+
+
+def test_autopilot_switch_value_true_ignores_case() -> None:
+	transport = _ap_transport([_ap_status(49)], variable={"value": " TRUE "})
+	_, digest, _, _ = _ap_run(transport)
+	assert [entry["number"] for entry in _ap_entries(digest)] == [40]
+
+
+def test_autopilot_switch_read_failure_is_reported_with_note() -> None:
+	transport = _ap_transport([_ap_status(49), _ap_tracking(12, 30)], fail={AP_VARIABLE})
+	_, digest, _, logs = _ap_run(transport)
+	entries = _ap_entries(digest)
+	assert [entry["number"] for entry in entries] == [40]
+	assert entries[0]["autopilot_note"].endswith("PLAN_AUTOPILOT_ENABLED could not be read")
+	assert any("outcome=silent" in line and "switch=read_failed" in line for line in logs if line.startswith("ISSUE_PR_AUDIT_AUTOPILOT"))
+
+
+@pytest.mark.parametrize("rows, outcome", [
+	([_ap_status(100, author="mallory")], "no_status_issue"),
+	([_ap_status(100, body="no marker here")], "marker_unreadable"),
+	([_ap_status(100, body="<!-- ai:plan-autopilot-state:v1 {broken -->")], "marker_unreadable"),
+	([_ap_status(100, body='<!-- ai:plan-autopilot-state:v1 {"head_sha":"abc"} -->')], "marker_unreadable"),
+	([], "no_status_issue"),
+])
+def test_autopilot_unusable_status_issue_is_counted_only(rows, outcome) -> None:
+	transport = _ap_transport(rows + [_ap_tracking(12, 100)], variable={"value": "true"})
+	_, digest, next_state, _ = _ap_run(transport)
+	assert _ap_entries(digest) == [] and f"{HOST}#40" not in next_state["blocked"]
+	assert _ap_cov(digest)["autopilot"] == outcome
+	assert AP_VARIABLE not in transport.calls
+	report = ipa.finalize_report("## Summary\nok\n", digest, {})
+	assert "- Plan autopilot status not readable (no status issue, unreadable marker or parser unavailable): 1" in report
+
+
+def test_autopilot_marker_fields_distinguish_missing_from_unreadable() -> None:
+	item = ipa.normalize_item(HOST, _ap_status(49))
+	assert item["autopilot_marker"] == "ok" and item["autopilot_last_audit_at"] == _iso(49)
+	assert len(item["body"]) < len(_ap_status(49)["body"])
+	missing = ipa.normalize_item(HOST, _ap_status(49, body="text"))
+	assert (missing["autopilot_marker"], missing["autopilot_last_audit_at"]) == ("missing", "")
+	# Other items keep their dict shape.
+	assert "autopilot_marker" not in _item(labels=["ai:operator-step"])
+	assert "autopilot_marker" not in ipa.normalize_item(HOST, _issue(5, pr=True, labels=["ai:plan-autopilot"]))
+
+
+def test_autopilot_other_tracker_labels_stay_excluded() -> None:
+	other = dict(_item(labels=["ai:operator-step"], updated_at=_iso(100)), autopilot_silent=True)
+	assert ipa.blocked_latch(other, None, NOW, _settings()) == ""
+	unflagged = _item(labels=["ai:plan-autopilot"], updated_at=_iso(100))
+	assert ipa.blocked_latch(unflagged, None, NOW, _settings()) == ""
+	flagged = dict(unflagged, autopilot_silent=True)
+	assert ipa.blocked_latch(flagged, None, NOW, _settings()) == ipa.AUTOPILOT_SILENT_LATCH
+
+
+def test_autopilot_variable_read_once_per_silent_repo() -> None:
+	older = _ap_status(80, number=41)
+	transport = _ap_transport([_ap_status(49), older, _ap_tracking(12, 30), _ap_tracking(14, 40)], variable={"value": "true"})
+	_, digest, _, _ = _ap_run(transport)
+	assert transport.calls.count(AP_VARIABLE) == 1
+	# The most recently updated status issue is the one reported.
+	assert [entry["number"] for entry in _ap_entries(digest)] == [40]
+
+
+def test_autopilot_known_item_not_new_on_second_run() -> None:
+	transport = _ap_transport([_ap_status(49), _ap_tracking(12, 30)], variable={"value": "true"})
+	_, digest, state, _ = _ap_run(transport)
+	assert _ap_entries(digest)[0]["new"] is True
+	later = NOW + dt.timedelta(hours=1)
+	transport = _ap_transport([_ap_status(49), _ap_tracking(12, 30)], variable={"value": "true"})
+	_, digest2, state2, _ = _ap_run(transport, state, now=later)
+	entries = _ap_entries(digest2)
+	assert [entry["new"] for entry in entries] == [False]
+	assert state2["blocked"][f"{HOST}#40"]["since"] == state["blocked"][f"{HOST}#40"]["since"]
+	fresh = _ap_transport([_ap_status(2), _ap_tracking(12, 30)], variable={"value": "true"})
+	_, digest3, state3, _ = _ap_run(fresh, state2)
+	assert _ap_entries(digest3) == [] and f"{HOST}#40" not in state3["blocked"]
+
+
+def test_autopilot_parser_unavailable_fails_open(monkeypatch) -> None:
+	monkeypatch.setitem(ipa._PLAN_AUTOPILOT_MODULE_CACHE, "module", None)
+	transport = _ap_transport([_ap_status(100, body="<!-- ai:plan-autopilot-state:v1 {} -->")], variable={"value": "true"})
+	_, digest, _, _ = _ap_run(transport)
+	assert _ap_entries(digest) == []
+	assert _ap_cov(digest)["autopilot"] == "parser_unavailable"
+	assert AP_VARIABLE not in transport.calls
+
+
+def test_autopilot_maintenance_title_matches_plan_autopilot() -> None:
+	source = (REPO_ROOT / "scripts" / "plan_autopilot.py").read_text(encoding="utf-8")
+	assert f'title = "{ipa.AUTOPILOT_MAINTENANCE_PR_TITLE}"' in source
+	module = _ap_module()
+	assert module.STATUS_LABEL == ipa.AUTOPILOT_STATUS_LABEL and module.TRACKING_LABEL == ipa.AUTOPILOT_TRACKING_LABEL
+
+
+def test_autopilot_note_on_redacted_repository_has_no_names(tmp_path: Path) -> None:
+	private = "owner/priv"
+	(tmp_path / ".github" / "ai").mkdir(parents=True)
+	(tmp_path / ".github" / "ai" / "consumer_repos.json").write_text(json.dumps([private]), encoding="utf-8")
+	variable = f"repos/{private}/actions/variables/PLAN_AUTOPILOT_ENABLED"
+	transport = FakeTransport({
+		"user/repos": [{"full_name": private, "private": True}],
+		"user": {"login": AP_LOGIN},
+		f"repos/{private}/issues?state=open": [_ap_status(49, repo=private), _issue(12, repo=private, labels=["ai:orchestrator-tracking"], updated_at=_iso(30))],
+		variable: {"value": "true"},
+	})
+	logs: list[str] = []
+	raw = ipa.collect(transport, host=HOST, run_id=77, state={}, settings=_settings(), checkout=tmp_path, now=NOW, log=logs.append)
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=logs.append)
+	entries = _ap_entries(digest)
+	assert len(entries) == 1 and entries[0]["redacted"] is True
+	note = entries[0]["autopilot_note"]
+	assert "tracking issue #12" in note and "priv" not in note and "Item" not in note
+	model_input = ipa.render_model_input(digest)
+	assert f"- plan autopilot: {note}" in model_input and private not in model_input
+	autopilot_logs = [line for line in logs if line.startswith("ISSUE_PR_AUDIT_AUTOPILOT")]
+	assert autopilot_logs and all(private not in line and "repo=private:" in line for line in autopilot_logs if "outcome=silent" in line)
+
+
+def test_autopilot_telegram_cause_is_the_note() -> None:
+	transport = _ap_transport([_ap_status(49), _ap_tracking(12, 30)], variable={"value": "true"})
+	_, digest, _, _ = _ap_run(transport)
+	text = "\n".join(ipa.render_telegram(digest, None, "2026-11-27", "https://example.invalid/report", now=NOW))
+	assert "plan autopilot has not audited for 2d 1h" in text and "tracking issue #12" in text
