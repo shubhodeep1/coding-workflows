@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A+C\n\nRATIONALE:\nQ1: The hook writes a plain `timeout` entry and also a `timeout_direct` entry when a test the PR directly touches times out (`workflow-templates/.claude/hooks/prepush_affected_tests.py` lines 2074-2080, comment at line 125). Under strict option A, a result with any `timeout_direct` marker therefore keeps today's `prepush_unverified` retry-then-park path, so a resolution never lands when tests the PR touches did not finish. Adding C's rule (at least one real test unit finished with `pass`) stops a run that verified nothing, because every unit timed out, from being accepted. It still covers the incident: PR #12173 had 180 tests selected and 103 timed out, so most of the rest finished. Option B is weaker on correctness (\u00a76). Option D throws away a fix the audit found for a retry, park and heal chain that keeps coming back, and heal #12281 was closed rather than rejected on its merits.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - workflow-templates/.claude/hooks/prepush_affected_tests.py: shape of result.json. `unverified` holds `{item, reason}` entries with reasons `timeout`, `timeout_direct`, `hard_end_reached`, `baseline_*` and others (lines 2072-2139, 313). It also has `failures`, `timeout_direct`, `not_run` and `selected` (lines 2174, 310-314) and per-unit `status`.\n    - scripts/review_conflict_resolve.sh: `_resolver_combined_resolution_gate` (line 5084, status-to-reason mapping at lines 5104-5105, unverified handling at lines 5156-5177), the safe reader inside `_resolver_prepush_gate_detail_log` (line 2035), and the reason allow-lists at lines 542 and 601.\n    - tests/test_review_conflict_resolve_sandbox_only.py\n  steps:\n    - Classify the result as budget-only only when all of these hold:\n      - status is `unverified`;\n      - `failures` is empty;\n      - every `unverified` entry has reason exactly `timeout`;\n      - the `timeout_direct` list is empty;\n      - every unit that timed out is a test unit, not a static or registry unit such as `generate-check` or a lint tool;\n      - at least one test unit (static and registry units do not count) finished with status `pass`.\n    - Reject anything else exactly as today. That includes `timeout_direct`, `hard_end_reached`, `baseline_*`, `no_test_command`, `container_rc_137` and any mix of these with `timeout`. A result.json that cannot be read, or has unexpected values, also fails closed to `prepush_unverified`.\n    - Map the budget-only case to the new reason `prepush_budget_only`. First check that the name is not already used in the file, then add it to both allow-lists.\n    - Accept it behind `RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED`, which defaults to `true` in the helper itself (\u00a78). Log `RESOLVER_PROVENANCE_COMBINED outcome=accepted reason=prepush_budget_only selected=<n> not_run=<n>`.\n    - When the switch is `false`, keep today's behaviour unchanged.\n    - Add tests for each of these:\n      - timeouts only, with at least one test unit passed: accepted;\n      - an added `timeout_direct` entry: rejected as `prepush_unverified`;\n      - an added `container_rc_137` or `baseline_names_unreadable` entry: rejected as `prepush_unverified`;\n      - every test unit timed out and none passed: rejected as `prepush_unverified`;\n      - a static or registry unit timed out: rejected as `prepush_unverified`;\n      - a caused failure: rejected as `prepush_fail`;\n      - switch `false`: today's path.\n    - Add an `agents.d/` fragment (the new log reason and the switch) and a `changelog.d/` fragment.\n  replaces_acceptance_criterion: The audit's \"every unverified entry has reason timeout\" now also requires no `timeout_direct` markers, no timed-out static or registry units, and at least one test unit that passed.\n  equivalence_argument: A resolution is accepted only when the hook found no caused failure, every test the PR directly touches finished, and some real tests ran and passed. Final CI on the combined tree still runs the full suite before merge. This is stricter than the audit's plan and still ends the park and heal chain for large hub-script selections.\n  reversibility: Setting `RESOLVER_COMBINED_ACCEPT_BUDGET_UNVERIFIED=false` puts today's `prepush_unverified` handling back with no code change. Relaxing to option B later would only change one predicate in the classifier.",
+  "fingerprint": "38d717af606ae7e92361a1058cca64ad6301b53c2e9da936bf0c98b2896144eb",
+  "lineage": {
+    "issue_number": 12670,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52918917115",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52918917115",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12670"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261231065929_9eee88de5a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12670,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52918917115"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12670",
+  "timestamps": {
+    "created_at": "2026-12-31T06:59:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
