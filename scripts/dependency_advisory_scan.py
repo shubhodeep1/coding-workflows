@@ -74,6 +74,11 @@ USER_AGENT = "coding-workflows-dependency-advisory-scan/1"
 REGISTRY_TIMEOUT_SECONDS = 30
 REGISTRY_MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 RUN_DEADLINE_SECONDS = 150
+# Each GitHub call (the one GraphQL read, the one write) gets at most this long,
+# and the write phase starts only with both calls' time left in the run
+# budget, so the step's 180 s cap cannot kill it before the final log line.
+GITHUB_CALL_TIMEOUT_SECONDS = 25
+GITHUB_PHASE_RESERVE_SECONDS = 2 * GITHUB_CALL_TIMEOUT_SECONDS
 
 MAX_LOCKFILES = 50
 MAX_LOCKFILE_BYTES = 20 * 1024 * 1024
@@ -623,8 +628,11 @@ def allowlisted(finding: dict[str, Any], entries: list[Any], today: date) -> boo
 		if not _allowlist_live(entry, today):
 			continue
 		advisory = _allowlist_advisory(entry)
+		# Like check-npm-audit.js (which drops and rejects entries without an
+		# advisory id), an id-less entry covers nothing: it must never hide
+		# advisories published after it was written.
 		if advisory is None:
-			return True
+			continue
 		if finding.get("ghsa") and advisory == finding["ghsa"].upper():
 			return True
 	return False
@@ -743,7 +751,7 @@ def _gh_graphql(query: str, variables: dict[str, str]) -> Any:
 	cmd = ["gh", "api", "graphql", "-f", f"query={query}"]
 	for key, value in variables.items():
 		cmd += ["-f", f"{key}={value}"]
-	res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+	res = subprocess.run(cmd, capture_output=True, text=True, timeout=GITHUB_CALL_TIMEOUT_SECONDS, check=False)
 	if res.returncode != 0:
 		raise GitHubError("github_error")
 	return json.loads(res.stdout or "null")
@@ -751,7 +759,7 @@ def _gh_graphql(query: str, variables: dict[str, str]) -> Any:
 
 def _gh_api(method: str, path: str, data: dict[str, Any]) -> Any:
 	cmd = ["gh", "api", "-X", method, path, "--input", "-"]
-	res = subprocess.run(cmd, input=json.dumps(data), capture_output=True, text=True, timeout=60, check=False)
+	res = subprocess.run(cmd, input=json.dumps(data), capture_output=True, text=True, timeout=GITHUB_CALL_TIMEOUT_SECONDS, check=False)
 	if res.returncode != 0:
 		raise GitHubError("github_error")
 	return json.loads(res.stdout or "null")
@@ -890,6 +898,9 @@ def run_scan(
 	for item in scanned:
 		remaining = RUN_DEADLINE_SECONDS - (clock() - started)
 		if remaining <= 1:
+			# Keep the one-line-per-lockfile contract on an early stop.
+			for other in scanned:
+				_log("error", repo, 1, 0, "deadline", other["path"])
 			_log("error", repo, len(scanned), 0, "deadline")
 			return 0
 		runtime_entries = {k: v for k, v in item["entries"].items() if not v}
@@ -898,7 +909,9 @@ def run_scan(
 			advisories = fetch_advisories(body, registry_post, min(REGISTRY_TIMEOUT_SECONDS, remaining))
 		except RegistryError as exc:
 			reason = str(exc) or "registry_error"
-			_log("error", repo, 1, 0, reason, item["path"])
+			# Every scanned lockfile gets its line; nothing is written for any of them.
+			for other in scanned:
+				_log("error", repo, 1, 0, reason, other["path"])
 			_log("error", repo, len(scanned), 0, reason)
 			return 0
 		found = keep_findings(item["path"], runtime_entries, advisories)
@@ -925,7 +938,7 @@ def run_scan(
 	if getattr(args, "dry_run", False):
 		print(issue_body, file=sys.stderr)
 		outcome, reason = "off", "dry_run"
-	elif RUN_DEADLINE_SECONDS - (clock() - started) <= 1:
+	elif RUN_DEADLINE_SECONDS - (clock() - started) < GITHUB_PHASE_RESERVE_SECONDS:
 		outcome, reason = "error", "deadline"
 	else:
 		try:

@@ -165,7 +165,7 @@ def test_low_and_moderate_findings_are_dropped(capsys):
 @pytest.mark.parametrize("entry", [
 	{"package": "lodash", "severity": "high", "advisoryId": GHSA.upper(), "expiresOn": "2027-01-31"},
 	{"name": "lodash", "severity": "HIGH", "url": f"https://github.com/advisories/{GHSA}"},
-	{"package": "lodash", "severity": "high", "expiresOn": "2026-12-31"},
+	{"package": "lodash", "severity": "high", "advisoryId": GHSA, "expiresOn": "2026-12-31"},
 ])
 def test_allowlisted_finding_files_nothing(capsys, entry):
 	registry = FakeRegistry({"lodash": [_advisory()]})
@@ -179,6 +179,9 @@ def test_allowlisted_finding_files_nothing(capsys, entry):
 	{"package": "lodash", "severity": "high", "advisoryId": GHSA, "expiresOn": "soon"},
 	{"package": "lodash", "severity": "critical", "advisoryId": GHSA},
 	{"package": "lodash", "severity": "high", "advisoryId": "GHSA-zzzz-zzzz-zzzz"},
+	# An entry without an advisory id is not a wildcard (check-npm-audit.js rejects it).
+	{"package": "lodash", "severity": "high", "expiresOn": "2026-12-31"},
+	{"package": "lodash", "severity": "high"},
 ])
 def test_expired_or_mismatched_allowlist_entry_does_not_cover(capsys, entry):
 	registry = FakeRegistry({"lodash": [_advisory()]})
@@ -340,8 +343,24 @@ def test_registry_error_on_second_lockfile_aborts_whole_run(capsys):
 
 	locks = {"a/package-lock.json": _runtime_lock()["package-lock.json"], "b/package-lock.json": _runtime_lock()["package-lock.json"]}
 	gh = FakeGitHub()
-	_run(locks, registry, gh, capsys=capsys)
+	out = _run(locks, registry, gh, capsys=capsys)
 	assert gh.graphql_calls == [] and gh.api_calls == []
+	for path in locks:
+		assert f"outcome=error repo=owner/repo lockfiles=1 findings=0 reason=registry_error lockfile={path}" in out
+	assert "outcome=error repo=owner/repo lockfiles=2 findings=0 reason=registry_error\n" in out
+
+
+def test_write_phase_needs_time_for_both_github_calls(capsys):
+	ticks = iter([0.0, 0.0, das.RUN_DEADLINE_SECONDS - das.GITHUB_PHASE_RESERVE_SECONDS + 1])
+	gh = FakeGitHub()
+	das.run_scan(
+		_args(), registry_post=FakeRegistry({"lodash": [_advisory()]}), gh_graphql=gh.graphql, gh_api=gh.api,
+		today=TODAY, lockfile_source=_source(_runtime_lock()), allowlist_source=lambda r, s: [], environ={},
+		clock=lambda: next(ticks),
+	)
+	out = capsys.readouterr().out
+	assert gh.graphql_calls == [] and gh.api_calls == []
+	assert "outcome=error repo=owner/repo lockfiles=1 findings=1 reason=deadline\n" in out
 
 
 def test_hostile_advisory_title_is_neutralised(capsys):
