@@ -1,11 +1,54 @@
 {
   "deferred": [],
-  "running": [],
+  "running": [
+    {
+      "github_issue": 12739,
+      "head_branch": "ai/issue-12739",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53016867080",
+      "issue_status": "done",
+      "local_id": "closeout-2026-12-31",
+      "phase": "ai:done",
+      "run_id": 53016867080,
+      "run_status": "in_progress",
+      "started_at": "2026-12-31T18:26:52Z",
+      "tracking_issue": 12690,
+      "wave": 4,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12739,
+      "head_branch": "ai/issue-12739",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53016867104",
+      "issue_status": "done",
+      "local_id": "closeout-2026-12-31",
+      "phase": "ai:done",
+      "run_id": 53016867104,
+      "run_status": "in_progress",
+      "started_at": "2026-12-31T18:26:52Z",
+      "tracking_issue": 12690,
+      "wave": 4,
+      "workflow": "CI quick"
+    },
+    {
+      "github_issue": 12739,
+      "head_branch": "ai/issue-12739",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53016987068",
+      "issue_status": "done",
+      "local_id": "closeout-2026-12-31",
+      "phase": "ai:done",
+      "run_id": 53016987068,
+      "run_status": "in_progress",
+      "started_at": "2026-12-31T18:27:43Z",
+      "tracking_issue": 12690,
+      "wave": 4,
+      "workflow": "CI [pr:12740]"
+    }
+  ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-31T18:25:34Z",
+  "tick_at": "2026-12-31T18:37:11Z",
   "totals": {
     "deferred": 0,
-    "running": 0,
+    "running": 3,
     "tokens": {
       "input": 0,
       "output": 0,
@@ -40,9 +83,9 @@
       "integration_ahead_by": "11",
       "issue_counts": {
         "closed": 0,
-        "done": 0,
+        "done": 1,
         "implementation_failed": 0,
-        "in_progress": 1,
+        "in_progress": 0,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
