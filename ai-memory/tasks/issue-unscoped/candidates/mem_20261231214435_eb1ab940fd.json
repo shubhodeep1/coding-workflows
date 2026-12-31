@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR acceptance table requires `tests/test_workflow_checkout_credentials.py::test_gh_pat_support_checkouts_disable_persisted_credentials` to be red-on-base.\n  expected_change_site: The checkout credentials test and the pre-push acceptance gate that runs it.\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The test scans workflows from its current `REPO_ROOT`; no diff hunk adds a baseline-worktree check. The base test only selects the exact `.codex-workflow-src` path, so it misses the four `.codex-workflow-src-main` checkouts and passes on base, as the acceptance table records. (Reviewer severity: NIT. Other reviewers treated this as a gate measurement artifact, not a gap in this diff.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: The PR acceptance table requires `tests/test_workflow_checkout_credentials.py::test_gh_pat_support_checkouts_disable_persisted_credentials` to be red-on-base.\n  Expected change site: The checkout credentials test and the pre-push acceptance gate that runs it.\n  Evidence of absence: The test scans workflows from its current `REPO_ROOT`; no diff hunk adds a baseline-worktree check. The base test only selects the exact `.codex-workflow-src` path, so it misses the four `.codex-workflow-src-main` checkouts and passes on base, as the acceptance table records.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d628f02cf152db24a4f0a66467a270fbc82646a9169d6850165018731f663e89",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12745,
+    "run_id": "53041452054",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53041452054",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261231214435_eb1ab940fd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12745,
+    "run_id": "53041452054"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-31T21:44:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
