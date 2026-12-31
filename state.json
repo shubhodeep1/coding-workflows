@@ -4,37 +4,24 @@
     {
       "github_issue": 12658,
       "head_branch": "ai/issue-12658",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52913696061",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52918483557",
       "issue_status": "review-blocked",
       "local_id": "test-issue",
       "phase": "ai:review-blocked",
-      "run_id": 52913696061,
+      "run_id": 52918483557,
       "run_status": "in_progress",
-      "started_at": "2026-12-31T06:09:52Z",
+      "started_at": "2026-12-31T06:48:06Z",
+      "substate": "PreparingWorkspace",
       "tracking_issue": 12681,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12658,
-      "head_branch": "ai/issue-12658",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52918978465",
-      "issue_status": "review-blocked",
-      "local_id": "test-issue",
-      "phase": "ai:review-blocked",
-      "run_id": 52918978465,
-      "run_status": "in_progress",
-      "started_at": "2026-12-31T06:52:06Z",
-      "tracking_issue": 12681,
-      "wave": 1,
-      "workflow": "Internal: AI Orchestrate Poller"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-31T07:10:03Z",
+  "tick_at": "2026-12-31T07:18:48Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 1,
     "tokens": {
       "input": 0,
       "output": 0,
