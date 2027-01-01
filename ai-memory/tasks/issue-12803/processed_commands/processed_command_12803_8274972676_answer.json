@@ -1,0 +1,18 @@
+{
+  "actor": "shubhodeep1",
+  "command": "answer",
+  "comment_id": 8274972676,
+  "entry_id": "processed_command_12803_8274972676_answer",
+  "issue_number": 12803,
+  "metadata": {
+    "clarify_comment_id": 8274972676,
+    "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12803",
+    "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53101308777"
+  },
+  "run_attempt": 1,
+  "run_id": "53101308777",
+  "schema_version": "processed_command_entry.v1",
+  "status": "claimed",
+  "timestamp": "2027-01-01T06:39:05Z",
+  "workflow": "orchestrate_clarify_respond"
+}
