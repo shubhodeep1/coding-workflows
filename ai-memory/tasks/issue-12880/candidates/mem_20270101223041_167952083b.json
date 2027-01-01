@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12880,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12880\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12883\",\"pr_number\":12883,\"branch\":\"ai/issue-12880\",\"run_id\":\"53203780912\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/53203780912\",\"changed_files\":[\".github/workflows/test-and-mark-stable.yml\",\"changelog.d/12880-release-gate-poll-legs.md\",\"tests/test_ci_poll_test_sharding.py\",\"tests/test_release_validate_scripts_legs.py\"]}",
+  "fingerprint": "ddfdcc39b82f09f9819e655fe50d51183cd7edcf12cafc22dc922419de48a62a",
+  "lineage": {
+    "issue_number": 12880,
+    "parent_ids": [],
+    "pr_number": 12883,
+    "run_id": "53203780912",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53203780912",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12883"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20270101223041_167952083b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12880,
+    "level": "run",
+    "pr_number": 12883,
+    "run_id": "53203780912"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12880: https://github.com/shubhodeep1/coding-workflows/pull/12883",
+  "timestamps": {
+    "created_at": "2027-01-01T22:30:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
