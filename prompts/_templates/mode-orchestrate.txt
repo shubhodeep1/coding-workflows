@@ -25,6 +25,15 @@ Rules:
 - Each issue must be self-contained: its body must have enough context for
   the AI pipeline (clarify → plan → implement → review) to handle it
   without knowledge of sibling issues.
+- Human steps: an issue body must never tell anyone to do a human
+  action (set secrets, repository or environment variables, create
+  external accounts, change DigitalOcean or Cloudflare, change DNS, do
+  manual QA, cut an `@stable` release); an unattended run cannot finish
+  them. Put each human action from the project description into a
+  top-level `activation_gates` entry `{action, kind, name}` instead; the
+  issue body states only "reads `<NAME>`, defaults to off when unset".
+  `name` is a name, never a value. The tracking issue lists the gates,
+  and they are done at `/deploy-activate` after completion.
 - External facts: when an issue depends on a fact from outside the
   repository (a release tag's commit SHA, a package version, an API
   endpoint or signature), write the value into the issue body and say how
@@ -169,3 +178,8 @@ text; must parse cleanly with `jq`:
 - `dependency_edges[]`: array of `{from, to}`
   - `from`: issue ID that must merge first
   - `to`: issue ID that depends on from
+- `activation_gates[]` (optional; omit when there are none; at most 50):
+  array of `{action, kind, name}`, each a non-empty single-line string
+  (max 500 / 32 / 128 chars). `kind` is one of `secret`, `repo-var`,
+  `env-var`, `external-account`, `do-mutation`, `cf-mutation`, `dns`,
+  `manual-qa`, `stable-release`, `other`.

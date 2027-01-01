@@ -164,3 +164,24 @@ def test_refreshes_land_in_the_maintenance_pr(text):
 	assert "One commit for the plan refreshes" in step9
 	assert "Enumerate every refreshed plan in the PR body" in step9
 	assert "Refreshed — stale against the default branch or other plans" in text
+
+
+@pytest.mark.parametrize("base", [ROOT / ".claude", ROOT / "workflow-templates" / ".claude"])
+def test_implement_plan_commands_check_activation_gates(base):
+	# Plans must carry an Activation Gates (human) section and keep human steps
+	# out of their phases; the hand-off commands check this before dispatch.
+	ipa = " ".join((base / "commands" / "implement-plan-ai.md").read_text(encoding="utf-8").split())
+	for needle in (
+		"Activation Gates check (before any hand-off)",
+		"python3 scripts/lint_plan_activation_gates.py --files",
+		"## Activation Gates (human)",
+		"| Action | Kind | Name | Read site | Default when unset | Behaviour when unset | Verified by |",
+		"## Phases & Merge Strategy",
+		"## Implementation Steps",
+		"Q22: A",
+	):
+		assert needle in ipa, needle
+	assert ipa.index("Activation Gates check (before any hand-off)") < ipa.index("2. **Read enough context")
+	ipc = " ".join((base / "commands" / "implement-plan-claude.md").read_text(encoding="utf-8").split())
+	for needle in ("Activation Gates check", "Phase done conditions (per-phase verification)", "Status: BLOCKED"):
+		assert needle in ipc, needle
