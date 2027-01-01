@@ -277,7 +277,8 @@ class Wiring(unittest.TestCase):
 		self.assertIn("path: .codex-freshness-src", job)
 		self.assertIn("scripts/pr_checks_lib.sh", job)
 		self.assertIn('[ "$(git -C .codex-freshness-src rev-parse HEAD 2>/dev/null)" = "${REVIEW_SUPPORT_SHA:-}" ]', job)
-		self.assertEqual(job.count('if ! PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" "" && ! { type _pr_base_sync_inline_merge >/dev/null 2>&1 && '), 2)
+		# Issue #12869: both calls wait and read again after an `unknown` read.
+		self.assertEqual(job.count('if ! PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS="${DET_SKIP_FRESHNESS_UNKNOWN_RETRY_DELAYS}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" "" && ! { type _pr_base_sync_inline_merge >/dev/null 2>&1 && '), 2)
 		self.assertIn("MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}", job)
 
 	def test_codex_agent_auto_merge_step_passes_the_variable(self) -> None:
@@ -731,7 +732,7 @@ class RequiredChecksWiring(unittest.TestCase):
 
 	def test_freshness_is_rechecked_after_a_wait_on_every_auto_merge_path(self) -> None:
 		job = expanded_review_autofix_text().split("  deterministic-skip-merge:", 1)[1].split("\n  claude-fixer-auto-merge:", 1)[0]
-		self.assertEqual(job.count('elif [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null && ! _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" ""; then'), 2)
+		self.assertEqual(job.count('elif [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null && ! PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS="${DET_SKIP_FRESHNESS_UNKNOWN_RETRY_DELAYS}" _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" ""; then'), 2)
 		judge = RB_JUDGE.read_text(encoding="utf-8")
 		self.assertEqual(judge.count('elif [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null \\\n          && ! PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_base_fresh_for_merge'), 2)
 
@@ -1890,6 +1891,226 @@ class ReleaseGateMergeHold(unittest.TestCase):
 		self.assertIn('= "release_gate_hold" ]; then', fn)
 		self.assertIn('echo "release_gate_hold"', fn)
 
+
+
+# Issue #12869 (consumer AI Review run 53176722681, PR #469): one failed read
+# gave `unknown`, the deterministic-skip job deferred and ended, and nothing
+# retried the green PR before the two-hour stall limit. A caller may now opt
+# in (PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS) to wait and read again, and a
+# failed read logs a fixed class token (MERGE_BASE_FRESHNESS_READ).
+RETRY_DELAYS = "30 120 420"
+_RETRY_STUBS = r"""
+sleep() { echo "SLEEP $1" >> "${CALL_LOG}"; }
+_seq_next() {
+  local seq_name="$1" seq_list="$2" seq_n seq_idx
+  local -a seq_arr=()
+  seq_n="$(cat "${CALL_LOG}.${seq_name}" 2>/dev/null || echo 0)"
+  seq_n=$((seq_n + 1))
+  echo "${seq_n}" > "${CALL_LOG}.${seq_name}"
+  IFS=, read -r -a seq_arr <<<"${seq_list}"
+  seq_idx=$((seq_n - 1))
+  [ "${seq_idx}" -lt "${#seq_arr[@]}" ] || seq_idx=$(( ${#seq_arr[@]} - 1 ))
+  echo "${seq_arr[${seq_idx}]}"
+}
+_seq_fail() { [ -z "${READ_STDERR:-}" ] || printf '%s\n' "${READ_STDERR}" >&2; return "${READ_RC:-1}"; }
+_safe_gh_jq() {
+  printf '%s\n' "$*" >> "${CALL_LOG}"
+  case "$*" in
+    *"/update-branch"*) return "${UPDATE_RC}" ;;
+    *"/compare/"*) if [ "$(_seq_next compare "${COMPARE_SEQ:-ok}")" = fail ]; then _seq_fail; return; fi; printf '%s' "${COMPARE_JSON}" ;;
+    *"/files"*) if [ "$(_seq_next files "${FILES_SEQ:-ok}")" = fail ]; then _seq_fail; return; fi; printf '%s' "${PR_FILES_JSON}" ;;
+    *"/actions/workflows/test-and-mark-stable.yml/runs"*) [ -n "${GATE_RUNS_JSON}" ] || return 1; printf '%s' "${GATE_RUNS_JSON}" ;;
+    *"/pulls/"*) printf '%s' "${PR_JSON}" ;;
+    *) printf '%s' '{}' ;;
+  esac
+}
+"""
+
+
+def _retry_gate(*, args: str = f"7 {HEAD} main", delays: str | None = RETRY_DELAYS, extra: str = "",
+		env: dict[str, str] | None = None, **kw) -> tuple[int, str, list[str]]:
+	prefix = "" if delays is None else f"PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS={shlex.quote(delays)} "
+	body = _RETRY_STUBS + extra + f'\n{prefix}_pr_base_fresh_for_merge {args}; rc=$?; printf "%s\\n" "rc=${{rc}}"'
+	full_env = {"READ_STDERR": "", "READ_RC": "1"}
+	if env:
+		full_env.update(env)
+	call_log = Path(os.environ.get("TMPDIR", "/tmp")) / f"pr_base_freshness_calls_{os.getpid()}.log"
+	for suffix in (".compare", ".files"):
+		Path(str(call_log) + suffix).unlink(missing_ok=True)
+	res = _run(body, env=full_env, **kw)
+	for suffix in (".compare", ".files"):
+		Path(str(call_log) + suffix).unlink(missing_ok=True)
+	assert res.returncode == 0, res.stderr
+	rc = int([line for line in res.stdout.splitlines() if line.startswith("rc=")][-1][3:])
+	return rc, res.stdout + res.stderr, res.calls  # type: ignore[attr-defined]
+
+
+def _sleeps(calls: list[str]) -> list[str]:
+	return [c for c in calls if c.startswith("SLEEP ")]
+
+
+class UnknownOutcomeRetry(unittest.TestCase):
+	def test_unknown_then_fresh_merges_on_second_try(self) -> None:
+		rc, out, calls = _retry_gate(compare_json=_compare(0, []), env={"COMPARE_SEQ": "fail,ok"})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=fresh", out)
+		self.assertEqual(_sleeps(calls), ["SLEEP 30"])
+		self.assertEqual(len([c for c in calls if "/compare/" in c]), 2)
+		self.assertIn("MERGE_BASE_FRESHNESS_READ pr=7 read=compare attempt=1 class=unknown", out)
+		self.assertIn("checking again in 30s (attempt 2 of 4)", out)
+		self.assertNotIn("outcome=unknown", out)
+
+	def test_unknown_every_time_defers_after_last_try(self) -> None:
+		rc, out, calls = _retry_gate(compare_json=_compare(0, []), env={"COMPARE_SEQ": "fail"})
+		self.assertEqual(rc, 1)
+		self.assertEqual(_sleeps(calls), ["SLEEP 30", "SLEEP 120", "SLEEP 420"])
+		self.assertEqual(len([c for c in calls if "/compare/" in c]), 4)
+		for attempt in range(1, 5):
+			self.assertIn(f"MERGE_BASE_FRESHNESS_READ pr=7 read=compare attempt={attempt} class=unknown", out)
+		self.assertEqual(out.count("outcome=unknown reason=compare_failed action=defer"), 1)
+		self.assertIn(f"::warning::MERGE_BASE_FRESHNESS pr=7 head_sha={HEAD} base=main outcome=unknown reason=compare_failed action=defer", out)
+		self.assertFalse(any("/update-branch" in c for c in calls))
+
+	def test_no_setting_keeps_todays_single_read(self) -> None:
+		rc, out, calls = _retry_gate(delays=None, compare_json=_compare(0, []), env={"COMPARE_SEQ": "fail,ok"})
+		self.assertEqual(rc, 1)
+		self.assertEqual(_sleeps(calls), [])
+		self.assertEqual(len([c for c in calls if "/compare/" in c]), 1)
+		self.assertIn("outcome=unknown reason=compare_failed action=defer", out)
+
+	def test_pr_files_failed_then_clean(self) -> None:
+		rc, out, calls = _retry_gate(compare_json=_compare(2, ["docs/x.md"]), pr_files_json=_pr_files(["a.py"]),
+			env={"FILES_SEQ": "fail,ok", "READ_STDERR": "gh: Not Found (HTTP 404)"})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=clean", out)
+		self.assertEqual(_sleeps(calls), ["SLEEP 30"])
+		self.assertEqual(len([c for c in calls if "/files" in c]), 2, "the second try reads the files again")
+		self.assertIn("MERGE_BASE_FRESHNESS_READ pr=7 read=files attempt=1 class=http_404", out)
+
+	def test_pr_files_failed_cached_branch_logs_cache_or_read(self) -> None:
+		extra = r"""
+gh_pr_cached_read() {
+  printf 'CACHED %s\n' "$*" >> "${CALL_LOG}"
+  if [ "$(_seq_next files "${FILES_SEQ:-ok}")" = fail ]; then return 1; fi
+  printf '%s' '[{"filename":"a.py"}]'
+}
+"""
+		rc, out, calls = _retry_gate(compare_json=_compare(2, ["docs/x.md"]), extra=extra,
+			env={"FILES_SEQ": "fail,ok", "GH_PR_READ_CACHE_JOB": "1"})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=clean", out)
+		self.assertEqual(len([c for c in calls if c.startswith("CACHED files")]), 2)
+		self.assertIn("MERGE_BASE_FRESHNESS_READ pr=7 read=files attempt=1 class=cache_or_read", out)
+
+	def test_overlap_and_lease_wait_never_wait(self) -> None:
+		rc, out, calls = _retry_gate(compare_json=_compare(1, ["a.py"]), pr_files_json=_pr_files(["a.py"]))
+		self.assertEqual(rc, 1)
+		self.assertIn("outcome=overlap", out)
+		self.assertEqual(_sleeps(calls), [])
+		lease = '_merge_lease_gate() { MERGE_LEASE_REASON=held; MERGE_LEASE_BLOCKER=9; return 1; }\n'
+		rc, out, calls = _retry_gate(compare_json=_compare(0, []), extra=lease)
+		self.assertEqual(rc, 1)
+		self.assertIn("action=lease_wait", out)
+		self.assertEqual(_sleeps(calls), [])
+
+	def test_empty_or_malformed_setting_never_waits(self) -> None:
+		for value in ("", "abc", "601", "1 2 3 4 5", "010", "  ", "30\t120"):
+			with self.subTest(value=value):
+				rc, out, calls = _retry_gate(delays=value, compare_json=_compare(0, []), env={"COMPARE_SEQ": "fail,ok"})
+				self.assertEqual(rc, 1)
+				self.assertEqual(_sleeps(calls), [])
+				warning = "PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS ignored (invalid value); not waiting"
+				if value:
+					self.assertIn(warning, out)
+					if value.strip():
+						self.assertNotIn(value.strip(), out.replace(warning, ""))
+				else:
+					self.assertNotIn(warning, out)
+
+	def test_valid_boundaries_are_accepted(self) -> None:
+		rc, out, calls = _retry_gate(delays="0 600", compare_json=_compare(0, []), env={"COMPARE_SEQ": "fail"})
+		self.assertEqual(rc, 1)
+		self.assertEqual(_sleeps(calls), ["SLEEP 0", "SLEEP 600"])
+		self.assertNotIn("ignored (invalid value)", out)
+
+	def test_release_gate_hold_still_wins(self) -> None:
+		env = {"COMPARE_SEQ": "fail,ok", "GATE_RUNS_JSON": json.dumps({"workflow_runs": [_gate_run(1, "in_progress", 5)]})}
+		rc, out, calls = _retry_gate(args=STABLE_ARGS, compare_json=_compare(0, []), env=env)
+		self.assertEqual(rc, 1)
+		self.assertEqual(_sleeps(calls), ["SLEEP 30"])
+		self.assertIn("outcome=release_gate_hold reason=release_gate_active action=defer", out)
+		reads = _gate_reads(calls)
+		self.assertEqual(len(reads), 1)
+		self.assertGreater(calls.index(reads[0]), max(i for i, c in enumerate(calls) if "/compare/" in c))
+
+	def test_no_lease_call_before_last_read(self) -> None:
+		lease = '_merge_lease_gate() { echo "LEASE $*" >> "${CALL_LOG}"; return 0; }\n'
+		rc, out, calls = _retry_gate(compare_json=_compare(0, []), extra=lease, env={"COMPARE_SEQ": "fail,fail,ok"})
+		self.assertEqual(rc, 0, out)
+		lease_idx = [i for i, c in enumerate(calls) if c.startswith("LEASE ")]
+		compare_idx = [i for i, c in enumerate(calls) if "/compare/" in c]
+		self.assertEqual(len(compare_idx), 3)
+		self.assertTrue(lease_idx)
+		self.assertGreater(min(lease_idx), max(compare_idx))
+
+	def test_read_failure_class_logged_without_response_text(self) -> None:
+		secret = '{"message":"SECRET-BODY-do-not-log token=ghp_abc"}'
+		cases = [
+			("gh: Bad Gateway (HTTP 502)\n" + secret, "1", "http_502"),
+			("gh: API rate limit exceeded for installation (HTTP 403)", "1", "rate_limited"),
+			("", "75", "rate_limited"),
+			("Post https://api.github.com/graphql: dial tcp: i/o timeout", "1", "network"),
+			("something odd", "1", "unknown"),
+		]
+		for stderr, read_rc, klass in cases:
+			with self.subTest(klass=klass, stderr=stderr[:20]):
+				rc, out, _ = _retry_gate(delays=None, compare_json=_compare(0, []),
+					env={"COMPARE_SEQ": "fail", "READ_STDERR": stderr, "READ_RC": read_rc})
+				self.assertEqual(rc, 1)
+				self.assertIn(f"MERGE_BASE_FRESHNESS_READ pr=7 read=compare attempt=1 class={klass}", out)
+				self.assertNotIn("SECRET-BODY", out)
+				self.assertNotIn("ghp_abc", out)
+				self.assertNotIn("i/o timeout", out)
+		# A read that succeeded with a body that does not parse.
+		rc, out, _ = _retry_gate(delays=None, compare_json="not json SECRET-BODY")
+		self.assertEqual(rc, 1)
+		self.assertIn("MERGE_BASE_FRESHNESS_READ pr=7 read=compare attempt=1 class=parse", out)
+		self.assertNotIn("SECRET-BODY", out)
+		# The read log goes to stderr, so the gate's stdout stays one word.
+		res = _run(_RETRY_STUBS + f"_pr_base_freshness 7 {HEAD} main", env={"COMPARE_SEQ": "fail", "READ_STDERR": "x (HTTP 500)"})
+		self.assertEqual(res.stdout.strip(), "unknown")
+		self.assertIn("class=http_500", res.stderr)
+
+	def test_only_review_job_scripts_set_retry_delays(self) -> None:
+		assign = re.compile(r"(?<![A-Za-z0-9_])(export\s+)?PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS=")
+		setters: dict[str, int] = {}
+		for root in ("scripts", ".github/workflows", "workflow-templates"):
+			base = REPO_ROOT / root
+			if not base.is_dir():
+				continue
+			for path in sorted(base.rglob("*")):
+				if not path.is_file() or path.suffix not in (".sh", ".yml", ".yaml", ".py", ""):
+					continue
+				try:
+					text = path.read_text(encoding="utf-8")
+				except (UnicodeDecodeError, OSError):
+					continue
+				matches = assign.findall(text)
+				if matches:
+					self.assertNotIn("export", "".join(matches), path)
+					setters[str(path.relative_to(REPO_ROOT))] = len(matches)
+		self.assertEqual(setters, {
+			"scripts/review_autofix_step_deterministic_skip_merge.sh": 4,
+			"scripts/review_enable_auto_merge.sh": 2,
+		})
+		det = (REPO_ROOT / "scripts" / "review_autofix_step_deterministic_skip_merge.sh").read_text(encoding="utf-8")
+		self.assertIn('DET_SKIP_FRESHNESS_UNKNOWN_RETRY_DELAYS="30 120 420"', det)
+		self.assertEqual(det.count('PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS="${DET_SKIP_FRESHNESS_UNKNOWN_RETRY_DELAYS}" '), 4)
+		self.assertNotIn("the review sweep retries)", det)
+		self.assertIn("stall recovery picks the PR up", det)
+		eam = ENABLE_AUTO_MERGE.read_text(encoding="utf-8")
+		self.assertIn('REVIEW_EAM_FRESHNESS_UNKNOWN_RETRY_DELAYS="30 120 420"', eam)
+		self.assertEqual(eam.count('PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS="${REVIEW_EAM_FRESHNESS_UNKNOWN_RETRY_DELAYS}" '), 2)
 
 if __name__ == "__main__":
 	unittest.main()

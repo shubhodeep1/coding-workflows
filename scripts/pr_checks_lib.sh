@@ -3042,6 +3042,26 @@ _pr_wait_for_required_checks()
 #       unknown proceeded, so a failed compare or PR-files read let a PR
 #       merge without re-validating the combined tree).
 #       MERGE_BASE_FRESHNESS_ENABLED=false remains the kill switch.
+#       Issue #12869: a caller may opt in to waiting and reading again after
+#       an `unknown` outcome whose reason is compare_failed, pr_files_failed
+#       or unresolved_head_or_base, through the call-scoped env var
+#       PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS (seconds, space separated,
+#       1 to 4 whole numbers of 0..600; default empty = no wait, the
+#       behaviour before; anything else is ignored with a warning). Every
+#       other outcome leaves the loop at once. The release-gate hold, the
+#       merge lease and the branch update run only after the last read, so
+#       no lease is taken and no update is asked for during a wait. Only the
+#       two review-job merge scripts set it (to `30 120 420`); the poller,
+#       merge train and merge controller loop over many PRs and leave it
+#       unset. After the last try `unknown` still defers.
+#
+# Read failure class (issue #12869): when the compare read or the PR-files
+# read leaves the outcome `unknown`, _pr_base_freshness logs one stderr line
+# (stdout stays one word): `MERGE_BASE_FRESHNESS_READ pr=<n>
+# read=compare|files attempt=<k> class=rate_limited|http_<code>|network|
+# parse|unknown|cache_or_read` (cache_or_read: the run-local cached files
+# read, whose stderr is not kept). Only the fixed class token is logged;
+# the read's stderr and response text never are.
 #
 # API budget (§15): one `compare/{head}...{base}` call plus one paginated
 # `pulls/{n}/files` listing per gated merge, one `pulls/{n}` read when the
@@ -3092,6 +3112,76 @@ _pr_wait_for_required_checks()
 # test_files=<n> no_patch=<n>`. It reads the two documents already loaded
 # (no extra API call) and runs after the MERGE_BASE_FRESHNESS_ENABLED check,
 # so the kill switch turns it off too.
+#
+# Issue #12869: the checked PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS, printed
+# on one line, or nothing (empty or invalid). An invalid value logs one
+# warning to stderr (the raw value is never printed) and acts as empty.
+_pr_base_freshness_unknown_retry_delays()
+{
+	local freshness_delays_raw="${PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS:-}" freshness_delays_tok
+	local -a freshness_delays_toks=()
+	[ -n "${freshness_delays_raw}" ] || return 0
+	if [[ "${freshness_delays_raw}" =~ ^[0-9\ ]+$ ]]; then
+		IFS=' ' read -r -a freshness_delays_toks <<<"${freshness_delays_raw}"
+	fi
+	if [ "${#freshness_delays_toks[@]}" -lt 1 ] || [ "${#freshness_delays_toks[@]}" -gt 4 ]; then
+		echo "::warning::[base-freshness] PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS ignored (invalid value); not waiting" >&2
+		return 0
+	fi
+	for freshness_delays_tok in "${freshness_delays_toks[@]}"; do
+		if ! [[ "${freshness_delays_tok}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || [ "${freshness_delays_tok}" -gt 600 ]; then
+			echo "::warning::[base-freshness] PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS ignored (invalid value); not waiting" >&2
+			return 0
+		fi
+	done
+	printf '%s\n' "${freshness_delays_toks[*]}"
+}
+
+# Issue #12869: one fixed class token for a failed freshness read.
+# $1 the read's exit code, $2 the file holding its stderr (may be empty or
+# /dev/null). Prints nothing taken from the stderr itself.
+_pr_base_freshness_read_class()
+{
+	local freshness_class_rc="${1:-1}" freshness_class_err_file="${2:-}" freshness_class_err=""
+	if [ "${freshness_class_rc}" = "0" ]; then
+		echo "parse"
+		return 0
+	fi
+	if [ -n "${freshness_class_err_file}" ] && [ -f "${freshness_class_err_file}" ]; then
+		freshness_class_err="$(head -c 65536 "${freshness_class_err_file}" 2>/dev/null || true)"
+	fi
+	if [ "${freshness_class_rc}" = "75" ]; then
+		echo "rate_limited"
+		return 0
+	fi
+	if declare -F _is_gh_rate_limit >/dev/null 2>&1; then
+		if _is_gh_rate_limit "${freshness_class_err}"; then
+			echo "rate_limited"
+			return 0
+		fi
+	elif grep -qiE 'rate limit|abuse detection|secondary rate|HTTP 429' <<<"${freshness_class_err}"; then
+		echo "rate_limited"
+		return 0
+	fi
+	if [[ "${freshness_class_err}" =~ HTTP\ ([0-9]{3}) ]]; then
+		echo "http_${BASH_REMATCH[1]}"
+		return 0
+	fi
+	if grep -qiE 'could not resolve|connection (reset|refused)|timed? ?out|i/o timeout|TLS|EOF|network is unreachable' <<<"${freshness_class_err}"; then
+		echo "network"
+		return 0
+	fi
+	echo "unknown"
+}
+
+# Issue #12869: the MERGE_BASE_FRESHNESS_READ line (stderr, so the stdout of
+# _pr_base_freshness stays one word). $1 pr, $2 compare|files, $3 attempt,
+# $4 class token.
+_pr_base_freshness_read_log()
+{
+	echo "MERGE_BASE_FRESHNESS_READ pr=${1:-unknown} read=${2:-unknown} attempt=${3:-1} class=${4:-unknown}" >&2
+}
+
 _pr_base_freshness()
 {
 	local pr_number="$1"
@@ -3153,14 +3243,24 @@ _pr_base_freshness()
 	# extent is unknown and counts as overlap (re-validate rather than
 	# merge blind).
 	local compare_json ahead_by base_files_count
-	compare_json="$(gh_retry _safe_gh_jq "repos/${repo}/compare/${head_sha}...${base_ref}" 2>/dev/null || echo "")"
+	# Issue #12869: keep the read's stderr (never logged) and exit code for
+	# the MERGE_BASE_FRESHNESS_READ class; /dev/null when mktemp fails.
+	local freshness_read_attempt="${PR_BASE_FRESHNESS_READ_ATTEMPT:-1}" freshness_read_err="" freshness_read_rc=0
+	[[ "${freshness_read_attempt}" =~ ^[1-9][0-9]{0,2}$ ]] || freshness_read_attempt=1
+	freshness_read_err="$(mktemp "${TMPDIR:-/tmp}/pr_base_read_err.XXXXXX" 2>/dev/null)" || freshness_read_err=""
+	compare_json="$(gh_retry _safe_gh_jq "repos/${repo}/compare/${head_sha}...${base_ref}" 2>"${freshness_read_err:-/dev/null}")" || freshness_read_rc=$?
 	ahead_by="$(printf '%s' "${compare_json}" | jq -r 'if (type == "object" and (.ahead_by | type) == "number") then .ahead_by else empty end' 2>/dev/null | tail -n1)"
 	if ! [[ "${ahead_by}" =~ ^[0-9]+$ ]]; then
+		_pr_base_freshness_read_log "${pr_number}" compare "${freshness_read_attempt}" \
+			"$(_pr_base_freshness_read_class "${freshness_read_rc}" "${freshness_read_err}")"
+		[ -z "${freshness_read_err}" ] || rm -f "${freshness_read_err}"
 		PR_BASE_FRESHNESS_LAST_REASON="compare_failed"
 		PR_BASE_FRESHNESS_OUTCOME="unknown"
 		echo "unknown"
 		return 0
 	fi
+	[ -z "${freshness_read_err}" ] || rm -f "${freshness_read_err}"
+	freshness_read_err=""
 	PR_BASE_FRESHNESS_BEHIND_BY="${ahead_by}"
 	# The base tip the compare saw: the last listed commit, but only when the
 	# list is complete (GitHub lists at most 250 commits). Used to bind the
@@ -3177,6 +3277,7 @@ _pr_base_freshness()
 	fi
 	base_files_count="$(printf '%s' "${compare_json}" | jq -r 'if (type == "object") then ((.files // []) | length) else empty end' 2>/dev/null | tail -n1)"
 	if ! [[ "${base_files_count}" =~ ^[0-9]+$ ]]; then
+		_pr_base_freshness_read_log "${pr_number}" compare "${freshness_read_attempt}" parse
 		PR_BASE_FRESHNESS_LAST_REASON="compare_failed"
 		PR_BASE_FRESHNESS_OUTCOME="unknown"
 		echo "unknown"
@@ -3202,10 +3303,23 @@ _pr_base_freshness()
 	local freshness_test_reads="" freshness_test_files="0" freshness_test_no_patch="0" freshness_test_scan="failed"
 	# Issue #9928: in the review job (GH_PR_READ_CACHE_JOB set) the files list
 	# comes from the run-local PR read cache, one flat array keyed by head.
+	# Issue #12869: the class a pr_files_failed exit logs. The cached read
+	# runs gh_retry_to_file in a subshell, so its stderr is not kept there.
+	local freshness_files_class="parse"
 	if [ -n "${GH_PR_READ_CACHE_JOB:-}" ] && type gh_pr_cached_read >/dev/null 2>&1; then
 		pr_files_json="$(gh_pr_cached_read files "${repo}" "${pr_number}" "${head_sha}" 2>/dev/null || echo "{}")"
+		freshness_files_class="cache_or_read"
 	else
-		pr_files_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${repo}/pulls/${pr_number}/files?per_page=100" 2>/dev/null || echo "{}")"
+		freshness_read_rc=0
+		freshness_read_err="$(mktemp "${TMPDIR:-/tmp}/pr_base_read_err.XXXXXX" 2>/dev/null)" || freshness_read_err=""
+		pr_files_json="$(gh_retry _safe_gh_jq --paginate --slurp "repos/${repo}/pulls/${pr_number}/files?per_page=100" 2>"${freshness_read_err:-/dev/null}")" || freshness_read_rc=$?
+		if [ "${freshness_read_rc}" != "0" ]; then
+			# Same document as the `|| echo "{}"` form before: stdout, then {}.
+			pr_files_json="${pr_files_json}"$'\n''{}'
+		fi
+		[ "${freshness_read_rc}" = "0" ] || freshness_files_class="$(_pr_base_freshness_read_class "${freshness_read_rc}" "${freshness_read_err}")"
+		[ -z "${freshness_read_err}" ] || rm -f "${freshness_read_err}"
+		freshness_read_err=""
 	fi
 	# Issue #10980: the files list was read for this PR; an unreadable list
 	# (or an early return below) leaves the scan unknown, so the lease wait
@@ -3316,6 +3430,7 @@ _pr_base_freshness()
 	fi
 	rm -f "${tmp_compare}" "${tmp_pr_files}"
 	if [ "${overlap}" = "__invalid__" ] || [ -z "${overlap+x}" ]; then
+		_pr_base_freshness_read_log "${pr_number}" files "${freshness_read_attempt}" "${freshness_files_class}"
 		PR_BASE_FRESHNESS_LAST_REASON="pr_files_failed"
 		PR_BASE_FRESHNESS_OUTCOME="unknown"
 		echo "unknown"
@@ -4100,7 +4215,31 @@ _pr_base_fresh_for_merge()
 	PR_BASE_FRESH_UPDATE_OUTCOME=""
 	# Run in this shell (no command substitution) so the side-channel
 	# variables survive for the log line and the update call.
+	# Issue #12869: a caller that sets PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS
+	# waits and reads again after an `unknown` outcome from a failed read
+	# (compare_failed, pr_files_failed, unresolved_head_or_base). Every other
+	# outcome leaves the loop at once. The release-gate hold, the lease gate
+	# and the branch update below run only after the last read.
+	local freshness_retry_text="" freshness_retry_index=0 freshness_retry_total freshness_retry_delay
+	local -a freshness_retry_list=()
+	freshness_retry_text="$(_pr_base_freshness_unknown_retry_delays)"
+	[ -z "${freshness_retry_text}" ] || IFS=' ' read -r -a freshness_retry_list <<<"${freshness_retry_text}"
+	freshness_retry_total=$(( ${#freshness_retry_list[@]} + 1 ))
+	PR_BASE_FRESHNESS_READ_ATTEMPT=1
 	_pr_base_freshness "${pr_number}" "${head_sha}" "${base_ref}" >/dev/null
+	while [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "unknown" ] && [ "${freshness_retry_index}" -lt "${#freshness_retry_list[@]}" ]; do
+		case "${PR_BASE_FRESHNESS_LAST_REASON:-}" in
+			compare_failed|pr_files_failed|unresolved_head_or_base) ;;
+			*) break ;;
+		esac
+		freshness_retry_delay="${freshness_retry_list[${freshness_retry_index}]}"
+		freshness_retry_index=$(( freshness_retry_index + 1 ))
+		echo "  [base-freshness] PR #${pr_number}: could not verify the base (${PR_BASE_FRESHNESS_LAST_REASON}); checking again in ${freshness_retry_delay}s (attempt $(( freshness_retry_index + 1 )) of ${freshness_retry_total})."
+		sleep "${freshness_retry_delay}" || true
+		PR_BASE_FRESHNESS_READ_ATTEMPT=$(( freshness_retry_index + 1 ))
+		_pr_base_freshness "${pr_number}" "${head_sha}" "${base_ref}" >/dev/null
+	done
+	unset PR_BASE_FRESHNESS_READ_ATTEMPT
 	# Release-gate merge hold (issue #10344): before any branch update or
 	# lease call, so a held PR gets neither while the gate runs.
 	if _pr_release_gate_merge_hold "${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${pr_number}" \
