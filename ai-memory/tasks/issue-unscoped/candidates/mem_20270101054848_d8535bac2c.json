@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/check_triage_resolution.py:1445-1465 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The workflow-run path in _new_head_check_state checks every matching run for the new head and returns a non-success conclusion as soon as any run failed, so an earlier failed run overrides a later successful or still-running run of the same workflow on the same head.\n  WHY: When the Actions API lists multiple runs of the workflow for that SHA (for example after a manual dispatch), an earlier failure followed by a passing or pending run makes the helper return new_head_check_failure, and the implement step then opens a PR even though the latest check passed or is still running, which recreates the duplicate-PR behavior this change is meant to prevent (source severity MAJOR, mapped to high; no other reviewer flagged it, and anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash reported CORRECTNESS & LOGIC as NONE).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) | scripts/check_triage_resolution.py, _new_head_check_state, the two total_count guards (check-run branch and workflow-run branch) | HARDENING_RISK_SCORE: 1\n  PROBLEM: isinstance(total, int) also accepts True/False; GitHub always returns an integer total_count, so this is not a runtime defect.\n  WHY: suggested minimal fix: use isinstance(total, int) and not isinstance(total, bool) in both guards; estimated lines changed: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) | scripts/check_triage_resolution.py, `_new_head_check_state`, the two `isinstance(total, int)` guards | HARDENING_RISK_SCORE: 1\n  PROBLEM: `isinstance(True, int)` is true, so a boolean `total_count` would pass the guard; GitHub always returns an integer there, so this cannot happen in practice.\n  WHY: suggested minimal fix: add `and not isinstance(total, bool)` to both guards; estimated lines changed: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/check_triage_resolution.py:_new_head_check_state, lines 1445 and 1453-1465 | severity=MAJOR | confidence=4\n  PROBLEM: The workflow-run path evaluates every matching run for the new head and immediately returns a non-success conclusion if any run failed, so a prior failed run overrides a later successful or still-running run of the same workflow on the same head.\n  WHY: When the Actions API lists multiple runs of the workflow for that SHA (e.g. after a manual dispatch), an earlier failure followed by a passing or pending run makes the helper return new_head_check_failure, and the implement step opens a PR even though the latest check passed or is still running, recreating the duplicate-PR behavior this change is meant to prevent.\n- HARDENING_SUGGESTION (not a finding) | scripts/check_triage_resolution.py, _new_head_check_state, lines 1443 and 1435 | HARDENING_RISK_SCORE: 1\n  PROBLEM: isinstance(total, int) accepts bool values, so a malformed total_count of true can pass the completeness check when the response contains at least one item.\n  WHY: Suggested minimal fix: Require type(total) is int in both total_count guards; Estimated lines changed: 2\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) | scripts/check_triage_resolution.py, `_new_head_check_state`, lines 1435 and 1443 (both `total_count` guards) | HARDENING_RISK_SCORE: 1\n  PROBLEM: `payload.get(\"total_count\")` accepts `True`/`False` because `isinstance(True, int)` is true; a boolean `total_count` would pass the truncation guard.\n  WHY: suggested minimal fix: use `isinstance(total, int) and not isinstance(total, bool)` in both guards; estimated lines changed: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "84d9fd39046cf1f71f0ae6e85e437a3674452705401be513f6a8af4b96e4d0cd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12768,
+    "run_id": "53095276289",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53095276289",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101054848_d8535bac2c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12768,
+    "run_id": "53095276289"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T05:48:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
