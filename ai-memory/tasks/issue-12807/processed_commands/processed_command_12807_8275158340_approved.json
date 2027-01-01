@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12807_8275158340_approved",
   "issue_number": 12807,
   "metadata": {
+    "branch": "ai/issue-12807",
+    "changed_files": [
+      "changelog.d/12807-audit-private-item-metadata.md",
+      "prompts/mode-issue-pr-audit.txt",
+      "scripts/issue_pr_audit.py",
+      "tests/test_issue_pr_audit.py"
+    ],
+    "issue_number": 12807,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12807",
+    "pr_number": 12811,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12811",
+    "run_attempt": "1",
+    "run_id": "53102548697",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53102548697"
   },
   "run_attempt": 1,
   "run_id": "53102548697",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2027-01-01T06:48:35Z",
+  "status": "completed",
+  "timestamp": "2027-01-01T07:06:37Z",
   "workflow": "implement"
 }
