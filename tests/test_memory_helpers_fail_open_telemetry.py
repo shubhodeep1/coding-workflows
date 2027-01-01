@@ -432,6 +432,16 @@ def _run_force_tick_clone_with_stderr(tmp_path, fn, clone_stderr, *, extra_prelu
 		("fatal: write error: No space left on device\n", "disk"),
 		("fatal: error processing shallow info: 4\n", "shallow"),
 		("weird failure\n", "other"),
+		# Issue #12853: phrases that used to fall through to "other".
+		("fatal: could not read Password for 'https://x-access-token@github.com': terminal prompts disabled\n", "auth"),
+		("fatal: terminal prompts disabled\n", "auth"),
+		("fatal: remote error: upload-pack: not our ref deadbeef\n", "ref"),
+		("fatal: couldn't find remote ref refs/heads/ai-memory\n", "ref"),
+		("fatal: invalid refspec 'x'\n", "ref"),
+		("fatal: could not create work tree dir '/x': Permission denied\n", "local_fs"),
+		("error: unable to write file: Permission denied\n", "local_fs"),
+		("fatal: could not create work tree dir '/x': No such file or directory\n", "local_fs"),
+		("fatal: destination path '/x' already exists and is not an empty directory.\n", "local_fs"),
 	],
 )
 def test_force_tick_clone_detail_token(tmp_path, fn, clone_stderr, token):
@@ -449,6 +459,42 @@ def test_force_tick_clone_detail_token(tmp_path, fn, clone_stderr, token):
 	assert f"{op} failed to clone" in proc.stderr
 	# Both the clone tmp_dir and the stderr capture file are removed.
 	assert list((tmp_path / "tmp").iterdir()) == []
+
+
+# First match wins: none, auth, not_found, ref, network, disk, local_fs,
+# shallow, other.
+@pytest.mark.parametrize("fn", sorted(FORCE_TICK_FUNCTIONS))
+@pytest.mark.parametrize(
+	("clone_stderr", "token"),
+	[
+		("fatal: early EOF\nerror: unable to write file: Permission denied\n", "network"),
+		("fatal: invalid refspec 'x'\nfatal: terminal prompts disabled\n", "auth"),
+		("fatal: couldn't find remote ref refs/heads/x\nfatal: early EOF\n", "ref"),
+		("fatal: error processing shallow info\nfatal: could not create work tree dir '/x'\n", "local_fs"),
+	],
+)
+def test_force_tick_clone_detail_order(tmp_path, fn, clone_stderr, token):
+	op = FORCE_TICK_FUNCTIONS[fn]
+	proc, telemetry = _run_force_tick_clone_with_stderr(tmp_path, fn, clone_stderr)
+
+	assert proc.returncode == 0, proc.stderr
+	assert "RC=0" in proc.stdout
+	_, data = _single_force_tick_failure(telemetry, op)
+	assert data["clone_detail"] == token
+	assert list((tmp_path / "tmp").iterdir()) == []
+
+
+def test_force_tick_clone_detail_allowlists_pass_new_tokens():
+	# The inner clone helper and the get/put failure paths each re-check the
+	# token against an allowlist `case`; a block missing a new token would
+	# rewrite it to "other".
+	case_line_re = re.compile(r"^\s*none\|auth\|not_found\|[a-z_|]*\|unavailable\)\s*$")
+	lines = [line for line in HELPERS.read_text(encoding="utf-8").splitlines() if case_line_re.match(line)]
+	assert len(lines) == 3, lines
+	for line in lines:
+		tokens = line.strip().rstrip(")").split("|")
+		assert "ref" in tokens, line
+		assert "local_fs" in tokens, line
 
 
 @pytest.mark.parametrize("fn", sorted(FORCE_TICK_FUNCTIONS))
