@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:1112-1113 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: `body_markers=False` does not stop the `ai-orchestrator-provenance` body check, so an untrusted body containing that text is categorized as `orchestrator` (Line or code reference: creating_automation checks `ai-orchestrator-provenance` in the body at lines 1112-1113; `_digest_item` calls it with `body_markers=False` at line 2588, and redacted rendering emits the resulting category at lines 2627-2630.)\n  WHY: A private item with no other orchestrator indicators is rendered with `creating automation: orchestrator` only because of its body text, and the audit model can then wrongly attribute the item's creation to the orchestrator; source severity MAJOR, mapped to high; anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash reported no findings and said body markers are excluded for redacted entries.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_pr_audit.py:1112-1113 | severity=MAJOR | confidence=4\n  Line or code reference: creating_automation checks `ai-orchestrator-provenance` in the body at lines 1112-1113; `_digest_item` calls it with `body_markers=False` at line 2588, and redacted rendering emits the resulting category at lines 2627-2630.\n  PROBLEM: `body_markers=False` does not prevent the `ai-orchestrator-provenance` body check. An untrusted body containing that text is categorized as `orchestrator`.\n  WHY: A private item without other orchestrator indicators is rendered with `creating automation: orchestrator` solely because its body contains the marker text. The audit model receives that category as metadata and can incorrectly attribute the item's creation to the orchestrator.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d302549c5b6a9d827607a5abc75ab465af203c1a0ae64e8d5eb7ac98122de9c7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12811,
+    "run_id": "53107041215",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53107041215",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101074628_6546b0f31a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12811,
+    "run_id": "53107041215"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T07:46:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
