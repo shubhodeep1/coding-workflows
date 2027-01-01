@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Fixes to checkout credentials, checkout path handling and support-ref pinning were made by editing the affected workflow YAML and extending these tests. The tests scan all workflows. When a plan touches `actions/checkout` steps, it should list these tests in scope, and the parser must handle variants such as `path: ./`.",
+  "fingerprint": "4621236967c7cbb911d98f04e02b30a2a3c689a2e1946b04b05e0ecadb5ee8ca",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53079363515",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53079363515",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12743",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12744",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12747",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12750",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12751",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12745",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12746",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12748",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12752",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12753"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101030443_c2bcd68c65",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Workflow hardening is enforced with repo-wide static tests, such as tests/test_workflow_checkout_credentials.py, tests/test_workflow_integrity.py and tests/test_workflow_support_ref_follows_pin.py.",
+  "timestamps": {
+    "created_at": "2027-01-01T03:04:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
