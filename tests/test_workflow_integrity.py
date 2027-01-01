@@ -7,9 +7,11 @@ git repositories.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -663,3 +665,188 @@ def test_check_failure_triage_trim_keeps_upload_action() -> None:
 	assert "! -name claude-pool-token ! -name upload-web-egress-records -exec rm -rf {} +" in trim
 	assert "! -name upload-web-egress-records -exec rm -rf {} +" in trim.split("elif ", 1)[1]
 	assert "[ ! -L .codex-workflow-src/.github/actions/upload-web-egress-records ]" in trim
+
+
+# ── Consumer tree fetch transport retry (#12751) ─────────────────────────
+
+CONSUMER_HEAD_FETCH_LINE = 'consumer_fetch "${HEAD_SHA}" || error_out head_fetch_failed'
+CONSUMER_FETCH_CALLERS = (
+	CONSUMER_HEAD_FETCH_LINE,
+	'elif ! consumer_fetch "${MERGE_BASE_SHA}"; then',
+	'elif ! consumer_fetch "${BASE_SHA}" || ! python3 -I "${INTEGRITY_PY}" extract "${REPO_DIR}" "${BASE_SHA}" "${WORK}/base_tip" >/dev/null; then',
+	'elif [ -z "${BASE_SHA}" ] || ! consumer_fetch "${BASE_SHA}"; then',
+	'if consumer_fetch "refs/heads/${DEFAULT_BRANCH}"; then',
+)
+
+CONSUMER_GIT_STUB = r"""#!/usr/bin/env bash
+while :; do
+  case "${1:-}" in
+    -c|-C) shift 2 ;;
+    *) break ;;
+  esac
+done
+sub="${1:-}"
+case "$sub" in
+  init) exit 0 ;;
+  fetch)
+    echo fetch >> "${CONSUMER_STUB_STATE}/calls.log"
+    case "${CONSUMER_STUB_FETCH_MODE:-}" in
+      missing) echo "fatal: remote error: upload-pack: not our ref ${!#}" >&2; exit 128 ;;
+      forbidden) echo "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403" >&2; exit 128 ;;
+      auth) echo "fatal: Authentication failed for 'https://github.com/o/r.git/'" >&2; exit 128 ;;
+    esac
+    f="${CONSUMER_STUB_STATE}/fetch_fails"
+    n="$(cat "$f" 2>/dev/null || echo "${CONSUMER_STUB_FETCH_FAILS:-0}")"
+    if [ "$n" -gt 0 ]; then
+      echo $((n - 1)) > "$f"
+      echo "fatal: unable to access 'https://github.com/o/r.git/': GnuTLS, handshake failed" >&2
+      exit 128
+    fi
+    echo 0 > "$f"
+    exit 0 ;;
+  *) echo "unexpected git $sub" >&2; exit 2 ;;
+esac
+"""
+
+CONSUMER_SLEEP_STUB = """#!/usr/bin/env bash
+echo "$1" >> "${SLEEP_LOG}"
+"""
+
+
+def _trees_run() -> str:
+	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	return next(step for step in workflow["jobs"]["integrity"]["steps"] if step.get("id") == "trees")["run"]
+
+
+def _trees_head_fetch_script(driver: str = "") -> str:
+	run = _trees_run()
+	assert run.splitlines()[0] == "set -euo pipefail"
+	assert run.count(CONSUMER_HEAD_FETCH_LINE) == 1
+	end = run.index(CONSUMER_HEAD_FETCH_LINE) + len(CONSUMER_HEAD_FETCH_LINE)
+	return run[:end] + "\n" + (driver + "\n" if driver else "") + "echo HEAD_FETCH_OK\n"
+
+
+def _run_consumer_fetch(tmp_path: Path, driver: str = "", **stub_env: str):
+	if not shutil.which("bash"):
+		pytest.skip("bash is required")
+	stubs = tmp_path / "bin"
+	stubs.mkdir()
+	(stubs / "git").write_text(CONSUMER_GIT_STUB, encoding="utf-8")
+	(stubs / "sleep").write_text(CONSUMER_SLEEP_STUB, encoding="utf-8")
+	for stub in stubs.iterdir():
+		stub.chmod(0o755)
+	state = tmp_path / "state"
+	state.mkdir()
+	work = tmp_path / "work"
+	work.mkdir()
+	gh_output = tmp_path / "github_output"
+	gh_output.write_text("", encoding="utf-8")
+	script = tmp_path / "trees.sh"
+	script.write_text(_trees_head_fetch_script(driver), encoding="utf-8")
+	env = dict(os.environ)
+	env.update({
+		"PATH": f"{stubs}{os.pathsep}{os.environ.get('PATH', '')}",
+		"CONSUMER_STUB_STATE": str(state),
+		"SLEEP_LOG": str(tmp_path / "sleep.log"),
+		"GITHUB_OUTPUT": str(gh_output),
+		"GITHUB_REPOSITORY": "o/r",
+		"GH_TOKEN": "SECRETTOKEN",
+		"WORK": str(work),
+		"MODE": "pull_request",
+		"HEAD_SHA": RELEASE_SHA,
+		"BASE_SHA": OTHER_SHA,
+		"DEFAULT_BRANCH": "main",
+		**stub_env,
+	})
+	result = subprocess.run(["bash", str(script)], cwd=work, env=env, capture_output=True, text=True, timeout=60)
+	sleep_log = tmp_path / "sleep.log"
+	sleeps = sleep_log.read_text(encoding="utf-8").split() if sleep_log.exists() else []
+	calls_log = state / "calls.log"
+	calls = calls_log.read_text(encoding="utf-8").split() if calls_log.exists() else []
+	return result, sleeps, calls, gh_output.read_text(encoding="utf-8")
+
+
+def _retry_lines(stderr: str) -> list:
+	return [line for line in stderr.splitlines() if line.startswith("WORKFLOW_INTEGRITY_RETRY")]
+
+
+def test_consumer_fetch_recovers_one_transport_failure(tmp_path) -> None:
+	result, sleeps, calls, _ = _run_consumer_fetch(tmp_path, CONSUMER_STUB_FETCH_FAILS="1")
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "HEAD_FETCH_OK" in result.stdout
+	assert sleeps == ["5"]
+	assert calls == ["fetch", "fetch"]
+	assert _retry_lines(result.stderr) == ["WORKFLOW_INTEGRITY_RETRY call=consumer_fetch attempt=2"]
+
+
+def test_consumer_fetch_three_transport_failures_keep_head_fetch_failed(tmp_path) -> None:
+	result, sleeps, calls, gh_output = _run_consumer_fetch(tmp_path, CONSUMER_STUB_FETCH_FAILS="9")
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "HEAD_FETCH_OK" not in result.stdout
+	assert "::error::WORKFLOW_INTEGRITY outcome=error reason=head_fetch_failed" in result.stdout
+	assert "outcome=error" in gh_output.splitlines()
+	assert "reason=head_fetch_failed" in gh_output.splitlines()
+	assert sleeps == ["5", "15"]
+	assert calls == ["fetch", "fetch", "fetch"]
+	assert _retry_lines(result.stderr) == [
+		"WORKFLOW_INTEGRITY_RETRY call=consumer_fetch attempt=2",
+		"WORKFLOW_INTEGRITY_RETRY call=consumer_fetch attempt=3",
+	]
+
+
+@pytest.mark.parametrize("mode", ["missing", "forbidden", "auth"])
+def test_consumer_fetch_permanent_error_fails_on_first_attempt(tmp_path, mode) -> None:
+	result, sleeps, calls, gh_output = _run_consumer_fetch(tmp_path, CONSUMER_STUB_FETCH_MODE=mode)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "::error::WORKFLOW_INTEGRITY outcome=error reason=head_fetch_failed" in result.stdout
+	assert "reason=head_fetch_failed" in gh_output.splitlines()
+	assert calls == ["fetch"]
+	assert sleeps == []
+	assert _retry_lines(result.stderr) == []
+
+
+def test_consumer_fetch_logs_git_error_without_auth_header(tmp_path) -> None:
+	result, _sleeps, _calls, gh_output = _run_consumer_fetch(tmp_path, CONSUMER_STUB_FETCH_FAILS="9")
+	assert "GnuTLS, handshake failed" in result.stderr
+	header = base64.b64encode(b"x-access-token:SECRETTOKEN").decode()
+	for text in (result.stdout, result.stderr, gh_output):
+		assert "SECRETTOKEN" not in text
+		assert header not in text
+		assert "extraheader" not in text
+
+
+def test_consumer_fetch_returns_only_zero_or_one(tmp_path) -> None:
+	driver = 'if consumer_fetch "${BASE_SHA}"; then echo rc=0; else echo rc=$?; fi'
+	# The head fetch succeeds; every later fetch fails (exit 128 from git).
+	result, _sleeps, calls, _ = _run_consumer_fetch(
+		tmp_path,
+		driver=driver.replace("if consumer_fetch", 'echo 9 > "${CONSUMER_STUB_STATE}/fetch_fails"; if consumer_fetch'),
+	)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "rc=1" in result.stdout.splitlines()
+	assert "rc=128" not in result.stdout
+	assert calls == ["fetch", "fetch", "fetch", "fetch"]
+
+
+def test_consumer_fetch_retry_pattern_matches_release_fetch() -> None:
+	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	steps = {step.get("id"): step for step in workflow["jobs"]["integrity"]["steps"]}
+	trees = steps["trees"]["run"]
+	fetch = steps["fetch"]["run"]
+	ours = re.search(r"^CONSUMER_FETCH_MISSING_REF_RE=(.+)$", trees, re.M)
+	theirs = re.search(r"^INTEGRITY_MISSING_REF_RE=(.+)$", fetch, re.M)
+	assert ours and theirs
+	assert ours.group(1) == theirs.group(1)
+	assert re.search(r"^CONSUMER_FETCH_RETRY_WAITS=\(5 15\)$", trees, re.M)
+	assert re.search(r"^INTEGRITY_GIT_RETRY_WAITS=\(5 15\)$", fetch, re.M)
+	body = trees[trees.index("consumer_fetch() {"):]
+	body = body[:body.index("\n}\n")]
+	assert "2>/dev/null" not in body.replace('"${CONSUMER_FETCH_ERR}" 2>/dev/null', "")
+	assert "call=consumer_fetch" in body
+	assert '"$@"' not in body and "set -x" not in trees
+	assert "return 0" in body and "return 1" in body
+	for caller in CONSUMER_FETCH_CALLERS:
+		assert trees.count(caller) == 1, caller
+	# The release fetch step keeps its own names (#12751 item 5).
+	for name in ("integrity_git_retry()", "INTEGRITY_GIT_ERR=", "call=${igr_call}"):
+		assert name in fetch, name
