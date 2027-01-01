@@ -3340,7 +3340,11 @@ _pr_base_freshness()
 	fi
 	printf '%s' "${compare_json}" > "${tmp_compare}"
 	printf '%s' "${pr_files_json}" > "${tmp_pr_files}"
-	overlap="$(jq -n -r --slurpfile compare "${tmp_compare}" --slurpfile pr_files "${tmp_pr_files}" '
+	# Issue #12869: keep jq's exit status (a pipe into `tail` hid it). A
+	# files body that does not parse is `__invalid__` (pr_files_failed,
+	# retried and logged), never an empty overlap that reads as clean.
+	local freshness_overlap_out=""
+	if freshness_overlap_out="$(jq -n -r --slurpfile compare "${tmp_compare}" --slurpfile pr_files "${tmp_pr_files}" '
 		def names: [ .[]? | select(type == "object") | (.filename // empty), (.previous_filename // empty) ];
 		(($compare[0].files // []) | names) as $base_paths
 		| ($pr_files[0]
@@ -3349,7 +3353,11 @@ _pr_base_freshness()
 		| if $pr_paths == null then "__invalid__"
 		  elif ($pr_files[0] | [ .[]? | if type == "array" then .[] else . end ] | length) >= 3000 then "__capped__"
 		  else ([ $base_paths[] | select(. as $p | $pr_paths | index($p)) ] | unique | join(",")) end
-	' 2>/dev/null | tail -n1)"
+	' 2>/dev/null)"; then
+		overlap="$(tail -n1 <<<"${freshness_overlap_out}")"
+	else
+		overlap="__invalid__"
+	fi
 	if [ "${overlap}" != "__invalid__" ] && [ "${overlap}" != "__capped__" ]; then
 		# Phase 4: with the soft class on, a path holding CR/LF (or a name
 		# that is not a string) makes the cached list `*` (overlaps every
@@ -4225,7 +4233,9 @@ _pr_base_fresh_for_merge()
 	freshness_retry_text="$(_pr_base_freshness_unknown_retry_delays)"
 	[ -z "${freshness_retry_text}" ] || IFS=' ' read -r -a freshness_retry_list <<<"${freshness_retry_text}"
 	freshness_retry_total=$(( ${#freshness_retry_list[@]} + 1 ))
-	PR_BASE_FRESHNESS_READ_ATTEMPT=1
+	# Function-local (dynamic scope reaches _pr_base_freshness), so it
+	# never leaks to or overwrites a value in the calling shell.
+	local PR_BASE_FRESHNESS_READ_ATTEMPT=1
 	_pr_base_freshness "${pr_number}" "${head_sha}" "${base_ref}" >/dev/null
 	while [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "unknown" ] && [ "${freshness_retry_index}" -lt "${#freshness_retry_list[@]}" ]; do
 		case "${PR_BASE_FRESHNESS_LAST_REASON:-}" in
@@ -4239,7 +4249,6 @@ _pr_base_fresh_for_merge()
 		PR_BASE_FRESHNESS_READ_ATTEMPT=$(( freshness_retry_index + 1 ))
 		_pr_base_freshness "${pr_number}" "${head_sha}" "${base_ref}" >/dev/null
 	done
-	unset PR_BASE_FRESHNESS_READ_ATTEMPT
 	# Release-gate merge hold (issue #10344): before any branch update or
 	# lease call, so a held PR gets neither while the gate runs.
 	if _pr_release_gate_merge_hold "${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${pr_number}" \

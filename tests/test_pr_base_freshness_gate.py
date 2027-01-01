@@ -2080,6 +2080,17 @@ gh_pr_cached_read() {
 		res = _run(_RETRY_STUBS + f"_pr_base_freshness 7 {HEAD} main", env={"COMPARE_SEQ": "fail", "READ_STDERR": "x (HTTP 500)"})
 		self.assertEqual(res.stdout.strip(), "unknown")
 		self.assertIn("class=http_500", res.stderr)
+		for suffix in (".compare", ".files"):
+			(Path(os.environ.get("TMPDIR", "/tmp")) / f"pr_base_freshness_calls_{os.getpid()}.log{suffix}").unlink(missing_ok=True)
+
+	def test_unparsable_files_body_is_unknown_not_clean(self) -> None:
+		# A files read that exits 0 with a body jq cannot parse must not read
+		# as an empty overlap (clean): it is pr_files_failed, logged as parse.
+		rc, out, calls = _retry_gate(delays=None, compare_json=_compare(2, ["docs/x.md"]), pr_files_json="[{not json")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=unknown reason=pr_files_failed action=defer", out)
+		self.assertNotIn("outcome=clean", out)
+		self.assertIn("MERGE_BASE_FRESHNESS_READ pr=7 read=files attempt=1 class=parse", out)
 
 	def test_only_review_job_scripts_set_retry_delays(self) -> None:
 		assign = re.compile(r"(?<![A-Za-z0-9_])(export\s+)?PR_BASE_FRESHNESS_UNKNOWN_RETRY_DELAYS=")
