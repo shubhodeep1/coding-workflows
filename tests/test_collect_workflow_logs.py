@@ -15,6 +15,8 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 COLLECTOR_PATH = REPO_ROOT / "scripts" / "collect_workflow_logs.py"
@@ -24,6 +26,14 @@ spec = importlib.util.spec_from_file_location("collect_workflow_logs", COLLECTOR
 assert spec is not None and spec.loader is not None
 collector = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(collector)
+
+
+@pytest.fixture(autouse=True)
+def _collector_gh_reserve_floor_off(monkeypatch):
+	# The PAT reserve floor reads GET /rate_limit through a real gh call;
+	# keep it off so in-process main() tests never spawn one. The
+	# COLLECTOR_GH_RESERVE tests set their own value with patch.dict.
+	monkeypatch.setenv("COLLECTOR_GH_RESERVE_CALLS", "0")
 
 
 def _write_exec(path: Path, body: str) -> None:
@@ -9593,7 +9603,329 @@ def test_main_claude_cost_by_step_on_trusted_run_only():
 			assert report["runs"][0]["claude_cost_by_step"] == expected
 
 
+# --- COLLECTOR_GH_RESERVE: PAT reserve floor (workflow-optimization-2027-01-01, Refs #12791) ---
+
+
+def _reserve_success_runs() -> list[dict]:
+	return [
+		_slow_jobs_live_run(1, 400, conclusion="failure"),
+		_slow_jobs_live_run(2, 350, conclusion="cancelled"),
+	] + [
+		# 13 successes: SLOW_RUNS_PER_REPO (10) land in the notable slow
+		# bucket, the rest are candidates for the sampled-success slot and
+		# the export-only "recent" category.
+		_slow_jobs_live_run(run_id, 1000 - (run_id - 10) * 50)
+		for run_id in range(11, 24)
+	]
+
+
+def _run_reserve_main(reserve_env: str | None, rate_limit):
+	"""Run main() with patched fetchers. rate_limit is a payload dict or an Exception to raise."""
+	runs = _reserve_success_runs()
+	jobs_calls: list[int] = []
+	log_fetches: list[int] = []
+	rate_limit_calls: list[str] = []
+	orig = (
+		collector._cache_read_context,
+		collector._cache_write_context,
+		collector.list_runs_for_repo,
+		collector.list_jobs_for_run,
+		collector._fetch_run_log_archive,
+		collector.gh_api_json,
+	)
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		jobs_calls.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	def fake_fetch_run_log_archive(repo: str, run_id: int, **kwargs: object):
+		cache = kwargs.get("cache")
+		if isinstance(cache, dict) and (repo, run_id) in cache:
+			return cache[(repo, run_id)]
+		log_fetches.append(run_id)
+		buffer = io.BytesIO()
+		with zipfile.ZipFile(buffer, "w") as archive:
+			archive.writestr("1_build.txt", f"log for {run_id}\n")
+		payload = buffer.getvalue()
+		if isinstance(cache, dict):
+			cache[(repo, run_id)] = payload
+		return payload
+
+	def fake_gh_api_json(endpoint: str, **kwargs: object):
+		if endpoint == "rate_limit":
+			rate_limit_calls.append(endpoint)
+			if isinstance(rate_limit, Exception):
+				raise rate_limit
+			return json.loads(json.dumps(rate_limit))
+		return {}
+
+	collector._cache_read_context = lambda **_: ({"schema_version": "v1", "repositories": {}}, None, None)
+	collector._cache_write_context = lambda **_: True
+	collector.list_runs_for_repo = lambda *a, **k: (runs, False, {"not_modified": False, "etag": None, "status_code": 200})
+	collector.list_jobs_for_run = fake_list_jobs
+	collector._fetch_run_log_archive = fake_fetch_run_log_archive
+	collector.gh_api_json = fake_gh_api_json
+	stderr = io.StringIO()
+	env_update = {} if reserve_env is None else {"COLLECTOR_GH_RESERVE_CALLS": reserve_env}
+	try:
+		with patch.dict(os.environ, env_update):
+			if reserve_env is None:
+				os.environ.pop("COLLECTOR_GH_RESERVE_CALLS", None)
+			with tempfile.TemporaryDirectory(prefix="collector-gh-reserve-test-") as td:
+				report_file = Path(td) / "report.json"
+				with patch("sys.stderr", stderr):
+					rc = collector.main([
+						"--repo", "owner/repo", "--since", "2026-04-01T00:00:00Z",
+						"--max-log-runs", "10", "--success-sample-rate", "1",
+						"--slow-jobs-max", "2",
+						"--log-output-dir", str(Path(td) / "logs"),
+						"--output", str(report_file),
+					])
+				report = json.loads(report_file.read_text(encoding="utf-8"))
+	finally:
+		(
+			collector._cache_read_context,
+			collector._cache_write_context,
+			collector.list_runs_for_repo,
+			collector.list_jobs_for_run,
+			collector._fetch_run_log_archive,
+			collector.gh_api_json,
+		) = orig
+	return {
+		"rc": rc,
+		"report": report,
+		"jobs_calls": jobs_calls,
+		"log_fetches": log_fetches,
+		"rate_limit_calls": rate_limit_calls,
+		"stderr": stderr.getvalue(),
+	}
+
+
+def _reserve_row_statuses(result: dict) -> dict:
+	return {
+		row["run_id"]: (row.get("jobs_fetch_status"), row.get("log_download_status"))
+		for row in result["report"]["runs"]
+	}
+
+
+def _reserve_lines(result: dict) -> list[str]:
+	return [line for line in result["stderr"].splitlines() if line.startswith("COLLECTOR_GH_RESERVE ")]
+
+
+def _assert_reserve_unchanged(result: dict, baseline: dict) -> None:
+	assert result["rc"] == baseline["rc"] == 0
+	assert result["jobs_calls"] == baseline["jobs_calls"]
+	assert sorted(result["log_fetches"]) == sorted(baseline["log_fetches"])
+	assert _reserve_row_statuses(result) == _reserve_row_statuses(baseline)
+	for status in _reserve_row_statuses(result).values():
+		assert "skipped_budget_reserve" not in status
+
+
+def test_collector_gh_reserve_below_skips_optional_fetches_keeps_failure_jobs():
+	result = _run_reserve_main("1000", {"resources": {"core": {"remaining": 5}}})
+	assert result["rc"] == 0
+	assert result["rate_limit_calls"] == ["rate_limit"]
+	assert _reserve_lines(result) == ["COLLECTOR_GH_RESERVE outcome=below_reserve remaining=5 reserve=1000"]
+	# Required jobs fetches for failed and cancelled runs still run; no
+	# optional slow-run jobs call is made for the successes.
+	assert result["jobs_calls"] == [1, 2]
+	statuses = _reserve_row_statuses(result)
+	assert statuses[1][0] == "success"
+	assert statuses[2][0] == "success"
+	slow_skipped = sorted(run_id for run_id, status in statuses.items() if status[0] == "skipped_budget_reserve")
+	assert slow_skipped == [11, 12]
+	assert statuses[13][0] == "not_required"
+	assert "COLLECT_SLOW_JOBS fetched=0 failed=0 max=2" in result["stderr"]
+	# The notable failure log is downloaded; every skipped log was never fetched.
+	assert 1 in result["log_fetches"]
+	log_skipped = [run_id for run_id, status in statuses.items() if status[1] == "skipped_budget_reserve"]
+	assert log_skipped, statuses
+	assert not set(log_skipped) & set(result["log_fetches"])
+	assert all(run_id >= 11 for run_id in log_skipped)
+	# Failed and cancelled runs are never budget-skipped.
+	assert statuses[1][1] != "skipped_budget_reserve" and statuses[2][1] != "skipped_budget_reserve"
+	for run_id in range(11, 24):
+		assert (run_id in result["log_fetches"]) != (statuses[run_id][1] == "skipped_budget_reserve")
+
+
+def test_collector_gh_reserve_at_or_above_unchanged():
+	baseline = _run_reserve_main("0", {"resources": {"core": {"remaining": 5}}})
+	assert baseline["rate_limit_calls"] == []
+	for remaining in (1000, 5000):
+		result = _run_reserve_main("1000", {"resources": {"core": {"remaining": remaining}}})
+		_assert_reserve_unchanged(result, baseline)
+		assert _reserve_lines(result) == [f"COLLECTOR_GH_RESERVE outcome=ok remaining={remaining} reserve=1000"]
+	assert 11 in baseline["jobs_calls"] and 12 in baseline["jobs_calls"]
+
+
+def test_collector_gh_reserve_unreadable_rate_limit_unchanged():
+	baseline = _run_reserve_main("0", {})
+	for rate_limit in (
+		RuntimeError("gh api failed for rate_limit (exit=1): boom"),
+		{},
+		{"resources": {"core": {"remaining": "x"}}},
+		{"resources": {"core": {"remaining": True}}},
+		{"resources": {"core": {"remaining": -1}}},
+	):
+		result = _run_reserve_main("1000", rate_limit)
+		_assert_reserve_unchanged(result, baseline)
+		assert _reserve_lines(result) == ["COLLECTOR_GH_RESERVE outcome=unavailable remaining=unknown reserve=1000"]
+	# Unset env: default 1000 applies and an unreadable budget still fails open.
+	result = _run_reserve_main(None, RuntimeError("no gh"))
+	_assert_reserve_unchanged(result, baseline)
+	assert _reserve_lines(result) == ["COLLECTOR_GH_RESERVE outcome=unavailable remaining=unknown reserve=1000"]
+
+
+def test_collector_gh_reserve_zero_disables_floor():
+	result = _run_reserve_main("0", {"resources": {"core": {"remaining": 5}}})
+	assert result["rc"] == 0
+	assert result["rate_limit_calls"] == []
+	assert _reserve_lines(result) == []
+	assert "COLLECTOR_GH_RESERVE" not in result["stderr"]
+	assert 11 in result["jobs_calls"] and 12 in result["jobs_calls"]
+	for status in _reserve_row_statuses(result).values():
+		assert "skipped_budget_reserve" not in status
+	guard = collector._CollectorReserveGuard("", 0)
+	guard.remaining = 0
+	for _ in range(collector.COLLECTOR_GH_RESERVE_REFRESH_EVERY * 2):
+		guard.tick()
+	assert guard.reads == 0
+	assert guard.below_reserve() is False
+
+
+def test_collector_gh_reserve_skipped_rows_refetched_next_run():
+	rows, live = _slow_jobs_rows_and_live(
+		[_slow_jobs_live_run(31, 900), _slow_jobs_live_run(32, 100)],
+		r31={"jobs_fetch_status": "skipped_budget_reserve"},
+	)
+	called: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		called.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	counts, errors = _slow_jobs_call(rows, live, 1, fake_list_jobs)
+	assert called == [31]
+	assert counts == {"fetched": 1, "failed": 0, "candidates": 2}
+	assert errors == []
+	assert {row["run_id"]: row for row in rows}[31]["jobs_fetch_status"] == "success"
+
+	# With a guard at a healthy budget the skipped row is fetched too.
+	rows, live = _slow_jobs_rows_and_live(
+		[_slow_jobs_live_run(33, 900)], r33={"jobs_fetch_status": "skipped_budget_reserve"},
+	)
+	guard = collector._CollectorReserveGuard("", 1000)
+	guard.remaining = 5000
+	errors = []
+	orig_list_jobs = collector.list_jobs_for_run
+	collector.list_jobs_for_run = fake_list_jobs
+	try:
+		counts = collector._fetch_jobs_for_slow_successful_runs(
+			rows, live, max_count=1, per_page=100, max_pages=1, token="", errors=errors, reserve_guard=guard,
+		)
+	finally:
+		collector.list_jobs_for_run = orig_list_jobs
+	assert called == [31, 33]
+	assert counts["fetched"] == 1
+	assert guard.ticks == 1
+
+	# Below the reserve the pass marks the row without an API call.
+	rows, live = _slow_jobs_rows_and_live([_slow_jobs_live_run(34, 900)])
+	guard.remaining = 5
+	collector.list_jobs_for_run = fake_list_jobs
+	try:
+		counts = collector._fetch_jobs_for_slow_successful_runs(
+			rows, live, max_count=1, per_page=100, max_pages=1, token="", errors=errors, reserve_guard=guard,
+		)
+	finally:
+		collector.list_jobs_for_run = orig_list_jobs
+	assert called == [31, 33]
+	assert rows[0]["jobs_fetch_status"] == "skipped_budget_reserve"
+	assert counts == {"fetched": 0, "failed": 0, "candidates": 1}
+
+	normalized = collector._ensure_run_diagnostics({
+		"conclusion": "success",
+		"jobs_fetch_status": "skipped_budget_reserve",
+		"log_download_status": "skipped_budget_reserve",
+	})
+	assert normalized["jobs_fetch_status"] == "skipped_budget_reserve"
+	assert normalized["log_download_status"] == "skipped_budget_reserve"
+
+
+def test_collector_gh_reserve_calls_env_parsing():
+	cases = {None: 1000, "": 1000, "-1": 1000, "abc": 1000, "1e3": 1000, " 0 ": 0, "0": 0, "250": 250}
+	for raw, expected in cases.items():
+		with patch.dict(os.environ, {}):
+			if raw is None:
+				os.environ.pop("COLLECTOR_GH_RESERVE_CALLS", None)
+			else:
+				os.environ["COLLECTOR_GH_RESERVE_CALLS"] = raw
+			assert collector._collector_gh_reserve_calls() == expected, raw
+	assert collector.DEFAULT_COLLECTOR_GH_RESERVE_CALLS == 1000
+
+
+def _fake_failing_subprocess(stderr_text: str, as_bytes: bool, calls: list):
+	def fake_run(cmd, **kwargs):
+		calls.append(list(cmd))
+		stderr_value = stderr_text.encode("utf-8") if as_bytes else stderr_text
+		stdout_value = b"" if as_bytes else ""
+		return subprocess.CompletedProcess(cmd, 1, stdout=stdout_value, stderr=stderr_value)
+
+	return fake_run
+
+
+def _count_gh_attempts(stderr_text: str) -> tuple[int, int]:
+	json_calls: list = []
+	bytes_calls: list = []
+	with patch.object(collector.time, "sleep", lambda *_: None):
+		with patch.object(collector.subprocess, "run", _fake_failing_subprocess(stderr_text, False, json_calls)):
+			try:
+				collector.gh_api_json("repos/owner/repo/actions/runs/1/jobs", token="")
+			except RuntimeError:
+				pass
+			else:
+				raise AssertionError("gh_api_json should raise")
+		with patch.object(collector.subprocess, "run", _fake_failing_subprocess(stderr_text, True, bytes_calls)):
+			try:
+				collector.gh_api_bytes("repos/owner/repo/actions/runs/1/logs", token="")
+			except RuntimeError:
+				pass
+			else:
+				raise AssertionError("gh_api_bytes should raise")
+	return len(json_calls), len(bytes_calls)
+
+
+def test_gh_api_primary_rate_limit_not_retried():
+	stderr_text = "HTTP 403: API rate limit exceeded for user ID 11442166."
+	assert _count_gh_attempts(stderr_text) == (1, 1)
+	exc = RuntimeError(f"gh api failed for repos/owner/repo/actions/runs/1/logs (exit=1): {stderr_text}")
+	assert collector._is_retryable_log_archive_exception(exc) is False
+	assert collector._is_primary_rate_limit_text(stderr_text) is True
+
+
+def test_gh_api_secondary_rate_limit_still_retried():
+	assert collector.RETRY_MARKERS == (
+		"rate limit",
+		"secondary",
+		"timeout",
+		"timed out",
+		"connection",
+		"temporarily unavailable",
+		"502",
+		"503",
+		"504",
+	)
+	secondary = "HTTP 403: You have exceeded a secondary rate limit. Please wait a few minutes."
+	assert _count_gh_attempts(secondary) == (3, 3)
+	assert _count_gh_attempts("HTTP 502: Bad Gateway") == (3, 3)
+	assert collector._is_primary_rate_limit_text(secondary) is False
+	assert collector._is_retryable_log_archive_exception(RuntimeError(f"gh api failed (exit=1): {secondary}")) is True
+	assert collector._is_retryable_log_archive_exception(RuntimeError("gh api failed (exit=1): HTTP 502")) is True
+
+
 def main() -> int:
+	# Same isolation as the autouse fixture, for this non-pytest runner.
+	os.environ.setdefault("COLLECTOR_GH_RESERVE_CALLS", "0")
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0
 	failed = 0

@@ -1,0 +1,3 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `COLLECTOR_GH_RESERVE` — `scripts/collect_workflow_logs.py` prints `COLLECTOR_GH_RESERVE outcome=<ok|below_reserve|unavailable> remaining=<n|unknown> reserve=<n>` to stderr once per `GET /rate_limit` read of the shared PAT's core budget (before the per-run phase, then every 100 counted runs/fetches). `below_reserve` means optional fetches (slow-run jobs, sampled-success and export-only log downloads) are skipped and marked `skipped_budget_reserve`; `unavailable` means the read failed and behaviour is unchanged. `COLLECTOR_GH_RESERVE_CALLS` (default 1000) sets the floor; `0` disables it and no line is printed. Refs #12791.
+LOG_PREFIX.name=COLLECTOR_GH_RESERVE
