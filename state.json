@@ -11,7 +11,7 @@
       "run_id": 53144638031,
       "run_status": "in_progress",
       "started_at": "2027-01-01T13:24:08Z",
-      "substate": "Failed",
+      "substate": "Succeeded",
       "tracking_issue": 12770,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
@@ -26,31 +26,17 @@
       "run_id": 53144976685,
       "run_status": "in_progress",
       "started_at": "2027-01-01T13:27:14Z",
-      "substate": "StreamingTurn",
+      "substate": "LaunchingAgentProcess",
       "tracking_issue": 12791,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12842,
-      "head_branch": "ai/issue-12842",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53144976762",
-      "issue_status": "done",
-      "local_id": "collector-pat-reserve",
-      "phase": "ai:done",
-      "run_id": 53144976762,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T13:27:14Z",
-      "tracking_issue": 12791,
-      "wave": 2,
-      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T13:42:05Z",
+  "tick_at": "2027-01-01T13:49:56Z",
   "totals": {
     "deferred": 0,
-    "running": 3,
+    "running": 2,
     "tokens": {
       "input": 0,
       "output": 0,
