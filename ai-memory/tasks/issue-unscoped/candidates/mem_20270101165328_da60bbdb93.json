@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.65,
+  "details": "Issues #12826 and #12828 changed the same files: memory_maintenance.yml, the extract script, test_memory_learnings_claude_engine.py, test_memory_maintenance_contract_noop.py, and agents.d/12777-memory-compaction-trusted-checkout.md. The same fix was opened twice, which suggests duplicate or retried issues. Plans should check for existing open or merged work on the same scope first.",
+  "fingerprint": "09ba483c39e728c765fb968fc7ecc0566496e232b79e103c4ba55cc48096d682",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53168244955",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53168244955",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12828",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12829",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12836",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12840",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12842",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12832",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12833",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12841",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12844",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12845"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101165328_da60bbdb93",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Trusted-checkout handling for memory maintenance (compaction, learnings extraction) needs coordinated edits across memory_maintenance.yml, scripts/memory_maintenance_extract_learnings.py, and their tests. The related agents.d fragment is extended.",
+  "timestamps": {
+    "created_at": "2027-01-01T16:53:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
