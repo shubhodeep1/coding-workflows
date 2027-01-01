@@ -4,33 +4,42 @@
     {
       "github_issue": 12875,
       "head_branch": "ai/issue-12875",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53200540350",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53206760550",
       "issue_status": "done",
       "local_id": "remediation-precheck-prepush",
       "phase": "ai:done",
-      "run_id": 53200540350,
+      "run_id": 53206760550,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T21:13:26Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 36,
-        "output": 13475,
-        "total": 13511
-      },
+      "started_at": "2027-01-01T22:06:08Z",
+      "substate": "StreamingTurn",
       "tracking_issue": 12791,
       "wave": 4,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12875,
+      "head_branch": "ai/issue-12875",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53206760615",
+      "issue_status": "done",
+      "local_id": "remediation-precheck-prepush",
+      "phase": "ai:done",
+      "run_id": 53206760615,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T22:06:08Z",
+      "tracking_issue": 12791,
+      "wave": 4,
+      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T21:42:40Z",
+  "tick_at": "2027-01-01T22:16:15Z",
   "totals": {
     "deferred": 0,
-    "running": 1,
+    "running": 2,
     "tokens": {
-      "input": 36,
-      "output": 13475,
-      "total": 13511
+      "input": 0,
+      "output": 0,
+      "total": 0
     },
     "tracking_issues": 1
   },
