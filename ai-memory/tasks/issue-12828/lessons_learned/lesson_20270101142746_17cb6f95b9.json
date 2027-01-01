@@ -1,0 +1,20 @@
+{
+  "discovered_at": "2027-01-01T14:27:46Z",
+  "issue_number": 12828,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 009 as out-of-scope; anchor=.github/workflows/memory_maintenance.yml:296-336; cited_path=copilot-pull-request-reviewer check run (custom_instructions_too_large, HTTP 422); files_touched=.github/workflows/memory_maintenance.yml, README.md, agents.d/12828-learnings-extract-trusted-checkout.md, changelog.d/12828-learnings-extract-trusted-checkout.md, scripts/memory_maintenance_extract_learnings.py, tests/test_memory_learnings_claude_engine.py, tests/test_memory_maintenance_contract_noop.py.",
+  "phase": "review_autofix",
+  "pr_number": 12832,
+  "record_id": "lesson_20270101142746_17cb6f95b9",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer check run (custom_instructions_too_large, HTTP 422)",
+    ".github/workflows/memory_maintenance.yml",
+    "README.md",
+    "agents.d/12828-learnings-extract-trusted-checkout.md",
+    "changelog.d/12828-learnings-extract-trusted-checkout.md",
+    "scripts/memory_maintenance_extract_learnings.py",
+    "tests/test_memory_learnings_claude_engine.py",
+    "tests/test_memory_maintenance_contract_noop.py"
+  ]
+}
