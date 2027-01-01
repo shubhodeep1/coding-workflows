@@ -43540,6 +43540,16 @@ release_head_bound_needs_human_latches() {
   # Per-tick cache of legacy autofix-cap run reads (issue #9917): run id ->
   # projected run JSON, or "unavailable" when the read failed.
   local -A hl_run_head_cache=()
+  # Applied to every comments read below. A heal outcome comment quotes the
+  # hold it diagnosed, hidden markers and `ai:needs-human` included. It sets no
+  # hold (the heal intake's own hold comment starts with another line), so its
+  # quote must not read as a newer latch or as a re-asserted hold: that left
+  # released `.claude` holds parked (PRs #12779 and #12479). The marker is the
+  # first line, except in the intake's pr-self-inflicted report, where it is
+  # the second line after a `**Workflow failure heal: ...**` title. The heal
+  # intake's real hold comment has that title too but a blank second line, so
+  # it is still read.
+  local hl_comments_filter='add // [] | map(select(((.body // "") as $hl_b | ($hl_b | startswith("<!-- workflow-failure-heal:outcome -->")) or (($hl_b | startswith("**Workflow failure heal:")) and (($hl_b | split("\n") | .[1] // "") == "<!-- workflow-failure-heal:outcome -->"))) | not))'
   if ! hl_prs="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues?state=open&labels=ai%3Aneeds-human&per_page=100" \
     | jq -s 'add // [] | map(select(.pull_request != null))' 2>/dev/null)" \
     || ! hl_count="$(printf '%s' "${hl_prs}" | jq 'length' 2>/dev/null)" \
@@ -43556,7 +43566,7 @@ release_head_bound_needs_human_latches() {
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=other_human_gated_latch_present"
       continue
     fi
-    if ! hl_comments="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${hl_pr}/comments?sort=created&direction=asc&per_page=100" | jq -s 'add // []' 2>/dev/null)"; then
+    if ! hl_comments="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${hl_pr}/comments?sort=created&direction=asc&per_page=100" | jq -s "${hl_comments_filter}" 2>/dev/null)"; then
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=comments_unavailable"
       continue
     fi
@@ -43789,7 +43799,7 @@ release_head_bound_needs_human_latches() {
     # (or re-labelled) after the snapshots above keeps its hold. Both writers
     # comment first, and adding a label the PR already carries records no
     # event, so the comment re-read is what catches a re-latch.
-    if ! hl_refreshed_comments="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${hl_pr}/comments?sort=created&direction=asc&per_page=100" | jq -s 'add // []' 2>/dev/null)" \
+    if ! hl_refreshed_comments="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${hl_pr}/comments?sort=created&direction=asc&per_page=100" | jq -s "${hl_comments_filter}" 2>/dev/null)" \
       || ! hl_refreshed_events="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${hl_pr}/events?per_page=100" | jq -s 'add // []' 2>/dev/null)" \
       || ! hl_refreshed_event="$(printf '%s' "${hl_refreshed_events}" | jq -c '
         [.[]
@@ -43833,7 +43843,7 @@ release_head_bound_needs_human_latches() {
     # re-adding the label blind would record a fresh `labeled` event that no
     # longer binds to any latch, so the PR could never be released again. The
     # skipped check is logged so the release is not mistaken for a checked one.
-    if ! hl_post_delete_comments="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${hl_pr}/comments?sort=created&direction=asc&per_page=100" | jq -s 'add // []' 2>/dev/null)" \
+    if ! hl_post_delete_comments="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${hl_pr}/comments?sort=created&direction=asc&per_page=100" | jq -s "${hl_comments_filter}" 2>/dev/null)" \
       || ! printf '%s' "${hl_post_delete_comments}" | jq -e 'type == "array"' >/dev/null 2>&1; then
       echo "::warning::Removed ai:needs-human on PR #${hl_pr}, but the comments read after the removal failed, so a latch that raced the removal could not be checked."
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=post_release_check_unavailable latch=${hl_reason} head=${hl_head:0:12}"
