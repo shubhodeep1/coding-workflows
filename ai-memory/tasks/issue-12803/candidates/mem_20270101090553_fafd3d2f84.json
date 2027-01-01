@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12803,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12803\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12825\",\"pr_number\":12825,\"branch\":\"ai/issue-12803\",\"run_id\":\"53103163848\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/53103163848\",\"changed_files\":[\"README.md\",\"agents.md\",\"changelog.d/12803-red-main-test-key-cross-workflow.md\",\"scripts/workflow_failure_heal.py\",\"scripts/workflow_failure_heal_intake.sh\",\"tests/test_workflow_failure_heal.py\"]}",
+  "fingerprint": "76b55f3a227315b7146cf51a71015bf67acc4d6a5de37d643634a6fcf3a74648",
+  "lineage": {
+    "issue_number": 12803,
+    "parent_ids": [],
+    "pr_number": 12825,
+    "run_id": "53103163848",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53103163848",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12825"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20270101090553_fafd3d2f84",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12803,
+    "level": "run",
+    "pr_number": 12825,
+    "run_id": "53103163848"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12803: https://github.com/shubhodeep1/coding-workflows/pull/12825",
+  "timestamps": {
+    "created_at": "2027-01-01T09:05:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
