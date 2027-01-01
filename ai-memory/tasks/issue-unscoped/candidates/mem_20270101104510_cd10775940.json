@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:2595 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: In `_digest_item`, the last autofix changed `\"automation\": creating_automation(..., body_markers=not redacted)`, which sets `entry[\"automation\"]` to empty for redacted items whose trusted body carries a producer marker, so the private pass (`_render_private_entry`, line 3036) now shows \"creating automation: none (person)\" while the body block it gets shows the pipeline marker.\n  WHY: The public redacted branch of `_render_entry` (lines 2630-2645) prints only `automation_category` (line 2596, already `body_markers=False`), and `digest.json` never leaves the runner, so the change closes no leak and only gives the private-pass model contradictory creator metadata; the source severity was NIT, mapped here to low; anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash reviewed the same line and judged it correct, because it matches the D7 gate in `waste_signals` and `clean_category` and the README contract.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/issue_pr_audit.py:2595 (`_digest_item`; read at line 3036 `_render_private_entry` and line 2648 `_render_entry` non-redacted branch) | severity=NIT | confidence=3\n  PROBLEM: `\"automation\": creating_automation(..., body_markers=not redacted)` rests on a wrong premise: a redacted entry's public rendering (lines 2630-2645) uses only `automation_category` (line 2596, `body_markers=False`), so after this change only the private pass reads `entry[\"automation\"]` for a redacted item, and that pass receives the full trusted body (line 3045).\n  WHY: For a blocked, actionable private-repo issue whose body has a producer marker (e.g. `ai:audit-fix:v1`, `check-failure-triage:fp=`, `ai:unblock-fixup:v1`), the private pass says \"creating automation: none (person)\" while the body shows the marker, which gives the `fix_issue`/`operator_step`/`approval_step` choice contradictory metadata. Suggested fix: revert line 2595 to the call without `body_markers`, or state explicitly that the D7 intent should also reach the private pass.\n- HARDENING (not a finding): tests/test_issue_pr_audit.py, next to `test_redacted_repo_ignores_audit_fix_marker` (around line 1003). No test pins what `_digest_item` puts in `entry[\"automation\"]` for a redacted entry. Fix: build redacted and non-redacted digest entries from `_item(body=AUDIT_FIX_ISSUE_BODY)` through `ipa._digest_item`, assert the chosen `automation` value, and assert `automation_category` stays `person`; 4-6 lines; HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS: NONE. All deliverables are present: the `issue-pr-audit-fix` `re.MULTILINE` entry in `AUTOMATION_BODY_MARKERS` (line 227), the gates in `creating_automation` (lines 1128-1129), tests for the trusted, untrusted and redacted cases, the README Tier 1 text and the changelog fragment.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): tests/test_issue_pr_audit.py, next to `test_redacted_repo_ignores_audit_fix_marker`. No test locks in the `_digest_item` change that passes `body_markers=not redacted`. Fix: call `_digest_item` with `redacted=True` and assert `automation == \"\"`, then call it with `redacted=False` and assert `automation == \"issue-pr-audit-fix\"`; 4-6 lines; HARDENING_RISK_SCORE: 1\n- NOTES: Checked and found correct: the `_digest_item` change at line 2595, which matches `waste_signals` and `clean_category` (line 1716) and the README redaction statement, while `automation_category` is unchanged. The changelog \"starts with\" wording is narrower than the whole-line match; an earlier round ruled it not blocking. The `copilot-pull-request-reviewer` failure is an external HTTP 422 `custom_instructions_too_large` error. The pre-push failures in `tests/test_github_ai_plan_grant_write.py` are outside the diff and environmental. Tests were not run. TASK COMPLETENESS: NONE.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING (not a finding): tests/test_issue_pr_audit.py, `test_redacted_repo_ignores_audit_fix_marker`, lines 1003-1009 | severity=NIT | confidence=4. The test checks the body-marker and clean-category helpers but not the changed `_digest_item` call site at scripts/issue_pr_audit.py:2595. Fix: assert `_digest_item(..., redacted=True)[\"automation\"]` is empty and that the same item with `redacted=False` is attributed to issue-pr-audit-fix; 4-6 lines; HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING (not a finding): tests/test_issue_pr_audit.py, next to `test_redacted_repo_ignores_audit_fix_marker` (line 1003). No test locks the last autofix change to `_digest_item` (scripts/issue_pr_audit.py:2595); dropping `body_markers=not redacted` would again let a producer body marker set a redacted entry's digest `automation`, which the private-pass renderer at scripts/issue_pr_audit.py:3036 surfaces. Fix: add `digest_entry = ipa._digest_item(_item(body=AUDIT_FIX_ISSUE_BODY), None, True, {\"pipeline_login\": \"\"}, _settings())`, assert `digest_entry[\"automation\"] == \"\"`, and assert that the `redacted=False` call returns `\"issue-pr-audit-fix\"`; 4-6 lines; HARDENING_RISK_SCORE: 1\n- NOTES: Verified correct: the change at scripts/issue_pr_audit.py:2595 matches the D7 gate in `waste_signals` (line 1513) and `clean_category` (line 1716). Public redacted rendering uses `automation_category` (line 2635-2638). Head/label/bot attribution comes before the body-marker gate (lines 1108-1124). The private pass (line 3036) now prints \"none (person)\", which matches the README contract. The changelog \"starts with\" wording was ruled won't-fix earlier. The copilot reviewer 422 error and the pre-push environment errors are not caused by this diff. Tests were not run; verification was by inspection. TASK COMPLETENESS: NONE, and all deliverables were verified (scripts/issue_pr_audit.py:227, tests/test_issue_pr_audit.py:1083-1096, 1099-1108, 1003-1010, the README and the changelog).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "86cd915bcc395c732ccb81153b54ac35d188b3c858fd1aa888bd3a220cdf7128",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12817,
+    "run_id": "53125365057",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53125365057",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101104510_cd10775940",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12817,
+    "run_id": "53125365057"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T10:45:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
