@@ -3407,7 +3407,7 @@ assemble_judge_static_context() {
     echo "=== AI PIPELINE ==="
     cat ai_pipeline.md
     echo
-    local judge_agents_file="" judge_agents_render=""
+    local judge_agents_file="" judge_agents_render="" judge_agents_bytes="" judge_agents_trim_tmp=""
     # A symlinked agents file reads as absent (issue #8269): the inline
     # fallback below must never cat through a link the checkout controls.
     if [ -f AGENTS.md ] && [ ! -L AGENTS.md ]; then

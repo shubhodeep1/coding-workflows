@@ -118,7 +118,10 @@
 # `- L<line>: <heading>` index of the remaining sections marked as not readable
 # in the sandbox (`emit_agents_index --trimmed HOST_FILE MAX_BYTES`, internal;
 # STATIC_CONTEXT_SIZE then shows `canonical=trimmed`). A failed trim inlines the
-# canonical file as before. The builder prints one stdout line,
+# canonical file as before. Off the heal route (issue #12874) a canonical file
+# over 262144 bytes that was not indexed is trimmed to 262144 bytes
+# (`canonical=trimmed`); a failed trim leaves it out (`canonical=omitted`).
+# The builder prints one stdout line,
 # `STATIC_CONTEXT_AGENTS implement mode=<local mode> reason=heal_route|
 # heal_route_over_budget|heal_route_trimmed bytes=<output size>`, and a
 # ::warning:: when the final output is still over the budget.
@@ -339,7 +342,9 @@ _static_context_emit_implement_agents() {
 	# Off the heal route (issue #12874), a canonical file over 262144 bytes that
 	# was not indexed is trimmed to 262144 bytes instead of inlined whole; the
 	# heal route keeps its own budget logic unchanged.
-	local canonical_trim_budget="${static_context_canonical_trim_max_bytes}" canonical_trim_label=heal_route canonical_file_bytes=""
+	# A failed off-heal-route trim leaves the canonical block out (never the
+	# whole oversized file), like the other #12874 fallbacks.
+	local canonical_trim_budget="${static_context_canonical_trim_max_bytes}" canonical_trim_label=heal_route canonical_file_bytes="" canonical_omitted=false
 	if [ -n "${canonical_file}" ] && [ -z "${canonical_index_tmp}" ] && [ -z "${canonical_trim_budget}" ] && [ "${static_context_heal_route}" != true ]; then
 		canonical_file_bytes="$(wc -c < "${canonical_file}" 2>/dev/null | tr -d '[:space:]')" || canonical_file_bytes=""
 		if [[ "${canonical_file_bytes}" =~ ^[0-9]+$ ]] && [ "${canonical_file_bytes}" -gt 262144 ]; then
@@ -359,13 +364,24 @@ _static_context_emit_implement_agents() {
 			else
 				rm -f "${canonical_trim_tmp}"
 				canonical_trim_tmp=""
-				echo "::warning::Static context canonical agents trim unavailable; inlining the canonical agents.md." >&2
+				if [ "${canonical_trim_label}" = heal_route ]; then
+					echo "::warning::Static context canonical agents trim unavailable; inlining the canonical agents.md." >&2
+				else
+					canonical_omitted=true
+				fi
 			fi
 		else
 			canonical_trim_tmp=""
+			if [ "${canonical_trim_label}" != heal_route ]; then
+				canonical_omitted=true
+			fi
+		fi
+		if [ "${canonical_omitted}" = true ]; then
+			static_context_canonical_state=omitted
+			echo "::warning::Static context canonical agents file over 262144 bytes and trim unavailable; omitted." >&2
 		fi
 	fi
-	if [ -z "${canonical_index_tmp}" ] && [ -z "${local_index_tmp}" ] && [ -z "${canonical_trim_tmp}" ]; then
+	if [ -z "${canonical_index_tmp}" ] && [ -z "${local_index_tmp}" ] && [ -z "${canonical_trim_tmp}" ] && [ "${canonical_omitted}" != true ]; then
 		# Nothing indexed: the inline output, byte for byte.
 		_static_context_emit_implement_inline "${local_agents_file}"
 		return 0
@@ -378,7 +394,7 @@ _static_context_emit_implement_agents() {
 		cat "${canonical_trim_tmp}"
 		echo
 		rm -f "${canonical_trim_tmp}"
-	elif [ -n "${canonical_file}" ]; then
+	elif [ -n "${canonical_file}" ] && [ "${canonical_omitted}" != true ]; then
 		echo "=== AGENTS.MD ==="
 		cat "${canonical_file}"
 		echo
@@ -869,6 +885,9 @@ if trimmed_mode:
 	TRIMMED_MARKER = b"=== CANONICAL AGENTS.MD: REMAINING SECTIONS (not inlined; not readable in this sandbox) ===\n"
 	if trimmed_label == "prompt_fallback":
 		TRIMMED_MARKER = b"=== AGENTS.MD: REMAINING SECTIONS (not inlined) ===\n"
+	elif trimmed_label == "canonical":
+		# The sandbox mount may exist (a failed index), so make no readability claim.
+		TRIMMED_MARKER = b"=== CANONICAL AGENTS.MD: REMAINING SECTIONS (not inlined) ===\n"
 	line_offsets = []
 	offset = 0
 	for chunk in data.split(b"\n"):

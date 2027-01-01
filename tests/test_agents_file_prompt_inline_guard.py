@@ -23,7 +23,7 @@ SCAN_GLOBS = ("scripts/*.sh", ".github/workflows/*.yml", "workflow-templates/*.y
 
 # `cat` followed by its arguments, up to a pipe, list operator or redirect.
 CAT_COMMAND_RE = re.compile(r"(?:^|[\s;&|({])cat\s+(?P<args>[^|;&)>]*)")
-AGENTS_ARGUMENT_RE = re.compile(r"agents[^\s\"'/]*\.md|AGENTS\.md|agents_file|AGENTS_FILE|agents_canonical", re.IGNORECASE)
+AGENTS_ARGUMENT_RE = re.compile(r"agents[^\s\"'/]*\.md|AGENTS\.md|agents_file|AGENTS_FILE|agents_canonical|canonical_file", re.IGNORECASE)
 # Only the known bounded temp-file names, never any name that merely contains "trim".
 BOUNDED_TEMP_RE = re.compile(r"_index_tmp\b|_trim_tmp\b|TRIAGE_CANONICAL_TRIM_FILE")
 
@@ -31,6 +31,7 @@ BOUNDED_TEMP_RE = re.compile(r"_index_tmp\b|_trim_tmp\b|TRIAGE_CANONICAL_TRIM_FI
 ALLOWED_AGENTS_CAT_LINES: dict[str, dict[str, str]] = {
 	"scripts/build_static_context.sh": {
 		'cat "${agents_file}"': "fragment-render fallback of _static_context_cat_agents for the repo's own agents file (not the canonical file); implement indexes it by default and the implement prompt cap is the backstop",
+		'cat "${canonical_file}"': "implement canonical inline after a failed index; a file over 262144 bytes is trimmed first and left out when that trim fails off the heal route (#12874), so this cat runs only for a smaller file or on the heal route after its #11177 trim failed",
 		'cat "${RUNTIME_DIR}/agents_canonical.md"': "implement canonical inline; a canonical file over 262144 bytes is trimmed before it off the heal route (#12874) and to the #11177 budget on it, so this cat runs only for a smaller file or a failed trim",
 	},
 	"scripts/orchestrate_poll_process.sh": {
@@ -82,7 +83,7 @@ def _scan_hits() -> dict[str, list[str]]:
 
 class AgentsFilePromptInlineGuardTests(unittest.TestCase):
 	def test_scanner_flags_a_bare_cat_of_an_agents_file(self) -> None:
-		for line in ('cat "${TRUSTED_SUPPORT_DIR}/agents_canonical.md"', "cat AGENTS.md", '  cat "${some_agents_file}"', "x=$(cat agents.md)"):
+		for line in ('cat "${TRUSTED_SUPPORT_DIR}/agents_canonical.md"', 'cat "${canonical_file}"', "cat AGENTS.md", '  cat "${some_agents_file}"', "x=$(cat agents.md)"):
 			self.assertTrue(
 				any(AGENTS_ARGUMENT_RE.search(m.group("args")) for m in CAT_COMMAND_RE.finditer(line)),
 				line,
