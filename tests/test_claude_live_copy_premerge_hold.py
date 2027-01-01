@@ -1192,7 +1192,9 @@ def test_mirror_hold_apply_posts_the_release_latch(tmp_path: Path) -> None:
 		f"<!-- ai:claude-live-copy-mirror-hold:v1 pr=7 head={head} -->",
 		f"<!-- ai:claude-live-copy-premerge-hold:v1 pr=7 head={head} -->",
 	]
-	assert "`.claude/hooks/guard.py` (mirrored from `workflow-templates/.claude/hooks/guard.py`)" in comment
+	assert "`.claude/hooks/guard.py` (template: `workflow-templates/.claude/hooks/guard.py`)" in comment
+	# Issue #12798: the comment no longer claims every file is a byte-for-byte copy.
+	assert "byte-for-byte" not in comment
 	assert "approve or release this head" in comment
 	assert f"/release-claude-live {head[:12]}" in comment
 	assert "copy `workflow-templates" not in comment
@@ -1555,3 +1557,108 @@ def test_shell_hold_clears_on_a_signed_approve_record(tmp_path: Path) -> None:
 			env_extra={"AI_COMMENT_SIGNING_SECRET": "", **env_extra}, auto_helpers=True)
 		assert expected in result["stdout"], (expected, result["stdout"], result["stderr"])
 		assert not list(case.glob("claude-live-copy-auto.*")), "the auto-check fetch dir must be removed"
+
+
+# --- Issue #12798: follow-class drift reports `pending_sync` instead of holding ---
+
+FOLLOW_DOC = "docs/guide.md"
+
+
+def _follow_repo(tmp_path: Path) -> Path:
+	root = tmp_path / "repo"
+	for base in ("workflow-templates/.claude", ".claude"):
+		(root / base / "docs").mkdir(parents=True)
+		(root / base / "docs" / "guide.md").write_text("g1\n", encoding="utf-8")
+	for base in ("workflow-templates/.claude", ".claude"):
+		(root / base / "hooks").mkdir(parents=True)
+		(root / base / "hooks" / "guard.py").write_text("v1\n", encoding="utf-8")
+	(root / ".github" / "ai").mkdir(parents=True)
+	(root / ".github" / "ai" / "claude_template_divergence.json").write_text(json.dumps({"divergent": {}}), encoding="utf-8")
+	_git(tmp_path, "init", "-q", "-b", "main", str(root))
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "base")
+	return root
+
+
+@pytest.fixture
+def follow_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+	monkeypatch.setenv("CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY", REPO)
+	monkeypatch.delenv("CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED", raising=False)
+	monkeypatch.delenv("CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED", raising=False)
+	return monkeypatch
+
+
+def test_follow_drift_is_clear_with_pending_sync(tmp_path: Path, follow_env) -> None:
+	root = _follow_repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "ai/issue-9")
+	head = _commit(root, {f"workflow-templates/.claude/{FOLLOW_DOC}": "g2\n"})
+	assert _hold(root, base, head) == {
+		"outcome": "clear", "reason": "follow_after_merge", "paths": [], "inherited": 0, "pending_sync": [FOLLOW_DOC],
+	}
+
+
+def test_hook_drift_still_holds_with_follow_active(tmp_path: Path, follow_env) -> None:
+	root = _follow_repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "ai/issue-9")
+	head = _commit(root, {TEMPLATE: "v2\n"})
+	assert _hold(root, base, head) == {
+		"outcome": "held", "reason": "template_ahead_of_live_copy", "paths": ["hooks/guard.py"], "inherited": 0, "pending_sync": [],
+	}
+
+
+def test_mixed_drift_holds_and_names_only_guarded_path(tmp_path: Path, follow_env) -> None:
+	root = _follow_repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "ai/issue-9")
+	head = _commit(root, {TEMPLATE: "v2\n", f"workflow-templates/.claude/{FOLLOW_DOC}": "g2\n"})
+	result = _hold(root, base, head)
+	assert (result["outcome"], result["reason"], result["paths"], result["pending_sync"]) == (
+		"held", "template_ahead_of_live_copy", ["hooks/guard.py"], [FOLLOW_DOC],
+	)
+
+
+def test_follow_switch_off_keeps_todays_hold(tmp_path: Path, follow_env) -> None:
+	follow_env.setenv("CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED", "false")
+	root = _follow_repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "ai/issue-9")
+	head = _commit(root, {f"workflow-templates/.claude/{FOLLOW_DOC}": "g2\n"})
+	assert _hold(root, base, head) == {"outcome": "held", "reason": "template_ahead_of_live_copy", "paths": [FOLLOW_DOC], "inherited": 0}
+
+
+def test_existing_mirror_trailer_still_holds_with_follow_active(tmp_path: Path, follow_env) -> None:
+	root = _follow_repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "ai/issue-9")
+	(root / f"workflow-templates/.claude/{FOLLOW_DOC}").write_text("g2\n", encoding="utf-8")
+	(root / f".claude/{FOLLOW_DOC}").write_text("g2\n", encoding="utf-8")
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "[ai-autofix] apply PR fixes", "-m", f"AI-Claude-Live-Mirror: .claude/{FOLLOW_DOC}")
+	head = _git(root, "rev-parse", "HEAD")
+	result = _hold(root, base, head)
+	assert result["outcome"] == "held"
+	assert result["reason"] == "review_mirror_commit"
+
+
+def test_auto_check_exempts_a_follow_template_only_when_active(tmp_path: Path, auto_env) -> None:
+	root, base, head = _auto_repo(tmp_path)
+	(root / "workflow-templates/.claude/docs").mkdir(parents=True)
+	head = _commit(root, {"workflow-templates/.claude/docs/new.md": "n1\n"})
+	assert sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)["hold"] == "extra_template_path"
+	assert sync_mod.premerge_auto_inputs(str(root / ".git"), base, head, follow_exempt=True)["hold"] == ""
+	# A hook template beside it is still not exempt.
+	head = _commit(root, {"workflow-templates/.claude/hooks/other.py": "o2\n"})
+	assert sync_mod.premerge_auto_inputs(str(root / ".git"), base, head, follow_exempt=True)["hold"] == "extra_template_path"
+
+
+def test_live_path_class_checks_hooks_and_settings_first() -> None:
+	divergent = {"commands/deploy-activate.md", "settings.json", "hooks/guard.py"}
+	assert sync_mod.live_path_class("commands/implement-plan-ai.md", divergent) == "follow"
+	assert sync_mod.live_path_class("docs/new/guide.md", divergent) == "follow"
+	assert sync_mod.live_path_class("commands/deploy-activate.md", divergent) == "divergent"
+	assert sync_mod.live_path_class("hooks/guard.py", divergent) == "guarded"
+	assert sync_mod.live_path_class("settings.json", divergent) == "guarded"
+	assert sync_mod.live_path_class("scripts/safe_fetch_url.py", divergent) == "guarded"
+	assert sync_mod.live_path_class("commands/tool.py", divergent) == "guarded"

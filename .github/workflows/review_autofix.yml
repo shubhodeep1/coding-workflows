@@ -1282,6 +1282,7 @@ jobs:
       AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}
       # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
       CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+      CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
       # Issue #12257: the hold reads this switch too (mirror-release via=auto_check).
       CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
       MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
@@ -1453,6 +1454,7 @@ jobs:
           SECURITY_PASS_MAX_CONCURRENT_AUDITS: ${{ vars.SECURITY_PASS_MAX_CONCURRENT_AUDITS || '3' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
           # Issue #12257: the hold reads this switch too (mirror-release via=auto_check).
           CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
@@ -3586,6 +3588,7 @@ jobs:
           # only where the `.claude` live-copy pre-merge hold covers the repo.
           REVIEW_CLAUDE_TWIN_MIRROR_ENABLED: ${{ vars.REVIEW_CLAUDE_TWIN_MIRROR_ENABLED || 'true' }}
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
           # Issue #12257: the hold reads this switch too (mirror-release via=auto_check).
           CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
@@ -4146,6 +4149,7 @@ jobs:
           SECURITY_PASS_MAX_CONCURRENT_AUDITS: ${{ vars.SECURITY_PASS_MAX_CONCURRENT_AUDITS || '3' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
           # Issue #12257: the hold reads this switch too (mirror-release via=auto_check).
           CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
@@ -4190,6 +4194,7 @@ jobs:
           INITIAL_HEAD_SHA: ${{ env.INITIAL_HEAD_SHA }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
           # Same switch, model and timeout as sync-claude-live-copies.yml; `false` turns off both checks.
           CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           CLAUDE_LIVE_SYNC_REVIEW_MODEL: ${{ vars.CLAUDE_LIVE_SYNC_REVIEW_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
@@ -4290,6 +4295,7 @@ jobs:
           REVIEW_REMERGE_HEAD: ${{ needs.gate.outputs.review_remerge_head }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
           # Issue #12257: the hold reads this switch too (mirror-release via=auto_check).
           CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
@@ -4389,6 +4395,7 @@ jobs:
           AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}
           # Issue #12257: the hold reads this switch too (mirror-release via=auto_check).
           CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}

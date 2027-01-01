@@ -850,3 +850,41 @@ def test_consumer_fetch_retry_pattern_matches_release_fetch() -> None:
 	# The release fetch step keeps its own names (#12751 item 5).
 	for name in ("integrity_git_retry()", "INTEGRITY_GIT_ERR=", "call=${igr_call}"):
 		assert name in fetch, name
+
+
+# --- Issue #12798: follow-after-merge switch and wiring ----------------------
+
+_FOLLOW_SWITCH_LINE = "CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED: ${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}"
+_HOLD_SWITCH_LINE = "CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}"
+
+
+@pytest.mark.parametrize("workflow", ["review_autofix.yml", "orchestrate_poll.yml", "cancel_on_pr_close.yml", "implement.yml"])
+def test_follow_switch_is_wired_next_to_every_premerge_hold_switch(workflow: str) -> None:
+	lines = (REPO_ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8").splitlines()
+	hold = [index for index, line in enumerate(lines) if line.strip() == _HOLD_SWITCH_LINE]
+	assert hold, workflow
+	for index in hold:
+		indent = lines[index][: len(lines[index]) - len(lines[index].lstrip())]
+		assert lines[index + 1] == indent + _FOLLOW_SWITCH_LINE, f"{workflow}:{index + 2}"
+
+
+def test_implement_installs_the_trusted_helper_and_runs_follow_normalize_before_the_commit() -> None:
+	text = (REPO_ROOT / ".github" / "workflows" / "implement.yml").read_text(encoding="utf-8")
+	assert 'install -m 0644 .codex-workflow-src/scripts/sync_claude_live_copies.py "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/sync_claude_live_copies.py"' in text
+	steps = yaml.safe_load(text)["jobs"]
+	commit = next(
+		step for job in steps.values() for step in job.get("steps", []) if step.get("id") == "commit_changes"
+	)
+	run = commit["run"]
+	assert run.index("follow-normalize") < run.index("implement_commit_changes.sh")
+	assert '"${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/sync_claude_live_copies.py"' in run
+	assert "--phase implement" in run
+	assert commit["env"]["CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED"] == "${{ vars.CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED || 'true' }}"
+
+
+@pytest.mark.parametrize("workflow", ["test-and-mark-stable.yml", "mark-stable.yml"])
+def test_release_gate_asset_step_prepares_only_the_follow_class(workflow: str) -> None:
+	jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))["jobs"]
+	step = next(step for step in jobs["validate-scripts"]["steps"] if step.get("name") == "Claude asset tests (CLAUDE.md, .claude hooks, scripts, commands)")
+	assert step["env"]["CLAUDE_LIVE_PREPARE_SCOPE"] == "follow"
+	assert step["run"].index("bash scripts/ci_prepare_template_live_copies.sh") < step["run"].index("tests/test_claude_template_live_parity.py")
