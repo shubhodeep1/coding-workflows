@@ -136,6 +136,8 @@ OPEN_FENCE_RE = re.compile(r"^[ \t]*(?:```|~~~)")
 # scripts/orchestrate_lib.py, kept as a literal because the plan support bundle
 # does not stage that module (a test keeps the two equal).
 ADVISORY_EXPECTED_FILES_HEADING = "**Expected files** (advisory, from the decomposition; includes the tests and"
+# A fence line for has_advisory_section(): a run of 3+ backticks or tildes.
+ADVISORY_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 
 
 def has_advisory_section(body):
@@ -146,11 +148,22 @@ def has_advisory_section(body):
 		return False
 	# CRLF bodies: FENCE_RE only closes a fence before "\n", so normalize first.
 	body = body.replace("\r\n", "\n")
-	for line in FENCE_RE.sub(r"\1", body).splitlines():
-		if OPEN_FENCE_RE.match(line):
-			return False
-		if line.rstrip() == ADVISORY_EXPECTED_FILES_HEADING:
-			return True
+	# Markdown fences of any length (a run of 3+ backticks or tildes, closed by
+	# a run of the same character at least as long with nothing after it), so
+	# a four-backtick fence before the heading is skipped, not read as an
+	# unclosed opener. An unclosed fence hides everything after it. The
+	# BLOCKED:/SCOPE_MISSING: parsing keeps the parse_plan FENCE_RE.
+	fence = None
+	for line in body.splitlines():
+		fence_match = ADVISORY_FENCE_RE.match(line)
+		if fence is None:
+			if fence_match:
+				fence = fence_match.group(1)
+			elif line.rstrip() == ADVISORY_EXPECTED_FILES_HEADING:
+				return True
+		elif (fence_match and fence_match.group(1)[0] == fence[0] and len(fence_match.group(1)) >= len(fence)
+			and not line[fence_match.end():].strip()):
+			fence = None
 	return False
 
 

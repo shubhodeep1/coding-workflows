@@ -649,6 +649,26 @@ def test_advisory_heading_in_a_fence_or_reworded_keeps_no_scope_block(tmp_path: 
 			_assert_not_routed(result, outputs, "no_scope_block")
 
 
+def test_advisory_heading_after_a_long_fence_counts_and_inside_one_does_not(tmp_path: Path) -> None:
+	# A closed fence of four or more backticks or tildes before the heading is
+	# skipped (it used to read as an unclosed opener); a shorter run inside it
+	# does not close it, and a heading inside it never counts.
+	counted = {
+		"four_backticks": "Intro.\n````md\n```\nexample\n```\n````\n" + ADVISORY_BODY,
+		"five_tildes": "Intro.\n~~~~~\nexample\n~~~~~~\n" + ADVISORY_BODY,
+	}
+	hidden = {
+		"inside_four_backticks": "Intro.\n````\n```\n" + ADVISORY_SECTION + "````\n",
+		"unclosed_four_backticks": "Intro.\n````\nexample\n```\n" + ADVISORY_SECTION,
+	}
+	for group, bodies, expected in (("counted", counted, "advisory_list_only"), ("hidden", hidden, "no_scope_block")):
+		for name, body in bodies.items():
+			case = tmp_path / f"{group}_{name}"
+			case.mkdir()
+			result, outputs = _run(case, PROSE_SCOPE_BLOCK, body=body)
+			_assert_not_routed(result, outputs, expected)
+
+
 def test_files_touched_list_keeps_todays_reasons_with_an_advisory_section(tmp_path: Path) -> None:
 	body = BODY + "\n" + ADVISORY_SECTION
 	cases = tmp_path
