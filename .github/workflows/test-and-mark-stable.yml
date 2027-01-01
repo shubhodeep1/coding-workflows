@@ -1932,10 +1932,20 @@ jobs:
     # shards on the same runner (RELEASE_GATE_PYTEST_SHARDS, the split CI's
     # "Promote cycle unit tests (moved part 3)" uses). Estimated leg 2:
     # about 14-20 min. No runner added; timeout-minutes stays 45.
+    # More orchestrate-poll legs (#12880, 2027-01-01): run 53180218556 had
+    # `orchestrate-poll` leg 2 at 33m48s of 45 (about 75%), 33m38s of it in
+    # "Orchestrate poll process unit tests". The module now runs in 8
+    # orchestrate-poll legs instead of 5 (CI_POLL_TEST_GROUP_COUNT 8, the
+    # same `NR % total == n` group split and local shards), max-parallel:
+    # 14 instead of 11. Estimated longest orchestrate-poll leg: about 21 min
+    # (33.8 x 5/8); 8 rather than 6 or 7 keeps a 1.5x slow run under the 75%
+    # warning line. Runner cost (§26): 11 -> 14 runners for this job, once
+    # per release or promote cycle, about the same runner-minutes plus about
+    # 30 s of setup per added leg. timeout-minutes stays 45.
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 11
+      max-parallel: 14
       matrix:
         include:
           - {leg: orchestrate-poll, index: 0}
@@ -1943,6 +1953,9 @@ jobs:
           - {leg: orchestrate-poll, index: 2}
           - {leg: orchestrate-poll, index: 3}
           - {leg: orchestrate-poll, index: 4}
+          - {leg: orchestrate-poll, index: 5}
+          - {leg: orchestrate-poll, index: 6}
+          - {leg: orchestrate-poll, index: 7}
           - {leg: unit-tests, index: 0}
           - {leg: unit-tests, index: 1}
           - {leg: unit-tests, index: 2}
@@ -2038,9 +2051,10 @@ jobs:
         env:
           CI_POLL_TEST_SHARDS: ${{ vars.CI_POLL_TEST_SHARDS || '4' }}
           # #11674: this leg's group of the module, as CI's orchestrate-poll
-          # matrix; the count must equal the orchestrate-poll include entries.
+          # matrix; the count must equal the orchestrate-poll include entries
+          # (8 since #12880).
           CI_POLL_TEST_GROUP_INDEX: ${{ matrix.index }}
-          CI_POLL_TEST_GROUP_COUNT: '5'
+          CI_POLL_TEST_GROUP_COUNT: '8'
         run: |
           set -euo pipefail
           # Ported from ci.yml's sharded step (#3844): this module is the
