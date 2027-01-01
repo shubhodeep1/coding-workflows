@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_evaluate_gate.sh:3267-3277 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The new GATE_SECURITY_HOLD_RESUME block's condition does not check `final_ci_delta_switch` or `merge_resolve_delta_switch`, so when either switch is explicitly `false` it calls `gate_fetch_marker_comments` (one `gh api user` plus one paginated comments fetch) where previously no fetch happened at that point.\n  WHY: This adds two API calls per review-gate evaluation in repositories running with a delta switch off, which contradicts the block comment's claim that it \"adds no API call\"; the source rated it SEVERITY: NIT (mapped to low) and it is harmless at runtime.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_evaluate_gate.sh:3267-3277 (new GATE_SECURITY_HOLD_RESUME block) vs. the delta blocks at 3342-3346 and 3378-3382 | severity=NIT | confidence=4\n  PROBLEM: The block's comment claims it \"adds no API call\" because it \"runs only where the two delta blocks below could apply\", but its condition does not check `final_ci_delta_switch` or `merge_resolve_delta_switch`; when either is explicitly `false` (both default `true`), it calls `gate_fetch_marker_comments` (one `gh api user` plus one paginated comments fetch) on every qualifying gate run where previously no fetch happened at that point.\n  WHY: an extra two API calls per review-gate evaluation in repositories running with a delta switch off; harmless but contradicts the documented cost contract the comment asserts.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "345e5b6b9cb4103640a82bc53f10518099f19db1acca8a59f06c65a8572816ac",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12793,
+    "run_id": "53131097246",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53131097246",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101114722_962fdfe9ae",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12793,
+    "run_id": "53131097246"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T11:47:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
