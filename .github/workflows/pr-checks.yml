@@ -83,6 +83,29 @@
 # after the plan-archival lint and prints an `::error` line that says so.
 #
 # ---------------------------------------------------------------------------
+# Step group "Plan activation gates lint" (issue #12839)
+# From docs/plans/confine-human-steps-to-activation-plan.md, Phase 1, Step 7
+# (decision Q4: A, fold before you add): no job or workflow of its own.
+#
+# The first step lists the `docs/plans/<name>.md` files the PR adds or
+# modifies, from the merge commit the job already checks out (diff against
+# its first parent, `--no-renames --diff-filter=AM`): no API call and no
+# token. Plans are linted only when added or modified (source plan D2), so a
+# deleted plan or one renamed out of `docs/plans/` is not linted. The second
+# step runs `scripts/lint_plan_activation_gates.py --files <paths>` only when
+# that list is non-empty; with an empty list the first step logs one line
+# (`PLAN_ACTIVATION_GATES_LINT outcome=skipped reason=no_plan_changes
+# lint_command=none`) and no lint command runs. Like the plan-archival
+# group it fails closed (`not_a_merge_commit`, `stale_merge_commit`,
+# `enumerate_failed`) and never prints a file name of its own.
+#
+# Its verdict is the job result: neither step is `continue-on-error`, and
+# every `::error` line the group prints itself is titled "Plan activation
+# gates lint (not the PR-body lint)", because a red `pr-body-lint` otherwise
+# means a CLAUDE.md §19 violation. The script's `::warning` lines for human
+# wording outside the section do not fail the step.
+#
+# ---------------------------------------------------------------------------
 # Step group "Integration PR readiness"
 # P3 from docs/postmortems/2026-05-18-project-2734-stall.md.
 #
@@ -172,7 +195,9 @@ name: PR checks
     # No `labeled` / `unlabeled` (see the header) and no `paths:` filter:
     # the PR-body lint and the readiness status are needed on every PR. The
     # readiness steps skip `edited`; the plan-archival lint steps run only
-    # for a PR that adds a file under `docs/completed/`, and the workflow YAML
+    # for a PR that adds a file under `docs/completed/`, the plan activation
+    # gates lint runs only for a PR that adds or modifies a
+    # `docs/plans/*.md` file, and the workflow YAML
     # check loads files only when a workflow file differs in the merge.
     types: [opened, edited, synchronize, reopened, ready_for_review]
     branches: [main, stable]
@@ -444,6 +469,94 @@ jobs:
             exit "${plan_archival_rc}"
           fi
           echo "[lint_plan_archival] outcome=passed"
+
+      # ---- Step group: Plan activation gates lint (issue #12839) ----
+      # Not `continue-on-error`: the verdict is the job result (see the
+      # header). The first step runs on every event (also `edited`, which
+      # reports a newer `pr-body-lint` check-run on the same head); the lint
+      # step runs only when the PR adds or modifies a `docs/plans/*.md` file.
+      # No token: zero API calls.
+
+      - name: Enumerate added or modified plans in PR
+        id: plan_activation_gates_files
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          PLAN_ACTIVATION_GATES_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # Same guards as the plan-archival enumerate step: fail closed when
+          # HEAD is not the two-parent merge commit of the PR into its base,
+          # or when it merges a head other than this event's, because the
+          # list would then be wrong or empty and a plan could pass unchecked.
+          if ! git rev-parse --verify --quiet 'HEAD^2^{commit}' > /dev/null \
+            || git rev-parse --verify --quiet 'HEAD^3^{commit}' > /dev/null; then
+            echo "::error title=Plan activation gates lint (not the PR-body lint)::PLAN_ACTIVATION_GATES_LINT outcome=not_a_merge_commit HEAD is not a two-parent merge commit, so the plans this PR adds or modifies cannot be listed. This is not a CLAUDE.md §19 violation."
+            exit 1
+          fi
+          plan_activation_gates_merged_head="$(git rev-parse --verify 'HEAD^2^{commit}')"
+          if [ "${plan_activation_gates_merged_head}" != "${PLAN_ACTIVATION_GATES_HEAD_SHA}" ]; then
+            echo "::error title=Plan activation gates lint (not the PR-body lint)::PLAN_ACTIVATION_GATES_LINT outcome=stale_merge_commit The checked-out merge commit merges ${plan_activation_gates_merged_head}, not this event's head ${PLAN_ACTIVATION_GATES_HEAD_SHA}, so the plans this PR adds or modifies cannot be listed. Push again, or edit the PR title or body, to start a new run: re-running this job checks out the same merge commit. This is not a CLAUDE.md §19 violation."
+            exit 1
+          fi
+          mkdir -p /tmp/plan-activation-gates-lint
+          if ! git diff -z --name-only --no-renames --diff-filter=AM 'HEAD^1' HEAD -- 'docs/plans/*.md' \
+            > /tmp/plan-activation-gates-lint/diff.bin; then
+            echo "::error title=Plan activation gates lint (not the PR-body lint)::PLAN_ACTIVATION_GATES_LINT outcome=enumerate_failed The diff of the merge commit against its first parent failed, so the plans this PR adds or modifies cannot be listed. This is not a CLAUDE.md §19 violation."
+            exit 1
+          fi
+          # Keep top-level plans only (the pathspec `*` also matches `/`),
+          # the script's PLAN_PATH_RE rule. Names stay NUL-separated bytes and
+          # reach the script as argv entries; they are never printed.
+          plan_activation_gates_enum_rc=0
+          python3 -I -c '
+          import re, sys
+          src, dst, github_output = sys.argv[1], sys.argv[2], sys.argv[3]
+          plan_path_re = re.compile(r"^docs/plans/[^/]+\.md$")
+          with open(src, "rb") as fh:
+              names = fh.read().decode("utf-8", "surrogateescape").split("\0")
+          plans = [name for name in names if name and plan_path_re.match(name)]
+          with open(dst, "wb") as out:
+              out.write(b"".join(name.encode("utf-8", "surrogateescape") + b"\0" for name in plans))
+          needed = "true" if plans else "false"
+          with open(github_output, "a", encoding="utf-8") as out:
+              out.write("needed=" + needed + "\n" + "count=%d\n" % len(plans))
+          if plans:
+              print("PLAN_ACTIVATION_GATES_LINT outcome=enumerated plans=%d" % len(plans))
+          else:
+              print("PLAN_ACTIVATION_GATES_LINT outcome=skipped reason=no_plan_changes lint_command=none")
+          ' /tmp/plan-activation-gates-lint/diff.bin /tmp/plan-activation-gates-lint/plans.bin "${GITHUB_OUTPUT}" \
+            || plan_activation_gates_enum_rc=$?
+          if [ "${plan_activation_gates_enum_rc}" -ne 0 ]; then
+            echo "::error title=Plan activation gates lint (not the PR-body lint)::PLAN_ACTIVATION_GATES_LINT outcome=enumerate_failed exit_code=${plan_activation_gates_enum_rc} The plans this PR adds or modifies could not be listed: the enumerate script could not read the diff or write its output, or python3 did not start. This is not a CLAUDE.md §19 violation."
+            exit 1
+          fi
+
+      - name: Run plan activation gates lint
+        id: plan_activation_gates_lint
+        if: >-
+          ${{ !cancelled() && steps.plan_activation_gates_files.outcome == 'success'
+          && steps.plan_activation_gates_files.outputs.needed == 'true' }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          plan_activation_gates_files=()
+          mapfile -d '' -t plan_activation_gates_files < /tmp/plan-activation-gates-lint/plans.bin
+          if [ "${#plan_activation_gates_files[@]}" -eq 0 ]; then
+            # Defensive: the step condition already requires a non-empty list.
+            echo "PLAN_ACTIVATION_GATES_LINT outcome=skipped reason=no_plan_changes lint_command=none"
+            exit 0
+          fi
+          plan_activation_gates_rc=0
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/lint_plan_activation_gates.py --files "${plan_activation_gates_files[@]}" \
+            || plan_activation_gates_rc=$?
+          if [ "${plan_activation_gates_rc}" -ne 0 ]; then
+            # The job result is shared with the PR-body lint, and a red
+            # `pr-body-lint` otherwise means a §19 violation. Say which
+            # check failed.
+            echo "::error title=Plan activation gates lint (not the PR-body lint)::PLAN_ACTIVATION_GATES_LINT outcome=failed exit_code=${plan_activation_gates_rc} The check-run pr-body-lint failed because of the plan activation gates lint: this PR adds or modifies docs/plans/*.md without a valid \"## Activation Gates (human)\" section. See the PLAN_ACTIVATION_GATES_LINT lines above. This is not a CLAUDE.md §19 auto-close keyword violation."
+            exit "${plan_activation_gates_rc}"
+          fi
+          echo "PLAN_ACTIVATION_GATES_LINT outcome=passed"
 
       # ---- Step group: Integration PR readiness ----
       # `continue-on-error` on both steps: see the header. The verdict is

@@ -35,6 +35,8 @@ CW_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'sh
 # its own group, never on a step of the other group.
 LINT_GROUP_STEP_IDS = {"pr_body_file", "pr_commit_messages"}
 ARCHIVAL_GROUP_STEP_IDS = {"plan_archival_added_files", "plan_archival_body_file"}
+# Issue #12839: Activation Gates section of added or modified docs/plans/*.md.
+ACTIVATION_GATES_GROUP_STEP_IDS = {"plan_activation_gates_files", "plan_activation_gates_lint"}
 READINESS_GROUP_STEP_IDS = {"pr_labels_file"}
 # Issue #9929: CLAUDE.md §15 loop-call lint, warning only.
 GH_LOOP_LINT_GROUP_STEP_IDS = {"gh_loop_call_lint"}
@@ -48,6 +50,8 @@ EXPECTED_STEP_NAMES = [
 	"Enumerate added files in PR",
 	"Write PR body to file",
 	"Run plan-archival completeness lint",
+	"Enumerate added or modified plans in PR",
+	"Run plan activation gates lint",
 	"Write PR labels to file",
 	"Check integration PR readiness and post status",
 	"Lint new GitHub API calls inside loops (CLAUDE.md §15, warning only)",
@@ -55,14 +59,18 @@ EXPECTED_STEP_NAMES = [
 ]
 LINT_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[1:4]
 ARCHIVAL_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[4:7]
-READINESS_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[7:9]
-GH_LOOP_LINT_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[9:10]
-WORKFLOW_YAML_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[10:11]
+ACTIVATION_GATES_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[7:9]
+READINESS_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[9:11]
+GH_LOOP_LINT_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[11:12]
+WORKFLOW_YAML_GROUP_STEP_NAMES = EXPECTED_STEP_NAMES[12:13]
 ALL_GROUP_STEP_IDS = (
 	LINT_GROUP_STEP_IDS | ARCHIVAL_GROUP_STEP_IDS | READINESS_GROUP_STEP_IDS | GH_LOOP_LINT_GROUP_STEP_IDS
-	| WORKFLOW_YAML_GROUP_STEP_IDS
+	| WORKFLOW_YAML_GROUP_STEP_IDS | ACTIVATION_GATES_GROUP_STEP_IDS
 )
 ARCHIVAL_SCRATCH_DIR = "/tmp/plan-archival-lint"
+ACTIVATION_GATES_SCRATCH_DIR = "/tmp/plan-activation-gates-lint"
+ACTIVATION_GATES_ERROR_TITLE = "::error title=Plan activation gates lint (not the PR-body lint)::PLAN_ACTIVATION_GATES_LINT outcome="
+ACTIVATION_GATES_SKIP_LINE = "PLAN_ACTIVATION_GATES_LINT outcome=skipped reason=no_plan_changes lint_command=none"
 
 
 def _load_workflow(path: Path) -> dict:
@@ -163,6 +171,7 @@ def test_step_groups_do_not_depend_on_each_other() -> None:
 	for names, own_ids in (
 		(LINT_GROUP_STEP_NAMES, LINT_GROUP_STEP_IDS),
 		(ARCHIVAL_GROUP_STEP_NAMES, ARCHIVAL_GROUP_STEP_IDS),
+		(ACTIVATION_GATES_GROUP_STEP_NAMES, ACTIVATION_GATES_GROUP_STEP_IDS),
 		(READINESS_GROUP_STEP_NAMES, READINESS_GROUP_STEP_IDS),
 		(GH_LOOP_LINT_GROUP_STEP_NAMES, GH_LOOP_LINT_GROUP_STEP_IDS),
 		(WORKFLOW_YAML_GROUP_STEP_NAMES, WORKFLOW_YAML_GROUP_STEP_IDS),
@@ -181,18 +190,22 @@ def test_step_groups_do_not_depend_on_each_other() -> None:
 	assert "steps.pr_body_file.outcome == 'success'" in by_name["Run auto-close keyword lint"]["if"]
 	assert "steps.pr_commit_messages.outcome != 'failure'" in by_name["Run auto-close keyword lint"]["if"]
 	assert "steps.pr_labels_file.outcome == 'success'" in by_name["Check integration PR readiness and post status"]["if"]
+	assert "steps.checkout.outcome == 'success'" in by_name["Enumerate added or modified plans in PR"]["if"]
+	assert "steps.plan_activation_gates_files.outcome == 'success'" in by_name["Run plan activation gates lint"]["if"]
 
 
 def test_only_the_lint_can_fail_the_job() -> None:
-	"""The job result carries the two lint verdicts the merge gate reads
-	(§19 PR-body lint, plan-archival lint). The readiness
+	"""The job result carries the lint verdicts the merge gate reads
+	(§19 PR-body lint, plan-archival lint, plan activation gates lint,
+	workflow YAML check). The readiness
 	verdict is a commit status; a failed tracking-issue read or status POST
 	(a fork PR's token is read-only) must not turn `pr-body-lint` red."""
 	by_name = {step["name"]: step for step in _folded_job()["steps"]}
 	for name in [*READINESS_GROUP_STEP_NAMES, *GH_LOOP_LINT_GROUP_STEP_NAMES]:
 		assert by_name[name].get("continue-on-error") is True, name
 	for name in [
-		"Checkout repository", *LINT_GROUP_STEP_NAMES, *ARCHIVAL_GROUP_STEP_NAMES, *WORKFLOW_YAML_GROUP_STEP_NAMES,
+		"Checkout repository", *LINT_GROUP_STEP_NAMES, *ARCHIVAL_GROUP_STEP_NAMES, *ACTIVATION_GATES_GROUP_STEP_NAMES,
+		*WORKFLOW_YAML_GROUP_STEP_NAMES,
 	]:
 		assert "continue-on-error" not in by_name[name], name
 
@@ -283,10 +296,11 @@ def _run_enumerate_step(repo_dir: Path, scratch_dir: Path, event_head_sha: str |
 	return result.returncode, result.stdout + result.stderr, github_output.read_text(encoding="utf-8")
 
 
-def _merge_commit_repo(root: Path, head_changes) -> Path:
+def _merge_commit_repo(root: Path, head_changes, base_changes=None) -> Path:
 	"""A repository shaped like the `pull_request` checkout: a base commit
 	on `main`, one more base commit, a PR branch from the first, and HEAD on
-	the merge commit of the PR branch into `main`."""
+	the merge commit of the PR branch into `main`. base_changes, when given,
+	also runs before the second base commit."""
 	repo_dir = root / "repo"
 	repo_dir.mkdir()
 	_git(repo_dir, "init", "-q", "-b", "main")
@@ -303,6 +317,8 @@ def _merge_commit_repo(root: Path, head_changes) -> Path:
 	_git(repo_dir, "checkout", "-q", "main")
 	# A file added on the base after the branch point is not the PR's.
 	(repo_dir / "docs" / "completed" / "base-only.md").write_text("base\n", encoding="utf-8")
+	if base_changes is not None:
+		base_changes(repo_dir)
 	_git(repo_dir, "add", "-A")
 	_git(repo_dir, "commit", "-q", "-m", "base moves on")
 	_git(repo_dir, "merge", "-q", "--no-ff", "-m", "merge", "pr-branch")
@@ -467,6 +483,243 @@ def test_enumerate_step_works_in_a_depth_2_clone() -> None:
 		assert rc == 0, output
 		assert github_output == "needed=true\n", github_output
 		assert "added_files=1 lint_needed=true" in output, output
+
+
+ACTIVATION_GATES_TABLE_HEADER = (
+	"| Action | Kind | Name | Read site | Default when unset | Behaviour when unset | Verified by |\n"
+	"|---|---|---|---|---|---|---|\n"
+)
+PLAN_WITH_NONE_ROW = "# Plan\n\n## Activation Gates (human)\n\n" + ACTIVATION_GATES_TABLE_HEADER + "| None | | | | | | |\n"
+PLAN_WITHOUT_SECTION = "# Plan\n\n## Risks\n\n- None.\n"
+
+
+def _activation_gates_steps() -> tuple[dict, dict]:
+	by_name = {step["name"]: step for step in _folded_job()["steps"]}
+	return by_name["Enumerate added or modified plans in PR"], by_name["Run plan activation gates lint"]
+
+
+def _run_activation_gates_steps(repo_dir: Path, scratch_dir: Path, event_head_sha: str | None = None) -> dict:
+	"""Run the group's step bodies in repo_dir, the lint step only when the
+	enumerate step reports needed=true (its `if:` condition). Returns the
+	exit codes, outputs and GITHUB_OUTPUT text; `lint_rc` is None when the
+	lint step did not run."""
+	enumerate_step, lint_step = _activation_gates_steps()
+	scratch = str(scratch_dir / "plan-activation-gates-lint")
+	assert ACTIVATION_GATES_SCRATCH_DIR in enumerate_step["run"] and ACTIVATION_GATES_SCRATCH_DIR in lint_step["run"]
+	github_output = scratch_dir / "github_output.txt"
+	github_output.write_text("", encoding="utf-8")
+	env = _git_test_env()
+	env["GITHUB_OUTPUT"] = str(github_output)
+	env["PLAN_ACTIVATION_GATES_HEAD_SHA"] = event_head_sha or _git(repo_dir, "rev-parse", "pr-branch")
+	enumerate_result = subprocess.run(
+		["bash", "-c", enumerate_step["run"].replace(ACTIVATION_GATES_SCRATCH_DIR, scratch)],
+		cwd=repo_dir, env=env, capture_output=True, text=True, timeout=60, check=False,
+	)
+	outputs = github_output.read_text(encoding="utf-8")
+	result = {
+		"enumerate_rc": enumerate_result.returncode,
+		"enumerate_output": enumerate_result.stdout + enumerate_result.stderr,
+		"github_output": outputs,
+		"lint_rc": None,
+		"lint_output": "",
+	}
+	if enumerate_result.returncode == 0 and "needed=true\n" in outputs:
+		lint_body = lint_step["run"].replace(ACTIVATION_GATES_SCRATCH_DIR, scratch).replace(
+			"scripts/lint_plan_activation_gates.py", str(REPO_ROOT / "scripts" / "lint_plan_activation_gates.py"),
+		)
+		lint_env = _git_test_env()
+		lint_env["PYTHONDONTWRITEBYTECODE"] = "1"
+		lint_result = subprocess.run(
+			["bash", "-c", lint_body], cwd=repo_dir, env=lint_env, capture_output=True, text=True, timeout=60, check=False,
+		)
+		result["lint_rc"] = lint_result.returncode
+		result["lint_output"] = lint_result.stdout + lint_result.stderr
+	return result
+
+
+def test_plan_activation_gates_group_sits_after_plan_archival() -> None:
+	"""The group is two steps of `pr-body-lint`, directly after the
+	plan-archival lint and before the readiness group, and the header lists
+	it in the same order."""
+	names = [step["name"] for step in _folded_job()["steps"]]
+	archival_lint = names.index("Run plan-archival completeness lint")
+	assert names[archival_lint + 1:archival_lint + 3] == ACTIVATION_GATES_GROUP_STEP_NAMES
+	assert names[archival_lint + 3] == "Write PR labels to file"
+	enumerate_step, lint_step = _activation_gates_steps()
+	assert enumerate_step["id"] == "plan_activation_gates_files"
+	assert lint_step["id"] == "plan_activation_gates_lint"
+	text = PR_CHECKS_WORKFLOW.read_text(encoding="utf-8")
+	archival_header = text.index('# Step group "Plan-archival completeness"')
+	gates_header = text.index('# Step group "Plan activation gates lint"')
+	readiness_header = text.index('# Step group "Integration PR readiness"')
+	assert archival_header < gates_header < readiness_header
+	assert text.index("# ---- Step group: Plan-archival completeness ----") < text.index(
+		"# ---- Step group: Plan activation gates lint"
+	) < text.index("# ---- Step group: Integration PR readiness ----")
+
+
+def test_plan_activation_gates_steps_take_no_token() -> None:
+	"""Zero API calls: the head SHA for the stale-merge guard is the only
+	expression value, and it reaches the shell through `env:`."""
+	enumerate_step, lint_step = _activation_gates_steps()
+	assert _expression_body(enumerate_step["if"]) == "!cancelled() && steps.checkout.outcome == 'success'"
+	assert _expression_body(lint_step["if"]) == (
+		"!cancelled() && steps.plan_activation_gates_files.outcome == 'success'"
+		" && steps.plan_activation_gates_files.outputs.needed == 'true'"
+	)
+	assert enumerate_step["env"] == {"PLAN_ACTIVATION_GATES_HEAD_SHA": "${{ github.event.pull_request.head.sha }}"}
+	assert "env" not in lint_step
+	assert lint_step["timeout-minutes"] == 5
+	for step in (enumerate_step, lint_step):
+		assert "continue-on-error" not in step, step["name"]
+		assert "${{" not in step["run"], step["name"]
+		assert "GH_TOKEN" not in step["run"], step["name"]
+		assert not re.search(r"(?<![\w-])gh\s", step["run"]), step["name"]
+		assert "curl" not in step["run"], step["name"]
+
+
+def test_plan_activation_gates_invocation_uses_files() -> None:
+	enumerate_step, lint_step = _activation_gates_steps()
+	assert "--no-renames --diff-filter=AM 'HEAD^1' HEAD -- 'docs/plans/*.md'" in enumerate_step["run"]
+	assert (
+		'python3 scripts/lint_plan_activation_gates.py --files "${plan_activation_gates_files[@]}"' in lint_step["run"]
+	)
+	assert "--base-ref" not in lint_step["run"]
+	assert "mapfile -d '' -t plan_activation_gates_files" in lint_step["run"]
+
+
+def test_plan_activation_gates_failure_names_itself() -> None:
+	"""A red `pr-body-lint` otherwise means a §19 violation. Every failing
+	exit of the group prints a titled `::error` line; the defensive
+	`exit 0` of an empty list is not a failure."""
+	for step in _activation_gates_steps():
+		body = step["run"]
+		error_lines = [line for line in body.splitlines() if "::error" in line]
+		assert error_lines, step["name"]
+		exit_lines = [
+			line for line in body.splitlines() if re.match(r"\s*exit ", line) and line.strip() != "exit 0"
+		]
+		assert len(exit_lines) == len(error_lines), step["name"]
+		for line in error_lines:
+			assert ACTIVATION_GATES_ERROR_TITLE in line, line
+			assert "This is not a CLAUDE.md §19" in line, line
+	_enumerate_step, lint_step = _activation_gates_steps()
+	assert 'exit "${plan_activation_gates_rc}"' in lint_step["run"], "the lint script's exit code is the step's"
+
+
+def test_plan_activation_gates_lint_fails_a_plan_without_the_section() -> None:
+	def _adds_a_plan_without_the_section(repo_dir: Path) -> None:
+		(repo_dir / "docs" / "plans" / "new.md").write_text(PLAN_WITHOUT_SECTION, encoding="utf-8")
+
+	with tempfile.TemporaryDirectory() as tmp:
+		repo_dir = _merge_commit_repo(Path(tmp), _adds_a_plan_without_the_section)
+		result = _run_activation_gates_steps(repo_dir, Path(tmp))
+		assert result["enumerate_rc"] == 0, result
+		assert result["github_output"] == "needed=true\ncount=1\n", result
+		assert "PLAN_ACTIVATION_GATES_LINT outcome=enumerated plans=1" in result["enumerate_output"], result
+		assert result["lint_rc"] == 1, result
+		assert "PLAN_ACTIVATION_GATES_LINT outcome=errors" in result["lint_output"], result
+		assert ACTIVATION_GATES_ERROR_TITLE + "failed exit_code=1" in result["lint_output"], result
+		assert "outcome=passed" not in result["lint_output"], result
+
+
+def test_plan_activation_gates_lint_passes_a_plan_with_a_none_row() -> None:
+	def _adds_a_plan_with_a_none_row(repo_dir: Path) -> None:
+		(repo_dir / "docs" / "plans" / "new.md").write_text(PLAN_WITH_NONE_ROW, encoding="utf-8")
+
+	with tempfile.TemporaryDirectory() as tmp:
+		repo_dir = _merge_commit_repo(Path(tmp), _adds_a_plan_with_a_none_row)
+		result = _run_activation_gates_steps(repo_dir, Path(tmp))
+		assert result["enumerate_rc"] == 0, result
+		assert result["lint_rc"] == 0, result
+		assert "PLAN_ACTIVATION_GATES_LINT outcome=ok" in result["lint_output"], result
+		assert "PLAN_ACTIVATION_GATES_LINT outcome=passed" in result["lint_output"], result
+		assert "::error" not in result["lint_output"], result
+
+
+def test_plan_activation_gates_group_runs_no_lint_without_a_plan_change() -> None:
+	def _adds_code_only(repo_dir: Path) -> None:
+		(repo_dir / "new_code.py").write_text("x = 1\n", encoding="utf-8")
+
+	with tempfile.TemporaryDirectory() as tmp:
+		repo_dir = _merge_commit_repo(Path(tmp), _adds_code_only)
+		result = _run_activation_gates_steps(repo_dir, Path(tmp))
+		assert result["enumerate_rc"] == 0, result
+		assert result["github_output"] == "needed=false\ncount=0\n", result
+		assert result["enumerate_output"].splitlines() == [ACTIVATION_GATES_SKIP_LINE], result
+		assert result["lint_rc"] is None, "the lint step's condition is false: no lint command runs"
+		# Even if the lint step ran on an empty list, it would not invoke
+		# the script (a missing script would exit 2).
+		_enumerate_step, lint_step = _activation_gates_steps()
+		scratch = str(Path(tmp) / "plan-activation-gates-lint")
+		body = lint_step["run"].replace(ACTIVATION_GATES_SCRATCH_DIR, scratch).replace(
+			"scripts/lint_plan_activation_gates.py", str(Path(tmp) / "absent.py"),
+		)
+		defensive = subprocess.run(
+			["bash", "-c", body], cwd=repo_dir, env=_git_test_env(), capture_output=True, text=True, timeout=60, check=False,
+		)
+		assert defensive.returncode == 0, defensive.stdout + defensive.stderr
+		assert defensive.stdout.splitlines() == [ACTIVATION_GATES_SKIP_LINE], defensive.stdout
+
+
+def test_plan_activation_gates_enumerates_added_and_modified_plans_only() -> None:
+	def _touches_many_paths(repo_dir: Path) -> None:
+		(repo_dir / "docs" / "plans" / "added.md").write_text(PLAN_WITH_NONE_ROW, encoding="utf-8")
+		(repo_dir / "docs" / "plans" / "moved-plan.md").write_text(PLAN_WITH_NONE_ROW, encoding="utf-8")
+		(repo_dir / "docs" / "plans" / "sub").mkdir()
+		(repo_dir / "docs" / "plans" / "sub" / "x.md").write_text(PLAN_WITHOUT_SECTION, encoding="utf-8")
+		(repo_dir / "docs" / "plans" / "notes.txt").write_text("notes\n", encoding="utf-8")
+		(repo_dir / "docs" / "other.md").write_text(PLAN_WITHOUT_SECTION, encoding="utf-8")
+		(repo_dir / "new_code.py").write_text("x = 1\n", encoding="utf-8")
+
+	def _adds_a_plan_on_the_base(repo_dir: Path) -> None:
+		(repo_dir / "docs" / "plans" / "base-plan.md").write_text(PLAN_WITHOUT_SECTION, encoding="utf-8")
+
+	with tempfile.TemporaryDirectory() as tmp:
+		repo_dir = _merge_commit_repo(Path(tmp), _touches_many_paths, base_changes=_adds_a_plan_on_the_base)
+		result = _run_activation_gates_steps(repo_dir, Path(tmp))
+		assert result["enumerate_rc"] == 0, result
+		listed = (Path(tmp) / "plan-activation-gates-lint" / "plans.bin").read_bytes().split(b"\0")
+		assert listed[-1] == b""
+		assert sorted(listed[:-1]) == [b"docs/plans/added.md", b"docs/plans/moved-plan.md"], listed
+		assert result["github_output"] == "needed=true\ncount=2\n", result
+		assert result["lint_rc"] == 0, result
+
+	def _deletes_a_plan(repo_dir: Path) -> None:
+		_git(repo_dir, "rm", "-q", "docs/plans/moved-plan.md")
+
+	with tempfile.TemporaryDirectory() as tmp:
+		repo_dir = _merge_commit_repo(Path(tmp), _deletes_a_plan)
+		result = _run_activation_gates_steps(repo_dir, Path(tmp))
+		assert result["enumerate_rc"] == 0, result
+		assert result["github_output"] == "needed=false\ncount=0\n", result
+		assert result["lint_rc"] is None, result
+
+
+def test_plan_activation_gates_fail_closed_on_a_stale_merge_commit() -> None:
+	def _adds_a_plan_without_the_section(repo_dir: Path) -> None:
+		(repo_dir / "docs" / "plans" / "new.md").write_text(PLAN_WITHOUT_SECTION, encoding="utf-8")
+
+	with tempfile.TemporaryDirectory() as tmp:
+		repo_dir = _merge_commit_repo(Path(tmp), _adds_a_plan_without_the_section)
+		result = _run_activation_gates_steps(repo_dir, Path(tmp), event_head_sha="0" * 40)
+		assert result["enumerate_rc"] == 1, result
+		assert ACTIVATION_GATES_ERROR_TITLE + "stale_merge_commit" in result["enumerate_output"], result
+		assert result["github_output"] == "", result
+		assert result["lint_rc"] is None, result
+
+
+def test_plan_activation_gates_fail_closed_without_a_merge_commit() -> None:
+	def _adds_a_plan_without_the_section(repo_dir: Path) -> None:
+		(repo_dir / "docs" / "plans" / "new.md").write_text(PLAN_WITHOUT_SECTION, encoding="utf-8")
+
+	with tempfile.TemporaryDirectory() as tmp:
+		repo_dir = _merge_commit_repo(Path(tmp), _adds_a_plan_without_the_section)
+		_git(repo_dir, "checkout", "-q", "--detach", "pr-branch")
+		result = _run_activation_gates_steps(repo_dir, Path(tmp))
+		assert result["enumerate_rc"] == 1, result
+		assert ACTIVATION_GATES_ERROR_TITLE + "not_a_merge_commit" in result["enumerate_output"], result
+		assert result["github_output"] == "", result
 
 
 def test_readiness_step_matches_the_label_workflow() -> None:
