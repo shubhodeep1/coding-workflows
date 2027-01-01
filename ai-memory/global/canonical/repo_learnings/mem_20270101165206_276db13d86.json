@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Examples are test_pr_checks_workflow.py, test_lint_plan_activation_gates_workflow.py, test_memory_maintenance_contract_noop.py and test_support_main_read_job_token_fallback.py. Changing a step, job, or env contract without updating these tests breaks CI. Plans should name the existing contract test to extend.",
+  "fingerprint": "70018df86654eea2a2ad7309d4a17b3cd0a9bd5d5308e3abc8158dda9b34d485",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53168244955",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53168244955",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12828",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12829",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12836",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12840",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12842",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12832",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12833",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12841",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12844",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12845"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101165206_276db13d86",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Workflow changes are usually guarded by dedicated tests under tests/ that read the workflow YAML or script text. When plan scope touches a workflow, it should include the matching test file.",
+  "timestamps": {
+    "created_at": "2027-01-01T16:52:06Z",
+    "promoted_at": "2027-01-01T16:52:44Z",
+    "superseded_at": null
+  }
+}
