@@ -345,6 +345,9 @@ MIRROR_ENV = {
 	"CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY": "owner/repo",
 	"CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED": "true",
 	"MERGE_LEASE_ENABLED": "true",
+	# Issue #12798: the #11344/#11999/#12205 tests pin today's behaviour with
+	# the follow-after-merge switch off; FOLLOW_ENV below turns it on.
+	"CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED": "false",
 }
 TRAILER = f"AI-Claude-Live-Mirror: {LIVE}"
 
@@ -891,3 +894,289 @@ def test_review_implementer_mirror_cli_lists_only_the_implementer_pair(tmp_path:
 	assert guard.returncode == 0 and guard.stdout == ""
 	bad = subprocess.run([*cmd[:-1], "0" * 40], capture_output=True, text=True, check=False, env=_env(tmp_path), timeout=60)
 	assert bad.returncode == 2 and bad.stdout == ""
+
+
+# --- Issue #12798: follow-after-merge for `.claude` commands and docs -------
+
+FOLLOW_ENV = {**MIRROR_ENV, "CLAUDE_LIVE_FOLLOW_AFTER_MERGE_ENABLED": "true"}
+FOLLOW_REL = "commands/implement-plan-ai.md"
+FOLLOW_LIVE = f".claude/{FOLLOW_REL}"
+FOLLOW_TEMPLATE = f"workflow-templates/.claude/{FOLLOW_REL}"
+DIVERGENT_REL = "commands/deploy-activate.md"
+DIVERGENT_LIVE = f".claude/{DIVERGENT_REL}"
+DIVERGENT_TEMPLATE = f"workflow-templates/.claude/{DIVERGENT_REL}"
+
+
+def _follow_repo(tmp_path: Path) -> tuple[Path, str, str]:
+	"""Base with a follow pair, a divergent pair and a hook pair; an ai/ PR commit changes README only."""
+	root = tmp_path / "repo"
+	root.mkdir()
+	_git(root, "init", "-q", "-b", "main")
+	for path, text in (
+		(FOLLOW_TEMPLATE, "f1\n"), (FOLLOW_LIVE, "f1\n"),
+		(DIVERGENT_TEMPLATE, "d1 template\n"), (DIVERGENT_LIVE, "d1 live\n"),
+		(TEMPLATE, "v1\n"), (LIVE, "v1\n"), ("README.md", "readme\n"),
+	):
+		_write(root, path, text)
+	_write(root, ".github/ai/claude_template_divergence.json", '{"divergent": {"%s": "kept apart on purpose"}}\n' % DIVERGENT_REL)
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "base")
+	base = _git(root, "rev-parse", "HEAD")
+	_git(root, "checkout", "-q", "-b", "ai/issue-12781")
+	_write(root, "README.md", "readme pr\n")
+	reviewed = _commit_pr(root, "AI implementation for issue #12781")
+	_git(root, "remote", "add", "origin", "https://example.invalid/owner/repo.git")
+	return root, base, reviewed
+
+
+def _follow_lines(result: subprocess.CompletedProcess[str]) -> list[str]:
+	return [line for line in (result.stdout + result.stderr).splitlines() if line.startswith("CLAUDE_LIVE_FOLLOW ")]
+
+
+def test_follow_normalize_replays_pr_12781_both_halves_alike(tmp_path: Path) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, FOLLOW_TEMPLATE, "f2 editor\n")
+	_write(root, FOLLOW_LIVE, "f2 editor\n")
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env=FOLLOW_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _git(root, "rev-parse", "HEAD^") == reviewed
+	assert _head_file(root, FOLLOW_TEMPLATE) == "f2 editor"
+	assert _head_file(root, FOLLOW_LIVE) == "f1"
+	assert (root / FOLLOW_LIVE).read_text(encoding="utf-8") == "f1\n"
+	assert committed.strip().splitlines() == [f"- {FOLLOW_TEMPLATE}"]
+	assert env["REVIEW_CLAUDE_TWIN_WITHHELD_COUNT"] == "0"
+	assert "outcome=withheld_path" not in result.stdout
+	assert "AI-Claude-Live-Mirror" not in _git(root, "log", "-1", "--format=%B")
+	follow = _follow_lines(result)
+	assert f"CLAUDE_LIVE_FOLLOW phase=review action=restored path={FOLLOW_LIVE}" in follow
+	assert "CLAUDE_LIVE_FOLLOW phase=review outcome=normalized moved=0 restored=1 kept=0 reason=none" in follow
+	# The live copy lags its template inside the PR: listed for the summary step.
+	assert (tmp_path / "runtime" / "review_claude_follow_paths.txt").read_text(encoding="utf-8") == FOLLOW_LIVE + "\n"
+	assert env["REVIEW_CLAUDE_FOLLOW_PATHS_FILE"].endswith("review_claude_follow_paths.txt")
+
+
+def test_follow_normalize_moves_live_only_edit_to_template(tmp_path: Path) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, FOLLOW_LIVE, "f2 live only\n")
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env=FOLLOW_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _head_file(root, FOLLOW_TEMPLATE) == "f2 live only"
+	assert _head_file(root, FOLLOW_LIVE) == "f1"
+	assert committed.strip().splitlines() == [f"- {FOLLOW_TEMPLATE}"]
+	assert env["REVIEW_CLAUDE_TWIN_WITHHELD_COUNT"] == "0"
+	assert f"CLAUDE_LIVE_FOLLOW phase=review action=moved path={FOLLOW_LIVE}" in _follow_lines(result)
+
+
+def test_divergent_live_edit_is_admitted_and_trailered(tmp_path: Path) -> None:
+	"""#12783 replay: both halves of a divergent command are committed and the PR is held."""
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, DIVERGENT_TEMPLATE, "d2 template\n")
+	_write(root, DIVERGENT_LIVE, "d2 live\n")
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env=FOLLOW_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _head_file(root, DIVERGENT_TEMPLATE) == "d2 template"
+	assert _head_file(root, DIVERGENT_LIVE) == "d2 live"
+	assert sorted(committed.strip().splitlines()) == sorted([f"- {DIVERGENT_LIVE}", f"- {DIVERGENT_TEMPLATE}"])
+	assert env["REVIEW_CLAUDE_TWIN_WITHHELD_COUNT"] == "0"
+	assert f"AI-Claude-Live-Mirror: {DIVERGENT_LIVE}" in _git(root, "log", "-1", "--format=%B").splitlines()
+	assert "Write guard blocked" not in result.stdout + result.stderr
+
+
+def test_guarded_pair_edited_alike_is_mirrored(tmp_path: Path) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, TEMPLATE, "v2 hook alike\n")
+	_write(root, LIVE, "v2 hook alike\n")
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env=FOLLOW_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _head_file(root, TEMPLATE) == _head_file(root, LIVE) == "v2 hook alike"
+	assert TRAILER in _git(root, "log", "-1", "--format=%B").splitlines()
+	assert env["REVIEW_CLAUDE_TWIN_MIRRORED_COUNT"] == "1"
+	assert env["REVIEW_CLAUDE_TWIN_WITHHELD_COUNT"] == "0"
+
+
+def test_guarded_pair_edited_differently_keeps_todays_rule(tmp_path: Path) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, TEMPLATE, "v2 template\n")
+	_write(root, LIVE, "v2 live\n")
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env=FOLLOW_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _head_file(root, LIVE) == "v1"
+	assert f"REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=withheld_path path={LIVE}" in result.stdout
+
+
+@pytest.mark.parametrize("branch", ["ai/sync-claude-live-copies", "ai/sync-claude-live-copies-held"])
+def test_follow_normalize_skips_sync_branches(tmp_path: Path, branch: str) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, FOLLOW_LIVE, "f2 sync\n")
+	_write(root, FOLLOW_TEMPLATE, "f2 sync\n")
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env={**FOLLOW_ENV, "HEAD_REF": branch})
+	assert result.returncode == 0, result.stdout + result.stderr
+	# follow-normalize changes nothing; today's twin guard decides as before.
+	assert _follow_lines(result) == ["CLAUDE_LIVE_FOLLOW phase=review outcome=skipped moved=0 restored=0 kept=0 reason=sync_branch"]
+	assert f"REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=withheld_path path={FOLLOW_LIVE}" in result.stdout
+
+
+def test_follow_normalize_does_not_skip_a_fork_named_like_the_sync_branch(tmp_path: Path) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, FOLLOW_LIVE, "f2 fork\n")
+	result, env, committed = _run_commit(
+		tmp_path, root, base, extra_env={**FOLLOW_ENV, "HEAD_REF": "ai/sync-claude-live-copies", "PR_HEAD_REPO": "fork/repo"},
+	)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _head_file(root, FOLLOW_TEMPLATE) == "f2 fork"
+	assert _head_file(root, FOLLOW_LIVE) == "f1"
+
+
+def test_follow_switch_off_keeps_todays_withhold(tmp_path: Path) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, FOLLOW_TEMPLATE, "f2 editor\n")
+	_write(root, FOLLOW_LIVE, "f2 editor\n")
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env=MIRROR_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert not _follow_lines(result)
+	assert f"REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=withheld_path path={FOLLOW_LIVE}" in result.stdout
+	assert not (tmp_path / "runtime" / "review_claude_follow_paths.txt").exists()
+
+
+def test_follow_normalize_is_inactive_in_a_consumer_repository(tmp_path: Path) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, FOLLOW_LIVE, "f2 consumer\n")
+	env_override = {**FOLLOW_ENV, "CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY": "shubhodeep1/coding-workflows"}
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env=env_override)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert not _follow_lines(result)
+	assert (root / FOLLOW_TEMPLATE).read_text(encoding="utf-8") == "f1\n"
+
+
+def test_follow_normalize_keeps_a_newer_live_copy_from_a_later_sync(tmp_path: Path) -> None:
+	"""A branch cut before a sync merge restores the merge-base live copy, so the merge keeps main's newer one."""
+	root, base, reviewed = _follow_repo(tmp_path)
+	_git(root, "checkout", "-q", "main")
+	_write(root, FOLLOW_TEMPLATE, "f-main\n")
+	_write(root, FOLLOW_LIVE, "f-main\n")
+	new_base = _commit_pr(root, "sync: follow live copy")
+	_git(root, "checkout", "-q", "ai/issue-12781")
+	_write(root, FOLLOW_TEMPLATE, "f2 editor\n")
+	_write(root, FOLLOW_LIVE, "f2 editor\n")
+	result, env, committed = _run_commit(tmp_path, root, new_base, extra_env=FOLLOW_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _head_file(root, FOLLOW_LIVE) == "f1"
+	assert not _git(root, "diff", "--name-only", f"{base}...HEAD", "--", FOLLOW_LIVE)
+
+
+def _normalize(
+	root: Path, base: str, *extra: str, env: dict[str, str] | None = None, phase: str = "implement", repository: str = "owner/repo",
+) -> subprocess.CompletedProcess[str]:
+	run_env = {**_env(root.parent), "CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY": "owner/repo", **(env or {})}
+	return subprocess.run(
+		["python3", str(SYNC_SCRIPT), "--root", str(root), "follow-normalize", "--phase", phase, "--base", base, "--repository", repository, *extra],
+		cwd=root, capture_output=True, text=True, env=run_env, check=False, timeout=60,
+	)
+
+
+def test_follow_normalize_restores_a_live_only_deletion(tmp_path: Path) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	(root / FOLLOW_LIVE).unlink()
+	result = _normalize(root, base)
+	assert result.returncode == 0, result.stderr
+	assert (root / FOLLOW_LIVE).read_text(encoding="utf-8") == "f1\n"
+	assert (root / FOLLOW_TEMPLATE).read_text(encoding="utf-8") == "f1\n"
+	assert f"CLAUDE_LIVE_FOLLOW phase=implement action=restored_deletion path={FOLLOW_LIVE}" in result.stderr
+
+
+def test_follow_normalize_refuses_a_symlinked_live_copy(tmp_path: Path) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, "outside.txt", "secret\n")
+	(root / FOLLOW_LIVE).unlink()
+	(root / FOLLOW_LIVE).symlink_to(root / "outside.txt")
+	result = _normalize(root, base)
+	assert result.returncode == 2
+	assert result.stdout == ""
+	assert "outcome=error" in result.stderr
+	assert (root / FOLLOW_LIVE).is_symlink()
+	assert (root / FOLLOW_TEMPLATE).read_text(encoding="utf-8") == "f1\n"
+
+
+def test_follow_normalize_rolls_back_on_a_write_error(tmp_path: Path) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	other_rel = "docs/z.md"
+	_write(root, f"workflow-templates/.claude/{other_rel}", "z1\n")
+	_write(root, f".claude/{other_rel}", "z1\n")
+	base = _commit_pr(root, "add doc pair")
+	_git(root, "checkout", "-q", "-b", "ai/issue-x")
+	_write(root, FOLLOW_LIVE, "f2 live\n")
+	_write(root, f".claude/{other_rel}", "z2 live\n")
+	(root / "workflow-templates/.claude/docs").chmod(0o555)
+	try:
+		# Review phase: the implement phase keeps a live-only edit (no write).
+		result = _normalize(root, base, phase="review")
+	finally:
+		(root / "workflow-templates/.claude/docs").chmod(0o755)
+	if os.geteuid() == 0:
+		pytest.skip("root ignores directory permissions")
+	assert result.returncode == 2, result.stderr
+	assert result.stdout == ""
+	assert (root / FOLLOW_LIVE).read_text(encoding="utf-8") == "f2 live\n"
+	assert (root / FOLLOW_TEMPLATE).read_text(encoding="utf-8") == "f1\n"
+	assert (root / f".claude/{other_rel}").read_text(encoding="utf-8") == "z2 live\n"
+
+
+def test_follow_normalize_keeps_a_pair_that_differed_at_the_merge_base(tmp_path: Path) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	_git(root, "checkout", "-q", "main")
+	_write(root, FOLLOW_LIVE, "f-live-different\n")
+	base = _commit_pr(root, "live differs")
+	_git(root, "checkout", "-q", "-b", "ai/issue-y")
+	_write(root, FOLLOW_LIVE, "f-live-edit\n")
+	result = _normalize(root, base)
+	assert result.returncode == 0, result.stderr
+	assert (root / FOLLOW_LIVE).read_text(encoding="utf-8") == "f-live-edit\n"
+	assert f"CLAUDE_LIVE_FOLLOW phase=implement action=kept_pair_differed_at_base path={FOLLOW_LIVE}" in result.stderr
+
+
+def test_follow_normalize_implement_keeps_a_live_only_edit_for_the_review_round(tmp_path: Path) -> None:
+	"""The implement commit's scope guards match paths literally: the live-only edit stays; review moves it."""
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, FOLLOW_LIVE, "f2 live only\n")
+	result = _normalize(root, base)
+	assert result.returncode == 0, result.stderr
+	assert (root / FOLLOW_LIVE).read_text(encoding="utf-8") == "f2 live only\n"
+	assert (root / FOLLOW_TEMPLATE).read_text(encoding="utf-8") == "f1\n"
+	assert f"CLAUDE_LIVE_FOLLOW phase=implement action=kept_live_only path={FOLLOW_LIVE}" in result.stderr
+	assert "outcome=clean moved=0 restored=0 kept=1" in result.stderr
+	# Once committed on the PR branch, the review round moves it to the template.
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "AI implementation for issue #1")
+	result = _normalize(root, base, "--reviewed-head", _git(root, "rev-parse", "HEAD"), phase="review")
+	assert result.returncode == 0, result.stderr
+	assert (root / FOLLOW_TEMPLATE).read_text(encoding="utf-8") == "f2 live only\n"
+	assert (root / FOLLOW_LIVE).read_text(encoding="utf-8") == "f1\n"
+	assert f"CLAUDE_LIVE_FOLLOW phase=review action=moved path={FOLLOW_LIVE}" in result.stderr
+
+
+@pytest.mark.parametrize("phase", ["implement", "review"])
+def test_follow_normalize_changes_nothing_in_a_consumer_repository(tmp_path: Path, phase: str) -> None:
+	root, base, reviewed = _follow_repo(tmp_path)
+	_write(root, FOLLOW_TEMPLATE, "f2 both\n")
+	_write(root, FOLLOW_LIVE, "f2 both\n")
+	result = _normalize(root, base, phase=phase, repository="consumer/repo")
+	assert result.returncode == 0, result.stderr
+	assert result.stdout == ""
+	assert (root / FOLLOW_TEMPLATE).read_text(encoding="utf-8") == "f2 both\n"
+	assert (root / FOLLOW_LIVE).read_text(encoding="utf-8") == "f2 both\n"
+	assert f"CLAUDE_LIVE_FOLLOW phase={phase} outcome=skipped moved=0 restored=0 kept=0 reason=not_sync_repository" in result.stderr
+
+
+def test_follow_paths_out_lists_a_live_copy_that_already_lagged_at_the_base(tmp_path: Path) -> None:
+	"""An inherited pending sync (template ahead at the merge base, untouched by the PR) is listed too."""
+	root, base, reviewed = _follow_repo(tmp_path)
+	other_rel = "docs/pending.md"
+	_git(root, "checkout", "-q", "main")
+	_write(root, f"workflow-templates/.claude/{other_rel}", "p2\n")
+	_write(root, f".claude/{other_rel}", "p1\n")
+	base = _commit_pr(root, "template ahead, sync pending")
+	_git(root, "checkout", "-q", "-b", "ai/issue-z")
+	paths_out = tmp_path / "follow_paths.txt"
+	result = _normalize(root, base, "--paths-out", str(paths_out), phase="review")
+	assert result.returncode == 0, result.stderr
+	assert paths_out.read_text(encoding="utf-8") == f".claude/{other_rel}\n"

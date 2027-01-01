@@ -4057,7 +4057,8 @@ def review_dead_pr_cli(argv: list[str]) -> int:
 # queued jobs, and an attempt 2 of that head would cancel the current head's
 # final CI. Without a fresh open-PR head map the completed arm sends nothing.
 # Each re-run is preceded by one fresh listing of the head's final CI runs
-# (_ci_backstop_rerun_blocker): a newer run there, or no answer, blocks it.
+# (_ci_backstop_rerun_blocker): a newer run there, any run of the same PR that
+# is still live or already passed, or no answer, blocks it.
 # At most
 # CI_SELF_HOSTED_BACKSTOP_MAX_RUNS runs get a jobs read per tick. Only the
 # source repository runs it, and a dry run only logs.
@@ -4208,6 +4209,64 @@ def _ci_backstop_newer_run_on_head(run: dict, active: list, completed: list) -> 
 	return False
 
 
+def _ci_backstop_live_run_of_pr(run: dict, runs: list) -> bool:
+	"""True when another final CI of the run's PR on the same head has not finished.
+
+	A queued run older than the wedged-queue threshold (`_is_wedged_queued`,
+	ZOMBIE_RUN_MAX_QUEUED_HOURS, 24 hours by default) does not count. That is
+	longer than the completed arm's window, so a younger abandoned queued run
+	still blocks until the cancelled run ages out of the window.
+	"""
+	own_title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run["display_title"])
+	now_epoch = int(time.time())
+	for other in runs:
+		if not isinstance(other, dict) or other.get("id") == run["id"] or other.get("status") == "completed" \
+				or other.get("head_sha") != run["head_sha"] or not isinstance(other.get("display_title"), str):
+			continue
+		other_title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(other["display_title"])
+		if other_title is not None and own_title is not None and other_title.group(1) != own_title.group(1):
+			continue
+		if other_title is not None and not _is_wedged_queued(other, now_epoch, "ci_self_hosted_backstop"):
+			return True
+	return False
+
+
+def _ci_backstop_passed_run_of_pr(run: dict, runs: list) -> bool:
+	"""True when another final CI of the run's PR on the same head completed with success.
+
+	The head already has a passing final CI verdict; attempt 2 of the cancelled
+	run would only put an unfinished run back on the head, and
+	`_pr_final_ci_decision` (pr_checks_lib.sh) answers in_flight before success,
+	so the merge would wait for it (PR #12815). Other conclusions do not count.
+
+	Only a success that finished strictly after the cancelled run was created
+	counts (the two overlapped). GitHub run timestamps have whole-second
+	precision, so a same-second tie cannot be ordered and sends the re-run: an
+	extra run only delays the merge, a skipped one can leave ci/final
+	unposted once the run ages out of the window. An older success is what the issue #12275
+	forced `unposted`/`infra` dispatch deliberately runs over; blocking that
+	run's attempt 2 on it would leave ci/final unposted. A missing or
+	unparsable `updated_at` or `created_at` does not count (sends the re-run).
+	"""
+	own_title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run["display_title"])
+	own_created = _iso_epoch(run.get("created_at"))
+	if own_created is None:
+		return False
+	for other in runs:
+		if not isinstance(other, dict) or other.get("id") == run["id"] or other.get("status") != "completed" \
+				or other.get("conclusion") != "success" or other.get("head_sha") != run["head_sha"] \
+				or not isinstance(other.get("display_title"), str):
+			continue
+		other_title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(other["display_title"])
+		if other_title is None or (own_title is not None and other_title.group(1) != own_title.group(1)):
+			continue
+		other_finished = _iso_epoch(other.get("updated_at"))
+		if other_finished is None or other_finished <= own_created:
+			continue
+		return True
+	return False
+
+
 def _ci_backstop_rerun_blocker(repo: str, run: dict) -> str:
 	"""Last check before a re-run, from a fresh per-head listing: "" to send it, else the reason not to.
 
@@ -4235,7 +4294,16 @@ def _ci_backstop_rerun_blocker(repo: str, run: dict) -> str:
 	if own.get("run_attempt") != 1 or own.get("status") != "completed":
 		# Another actor re-ran it after the tick's listings were read.
 		return "already_rerun"
-	return "newer_run_on_head" if _ci_backstop_newer_run_on_head(run, runs, []) else ""
+	if _ci_backstop_newer_run_on_head(run, runs, []):
+		return "newer_run_on_head"
+	# An older run of the same PR can still be live: two runs dispatched in the
+	# same second leave one cancelled and one running, and either can be the
+	# one that survives. Attempt 2 would cancel it (PR #12815).
+	if _ci_backstop_live_run_of_pr(run, runs):
+		return "active_run_on_head"
+	# Once that run finishes with success the head is decided: attempt 2 would
+	# only hold the merge in_flight for a second full run.
+	return "passed_run_on_head" if _ci_backstop_passed_run_of_pr(run, runs) else ""
 
 
 def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch: int, dry_run: bool,

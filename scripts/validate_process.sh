@@ -2457,6 +2457,10 @@ VALIDATION_OWNER_SWITCH_WARNED="0"
 VALIDATION_OWNER_MANAGED_PATHS_FILE="${VALIDATION_OWNER_MANAGED_PATHS_FILE:-}"
 VALIDATION_OWNER_STAGES="generate preflight sandbox canary run diagnose engine deadline"
 VALIDATION_OWNER_REASONS="sandbox_unavailable preflight_failed canary_failed generate_failed engine_unavailable diagnosis_harness owner_paths mixed_harness_part escalated_repeat bounced_repeat harness_deadline"
+# Harness families (issue #12802): mirrors FAMILY_REGISTRY in
+# scripts/render_validation_templates.py. Only a listed name is written as
+# harness_family, so the heal scope can list that family's templates.
+VALIDATION_OWNER_HARNESS_FAMILIES="python-mongo-flask python-repo-checks node-hardhat-solidity node-runtime python-mongo-repo-checks"
 
 validation_owner_enabled()
 {
@@ -2488,6 +2492,24 @@ validation_owner_in_list()
     [ "${item}" = "${value}" ] && return 0
   done
   return 1
+}
+
+# Prints the manifest's harness family (the `type:` of .ai/validate.yml, the
+# same parse as validation_early_tests_prepare) when it is a known family;
+# prints nothing otherwise (issue #12802). The manifest is consumer data.
+validation_owner_harness_family()
+{
+  local family_type
+  if [ ! -f .ai/validate.yml ] || [ -L .ai/validate.yml ]; then
+    return 0
+  fi
+  family_type="$(sed -n 's/^type:[[:space:]]*//p' .ai/validate.yml 2>/dev/null | head -n 1)"
+  family_type="${family_type%%#*}"
+  family_type="$(printf '%s' "${family_type}" | tr -d "\"' \t\r")"
+  if validation_owner_in_list "${family_type}" "${VALIDATION_OWNER_HARNESS_FAMILIES}"; then
+    printf '%s' "${family_type}"
+  fi
+  return 0
 }
 
 validation_owner_helper()
@@ -2779,10 +2801,12 @@ validation_owner_comment_marker()
 # write_status_file / write_metadata_file just wrote.
 validation_owner_merge_fields()
 {
-  local owner reason stage fp report tmp
+  local owner reason stage fp report tmp family=""
   validation_owner_enabled || return 0
   owner="${VALIDATION_OWNER_OWNER:-none}"
   case "${owner}" in harness|project|mixed|none) ;; *) owner="none" ;; esac
+  # harness_family (issue #12802): only when the harness owns (part of) the failure.
+  case "${owner}" in harness|mixed) family="$(validation_owner_harness_family)" ;; esac
   reason="${VALIDATION_OWNER_REASON}"
   validation_owner_in_list "${reason}" "${VALIDATION_OWNER_REASONS}" || reason=""
   stage="${VALIDATION_OWNER_STAGE}"
@@ -2794,7 +2818,8 @@ validation_owner_merge_fields()
   if [ -f "${STATUS_FILE:-}" ]; then
     tmp="${STATUS_FILE}.owner.tmp"
     if jq --arg owner "${owner}" --argjson report "${report}" --arg stage "${stage}" --arg reason "${reason}" --arg fp "${fp}" \
-      '. + {failure_owner: $owner, harness_report: $report, harness_stage: $stage, harness_reason: $reason, harness_fp: $fp}' \
+      --arg family "${family}" \
+      '. + {failure_owner: $owner, harness_report: $report, harness_stage: $stage, harness_reason: $reason, harness_fp: $fp, harness_family: $family}' \
       "${STATUS_FILE}" > "${tmp}" 2>/dev/null; then
       mv -f -- "${tmp}" "${STATUS_FILE}"
     else
@@ -2805,7 +2830,8 @@ validation_owner_merge_fields()
     tmp="${METADATA_FILE}.owner.tmp"
     if jq --arg owner "${owner}" --argjson report "${report}" --arg stage "${stage}" --arg reason "${reason}" --arg fp "${fp}" \
       --arg harness_paths "${VALIDATION_OWNER_HARNESS_PATHS}" --arg project_paths "${VALIDATION_OWNER_PROJECT_PATHS}" \
-      '. + {failure_owner: $owner, harness_report: $report, harness_stage: $stage, harness_reason: $reason, harness_fp: $fp,
+      --arg family "${family}" \
+      '. + {failure_owner: $owner, harness_report: $report, harness_stage: $stage, harness_reason: $reason, harness_fp: $fp, harness_family: $family,
         harness_paths: ($harness_paths | if length > 0 then split(",") else [] end),
         project_paths: ($project_paths | if length > 0 then split(",") else [] end)}' \
       "${METADATA_FILE}" > "${tmp}" 2>/dev/null; then

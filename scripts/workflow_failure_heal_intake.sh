@@ -197,6 +197,12 @@
 #                                         step's scripts and the helpers they name (one hop,
 #                                         log-named helpers first) to the same 4 step-script
 #                                         slots (AUD-001, #12103); "false" (any case) turns that off
+#   HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED  default "true": a diagnosis_harness validation_failure
+#                                         report's harness family joins the frozen scope inputs,
+#                                         and the renderer lists that family's templates plus
+#                                         workflow-templates/validation-harness/_shared/ as exact
+#                                         paths within the 20-path cap, behind the subject reserve (issue #12802);
+#                                         "false" (any case) turns that off
 #   WORKFLOW_HEAL_OCCURRENCE_THROTTLE_SECS  default 86400: a release_blocker report that
 #                                         duplicates an open heal issue posts no occurrence
 #                                         comment and sends no alert when the pipeline account
@@ -2346,7 +2352,7 @@ _compose_payload_file()
 		return 0
 	fi
 	local compose_file="${RUNTIME_DIR}/payload_compose.json"
-	jq '{schema_version, source_repo, source_kind, issue_number, run_refs, wrapper_sha, validation_stage, validation_reason, validation_signature, failure_reason, failure_streak, workflow_name, reporter_run_url, reported_at}
+	jq '{schema_version, source_repo, source_kind, issue_number, run_refs, wrapper_sha, validation_stage, validation_reason, validation_signature, failure_reason, failure_streak, workflow_name, reporter_run_url, reported_at, harness_family}
 		| with_entries(select(.value != null))' "${PAYLOAD_FILE}" > "${compose_file}" || return 1
 	printf '%s' "${compose_file}"
 }
@@ -5447,6 +5453,26 @@ jq -e 'type == "array" and length <= 20 and all(.[]; type == "string")' <<< "${C
 if ! [[ "${CLOSURE_SCOPE_RESERVE:-}" =~ ^[0-9]{1,2}$ ]] || [ "$((10#${CLOSURE_SCOPE_RESERVE}))" -gt 20 ]; then CLOSURE_SCOPE_RESERVE=10; fi
 CLOSURE_SCOPE_RESERVE="$((10#${CLOSURE_SCOPE_RESERVE}))"
 
+# Harness family (issue #12802): a diagnosis_harness validation_failure report
+# may name the harness family the validate run rendered (already checked
+# against VALIDATION_HARNESS_FAMILIES by validate-payload). It is frozen here,
+# before the diagnosis, so a verdict cannot add or change it; `heal-scope
+# render` lists that family's templates and the _shared ones at the scope
+# commit, inside the 20-path cap and behind the subject reserve.
+# HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED=false (any case) turns it off, and the
+# snapshot is then byte-identical.
+HARNESS_FAMILY_SCOPE=""
+if [ "${SOURCE_KIND:-}" = "validation_failure" ] && [ "${VALIDATION_REASON:-}" = "diagnosis_harness" ]; then
+	if [ "$(printf '%s' "${HEAL_SCOPE_HARNESS_TEMPLATES_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "false" ]; then
+		log "scope_harness_family family=none outcome=disabled"
+	else
+		HARNESS_FAMILY_SCOPE="$(_pf '.harness_family // ""' 2>/dev/null | tr -cd 'a-z0-9-' | head -c 40 || true)"
+		log "scope_harness_family family=${HARNESS_FAMILY_SCOPE:-none} outcome=frozen"
+	fi
+else
+	log "scope_harness_family family=none outcome=not_applicable"
+fi
+
 # In the freeze program below, 20 is the explicit-path cap of render_heal_scope_marker
 # and 8 is HEAL_SCOPE_SUBJECT_RESERVE (scripts/workflow_failure_heal.py); change them
 # together. The suspect_files `[:8]` (and the `length <= 8` checks above) is
@@ -5478,6 +5504,7 @@ jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	--argjson closure_reserve "${CLOSURE_SCOPE_RESERVE:-10}" \
 	--argjson linked_workflows "${LINKED_RUN_SCOPE_WORKFLOWS_JSON:-[]}" \
 	--argjson linked_runs "${LINKED_RUN_SCOPE_RUNS_JSON:-[]}" \
+	--arg harness_family "${HARNESS_FAMILY_SCOPE}" \
 	--argjson runs "$(_heal_slurp_verified_runs '[.[] | select(.run_id != null) | "'"${SOURCE_REPO}"'" + ":" + (.run_id | tostring)] | unique')" \
 	--argjson self_workflows "$(_heal_slurp_verified_runs '[.[] | .referenced_paths[]?] | unique')" \
 	--argjson consumer_workflows "$(_heal_slurp_verified_runs '[.[] | .path | select(type == "string" and . != "")] | unique')" \
@@ -5490,6 +5517,7 @@ jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	| (if ($step_kept | length) > 0 then {step_scripts: $step_kept} else {} end)
 	+ ((($ARGS.named.closure_paths // []) - $base - [$crash] - $step_kept)[:20] as $cp | if ($cp | length) > 0 then {closure_paths: $cp, closure_reserve: ($ARGS.named.closure_reserve // 10)} else {} end)
 	+ (($ARGS.named.suspect_files // [])[:8] as $sf | if ($sf | length) > 0 then {suspect_files: $sf} else {} end)
+	+ (($ARGS.named.harness_family // "") as $hf | if $hf != "" then {harness_family: $hf} else {} end)
 	+ ((($runs + $engine_runs + $blocker_runs) | unique) as $parent_runs
 		| (($base + (($linked_paths - $base)[:$linked_room])) as $self_kept
 			| ([$linked_room - (($self_kept | length) - ($base | length)), 0] | max) as $lw_room
@@ -7535,6 +7563,7 @@ _open_issue()
 	# A missing pre-diagnosis snapshot leaves the scope unresolved (fail closed).
 	if [ -n "${scope_ref}" ] && [ -s "${SCOPE_INPUTS_FROZEN:-}" ] && git -C "${scope_checkout}" rev-parse --verify "${scope_ref}^{commit}" >/dev/null 2>&1; then
 		# suspect_files (P4), step_scripts (AUD-003) and closure_paths (#12242) feed a self-repo scope only; a consumer scope never gets them.
+		# harness_family (#12802) also feeds a self-repo scope only; the renderer adds that family's template paths.
 		# linked_workflows / linked_runs (Refs #12667) join a self-repo scope only.
 		jq --arg key "${scope_workflows_key}" '{crash_file: .crash_file, runs: .runs, workflow_paths: .[$key], changed_files: .changed_files, failing_tests: (.failing_tests // {names: [], files: []})}
 			+ (if $key == "self_workflows" and (((.linked_workflows // []) | length) > 0 or ((.linked_runs // []) | length) > 0)
@@ -7542,7 +7571,8 @@ _open_issue()
 					runs: (.runs + ((.linked_runs // []) - .runs))} else {} end)
 			+ (if $key == "self_workflows" and ((.suspect_files // []) | length) > 0 then {suspect_files: .suspect_files} else {} end)
 			+ (if $key == "self_workflows" and ((.step_scripts // []) | length) > 0 then {step_scripts: .step_scripts} else {} end)
-			+ (if $key == "self_workflows" and ((.closure_paths // []) | length) > 0 then {closure_paths: .closure_paths, closure_reserve: (.closure_reserve // 0)} else {} end)' \
+			+ (if $key == "self_workflows" and ((.closure_paths // []) | length) > 0 then {closure_paths: .closure_paths, closure_reserve: (.closure_reserve // 0)} else {} end)
+			+ (if $key == "self_workflows" and ((.harness_family // "") != "") then {harness_family: .harness_family} else {} end)' \
 			"${SCOPE_INPUTS_FROZEN}" > "${RUNTIME_DIR}/scope_inputs.json"
 		# Heal plan-hold rescope (P3): the held paths go first; render keeps only
 		# paths the derivation above produced, so they never widen the scope.

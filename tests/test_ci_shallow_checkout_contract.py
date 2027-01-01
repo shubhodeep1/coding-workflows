@@ -368,3 +368,12 @@ def test_final_ci_dispatch_run_refuses_a_merge_ref_of_another_head(tmp_path: Pat
 	assert result.returncode != 0
 	assert f"not the dispatched head {origin['project']}" in result.stdout
 	assert Path(extra["GITHUB_ENV"]).read_text(encoding="utf-8") == ""
+
+
+def test_follow_scope_preparation_needs_no_fetched_base() -> None:
+	"""Issue #12798: push-to-main CI skips the base fetch, so the follow-class preparation must not read history."""
+	body = (REPO_ROOT / "scripts" / "ci_prepare_template_live_copies.sh").read_text(encoding="utf-8")
+	head, _, _rest = body.partition('before="${PR_BASE_SHA:-${PUSH_BEFORE_SHA}}"')
+	branch = head[head.index('CLAUDE_LIVE_PREPARE_SCOPE:-all'):]
+	assert "--follow-class-only --before HEAD --after HEAD" in branch
+	assert "origin/" not in branch and "git " not in branch
