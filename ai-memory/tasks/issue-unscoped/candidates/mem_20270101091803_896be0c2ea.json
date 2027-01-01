@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/implement.yml:4975-4982; scripts/check_triage_resolution.py:1534-1540; scripts/check_failure_triage.sh:224-227 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The check-state read and the `ai:blocked` handoff are separate operations. If the new-head check is pending at line 1534 but fails before the label update completes, triage can read the issue while it is still unblocked and reject the failure as `not_blocked`.\n  WHY: Triage then exits as a duplicate without filing an issue, and implement afterwards labels the issue `ai:blocked` and skips its PR, so that failure is left without an open issue. This breaks the requirement that a real failure on the new head must still be triaged. The source severity was MAJOR, mapped here to high; the other three reviewers reported NONE for concurrency.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/implement.yml; scripts/check_triage_resolution.py; scripts/check_failure_triage.sh: implement.yml:4975-4982; check_triage_resolution.py:1534-1540; check_failure_triage.sh:224-227 | severity=MAJOR | confidence=4\n  PROBLEM: The check-state read and the `ai:blocked` handoff are separate operations. If the new-head check is pending at line 1534 but fails before the label update completes, triage can read the still-unblocked issue and reject the failure as `not_blocked`.\n  WHY: Triage then exits as a duplicate without filing an issue. Implement subsequently labels the issue `ai:blocked` and skips its PR, leaving that failure without an open issue. This violates the requirement that a real failure on the new head must still be triaged.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "416e1c4183c8f7f7f1bf1ef160bc4ebfac3377809226609bf1bd20a836577010",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12768,
+    "run_id": "53113819935",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53113819935",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101091803_896be0c2ea",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12768,
+    "run_id": "53113819935"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T09:18:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
