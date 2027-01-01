@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"For a follow path where only the live half changed: copy it to the template when the pair was identical at the merge base, then restore the live half.\"\n  expected_change_site: `follow_normalize` in the implement phase (`scripts/sync_claude_live_copies.py`), run before `implement_commit_changes.sh`\n  confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The implement phase records `kept_live_only` and leaves a live-only edit in place, and the first review round's `follow-normalize` then moves it to the template; the reviewer called this a documented deviation (code comment, README and `agents.d` fragment) that an earlier round accepted on purpose, marked it SEVERITY: NIT, said it was not re-reported as a defect, and said nothing in the last run's diff changes it\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding) tests/test_ci_main_delta.py:1672-1673 (`test_shard_job_wiring`, expected env dict)\n  PROBLEM: two `# Issue #12798:` comment lines in a row, one added by each autofix run; no runtime effect.\n  WHY: suggested minimal fix: merge them into one comment that names both switches; estimated lines changed: 1; HARDENING_RISK_SCORE: 0\n- NOTE: did not re-report the pass-1 implement-phase `kept_live_only` TASK_GAP (`follow_normalize` in scripts/sync_claude_live_copies.py), because two earlier editor rounds accepted it as a residual (CONSOLIDATOR_OVERRIDDEN) and the evidence has not changed.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"For a follow path where only the live half changed: copy it to the template when the pair was identical at the merge base, then restore the live half.\"\n  Expected change site: `follow_normalize` in the implement phase (`scripts/sync_claude_live_copies.py`), run before `implement_commit_changes.sh`.\n  Evidence of absence: The implement phase records `kept_live_only` and leaves a live-only edit in place. The first review round's `follow-normalize` then moves it to the template. This is a documented deviation that an earlier round accepted on purpose, and it was not re-reported as a defect; nothing new in the last run's diff changes it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- HARDENING (not a finding) `tests/test_ci_main_delta.py` (`test_shard_job_wiring`, expected env dict)\n  PROBLEM: two consecutive `# Issue #12798:` comment lines, one from each autofix round.\n  WHY: suggested minimal fix: merge them into one comment; estimated lines changed: 1; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING (not a finding) scripts/prepush_test_gate_run.sh:413-417\n  PROBLEM: The helper returns success when follow preparation is inactive and copies nothing, but its stderr is suppressed and the gate logs `claude_follow_prepared`.\n  WHY: suggested minimal fix: keep the helper's structured outcome, or label this log as an attempt rather than a confirmed preparation; estimated lines changed: 1-10; HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING (not a finding) tests/test_ci_main_delta.py:1671-1672 (expected-env dict of test_shard_job_wiring)\n  PROBLEM: two consecutive `# Issue #12798:` comment lines (one added per autofix run) describe the same pair of env pins.\n  WHY: suggested minimal fix: merge into one comment naming both switches; estimated lines changed: 1; HARDENING_RISK_SCORE: 0\n- NOTE: did not re-raise the pass-1 task gap (implement-phase `kept_live_only` in follow_normalize), because two prior editor rounds accepted it as a documented known gap and the last run's diff does not touch follow_normalize or implement.yml's commit step.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "331fee723d51676842c210edcf967d6cbe59aa3082ebf3e74b53340dc58c239f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12819,
+    "run_id": "53124525900",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53124525900",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101105633_1dc195277c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12819,
+    "run_id": "53124525900"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T10:56:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
