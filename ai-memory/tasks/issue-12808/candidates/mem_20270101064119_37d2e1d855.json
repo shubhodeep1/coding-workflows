@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The current `scripts/plan_base_ci_gate.sh` already does what the audit asks. An open `ai/issue-<N>` PR stops counting as in flight once it has gone `PIPELINE_WIP_IDLE_PR_HOURS` (default 24) without an update while it carries a label from `PIPELINE_WIP_IDLE_PR_LABELS`. That label list defaults to `ai:review-blocked,ai:blocked,ai:needs-human,ai:merge-lease-wait,ai:destructive-blocked,ai:scope-blocked` (line 564; contract comment at lines 377-386 and 397-408, from #12602 and #12676). The count uses the open-pulls read the gate already makes, it is logged as `idle_excluded=<n>` on the `PIPELINE_WIP_CAP` line (lines 477-484, 651-652), its fragment `agents.d/12676-wip-idle-lease-labels.md` exists, and `ai:priority` is always exempt (line 520 default, plus `PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS` from #11390 and #11447). The comment at lines 405-407 keeps the 24 h wait on lease waiters on purpose, which rules out option C. The GitHub facts show every held plan and orchestrator wave issue the audit names is now closed. So nothing is left to build: the planner should record this issue as already delivered by #12602 and #12676 and plan no file changes. Closing the issue is left to the pipeline's normal handling, not to a plan step.",
+  "fingerprint": "a92c22173d98268b25aa2df2415cef71d1309bba3eabcbb68e651ceaa453d25b",
+  "lineage": {
+    "issue_number": 12808,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53101284142",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53101284142",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12808"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20270101064119_37d2e1d855",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12808,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53101284142"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12808",
+  "timestamps": {
+    "created_at": "2027-01-01T06:41:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
