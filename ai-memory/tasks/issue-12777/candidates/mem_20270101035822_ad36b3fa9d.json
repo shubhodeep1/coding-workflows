@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should the learnings-extraction step (item 2) be handled? It cannot simply run from `.codex-workflow-src/scripts/`. Its repository root comes from `__file__`, and from there it would read coding-workflows' `ai-memory` branch and write those learnings into the consumer's memory.\nChoices:\nA) Add `scripts/memory_maintenance_extract_learnings.py` (and its test) to scope. Give it an optional repository-root input with a default that keeps today's behaviour. The step then sources `memory_helpers.sh` and runs the extractor from the trusted support checkout, with the same checks as the compaction step. Memory discovery and writes use the caller checkout (`${GITHUB_WORKSPACE}`); prompt rendering keeps using the support checkout's `scripts/render_prompt.sh` and `prompts/`. (RECOMMENDED)\nB) Keep `files_touched` as listed and leave the extractor out of this issue. The step keeps skipping in consumers, but its skip warning says plainly that the support files are missing from the caller checkout. A separate issue fixes the extractor.\nQ2: The compaction alert goes through `.codex-workflow-src/scripts/tg_helpers.sh`, which does not exist when the whole support checkout is missing. What should happen in that case?\nChoices:\nA) Follow the trim step's pattern. Send the alert through the helper whenever the support checkout has a regular (non-symlink) `tg_helpers.sh`; this covers the symlinked-script and wrong-commit cases. When the checkout is missing altogether, the step fails with a clear `::error::` naming the repository and run link, and no alert is sent. The missing-checkout test asserts the error, not the alert. (RECOMMENDED)\nB) Add a small built-in fallback in the workflow step that calls the Telegram Bot API directly with `TG_BOT_SECRET` when the helper is unavailable, so a missing checkout also alerts. This is a second Telegram send path, separate from the existing helper.",
+  "fingerprint": "603fa51afe10166e93de750bea632eef7067c75491e0c0c35b255c98f36de870",
+  "lineage": {
+    "issue_number": 12777,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53084762535",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53084762535",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20270101035822_ad36b3fa9d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12777,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "53084762535"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12777 needs clarification",
+  "timestamps": {
+    "created_at": "2027-01-01T03:58:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
