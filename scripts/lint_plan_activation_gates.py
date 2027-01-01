@@ -4,7 +4,7 @@
 Inputs (exactly one):
   --files <paths...>   lint the given plan files (paths reported as given).
   --base-ref <ref>     lint plans added or modified since <ref>, selected with
-                       `git diff --name-only --diff-filter=AM <ref>...HEAD --
+                       `git diff --no-renames --name-only --diff-filter=AM <ref>...HEAD --
                        'docs/plans/*.md'` run from the current directory (the
                        repository root), then filtered to `docs/plans/<name>.md`.
 
@@ -36,7 +36,7 @@ from typing import Iterator, NamedTuple, TextIO
 LOG_KEY = "PLAN_ACTIVATION_GATES_LINT"
 ACTIVATION_GATES_HEADING_RE = re.compile(r"^\s{0,3}##[ \t]+Activation Gates \(human\)\s*$")
 SECTION_HEADING_RE = re.compile(r"^\s{0,3}(?P<hashes>#{1,2})[ \t]+\S")
-FENCED_CODE_BLOCK_RE = re.compile(r"^\s{0,3}(?:```|~~~)")
+FENCED_CODE_BLOCK_RE = re.compile(r"^\s{0,3}(?P<fence>`{3,}|~{3,})")
 PHASES_HEADING_RE = re.compile(
 	r"^\s{0,3}##[ \t]+(?:Phases & Merge Strategy|Implementation Steps)\s*$"
 )
@@ -95,15 +95,27 @@ class GitDiffError(Exception):
 
 
 def _iter_unfenced_lines(lines: list[str]) -> Iterator[tuple[int, str]]:
-	"""Yield `(1-based line number, line)` for lines outside fenced code blocks."""
-	inside_fenced_code_block = False
+	"""Yield `(1-based line number, line)` for lines outside fenced code blocks.
+
+	CommonMark rule: a fence closes only on a bare run of the opener's character
+	that is at least as long, so an inner ``` inside a ```` example stays content.
+	"""
+	open_fence: str | None = None
 	for index, line in enumerate(lines):
-		if FENCED_CODE_BLOCK_RE.match(line):
-			inside_fenced_code_block = not inside_fenced_code_block
+		fence_match = FENCED_CODE_BLOCK_RE.match(line)
+		if open_fence is None:
+			if fence_match:
+				open_fence = fence_match.group("fence")
+				continue
+			yield index + 1, line
 			continue
-		if inside_fenced_code_block:
-			continue
-		yield index + 1, line
+		if (
+			fence_match
+			and fence_match.group("fence")[0] == open_fence[0]
+			and len(fence_match.group("fence")) >= len(open_fence)
+			and line[fence_match.end():].strip() == ""
+		):
+			open_fence = None
 
 
 def _split_table_cells(row: str) -> list[str]:
@@ -293,7 +305,10 @@ def collect_changed_plans(base_ref: str) -> list[Path]:
 		completed = subprocess.run(
 			[
 				"git",
+				"-c",
+				"core.quotepath=off",
 				"diff",
+				"--no-renames",
 				"--name-only",
 				"--diff-filter=AM",
 				f"{base_ref}...HEAD",

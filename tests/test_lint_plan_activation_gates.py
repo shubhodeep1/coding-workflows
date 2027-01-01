@@ -249,6 +249,22 @@ def test_fenced_code_false_positives() -> None:
 	assert _warning_lines(output) == []
 
 
+def test_nested_fence_example_does_not_satisfy_lint() -> None:
+	nested_example = (
+		"# Plan\n\n````md\n```bash\necho hi\n```\n" + VALID_SECTION + "````\n"
+	)
+	exit_code, output, _plan_path = _lint_text(nested_example)
+	assert exit_code == 1, output
+	assert "missing `## Activation Gates (human)` section" in output
+
+	tilde_inside_backticks = (
+		"# Plan\n\n```\n~~~\n" + VALID_SECTION + "```\n\n" + VALID_SECTION
+	)
+	exit_code, output, _plan_path = _lint_text(tilde_inside_backticks)
+	assert exit_code == 0, output
+	assert _error_lines(output) == []
+
+
 def test_annotation_message_escapes_newlines() -> None:
 	mod = _import_lint_module()
 	buffer = io.StringIO()
@@ -301,6 +317,24 @@ def test_base_ref_selects_added_and_modified_plans() -> None:
 		for excluded in ("untouched.md", "gone.md", "nested.md", "other.md", "new.md,"):
 			assert excluded not in output, output
 		assert "files=2" in output
+
+
+def test_base_ref_selects_renamed_and_non_ascii_plans() -> None:
+	with tempfile.TemporaryDirectory() as temp_dir_name:
+		root = Path(temp_dir_name)
+		_init_repo(root)
+		_git(root, "mv", "docs/plans/untouched.md", "docs/plans/renamed.md")
+		_write_plan(root, "renamed.md", INVALID_PLAN + "\n- edited\n")
+		_write_plan(root, "caf\u00e9.md", INVALID_PLAN)
+		_git(root, "add", "-A")
+		_git(root, "commit", "-q", "-m", "rename")
+
+		completed = _run_script(root, "--base-ref", "main")
+		output = completed.stdout
+		assert completed.returncode == 1, output + completed.stderr
+		assert "file=docs/plans/renamed.md," in output, output
+		assert "file=docs/plans/caf\u00e9.md," in output, output
+		assert "files=2" in output, output
 
 
 def test_base_ref_with_no_plan_changes_prints_no_plans() -> None:
