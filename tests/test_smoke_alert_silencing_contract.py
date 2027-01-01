@@ -76,7 +76,9 @@ EXPECTED_STEP_DECLARATIONS = {
 	# longer open" (#7540), which sends one WARNING or DEBUG alert.
 	# 4 adds "Hand off issue whose PR base branch disappeared" (#10872), which
 	# sends one DEBUG alert (WARNING when its marker comment failed).
-	"implement.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 4,
+	# 5 adds "Check triaged PR head before opening PR" (#12757), which sends
+	# one DEBUG alert (WARNING when its head-advanced comment failed).
+	"implement.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 5,
 	# Issue #6633 adds "Record Claude pool capacity", "Mark outage-caused
 	# review-blocked labels (autofix exhaustion)" and "Record model-provider
 	# outage" (first, fourth and eighth entries). Issue #7370 adds "Defer
