@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2027-01-01T01:51:21Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=tests/test_review_prepush_test_gate.py:1-1; cited_path=copilot-pull-request-reviewer (CI check run, no repository file); files_touched=scripts/review_autofix_step_prepush_test_gate.sh, scripts/collect_workflow_logs.py, scripts/analyze_workflow_logs.py, tests/test_review_prepush_test_gate.py, tests/test_collect_workflow_logs.py, tests/test_analyze_workflow_logs.py.",
+  "phase": "review_autofix",
+  "pr_number": 12722,
+  "record_id": "lesson_20270101015121_680d524425",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer (CI check run, no repository file)",
+    "tests/test_review_prepush_test_gate.py",
+    "scripts/review_autofix_step_prepush_test_gate.sh",
+    "scripts/collect_workflow_logs.py",
+    "scripts/analyze_workflow_logs.py",
+    "tests/test_collect_workflow_logs.py",
+    "tests/test_analyze_workflow_logs.py"
+  ]
+}
