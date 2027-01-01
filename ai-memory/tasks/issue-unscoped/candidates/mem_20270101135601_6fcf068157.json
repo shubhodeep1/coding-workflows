@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"When it is used up, stop, keep the tracking comments that are not done, as the breaker does, and print one warning with the number of messages left.\" (issue #12835, plan item 2; log format `TG_CLEANUP outcome=budget_exhausted issue=<n> left=<n>`)\n  expected_change_site: scripts/tg_helpers.sh, tg_cleanup_msgs (lines 1066-1068)\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: If the shared deadline has already passed when tg_cleanup_msgs starts, the budget check at scripts/tg_helpers.sh lines 1066-1068 returns before it reads the tracking entries, so the function logs `left=unknown` instead of the required count. tests/test_tg_helpers_cleanup.py lines 487-491 (tests/test_tg_helpers_cleanup.py::test_budget_zero_deletes_nothing) codify this path. All three reviewers rated it SEVERITY: NIT. anthropic_claude-sonnet-5_5 (confidence 2) and z-ai_glm-5_3-flash say it is a deliberate, documented choice: at that point no entries have been read, so no count is knowable without the GitHub reads the budget is meant to avoid. The in-loop path does emit `left=<n>` (budget_left_total). anthropic_claude-opus-5_5 checked this gap and did not adopt it, calling it a documented design choice (function header lines 1040-1042, README row, agents.d fragment).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"When it is used up, stop, keep the tracking comments that are not done ... and print one warning with the number of messages left\" (log format `TG_CLEANUP outcome=budget_exhausted issue=<n> left=<n>`).\n  Expected change site: scripts/tg_helpers.sh, tg_cleanup_msgs (lines 1066-1068).\n  Evidence of absence: The reviewer says this is not an actual gap and reports it only because pass 1 raised it. If the shared deadline has already passed at function entry, the function returns before it reads any tracking comments, so no message count exists, and it prints `left=unknown` on purpose. The early check avoids GitHub reads, which serves the goal of bounding the step's time. This variant is documented in the function header, in agents.d/12835-tg-cleanup-budget.md and in the README. The `left=<n>` path is implemented and tested. The reviewer calls it a log-wording question, not a missed deliverable.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"When [the budget] is used up, stop, keep the tracking comments that are not done, as the breaker does, and print one warning with the number of messages left.\"\n  Expected change site: scripts/tg_helpers.sh, tg_cleanup_msgs.\n  Evidence of absence: If the deadline has already expired at function entry, lines 1066-1068 return before reading the tracking entries and log left=unknown instead of the required count. tests/test_tg_helpers_cleanup.py lines 487-491 codify this path.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"When it is used up, stop, keep the tracking comments that are not done, as the breaker does, and print one warning with the number of messages left.\" (issue #12835, plan item 2)\n  Expected change site: scripts/tg_helpers.sh, tg_cleanup_msgs\n  Evidence of absence: If the shared deadline has already expired at function entry, tg_cleanup_msgs returns before reading tracking entries and emits `left=unknown` (scripts/tg_helpers.sh, the budget check at lines 1066-1068). The zero-budget test codifies this (tests/test_tg_helpers_cleanup.py::test_budget_zero_deletes_nothing). This exhaustion path reports no number. However, no entries have been read at entry, so no number is knowable without the GitHub reads the budget cannot afford. The in-loop path correctly emits `left=<n>` (budget_left_total). The reviewer downgraded this to residual wording, not a functional defect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "924d689de3fcaf6b1ea21cfde32215466fb4318605a83d21fcf79515192f6d1b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12838,
+    "run_id": "53143576146",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53143576146",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101135601_6fcf068157",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12838,
+    "run_id": "53143576146"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T13:56:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
