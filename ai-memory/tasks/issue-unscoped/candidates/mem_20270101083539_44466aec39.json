@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:47454-47467 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The `_sop_failed_checks` jq in `_stall_open_pr_progress_state` excludes names starting with `review / ` but not the exact `copilot-pull-request-reviewer` check, so a stalled PR whose only red check is Copilot still lists it in the failed checks.\n  WHY: The stall judge then gets the failed-checks rule, which forbids `attempt_merge` (cited at 36667-36670), so recovery can keep withholding a merge. Both reviewers rated it NIT, outside the PR's stated scope. anthropic_claude-opus-5_5 cited the jq select at line 47458 and openai_gpt-6-luna cited lines 47458-47463.\n- scripts/persist_orchestrator.py:841-849 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: `classify_check_runs` still counts a failed `copilot-pull-request-reviewer` run. Under the default required set of \"*\" (from scripts/orchestrate_poll_process.sh:34991), the wave check comes out \"red\".\n  WHY: Every wave boundary then triggers a stuck-judge run (orchestrate_poll_process.sh:35067-35102). The reviewer rated it NIT and outside the \"that one scan\" scope. The existing test tests/test_orchestrate_poll_process.py:39998-40009 pins the current behavior and would need updating.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/persist_orchestrator.py:841-849 | severity=NIT | confidence=3\n  PROBLEM: The wave-boundary check (`classify_check_runs`) still counts a failed copilot-pull-request-reviewer run. With the default \"*\" required set the outcome is \"red\", which sets INVOKE_JUDGE_FOR_STUCK=true.\n  WHY: Every wave boundary of projects without configured required checks pays a stuck-judge run. This is a sibling gate outside the changed files, and the PR scopes the fix to \"that one scan\".\n- scripts/orchestrate_poll_process.sh:47454-47467 | severity=NIT | confidence=3\n  PROBLEM: The `_sop_failed_checks` jq in `_stall_open_pr_progress_state` (line 47458) has no copilot-pull-request-reviewer exclusion, so a stalled PR whose only red check is Copilot still gets the failed-checks rule.\n  WHY: Recovery for PRs held earlier (#12790, #12779) falls to the stall path, which treats the Copilot failure as a real failed check. The file is outside the changed files and the PR's stated scope.\n- HARDENING_SUGGESTIONS: (2 items) add a copilot-pull-request-reviewer exclusion to the `kept` filter in scripts/persist_orchestrator.py:841 and update the test assertion at tests/test_orchestrate_poll_process.py:40009. Add `| select(.name != \"copilot-pull-request-reviewer\")` after scripts/orchestrate_poll_process.sh:47458. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:47458-47463; 36667-36670 | severity=NIT | confidence=4\n  PROBLEM: The stall-recovery check list excludes names starting with `review / `, but not the exact `copilot-pull-request-reviewer` check that this PR excludes.\n  WHY: A stalled PR with a failed Copilot check includes it in `linked_pr.failed_checks`. The stall-judge prompt then forbids `attempt_merge` for any listed failure, so recovery can keep withholding a merge.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1ce84b8c3a4c4a6e30c78966b875f9cf8b3731a4ba769240e2bbad903b9b485c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12823,
+    "run_id": "53111906677",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53111906677",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101083539_44466aec39",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12823,
+    "run_id": "53111906677"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T08:35:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
