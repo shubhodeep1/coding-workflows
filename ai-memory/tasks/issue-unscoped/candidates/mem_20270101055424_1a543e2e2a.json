@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_lib.py:1321-1331 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: `build_tracking_issue_body` prints `gate.get(\"kind\")` without the rewrite to `\"other\"` for unrecognised kinds, and .github/workflows/orchestrate.yml lines 1820-1822 call `validate_decomposition(data)` without keeping the result, so `build_tracking_state` (scripts/orchestrate_lib.py:1252) builds `project_body_snapshot` from the original, uncorrected gates; the last run's `kind` fix at scripts/orchestrate_lib.py lines 259-260 only applies to the copy returned after `data = dict(data)` at line 111.\n  WHY: The live issue body says `- other: ...` while the snapshot says e.g. `- Integration branch: ...`, which causes three problems: the fix disappears from the live issue when `render_tracking_issue_body_from_state` re-renders it, the judge prompt and `tracking_body_sync_hash` work from a body that differs from the live issue, and the snapshot again contains a line that `INTEGRATION_BRANCH_LINE_RE` matches (today this is safe only because `.search()` returns the first match); the reviewer rated this MAJOR, recorded here as high; z-ai_glm-5_3-flash said all production call sites feed validated data, but did not raise this as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_lib.py (with its production caller .github/workflows/orchestrate.yml) | severity=MAJOR | confidence=4\n  PROBLEM: The last run's `kind` fix at scripts/orchestrate_lib.py lines 259-260 (`if entry[\"kind\"] not in ACTIVATION_GATE_KINDS: entry[\"kind\"] = \"other\"`) only applies to the copy that `validate_decomposition` returns (`data = dict(data)` at line 111, gates written at line 211). `build_tracking_issue_body` (lines 1321-1331) prints `gate.get(\"kind\")` as it finds it. .github/workflows/orchestrate.yml lines 1820-1822 call `validate_decomposition(data)` without keeping the result, then run `build_tracking_state(data, waves, ...)`, which builds `project_body_snapshot` through scripts/orchestrate_lib.py:1252. The `build-tracking-body` command (line 4076, run by orchestrate.yml:1568) does use the returned copy, so the live body says `- other: ...` while the snapshot says `- Integration branch: ...`.\n  WHY: (1) `render_tracking_issue_body_from_state` uses the snapshot as its template, so the fix disappears from the live issue on the first re-render. (2) The judge prompt and `tracking_body_sync_hash` use a body that differs from the live issue. (3) The snapshot again contains a line that `INTEGRATION_BRANCH_LINE_RE` matches; `extract_integration_branch` works today only because `.search()` returns the first match. Suggested fix (about 2 lines): in `build_tracking_issue_body`, replace any `kind` not in `ACTIVATION_GATE_KINDS` with `\"other\"` before calling `_render_activation_gate_text`, and add a test that calls `build_tracking_state` with unvalidated data and checks that the snapshot shows `- other:`.\n- HARDENING: scripts/orchestrate_lib.py build_tracking_issue_body, gate loop (lines 1325-1331): the renderer trusts that the caller passes validated data, which orchestrate.yml:1820-1822 does not do; replace an unrecognised `kind` with `\"other\"` when rendering (estimated 2 lines). HARDENING_RISK_SCORE: 3\n- TASK COMPLETENESS / INTENT GAPS: NONE (the reviewer checked the schema, validation, rendering, byte-identical body, re-render, prompts and changelog fragment, and found `scripts/persist_orchestrator.py` needs no change because line 1324 keeps the returned copy)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8a1410dfb4f1d555af7da6e3cc45dc5aee7288523685a0bb39eb5c59a446edf3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12782,
+    "run_id": "53095018581",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53095018581",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101055424_1a543e2e2a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12782,
+    "run_id": "53095018581"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T05:54:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
