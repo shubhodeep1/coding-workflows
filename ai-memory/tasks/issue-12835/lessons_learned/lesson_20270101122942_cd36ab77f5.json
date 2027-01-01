@@ -1,0 +1,23 @@
+{
+  "discovered_at": "2027-01-01T12:29:42Z",
+  "issue_number": 12835,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=agents.md:1; cited_path=copilot-pull-request-reviewer (external check, no repository file); files_touched=.github/workflows/issue_pr_status.yml, README.md, agents.d/12835-tg-cleanup-budget.md, agents.md, changelog.d/12835-tg-cleanup-budget.md, scripts/gh_helpers.sh, scripts/tg_helpers.sh, tests/test_gh_retry_rate_limit_max_wait.py, tests/test_issue_pr_status_payload_fallback_contract.py, tests/test_tg_helpers_cleanup.py.",
+  "phase": "review_autofix",
+  "pr_number": 12838,
+  "record_id": "lesson_20270101122942_cd36ab77f5",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer (external check, no repository file)",
+    "agents.md",
+    ".github/workflows/issue_pr_status.yml",
+    "README.md",
+    "agents.d/12835-tg-cleanup-budget.md",
+    "changelog.d/12835-tg-cleanup-budget.md",
+    "scripts/gh_helpers.sh",
+    "scripts/tg_helpers.sh",
+    "tests/test_gh_retry_rate_limit_max_wait.py",
+    "tests/test_issue_pr_status_payload_fallback_contract.py",
+    "tests/test_tg_helpers_cleanup.py"
+  ]
+}
