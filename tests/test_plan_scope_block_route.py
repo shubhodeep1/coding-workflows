@@ -284,7 +284,7 @@ RETRY_REPLY = (
 
 
 def _run_retry_round(tmp_path: Path, first_output: str, *, reply: str = RETRY_REPLY, engine_fail: str = "", helper: bool = True,
-	engine: str = "codex", prelude: str = "", body: str = BODY, **env_extra: str) -> dict:
+	engine: str = "codex", prelude: str = "", body: str = BODY, between: str = "", **env_extra: str) -> dict:
 	text = RUN_PLAN.read_text(encoding="utf-8")
 	start = text.index(RETRY_BEGIN)
 	block = text[start:text.index(RETRY_END, start)]
@@ -323,7 +323,9 @@ def _run_retry_round(tmp_path: Path, first_output: str, *, reply: str = RETRY_RE
 	}
 	env.update(env_extra)
 	# Called twice: the sentinel keeps it to one retry per run.
-	script = "set -euo pipefail\n" + prelude + block + "\nplan_scope_paths_retry_round\nplan_scope_paths_retry_round\n"
+	# `between` runs between the two calls (issue #12829: change the inputs so the
+	# second call would start another kind of retry).
+	script = "set -euo pipefail\n" + prelude + block + "\nplan_scope_paths_retry_round\n" + between + "\nplan_scope_paths_retry_round\n"
 	proc = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, check=False, timeout=120)
 	assert proc.returncode == 0, proc.stderr
 	return {
@@ -618,6 +620,11 @@ def test_advisory_expected_files_only_reports_advisory_list_only(tmp_path: Path)
 	(tmp_path / "crlf").mkdir()
 	result, outputs = _run(tmp_path / "crlf", PROSE_SCOPE_BLOCK, body=ADVISORY_BODY.replace("\n", "\r\n"))
 	_assert_not_routed(result, outputs, "advisory_list_only")
+	# A closed fence before the heading in a CRLF body is stripped too.
+	(tmp_path / "crlf_fence").mkdir()
+	crlf_fence_body = ("Intro.\n```\nexample\n```\n" + ADVISORY_BODY).replace("\n", "\r\n")
+	result, outputs = _run(tmp_path / "crlf_fence", PROSE_SCOPE_BLOCK, body=crlf_fence_body)
+	_assert_not_routed(result, outputs, "advisory_list_only")
 	# Invalid or too many paths keep their earlier reasons.
 	(tmp_path / "bad").mkdir()
 	result, outputs = _run(tmp_path / "bad", _blocked("tests/*.py"), body=ADVISORY_BODY)
@@ -658,6 +665,11 @@ def test_files_touched_list_keeps_todays_reasons_with_an_advisory_section(tmp_pa
 	(cases / "non_scope").mkdir()
 	result, outputs = _run(cases / "non_scope", "BLOCKED: a private credential is required\n", body=ADVISORY_BODY)
 	_assert_not_routed(result, outputs, "no_scope_lines")
+	# Named paths beside a non-scope block keep no_scope_block, not advisory_list_only.
+	(cases / "non_scope_named").mkdir()
+	non_scope_named = "BLOCKED: a private credential is required\nSCOPE_MISSING: tests/test_a.py\n"
+	result, outputs = _run(cases / "non_scope_named", non_scope_named, body=ADVISORY_BODY)
+	_assert_not_routed(result, outputs, "no_scope_block")
 
 
 def _advisory_round(tmp_path: Path, first_output: str = ADVISORY_BLOCK, **kwargs) -> dict:
@@ -732,3 +744,18 @@ def test_advisory_list_retry_never_runs_for_other_blocks(tmp_path: Path) -> None
 		assert ADVISORY_OP not in got["stdout"] and "op=retry" not in got["stdout"], name
 		assert not (got["runtime"] / "plan_scope_advisory_prompt.txt").exists(), name
 		assert not list(got["runtime"].glob("plan-scope-*")), name
+
+
+def test_advisory_list_retry_shares_the_sentinel_with_the_other_retries(tmp_path: Path) -> None:
+	# The first call makes the advisory re-plan (still blocked). The body then
+	# gains a files_touched list, so the second call would start the #11111
+	# prose retry; the shared plan_scope_paths_retry_ran sentinel stops it.
+	meta_file = tmp_path / "issue_meta.json"
+	new_meta = json.dumps({"number": ISSUE, "body": BODY}).replace("'", "'\\''")
+	between = f"printf '%s' '{new_meta}' > '{meta_file}'\n"
+	got = _advisory_round(tmp_path, reply="BLOCKED: files outside files_touched\nSTATUS: NOT_CLEAR\n", between=between)
+	assert json.loads(meta_file.read_text(encoding="utf-8"))["body"] == BODY
+	assert got["calls"] == ["engine"] and got["output"] == ADVISORY_BLOCK
+	assert got["stdout"].count("op=retry") == 1
+	assert f"PLAN_SCOPE_BLOCK op=retry issue={ISSUE} outcome=still_blocked {ADVISORY_OP}" in got["stdout"]
+	assert "=== SCOPE_MISSING FOLLOW-UP (one retry) ===" not in got["prompt_seen"]

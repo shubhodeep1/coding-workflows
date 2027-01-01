@@ -144,6 +144,8 @@ def has_advisory_section(body):
 	# quoted or inline in other text.
 	if not isinstance(body, str):
 		return False
+	# CRLF bodies: FENCE_RE only closes a fence before "\n", so normalize first.
+	body = body.replace("\r\n", "\n")
 	for line in FENCE_RE.sub(r"\1", body).splitlines():
 		if OPEN_FENCE_RE.match(line):
 			return False
@@ -244,7 +246,16 @@ with open(meta_file, encoding="utf-8") as handle:
 body = meta.get("body") if isinstance(meta, dict) else None
 entries = extract_files_touched(body if isinstance(body, str) else "")
 if entries is None:
-	reason(no_list_reason(body))
+	# Issue #12829: advisory_list_only only for a scope block (the first BLOCKED:
+	# reason carries SCOPE_HINT_RE, as in the no-paths branch above); named
+	# paths beside any other block keep no_scope_block.
+	named_blocked_reason = ""
+	for line in text.splitlines():
+		named_blocked_match = BLOCKED_LINE_RE.match(line)
+		if named_blocked_match:
+			named_blocked_reason = named_blocked_match.group(1)
+			break
+	reason(no_list_reason(body) if SCOPE_HINT_RE.search(named_blocked_reason) else "no_scope_block")
 allowlist = normalize_allowlist(entries)
 # Issue #12481: already_in_scope only when every named path is covered; then
 # the checked paths follow the reason line for the run_plan_codex.sh probe.
