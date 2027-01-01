@@ -2,6 +2,54 @@
   "deferred": [],
   "running": [
     {
+      "github_issue": 12772,
+      "head_branch": "ai/issue-12772",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53119126268",
+      "issue_status": "merged",
+      "local_id": "phase-1b-write-plan-rules",
+      "phase": "ai:merged",
+      "run_id": 53119126268,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T09:26:04Z",
+      "tracking_issue": 12770,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12794,
+      "head_branch": "ai/issue-12794",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53117535035",
+      "issue_status": "done",
+      "local_id": "orphan-rb-12794",
+      "phase": "ai:done",
+      "run_id": 53117535035,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T09:11:00Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1801,
+        "total": 1805
+      },
+      "tracking_issue": 12770,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12788,
+      "head_branch": "ai/issue-12788",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53119112670",
+      "issue_status": "merged",
+      "local_id": "m1-memory-retrieve-considered",
+      "phase": "ai:merged",
+      "run_id": 53119112670,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T09:25:56Z",
+      "tracking_issue": 12786,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
       "github_issue": 12792,
       "head_branch": "ai/issue-12792",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53113499039",
@@ -37,29 +85,29 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T09:23:51Z",
+  "tick_at": "2027-01-01T09:37:25Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 5,
     "tokens": {
-      "input": 4,
-      "output": 1991,
-      "total": 1995
+      "input": 8,
+      "output": 3792,
+      "total": 3800
     },
     "tracking_issues": 3
   },
   "tracking_issues": [
     {
       "current_wave": 1,
-      "integration_ahead_by": "6",
+      "integration_ahead_by": "7",
       "issue_counts": {
         "closed": 0,
         "done": 1,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 5,
+        "merged": 6,
         "not_created": 0,
-        "ready_to_merge": 1,
+        "ready_to_merge": 0,
         "review_blocked": 0,
         "skipped": 0
       },
@@ -72,24 +120,24 @@
     },
     {
       "current_wave": 1,
-      "integration_ahead_by": "1",
+      "integration_ahead_by": "2",
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 1,
+        "merged": 2,
         "not_created": 0,
-        "ready_to_merge": 1,
+        "ready_to_merge": 0,
         "review_blocked": 0,
         "skipped": 0
       },
       "number": 12786,
       "project_complete": false,
-      "status": "in-progress",
+      "status": "waiting",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-22-2.md",
       "total_waves": 2,
-      "wave_complete": false
+      "wave_complete": true
     },
     {
       "current_wave": 1,
