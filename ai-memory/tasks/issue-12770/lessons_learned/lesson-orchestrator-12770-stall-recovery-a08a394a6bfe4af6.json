@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2027-01-01T19:09:21Z",
+  "issue_number": 12770,
+  "lesson_kind": "project_retrospective",
+  "lesson_text": "Orchestrator project \"Confine human steps to activation so orchestrator projects run unattended\" (#12770): issues stalled and needed automated recovery (2 time(s)). Causes: stuck in ai:done for 133m; recovery: retrigger_review (#12772); stuck in ai:ready-to-merge for 62m; recovery: attempt_merge (#12772). Similar work may need smaller, more explicit issues for these phases.",
+  "phase": "orchestrator_completion",
+  "pr_number": 12778,
+  "record_id": "lesson-orchestrator-12770-stall-recovery-a08a394a6bfe4af6",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "source:stall_recovery",
+    "project:12770",
+    "file:.claude/commands/write-plan.md",
+    "file:workflow-templates/.claude/commands/write-plan.md",
+    "file:tests/test_audit_plans_command.py",
+    "file:tests/test_claude_template_live_parity.py",
+    "file:tests/test_plan_commands_integration_branch_model.py",
+    "file:tests/test_pr_size_guard.py",
+    "file:tests/test_stall_recovery_pr_lookup.py"
+  ]
+}
