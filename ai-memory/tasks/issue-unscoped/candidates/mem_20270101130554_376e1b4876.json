@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_scope_block_route.sh:149-152 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: Advisory-section detection fails when a valid Markdown code fence with four or more backticks or tildes appears before the rendered \"Expected files\" heading, because `FENCE_RE` only strips fences whose closing delimiter exactly matches its three-character capture, and `OPEN_FENCE_RE` then treats the unmatched opener as unclosed.\n  WHY: `has_advisory_section()` returns false before it reaches the real advisory heading, so the router reports `no_scope_block`, `run_plan_codex.sh` skips the advisory re-plan, and the blocked issue stays parked. The reviewer gave SEVERITY: MAJOR, mapped here to high. The other three reviewers reported no findings and judged the fence handling in `has_advisory_section()` correct.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_scope_block_route.sh:149-152 | severity=MAJOR | confidence=4\n  PROBLEM: Advisory-section detection fails when a valid Markdown code fence with four or more backticks or tildes appears before the rendered \"Expected files\" heading. `FENCE_RE` only strips fences whose closing delimiter exactly matches its three-character capture, then `OPEN_FENCE_RE` treats the unmatched opener as unclosed.\n  WHY: `has_advisory_section()` returns false before reaching the actual advisory heading. The router reports `no_scope_block`, so `run_plan_codex.sh` does not perform the advisory re-plan and the blocked issue remains parked.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "be72ca4742def65b079f7f759413fb0bfec0ff0677f59bc4c603dc1c9c38af53",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12833,
+    "run_id": "53139571103",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53139571103",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101130554_376e1b4876",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12833,
+    "run_id": "53139571103"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T13:05:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
