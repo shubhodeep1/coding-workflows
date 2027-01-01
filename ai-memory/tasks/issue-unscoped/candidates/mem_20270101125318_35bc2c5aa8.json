@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:12030-12043 | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: `_pr_security_hold_release_post` uses its fresh comment read only to collect existing REL markers and ignores REC rows, so a release can be posted after another review of the same head has re-raised the finding, and that release is not revoked.\n  WHY: `_pr_security_hold_parse` revokes a release only when a record comes before it (lines 11589-11590), so a REL posted after a re-raise REC stays live and the merge gates report clear. The source severity was MAJOR, mapped here to high. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 disagree: they checked this race and did not raise it, because the `pr-autofix-<pr>` concurrency group with `cancel-in-progress: false` (`.github/workflows/review_autofix.yml:1793-1794`) queues reviews of the same PR, so the runs cannot interleave.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Reviewer note (not a finding): the reviewer rejected the pass-1 race finding in `_pr_security_hold_release_post` in `scripts/pr_checks_lib.sh`. The autofix job's concurrency at lines 1793-1794 of `.github/workflows/review_autofix.yml` (`group: pr-autofix-...`, `cancel-in-progress: false`) queues runs for the same PR. The other writers use `_pr_security_hold_record_missing_post` and only post when no record exists. The interleaving cannot happen with the current wiring.\n- Reviewer note (not a finding): the new \"Security-hold resume review runs in full\" block in `scripts/review_autofix_step_evaluate_gate.sh` calls `gate_fetch_marker_comments` without checking the delta switches. This is a one-off read that is already recorded as a round-3 advisory. `gate_fetch_marker_comments` returns early once its state is not `pending` (lines 502-506), so no call is duplicated.\n- HARDENING: File: `scripts/review_autofix_step_evaluate_gate.sh`, in the `GATE_SECURITY_HOLD_RESUME` block at the `if [ \"${SHOULD_RUN}\" = \"true\" ] && [ \"${FINAL_CI_REPAIR}\" != \"true\" ]` condition. The marker-comment read runs even when both delta switches are off. Suggested fix: wrap the `else gate_fetch_marker_comments ...` branch in `{ [ \"${final_ci_delta_switch:-}\" = \"true\" ] || [ \"${merge_resolve_delta_switch:-}\" = \"true\" ]; }` and move the switch `case` normalisation above the block. Estimated lines changed: 4-6. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- Reviewer note (not a finding): the reviewer rejected the pass-1 stale-snapshot release race. The job runs under `concurrency: group: pr-autofix-<pr>` with `cancel-in-progress: false` (`.github/workflows/review_autofix.yml:1793-1794`), so runs cannot interleave between `review_security_hold_release_decide` and `_pr_security_hold_release_post`. The reader requires the release marker to name the exact head, and a later record line revokes an earlier release. The reviewer could not demonstrate a concrete interleaving and kept this at speculative confidence.\n- Reviewer note (not a finding): the reviewer confirmed these items against the issue: the per-PR tracker cache in `_resume_security_holds` (`scripts/review_security_hold_sweep.py`), the full-review-on-resume `GATE_SECURITY_HOLD_RESUME` block in `scripts/review_autofix_step_evaluate_gate.sh`, the dispatch-marker trust checks, the re-arm end and the 3-per-head dispatch cap, the required tests, the unchanged log lines and reasons, and the `REVIEW_UNREACHABLE_FOLLOWUP_ENABLED=false` switch.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pr_checks_lib.sh:_pr_security_hold_release_post, lines 12030-12043 (fresh read at 12030, awk dedupe at 12037-12043); interplay with _pr_security_hold_parse lines 11589-11590 and the decision snapshot in review_security_hold_release_decide (scripts/review_apply_fixes.sh:2667ff) | severity=MAJOR | confidence=4\n  PROBLEM: The release decision comes from one comment snapshot, and the fresh read in `_pr_security_hold_release_post` only collects existing REL markers into have[] while ignoring REC rows. A concurrent review of the same head can post a re-raise REC between A's decision and A's release post, and A's later REL is not revoked.\n  WHY: The order on the PR becomes old REC, then B's new REC, then A's REL. A record revokes only releases that came before it, so A's REL stays live. `_pr_unreachable_security_hold` then returns clear, and the auto-merge, deterministic-skip, judge and poller merge paths merge the PR while the re-raised security finding is live.\n- HARDENING: file: scripts/pr_checks_lib.sh, at _pr_security_hold_release_post, lines 12033-12043 (the awk body builder). The dedupe pass ignores REC rows. Suggested fix: collect REC entry ids into live[] in the awk BEGIN block and add `&& !($1 in live)` to the line-12040 condition, or bail with outcome=skipped when a REC exists for any entry in lp_file. Estimated lines changed: 3-6. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f23f49ca32d0fdb6a4f2f5f1ecff788b83b846f7e53ff1d8d0b6116483f7f728",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12793,
+    "run_id": "53139067978",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53139067978",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101125318_35bc2c5aa8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12793,
+    "run_id": "53139067978"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2027-01-01T12:53:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
