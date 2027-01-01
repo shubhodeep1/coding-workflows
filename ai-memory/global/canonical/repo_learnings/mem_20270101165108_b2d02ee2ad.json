@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.65,
+  "details": "The repo's rule is that agents.md additions go in agents.d/<issue>-<slug>.md fragments, which automation folds in later. Several merged PRs also list agents.md as changed, which suggests corrections to existing text or a rule violation. A plan should call for a fragment by default and allow a direct agents.md edit only to fix or remove existing text.",
+  "fingerprint": "ef178fe72deb8200d1cc574011fc8c8f92f36cedd8e290bd6b1df2f27ac71cbc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "53168244955",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53168244955",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12828",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12829",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12836",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12840",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12842",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12832",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12833",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12841",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12844",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12845"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20270101165108_b2d02ee2ad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Document new behavior in agents.d/ fragments, not directly in agents.md. Some PRs touched both, so plans must say which edit is a correction of existing text.",
+  "timestamps": {
+    "created_at": "2027-01-01T16:51:08Z",
+    "promoted_at": "2027-01-01T16:51:47Z",
+    "superseded_at": null
+  }
+}
