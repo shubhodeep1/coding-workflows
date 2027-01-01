@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/12772-write-plan-activation-gates.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog sentence \"The template copy changes now; the live `.claude/commands/write-plan.md` follows with the post-merge sync.\" is false, because mirror commit 2df62815 already copied the template byte for byte into the live `.claude/commands/write-plan.md` in this PR (both have post-image blob d24ed9f19781).\n  WHY: Nothing breaks at runtime, but the folded CHANGELOG.md would tell readers the live command is still out of date after merge; fix by deleting that sentence and keeping \"Refs #12770.\"; all four reviewers rated it SEVERITY: NIT, shown here as low because the format has no NIT level.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/12772-write-plan-activation-gates.md:line 2, the sentence \"The template copy changes now; the live `.claude/commands/write-plan.md` follows with the post-merge sync.\" | severity=NIT | confidence=5\n  PROBLEM: The sentence is no longer true: autofix commit 2df62815 (trailer `AI-Claude-Live-Mirror: .claude/commands/write-plan.md`) copied the template into the live `.claude/commands/write-plan.md` byte for byte. Both files have the same post-image blob (`e47c2b14370c..d24ed9f19781`), and `Activation Gates (human)` appears 4 times in each.\n  WHY: Nothing breaks at runtime, but the release notes would say the live command is still out of date after merge. Fix: delete the sentence and keep \"Refs #12770.\". Round 1 skipped this only because the mirror had not landed yet.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/12772-write-plan-activation-gates.md:line 2, the sentence \"The template copy changes now; the live `.claude/commands/write-plan.md` follows with the post-merge sync.\" | severity=NIT | confidence=5\n  PROBLEM: The sentence is no longer true: mirror commit 2df6281 already copied the template into the live `.claude/commands/write-plan.md`, which has 4 occurrences of \"Activation Gates (human)\". Both files have post-image blob `d24ed9f19781`.\n  WHY: Nothing fails at runtime, but the release notes would wrongly say the live command is still out of date after merge. Fix: delete the sentence and keep \"Refs #12770.\".\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/12772-write-plan-activation-gates.md:Line 2, \u201cThe template copy changes now; the live `.claude/commands/write-plan.md` follows with the post-merge sync.\u201d | severity=NIT | confidence=5\n  PROBLEM: The PR updates both the template and the live command, so this release-note statement is inaccurate.\n  WHY: No runtime failure, but the assembled changelog would tell readers the live command is still waiting for a post-merge sync.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/12772-write-plan-activation-gates.md:line 2, final sentences: \"The template copy changes now; the live `.claude/commands/write-plan.md` follows with the post-merge sync.\" | severity=NIT | confidence=5\n  PROBLEM: The sentence is false at the review ref: mirror commit 2df62815 (trailer `AI-Claude-Live-Mirror: .claude/commands/write-plan.md`) already copied the template byte for byte into the live copy. Both files carry blob d24ed9f19781, so `pending_template_paths()` returns empty. Round 1's ISSUE 002 was ignored only while the live copy was unmirrored.\n  WHY: No runtime failure, but the shipped CHANGELOG.md would wrongly tell operators the live `/write-plan` command still trails the template after merge. Fix: delete the sentence and keep \"Refs #12770.\".\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a6f713830bcd331f594e76565ad35644c91fdd733e503409c1b7cc9a48416dbe",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12779,
+    "run_id": "53090356655",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "53090356655",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20270101050403_c545e3ad58",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12779,
+    "run_id": "53090356655"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2027-01-01T05:04:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
