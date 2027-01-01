@@ -3258,6 +3258,8 @@ jobs:
               auto_merge_err="$(mktemp 2>/dev/null)" || auto_merge_err=""
               if GH_TOKEN="${MERGE_TOKEN:-}" gh pr merge "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --auto --squash --match-head-commit "${PUSHED_SHA}" 2> "${auto_merge_err:-/dev/stderr}"; then
                 AUTO_MERGE="enabled"
+                # Keep gh's stderr in the job log, as before the capture.
+                [ -z "${auto_merge_err}" ] || cat "${auto_merge_err}" >&2
               elif [ -n "${auto_merge_err}" ] && { cat "${auto_merge_err}" >&2; grep -Eqi 'is in (clean|unstable) status' "${auto_merge_err}"; }; then
                 # Race path (#12881): wait for the other check runs on this
                 # head, then merge directly, bound to the verified head and
@@ -3317,6 +3319,10 @@ jobs:
                 fi
               else
                 AUTO_MERGE="failed"
+                if [ -z "${auto_merge_err}" ]; then
+                  # mktemp failed: the refusal text was not captured, so the race path was skipped.
+                  echo "UPDATER_PR_VERIFY stage=direct_merge outcome=failed reason=capture_unavailable attempts=0 pr=${PR_NUMBER} head=${PUSHED_SHA}"
+                fi
                 echo "::warning::UPDATER_PR_VERIFY could not enable auto-merge on #${PR_NUMBER}; a human must merge it."
               fi
               [ -z "${auto_merge_err}" ] || rm -f "${auto_merge_err}"
