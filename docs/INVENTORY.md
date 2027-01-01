@@ -84,6 +84,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `.github/workflows/internal-workflow-failure-heal.yml` — GitHub Actions workflow: Internal: AI Workflow Failure Heal.
 - `.github/workflows/issue_dedup_gate.yml` — GitHub Actions workflow: AI Issue Dedup Gate (Reusable); judges up to 20 issue candidates read-only on the ISSUE_DEDUP_GATE role and returns one decision per candidate (docs/plans/issue-dedup-gate-plan.md, not propagated).
 - `.github/workflows/issue_pr_status.yml` — GitHub Actions workflow: AI Issue PR Status Sync.
+- `.github/workflows/lint_plan_activation_gates.yml` — GitHub Actions workflow: AI Lint Plan Activation Gates (Reusable); consumer-only pull request lint of the `## Activation Gates (human)` section in added or modified `docs/plans/*.md`.
 - `.github/workflows/mark-stable.yml` — GitHub Actions workflow: Mark Stable Release.
 - `.github/workflows/memory_maintenance.yml` — GitHub Actions workflow: AI Memory Maintenance (Reusable).
 - `.github/workflows/nightly-validation-selftest.yml` — GitHub Actions workflow: Nightly Validation Self-Test.

@@ -1,0 +1,22 @@
+# IMPORTANT: This file is managed by coding-workflows and will be overwritten
+# by the update process. Do not add custom logic here.
+# Lints the `## Activation Gates (human)` section of plans a pull request adds
+# or modifies. Runs only on pull requests that touch docs/plans/**.
+name: AI Lint Plan Activation Gates
+on:
+  pull_request:
+    paths:
+      - 'docs/plans/**'
+permissions:
+  contents: read
+jobs:
+  # Runner concurrency: consumers have no existing per-PR job this lint could
+  # join, and the `paths: ['docs/plans/**']` filter above limits it to plan
+  # PRs. Jobs per triggering event: 0 before, 1 after, only on PRs that touch
+  # docs/plans/; other pull requests create no run.
+  lint:
+    uses: shubhodeep1/coding-workflows/.github/workflows/lint_plan_activation_gates.yml@stable
+    # Least privilege: forward only the secrets the reusable workflow
+    # declares, never inherit them all (consumer repos hold other secrets).
+    secrets:
+      GH_PAT: ${{ secrets.GH_PAT }}
