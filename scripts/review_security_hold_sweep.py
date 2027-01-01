@@ -52,8 +52,10 @@ issue per tick, only while such a candidate exists. Only a follow-up closed as
 COMPLETED, or a done operator-step entry `review-live-copy-<pr>`, gets one
 dispatch of a normal review run (no force_rb_judge: that input skips the
 reviewers and the editor, and only a review that runs them can write the
-release; the clean same-head skip does not apply because no clean marker is
-written while the hold stands) plus up to two marker POSTs; at most
+release; the review gate re-arms its terminal and clean same-head skips for
+one review on a trusted dispatch marker for the head, reason
+security_hold_resume in scripts/review_autofix_step_evaluate_gate.sh) plus up
+to two marker POSTs; at most
 SECURITY_HOLD_RELEASE_MAX_DISPATCHES_PER_HEAD dispatches run per head, then an
 ::error:: asks for a human. A failed state or tracker read skips those
 candidates for the tick (fail open: the PR stays held and the next tick
@@ -432,8 +434,10 @@ def security_hold_release_candidates(pr_payload: Any, marker_logins: Any, now: d
 	records: dict[str, tuple[int, int]] = {}
 	released: set[str] = set()
 	dispatches: dict[tuple[int, int], int] = {}
-	for comment_payload in comments_payload["nodes"]:
-		if not isinstance(comment_payload, dict) or not _author_matches(comment_payload, logins):
+	# A record revokes only earlier releases, so read the comments oldest first.
+	ordered_nodes = sorted((node for node in comments_payload["nodes"] if isinstance(node, dict)), key=lambda node: str(node.get("createdAt") or node.get("created_at") or ""))
+	for comment_payload in ordered_nodes:
+		if not _author_matches(comment_payload, logins):
 			continue
 		body = comment_payload.get("body")
 		for line in _outside_fence_lines(body):
@@ -685,7 +689,10 @@ def _resume_security_holds(repository: str, workflow_name: str, default_branch: 
 				continue
 			reason_text = f"its operator-step entry on tracker issue #{tracker} is done"
 		# No force_rb_judge: that input skips the reviewers and the editor, so
-		# the run could never write the release (issue #12765).
+		# the run could never write the release (issue #12765). The dispatch
+		# marker posted right after it re-arms the gate's same-head skips for
+		# one review (security_hold_resume); the gate reads the comments only
+		# after the dispatched run's gate job has started.
 		dispatch_result = _run_gh([
 			"workflow", "run", workflow_name, "--repo", repository, "--ref", default_branch,
 			"-f", f"pr_number={pr_number}", "-f", "allow_workflow_edits=false",

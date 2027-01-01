@@ -40634,6 +40634,12 @@ final_merge_unreachable_security_gate() {
     _pr_unreachable_security_hold "${GITHUB_REPOSITORY}" "${fs_pr}" "${fs_head}" "${fs_login}" >/dev/null || true
     fs_state="${PR_UNREACHABLE_SECURITY_HOLD_RESULT:-unreadable}"
     fs_reason="${PR_UNREACHABLE_SECURITY_HOLD_REASON:-unknown}"
+    # A local security entry with no durable record holds, and this run writes
+    # the missing record (issue #12765). The poller has no review ledger or
+    # runtime TSV today, so the writer finds no rows and posts nothing.
+    if [ "${fs_reason}" = "record_missing" ] && type _pr_security_hold_record_missing_post >/dev/null 2>&1; then
+      _pr_security_hold_record_missing_post "${GITHUB_REPOSITORY}" "${fs_pr}" >/dev/null 2>&1 || true
+    fi
   fi
   [[ "${fs_reason}" =~ ^[a-z_]{1,40}$ ]] || fs_reason="unknown"
   if [ "${fs_state}" = "clear" ]; then

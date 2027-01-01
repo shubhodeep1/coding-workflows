@@ -524,3 +524,62 @@ def test_gate_mergeable_retry_runs_before_the_same_head_checks() -> None:
 	assert "exit 1" not in block
 	# The existing mergeable_not_true answers stay.
 	assert "reason=mergeable_not_true" in gate
+
+
+# ---------------------------------------------------------------------------
+# Issue #12765: a security-hold sweep dispatch re-arms one review
+# ---------------------------------------------------------------------------
+
+
+def _security_hold_dispatch(created_at: str, *, author: str = MARKER_AUTHOR_LOGIN, author_type: str = "User", head: str = HEAD, comment_id: int = 51) -> dict[str, object]:
+	return {"id": comment_id, "author_login": author, "author_type": author_type, "created_at": created_at,
+		"body": f"Scheduled a full review of this head.\n\n<!-- ai:security-hold-dispatch:v1 head={head} followup=900 tracker=0 attempt=1 -->"}
+
+
+def _run_parser_security_hold(comments: list[dict[str, object]], security_hold_comments: list[dict[str, object]]) -> dict[str, str]:
+	old = os.environ.get("SECURITY_HOLD_DISPATCH_COMMENTS_JSON")
+	os.environ["SECURITY_HOLD_DISPATCH_COMMENTS_JSON"] = json.dumps(security_hold_comments)
+	try:
+		return _run_parser(comments, HEAD)
+	finally:
+		if old is None:
+			os.environ.pop("SECURITY_HOLD_DISPATCH_COMMENTS_JSON", None)
+		else:
+			os.environ["SECURITY_HOLD_DISPATCH_COMMENTS_JSON"] = old
+
+
+def test_parser_security_hold_dispatch_after_terminal_marker_rearms() -> None:
+	for created_at in (TERMINAL_TIME, "2026-09-12T16:30:00Z"):
+		for author, author_type in ((MARKER_AUTHOR_LOGIN, "User"), ("github-actions[bot]", "Bot")):
+			decision = _run_parser_security_hold(_terminal_comments(), [_security_hold_dispatch(created_at, author=author, author_type=author_type)])
+			assert decision["terminal"] == "false" and decision["security_hold_resume"] == "true", (created_at, author)
+			assert decision["stall_retrigger"] == "false" and decision["final_ci_failed"] == "false"
+
+
+def test_parser_security_hold_dispatch_that_cannot_rearm() -> None:
+	assert _run_parser(_terminal_comments(), HEAD)["security_hold_resume"] == "false"
+	for comment in (
+		_security_hold_dispatch("2026-09-12T15:00:00Z"),
+		_security_hold_dispatch("2026-09-12T16:30:00Z", author="mallory"),
+		_security_hold_dispatch("2026-09-12T16:30:00Z", author="github-actions[bot]", author_type="User"),
+		_security_hold_dispatch("2026-09-12T16:30:00Z", head=OTHER_HEAD),
+		dict(_security_hold_dispatch("2026-09-12T16:30:00Z"), body=_security_hold_dispatch("x")["body"] + "\ntrailing footer"),
+	):
+		decision = _run_parser_security_hold(_terminal_comments(), [comment])
+		assert decision["terminal"] == "true" and decision["security_hold_resume"] == "false", comment
+	# The re-armed review's output (an editor summary from the pipeline login) stops it.
+	summary = {"id": 60, "author_login": MARKER_AUTHOR_LOGIN, "author_type": "User", "created_at": "2026-09-12T17:00:00Z",
+		"body": "AI autofix editor summary\n\nChange status:\n- not-edited\n"}
+	decision = _run_parser_security_hold(_terminal_comments(), [_security_hold_dispatch("2026-09-12T16:30:00Z"), summary])
+	assert decision["terminal"] == "true" and decision["security_hold_resume"] == "false"
+
+
+def test_gate_wires_the_security_hold_dispatch_marker() -> None:
+	gate = _gate_block()
+	assert 'or ($b | contains("<!-- ai:security-hold-dispatch:v1 ")) or ($b | contains("<!-- review-autofix-clean:v1 "))' in gate
+	assert 'SECURITY_HOLD_DISPATCH_COMMENTS_JSON="${terminal_security_hold_comments_json}"' in gate
+	assert 'terminal_no_skip_reason=" reason=security_hold_resume"' in gate
+	assert '"${terminal_stall_retrigger}" "${terminal_security_hold_resume}")"' in gate
+	assert gate.index('terminal_no_skip_reason=" reason=stall_retrigger"') < gate.index('terminal_no_skip_reason=" reason=security_hold_resume"')
+	restore = (REPO_ROOT / "scripts" / "review_autofix_step_restore_partial_resume.sh").read_text(encoding="utf-8")
+	assert '"stall_retrigger", "security_hold_resume")' in restore

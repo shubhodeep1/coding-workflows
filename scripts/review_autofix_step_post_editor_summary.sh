@@ -1042,7 +1042,7 @@ elif [ "${sandbox_excluded_nothing_committed}" != "1" ] || [ "${DID_COMMIT:-}" =
 elif [ -n "${sandbox_excluded_marker_suffix}" ] || [ "${sandbox_excluded_findings:-0}" != "0" ]; then
   clean_marker_reason="sandbox_excluded"
 elif [ -n "${RUNTIME_DIR:-}" ] && [ -s "${RUNTIME_DIR}/review_unreachable_all.tsv" ] \
-  && { [ "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" != "true" ] || ! security_hold_lib_loaded; } \
+  && { printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | grep -qixE 'false|0|no|off' || ! security_hold_lib_loaded; } \
   && awk -F '\t' '$5 == "true" { found = 1 } END { exit !found }' "${RUNTIME_DIR}/review_unreachable_all.tsv" 2>/dev/null; then
   # Issue #10057: an unreachable security finding (ledger UNREACHABLE_SECURITY
   # true, kept across rounds even when no reviewer re-raises it) keeps the PR

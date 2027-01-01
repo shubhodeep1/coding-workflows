@@ -12070,27 +12070,38 @@ _pr_security_hold_release_post()
 # (ledger STATUS: unreachable + UNREACHABLE_SECURITY: true, or a runtime TSV
 # row with column 5 `true`) so a merge path that read `held record_missing`
 # outside the editor flow (the judge, auto-merge) makes the hold durable
-# before a restored ledger can lose it. Follow-up numbers come from the
-# runtime TSV column 7 (`#N`) when present; otherwise 0/0 (held as
-# followup_pending until the next review's record sync fills them in; a known
-# record is never replaced by 0/0). Delegates to _pr_security_hold_record_post
+# before a restored ledger can lose it. Follow-up / tracker numbers come from
+# the runtime TSV column 7 (`#N`) or the ledger's UNREACHABLE_FOLLOWUP, split
+# as review_security_hold_record_sync does; a `pending` follow-up records 0/0
+# (held as followup_pending until the next review's record sync fills it in;
+# a known record is never replaced by 0/0). Delegates to _pr_security_hold_record_post
 # (one comment read, at most one POST; a failed write fails closed through
 # ${RUNTIME_DIR}/review_security_hold_record_failed). Returns its status.
 _pr_security_hold_record_missing_post()
 {
-	local mp_repo="${1:-}" mp_pr="${2:-}" mp_rows="" mp_ledger="" mp_tsv="" mp_rc=0
+	local mp_repo="${1:-}" mp_pr="${2:-}" mp_rows="" mp_ledger="" mp_tsv="" mp_rc=0 mp_header=""
 	[[ "${mp_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
 	mp_ledger="${REVIEW_LEDGER_PATH:-.ai/review_issue_ledger/pr-${mp_pr}.txt}"
 	[ -n "${RUNTIME_DIR:-}" ] && mp_tsv="${RUNTIME_DIR}/review_unreachable_all.tsv"
+	# The follow-up / tracker split of review_security_hold_record_sync
+	# (scripts/review_apply_fixes.sh): in the workflow source repo a
+	# live_safety_hook "#N" that is not the ledger header's follow-up issue is
+	# the operator-step tracker; any other "#N" is the follow-up. A record
+	# with real numbers lets the sweep resume it (0/0 is never resumed).
+	[ -f "${mp_ledger}" ] && mp_header="$(sed -n -E 's/^UNREACHABLE_FOLLOWUP_ISSUE: ([1-9][0-9]{0,9})$/\1/p' "${mp_ledger}" 2>/dev/null | head -n 1)"
 	mp_rows="$(mktemp "${TMPDIR:-/tmp}/security_hold_missing_rows.XXXXXX")" || return 1
 	{
 		if [ -n "${mp_tsv}" ] && [ -f "${mp_tsv}" ]; then
-			awk -F '\t' 'NF >= 5 && $5 == "true" { f = 0; if ($6 != "live_safety_hook" && $7 ~ /^#[1-9][0-9]*$/) f = substr($7, 2); print $1 "\t" $2 "\t" f "\t0" }' "${mp_tsv}" 2>/dev/null
+			awk -F '\t' -v header="${mp_header}" -v src="${IS_WORKFLOW_SOURCE_REPO:-false}" 'NF >= 5 && $5 == "true" {
+				f = 0; t = 0
+				if ($7 ~ /^#[1-9][0-9]*$/) { n = substr($7, 2); if (src == "true" && $6 == "live_safety_hook" && n != header) t = n; else f = n }
+				print $1 "\t" $2 "\t" f "\t" t }' "${mp_tsv}" 2>/dev/null
 		fi
 		if [ -f "${mp_ledger}" ]; then
-			awk '/^=== ENTRY .* ===$/ { id = substr($0, 11, length($0) - 14); file = ""; st = 0; sec = 0; next }
+			awk -v header="${mp_header}" -v src="${IS_WORKFLOW_SOURCE_REPO:-false}" '/^=== ENTRY .* ===$/ { id = substr($0, 11, length($0) - 14); file = ""; st = 0; sec = 0; fu = ""; rs = ""; next }
 				/^FILE: / { file = substr($0, 7) } /^STATUS: unreachable$/ { st = 1 } /^UNREACHABLE_SECURITY: true$/ { sec = 1 }
-				/^=== END ENTRY ===$/ { if (st && sec && id != "") print id "\t" file "\t0\t0"; id = "" }' "${mp_ledger}" 2>/dev/null
+				/^UNREACHABLE_FOLLOWUP: #[1-9][0-9]*$/ { fu = substr($0, 24) } /^UNREACHABLE_REASON: / { rs = substr($0, 21) }
+				/^=== END ENTRY ===$/ { if (st && sec && id != "") { f = 0; t = 0; if (fu != "") { if (src == "true" && rs == "live_safety_hook" && fu != header) t = fu; else f = fu }; print id "\t" file "\t" f "\t" t }; id = "" }' "${mp_ledger}" 2>/dev/null
 		fi
 	} > "${mp_rows}"
 	if [ ! -s "${mp_rows}" ]; then

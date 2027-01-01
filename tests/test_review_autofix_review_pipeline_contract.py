@@ -6924,7 +6924,7 @@ _TERMINAL_REARM_ARTIFACTS = {
 }
 
 
-@pytest.mark.parametrize("rearm_reason", ["force_review", "final_ci_failed", "stall_retrigger"])
+@pytest.mark.parametrize("rearm_reason", ["force_review", "final_ci_failed", "stall_retrigger", "security_hold_resume"])
 def test_same_head_partial_resume_rearm_starts_fresh_round_for_terminal_state(rearm_reason: str) -> None:
 	markers = [
 		_terminal_rearm_marker(1, head_sha="other-head", resumable=False),
@@ -7259,6 +7259,10 @@ def test_gate_terminal_rearm_reason_helper() -> None:
 		(("false", "true", "true", "true"), ""),
 		(("false", "false", "false", "false"), ""),
 		(("false", "", "", ""), ""),
+		# Issue #12765: the security-hold sweep's dispatch comes last.
+		(("false", "false", "false", "false", "true"), "security_hold_resume"),
+		(("false", "false", "false", "true", "true"), "stall_retrigger"),
+		(("false", "true", "false", "false", "true"), ""),
 	]
 	for args, expected in cases:
 		result = subprocess.run(
@@ -7272,7 +7276,7 @@ def test_gate_terminal_rearm_reason_helper() -> None:
 	gate_text = (REPO_ROOT / "scripts" / "review_autofix_step_evaluate_gate.sh").read_text(encoding="utf-8")
 	force_branch = gate_text.index("reason=force_review_marker")
 	assert gate_text.index('TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason true "" "" "")"', force_branch) < gate_text.index("elif [ \"${pr_mergeable}\" != \"true\" ]; then", force_branch)
-	assert 'TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason false "${terminal_same_head}" "${terminal_final_ci_failed}" "${terminal_stall_retrigger}")"' in gate_text
+	assert 'TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason false "${terminal_same_head}" "${terminal_final_ci_failed}" "${terminal_stall_retrigger}" "${terminal_security_hold_resume}")"' in gate_text
 	assert gate_text.index('TERMINAL_REARM_REASON=""\n') < gate_text.index("# ----- Terminal same-head skip (workflow_dispatch only) -----")
 	output_line = 'echo "terminal_rearm_reason=${TERMINAL_REARM_REASON}" >> "${GITHUB_OUTPUT}"'
 	clear_block = 'if [ "${SHOULD_RUN}" != "true" ]; then\n  TERMINAL_REARM_REASON=""\nfi\n'

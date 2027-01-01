@@ -3374,3 +3374,28 @@ def test_security_hold_record_missing_post_writes_record(tmp_path: Path) -> None
 	(tmp_path / "sh_posts.log").unlink()
 	again = _sh_run(tmp_path, f'_pr_security_hold_record_missing_post "o/r" "{PR}"\n', comments=[_sh_comment("held\n\n" + _sh_record())])
 	assert "outcome=exists" in again.stdout and _sh_posts(tmp_path) == ""
+
+
+def test_security_hold_record_missing_post_keeps_followup_and_tracker_numbers(tmp_path: Path) -> None:
+	# Issue #12765: a 0/0 record is never resumed by the sweep, so the writer
+	# keeps the ledger's follow-up number and the live-copy tracker number.
+	(tmp_path / "ledger.txt").write_text(
+		"UNREACHABLE_FOLLOWUP_ISSUE: 900\n"
+		f"=== ENTRY {SH_ENTRY} ===\nFILE: {SH_FILE}\nSTATUS: unreachable\nUNREACHABLE_REASON: consumer_protected_path\n"
+		"UNREACHABLE_SECURITY: true\nUNREACHABLE_FOLLOWUP: #900\n=== END ENTRY ===\n"
+		"=== ENTRY iss_bbbbbbbbbbbbbbbb ===\nFILE: .claude/hooks/x.sh\nSTATUS: unreachable\nUNREACHABLE_REASON: live_safety_hook\n"
+		"UNREACHABLE_SECURITY: true\nUNREACHABLE_FOLLOWUP: #555\n=== END ENTRY ===\n", encoding="utf-8")
+	result = _sh_run(tmp_path, f'_pr_security_hold_record_missing_post "o/r" "{PR}"\n', comments=[], IS_WORKFLOW_SOURCE_REPO="true")
+	assert "outcome=posted" in result.stdout
+	post = _sh_posts(tmp_path)
+	assert _sh_record() in post.splitlines()
+	assert "entry=iss_bbbbbbbbbbbbbbbb" in post and "followup=0 tracker=555 -->" in post
+	# The runtime TSV maps the live-copy row to its tracker too.
+	(tmp_path / "ledger.txt").unlink()
+	(tmp_path / "sh_posts.log").unlink()
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	(runtime / "review_unreachable_all.tsv").write_text(
+		"iss_bbbbbbbbbbbbbbbb\t.claude/hooks/x.sh\t3\tSECURITY\ttrue\tlive_safety_hook\t#555\t-\n", encoding="utf-8")
+	_sh_run(tmp_path, f'_pr_security_hold_record_missing_post "o/r" "{PR}"\n', comments=[], RUNTIME_DIR=str(runtime), IS_WORKFLOW_SOURCE_REPO="true")
+	assert "followup=0 tracker=555 -->" in _sh_posts(tmp_path)

@@ -699,7 +699,10 @@ def test_security_hold_candidates_trust_release_and_dedupe(capsys) -> None:
 	assert candidates(_pr(_sh_record(), _sh_release(head=OLD_HEAD)), logins, NOW) == [(42, HEAD, 900, 0, 1)]
 	assert candidates(_pr(_sh_record(), _sh_release(login="mallory")), logins, NOW) == [(42, HEAD, 900, 0, 1)]
 	# A record re-posted after a release (raised again) revokes it.
-	assert candidates(_pr(_sh_record(), _sh_release(), _sh_record()), logins, NOW) == [(42, HEAD, 900, 0, 1)]
+	reposted = {**_sh_record(), "createdAt": (NOW - dt.timedelta(minutes=1)).isoformat()}
+	assert candidates(_pr(_sh_record(), _sh_release(), reposted), logins, NOW) == [(42, HEAD, 900, 0, 1)]
+	# Read oldest first: the same comments in another order give the same answer.
+	assert candidates(_pr(reposted, _sh_release(), _sh_record()), logins, NOW) == [(42, HEAD, 900, 0, 1)]
 	# One dispatch per head and key; another head starts over.
 	assert candidates(_pr(_sh_record(), _sh_dispatch(900, 0, 1)), logins, NOW) == []
 	assert candidates(_pr(_sh_record(), _sh_dispatch(900, 0, 1, head=OLD_HEAD)), logins, NOW) == [(42, HEAD, 900, 0, 1)]

@@ -251,6 +251,12 @@ deterministic_skip_security_hold_active()
     _pr_unreachable_security_hold "${REPOSITORY}" "${PR_NUMBER}" "${PR_HEAD_SHA:-}" >/dev/null || true
     DET_SKIP_SECURITY_HOLD_STATE="${PR_UNREACHABLE_SECURITY_HOLD_RESULT:-unreadable}"
     DET_SKIP_SECURITY_HOLD_REASON="${PR_UNREACHABLE_SECURITY_HOLD_REASON:-unknown}"
+    # A local security entry with no durable record holds, and this run writes
+    # the missing record (issue #12765). This job restores no ledger or runtime
+    # TSV today, so the writer finds no rows and posts nothing.
+    if [ "${DET_SKIP_SECURITY_HOLD_REASON}" = "record_missing" ] && type _pr_security_hold_record_missing_post >/dev/null 2>&1; then
+      _pr_security_hold_record_missing_post "${REPOSITORY}" "${PR_NUMBER}" >/dev/null 2>&1 || true
+    fi
   fi
   [ "${DET_SKIP_SECURITY_HOLD_STATE}" != "clear" ]
 }
