@@ -314,18 +314,22 @@ _pr_required_check_names_and_source_for_base()
 	fi
 }
 
-# _pr_checks_blocking_detail <check_runs_json> <required_names_csv> <self_run> <gate_drop_id>
+# _pr_checks_blocking_detail <check_runs_json> <required_names_csv> <self_run> <gate_drop_id> [use_required_filter]
 # Issue #10137/#10368: fills PR_CHECKS_LAST_BLOCKING_NAMES and
 # PR_CHECKS_LAST_BLOCKING_RUN_IDS with the check-runs the blocking count in
 # _pr_checks_completed selects. The selection repeats that count's filters
 # (the "*" branch and the required-set branch, the shared supersede defs,
 # the self-run and the #9212 gate-drop exclusions); keep the two in step
 # (tests/test_pr_checks_lib_required_filter.py checks the line count equals
-# the blocking count). Reads only the listing passed in. Fails open: on any
+# the blocking count). The optional fifth argument is the count's
+# use_required_filter ("true" when omitted): "false" leaves out a completed
+# `copilot-pull-request-reviewer` run, as the count does for callers that
+# omit BASE_REF (#12790). Reads only the listing passed in. Fails open: on any
 # jq error both globals stay empty and it returns 0.
 _pr_checks_blocking_detail()
 {
 	local check_runs_json="${1:-}" names_csv="${2:-}" self_run="${3:-}" gate_drop_id="${4:-}"
+	local detail_use_filter="${5:-true}"
 	local detail_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" detail_prefix="" detail_selected="" detail_names="" detail_run_ids=""
 	local detail_job_ids=""
 	PR_CHECKS_LAST_BLOCKING_NAMES=""
@@ -334,8 +338,9 @@ _pr_checks_blocking_detail()
 	if [[ "${detail_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 		detail_prefix="${GITHUB_SERVER_URL:-https://github.com}/${detail_repo}/actions/runs/"
 	fi
-	detail_selected="$(printf '%s' "${check_runs_json}" | jq -c --arg names "${names_csv}" --arg self_run "${self_run}" --arg gate_drop_id "${gate_drop_id}" --arg prefix "${detail_prefix}" --arg ci "${PR_CHECKS_LAST_CI_NAME:-none}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" "${PR_CHECKS_JQ_SUPERSEDE_DEFS}"'
+	detail_selected="$(printf '%s' "${check_runs_json}" | jq -c --arg names "${names_csv}" --arg use_filter "${detail_use_filter}" --arg self_run "${self_run}" --arg gate_drop_id "${gate_drop_id}" --arg prefix "${detail_prefix}" --arg ci "${PR_CHECKS_LAST_CI_NAME:-none}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" "${PR_CHECKS_JQ_SUPERSEDE_DEFS}"'
 		def _is_self_check_run: ($self_run != "") and ((.details_url // "") | test("/actions/runs/" + $self_run + "(/|$)"));
+		def _is_failed_copilot_review: ($use_filter == "false") and (.status == "completed") and (((.name // "") | tostring) == "copilot-pull-request-reviewer");
 		def _is_pending: .status != "completed" or (.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped" and (.conclusion != "cancelled" or (._superseded | not)) and (._bound_rerun_succeeded | not));
 		($names | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $required |
 		(
@@ -352,7 +357,7 @@ _pr_checks_blocking_detail()
 			[$runs | _mark_superseded | .[] | select(
 				(
 					if $names == "*" then
-						_is_pending
+						_is_pending and (_is_failed_copilot_review | not)
 					else
 						(.status != "completed")
 						or (
@@ -808,13 +813,14 @@ _pr_checks_completed()
 	if [ "${required_names_csv}" = "*" ]; then
 		# Legacy fail-closed-on-any-failure behaviour (with self-run exclusion).
 		# A failed `copilot-pull-request-reviewer` run does not count for
-		# callers that omit BASE_REF (source `legacy`): it reviews a diff and
+		# callers that omit BASE_REF (use_required_filter=false; not the
+		# resolver's fail-closed slash-ref `legacy` path): it reviews a diff and
 		# checks nothing, and since 2027-01-01 it fails on every PR, so the
 		# poller never merged approved wave PRs (#12790, #12779). A running
 		# one still counts, and an operator's explicit "*" counts every run.
-		incomplete="$(printf '%s' "${check_runs_json}" | jq -r --arg names_source "${required_names_source}" --arg self_run "${self_run}" --arg gate_drop_id "${gate_sup_drop_id}" --arg ci "${PR_CHECKS_LAST_CI_NAME:-none}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" "${PR_CHECKS_JQ_SUPERSEDE_DEFS}"'
+		incomplete="$(printf '%s' "${check_runs_json}" | jq -r --arg use_filter "${use_required_filter}" --arg self_run "${self_run}" --arg gate_drop_id "${gate_sup_drop_id}" --arg ci "${PR_CHECKS_LAST_CI_NAME:-none}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" "${PR_CHECKS_JQ_SUPERSEDE_DEFS}"'
 			def _is_self_check_run: ($self_run != "") and ((.details_url // "") | test("/actions/runs/" + $self_run + "(/|$)"));
-			def _is_failed_copilot_review: ($names_source == "legacy") and (.status == "completed") and (((.name // "") | tostring) == "copilot-pull-request-reviewer");
+			def _is_failed_copilot_review: ($use_filter == "false") and (.status == "completed") and (((.name // "") | tostring) == "copilot-pull-request-reviewer");
 			def _is_pending: .status != "completed" or (.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped" and (.conclusion != "cancelled" or (._superseded | not)) and (._bound_rerun_succeeded | not));
 			(
 				if (type == "array") then
@@ -909,7 +915,7 @@ _pr_checks_completed()
 		# Issue #10137/#10368: name the blocking runs for the review-blocked
 		# judge's settled-check diagnostics. Same listing, no API call;
 		# fails open (the globals stay empty).
-		_pr_checks_blocking_detail "${check_runs_json}" "${required_names_csv}" "${self_run}" "${gate_sup_drop_id}" || true
+		_pr_checks_blocking_detail "${check_runs_json}" "${required_names_csv}" "${self_run}" "${gate_sup_drop_id}" "${use_required_filter}" || true
 		PR_CHECKS_LAST_REASON="blocking"
 		return 1
 	fi

@@ -1473,6 +1473,23 @@ def test_blocking_detail_line_count_matches_the_blocking_count() -> None:
 	assert blocking == lines == 3, (blocking, lines)
 
 
+def test_blocking_detail_leaves_out_a_failed_copilot_review_for_callers_without_a_base_ref() -> None:
+	"""#12790: the legacy count drops a completed Copilot review; the detail
+	lines must drop it too, so they still equal the count."""
+	runs = _page([
+		_drun("copilot-pull-request-reviewer", "completed", "failure", "801", 1),
+		_drun("ruff-exception-gate", "completed", "failure", "802", 2),
+	])
+	gate, names, run_ids = _detail(runs, args='5 "abc1234"')
+	assert gate == "1:blocking", gate
+	assert names == ["ruff-exception-gate:failure"], names
+	assert run_ids == ["802:failure"], run_ids
+	# An explicit "*" with a base ref still names every failed run.
+	gate, names, _ = _detail(runs, env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "*"})
+	assert gate == "1:blocking", gate
+	assert sorted(names) == ["copilot-pull-request-reviewer:failure", "ruff-exception-gate:failure"], names
+
+
 def test_blocking_detail_is_reset_on_entry_and_early_returns() -> None:
 	stale = 'PR_CHECKS_LAST_BLOCKING_NAMES="old:failure"; PR_CHECKS_LAST_BLOCKING_RUN_IDS="1:failure"; '
 	gate, names, run_ids = _detail("{}", prefix=stale)
