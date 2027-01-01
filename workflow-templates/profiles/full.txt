@@ -3,6 +3,7 @@ ai-check-failure-triage.yml
 ai-clarify.yml
 ai-implement.yml
 ai-issue-pr-status.yml
+ai-lint-plan-activation-gates.yml
 ai-memory-maintenance.yml
 ai-orchestrate-clarify-respond.yml
 ai-orchestrate-poll.yml

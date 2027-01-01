@@ -399,3 +399,32 @@ def test_template_copies_read_this_repos_row(command: Path) -> None:
 	gate_bullet = text.split("Consumer opt-in gates", 1)[1].split(" - **", 1)[0]
 	assert "consumer_repos.json" not in gate_bullet
 	assert "in neither `gates` nor `not_consumer_opt_in`" in gate_bullet
+
+
+@pytest.mark.parametrize("command", ALL_ACTIVATION_COMMANDS, ids=("deploy-live", "deploy-template", "verify-live", "verify-template"))
+def test_activation_commands_seed_gates_from_the_plan_table(command: Path) -> None:
+	"""The gate step starts from the plan's activation-gates table and cross-checks it against the code (#12776)."""
+	text = " ".join(command.read_text(encoding="utf-8").split())
+	if "deploy-activate" in command.name:
+		step = text.split("**Enumerate the activation gates**", 1)[1].split("**Compose the ordered runbook**", 1)[0]
+	else:
+		step = text.split("**Activation check — the load-bearing question.**", 1)[1].split("**Verdict.**", 1)[0]
+	for required in (
+		"## Activation Gates (human)",
+		"start from its rows",
+		"cross-check",
+		"read site does not exist in the code",
+		"drift",
+		"`manual-qa`",
+		"`stable-release`",
+		"`None` row",
+		"no `## Activation Gates (human)` section",
+	):
+		assert required in step, (command, required)
+	if "deploy-activate" in command.name:
+		assert "become runbook steps" in step, command
+		assert "one step at a time" in step, command
+	else:
+		assert "become `To activate` lines" in step, command
+		assert "**LIVE**" in step, command
+		assert "**DORMANT**" in step, command

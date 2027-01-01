@@ -5925,7 +5925,7 @@ Per-cycle caches in `scripts/orchestrate_poll_process.sh` (#9927, GH_PAT budget 
 PROFILE.default=full
 PROFILE.name=core manifest=workflow-templates/profiles/core.txt wrappers=ai-clarify.yml,ai-plan.yml,ai-implement.yml,ai-review.yml,ai-issue-pr-status.yml,ai-cancel-on-pr-close.yml,ai-orchestrate-clarify-respond.yml,ai-workflow-integrity.yml
 PROFILE.name=standard manifest=workflow-templates/profiles/standard.txt wrappers=ai-clarify.yml,ai-plan.yml,ai-implement.yml,ai-review.yml,ai-issue-pr-status.yml,ai-cancel-on-pr-close.yml,ai-orchestrate.yml,ai-orchestrate-poll.yml,ai-orchestrate-clarify-respond.yml,ai-validate.yml,ai-sync-labels.yml,review_rb_judge_dispatch.yml,unblock_judge_dispatch.yml,ai-workflow-integrity.yml
-PROFILE.name=full manifest=workflow-templates/profiles/full.txt wrappers=ai-cancel-on-pr-close.yml,ai-check-failure-triage.yml,ai-clarify.yml,ai-implement.yml,ai-issue-pr-status.yml,ai-memory-maintenance.yml,ai-orchestrate-clarify-respond.yml,ai-orchestrate-poll.yml,ai-orchestrate.yml,ai-plan.yml,ai-review.yml,ai-security-audit.yml,ai-sync-labels.yml,ai-update-workflows.yml,ai-validate.yml,ai-workflow-failure-heal.yml,ai-workflow-integrity.yml,review_rb_judge_dispatch.yml,unblock_judge_dispatch.yml
+PROFILE.name=full manifest=workflow-templates/profiles/full.txt wrappers=ai-cancel-on-pr-close.yml,ai-check-failure-triage.yml,ai-clarify.yml,ai-implement.yml,ai-issue-pr-status.yml,ai-lint-plan-activation-gates.yml,ai-memory-maintenance.yml,ai-orchestrate-clarify-respond.yml,ai-orchestrate-poll.yml,ai-orchestrate.yml,ai-plan.yml,ai-review.yml,ai-security-audit.yml,ai-sync-labels.yml,ai-update-workflows.yml,ai-validate.yml,ai-workflow-failure-heal.yml,ai-workflow-integrity.yml,review_rb_judge_dispatch.yml,unblock_judge_dispatch.yml
 
 ## Immutable consumer wrapper pins
 
@@ -9658,6 +9658,7 @@ Active workflow files (regenerate with `make generate`):
 .github/workflows/internal-workflow-failure-heal.yml
 .github/workflows/issue_dedup_gate.yml
 .github/workflows/issue_pr_status.yml
+.github/workflows/lint_plan_activation_gates.yml
 .github/workflows/mark-stable.yml
 .github/workflows/memory_maintenance.yml
 .github/workflows/nightly-validation-selftest.yml
@@ -9708,6 +9709,7 @@ workflow-templates/ai-check-failure-triage.yml
 workflow-templates/ai-clarify.yml
 workflow-templates/ai-implement.yml
 workflow-templates/ai-issue-pr-status.yml
+workflow-templates/ai-lint-plan-activation-gates.yml
 workflow-templates/ai-memory-maintenance.yml
 workflow-templates/ai-orchestrate-clarify-respond.yml
 workflow-templates/ai-orchestrate-poll.yml
