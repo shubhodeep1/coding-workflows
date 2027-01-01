@@ -104,6 +104,40 @@
 				}
 			},
 			"description": "Directed edges: 'from' must reach ai:merged before 'to' is dispatched."
+		},
+		"activation_gates": {
+			"type": "array",
+			"maxItems": 50,
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": [
+					"action",
+					"kind",
+					"name"
+				],
+				"properties": {
+					"action": {
+						"type": "string",
+						"minLength": 1,
+						"maxLength": 500,
+						"description": "One-line description of the human action to perform. Never include a secret value."
+					},
+					"kind": {
+						"type": "string",
+						"minLength": 1,
+						"maxLength": 32,
+						"description": "One of: secret, repo-var, env-var, external-account, do-mutation, cf-mutation, dns, manual-qa, stable-release, other."
+					},
+					"name": {
+						"type": "string",
+						"minLength": 1,
+						"maxLength": 128,
+						"description": "Name of the secret, variable, account or resource (name only, never a secret value)."
+					}
+				}
+			},
+			"description": "Optional. Human-only steps from the project description (secrets, variables, external accounts, DigitalOcean/Cloudflare/DNS changes, manual QA, @stable release) that an unattended run cannot finish. Listed on the tracking issue as a plain list without checkboxes and performed at /deploy-activate after completion. Omit when there are none; sub-issue bodies must not instruct these actions."
 		}
 	}
 }

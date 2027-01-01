@@ -70,6 +70,24 @@ TRACKING_BODY_ISSUE_LINE_RE = re.compile(
 )
 TRACKING_BODY_WAVE_HEADING_RE = re.compile(r"^### Wave (?P<wave>\d+)\s*$")
 TRACKING_BODY_CHECKED_STATUSES: set[str] = {"merged", "closed", "skipped"}
+# Issue #12774: optional top-level ``activation_gates`` in the decomposition.
+# Human-only steps (secrets, repo vars, external accounts, DO/CF/DNS changes,
+# manual QA, @stable release) are listed on the tracking issue as a plain
+# list, never as checkboxes, because lint-plan-archival.yml requires every
+# tracking checkbox ticked before archival and gates are done only after
+# completion (at /deploy-activate). Limits mirror
+# .github/ai/orchestrate_schema.v1.json (checked by a test).
+ACTIVATION_GATES_MAX_ITEMS = 50
+ACTIVATION_GATE_FIELD_MAX_LENGTHS: dict[str, int] = {"action": 500, "kind": 32, "name": 128}
+ACTIVATION_GATES_HEADING = "### Activation gates (human \u2014 performed at /deploy-activate)"
+# Documented ``kind`` values. An out-of-set kind is coerced to "other" (not
+# rejected: validation runs after the decomposer retry loop), so model text
+# such as "Integration branch" cannot start a gate line that
+# INTEGRATION_BRANCH_LINE_RE would read as the integration-branch line.
+ACTIVATION_GATE_KINDS: frozenset[str] = frozenset({
+	"secret", "repo-var", "env-var", "external-account", "do-mutation",
+	"cf-mutation", "dns", "manual-qa", "stable-release", "other",
+})
 
 
 def tracking_body_sync_hash(body: str) -> str:
@@ -186,7 +204,76 @@ def validate_decomposition(data: dict[str, Any]) -> dict[str, Any]:
 	# Cycle detection
 	_detect_cycles(issue_ids, edges)
 
+	# activation_gates is optional (issue #12774). An absent key adds nothing,
+	# so validated output stays identical for existing decompositions; a
+	# present key (including null) must be a valid list.
+	if "activation_gates" in data:
+		data["activation_gates"] = _normalize_activation_gates(data["activation_gates"])
+
 	return data
+
+
+def _collapse_activation_gate_text(value: str) -> str:
+	"""Collapse all whitespace (including newlines) so a gate value is one line."""
+	return " ".join(value.split())
+
+
+def _normalize_activation_gates(raw: Any) -> list[dict[str, str]]:
+	"""Validate and normalize the optional ``activation_gates`` list.
+
+	Raises OrchestrateError for a non-list, too many entries, a non-object
+	entry, unknown keys, or a missing / non-string / empty / over-long
+	``action``, ``kind`` or ``name``. A ``kind`` outside
+	ACTIVATION_GATE_KINDS is replaced with ``other`` rather than rejected.
+	"""
+	if not isinstance(raw, list):
+		raise OrchestrateError("activation_gates must be an array if present")
+	if len(raw) > ACTIVATION_GATES_MAX_ITEMS:
+		raise OrchestrateError(
+			f"activation_gates has {len(raw)} entries (max {ACTIVATION_GATES_MAX_ITEMS})"
+		)
+	allowed_keys = set(ACTIVATION_GATE_FIELD_MAX_LENGTHS)
+	normalized: list[dict[str, str]] = []
+	for gidx, gate in enumerate(raw):
+		if not isinstance(gate, dict):
+			raise OrchestrateError(f"activation_gates[{gidx}] must be an object")
+		unknown = sorted(str(key) for key in gate if key not in allowed_keys)
+		if unknown:
+			raise OrchestrateError(
+				f"activation_gates[{gidx}] has unknown key(s): {', '.join(unknown)}"
+			)
+		entry: dict[str, str] = {}
+		for field in ("action", "kind", "name"):
+			val = gate.get(field)
+			if not isinstance(val, str):
+				raise OrchestrateError(f"activation_gates[{gidx}].{field} is required")
+			collapsed = _collapse_activation_gate_text(val)
+			if not collapsed:
+				raise OrchestrateError(f"activation_gates[{gidx}].{field} is required")
+			max_len = ACTIVATION_GATE_FIELD_MAX_LENGTHS[field]
+			if len(collapsed) > max_len:
+				raise OrchestrateError(
+					f"activation_gates[{gidx}].{field} exceeds {max_len} chars"
+				)
+			entry[field] = collapsed
+		if entry["kind"] not in ACTIVATION_GATE_KINDS:
+			entry["kind"] = "other"
+		normalized.append(entry)
+	return normalized
+
+
+def _render_activation_gate_text(value: Any) -> str:
+	"""One-line gate text for the tracking body with markdown brackets escaped.
+
+	Escaping ``[``/``]`` keeps model-written gate text from forming a
+	``- [ ]`` checkbox row that lint-plan-archival's CHECKBOX_RE,
+	TRACKING_BODY_ISSUE_LINE_RE or parse_tracking_body would read as a
+	real sub-issue row. GitHub renders ``\\[`` as ``[``. Escaping ``#``
+	keeps gate text from containing the ``### Dependencies`` substring that
+	parse_tracking_body splits on.
+	"""
+	text = _collapse_activation_gate_text(str(value if value is not None else ""))
+	return text.replace("[", "\\[").replace("]", "\\]").replace("#", "\\#")
 
 
 def _detect_cycles(issue_ids: set[str], edges: list[dict[str, str]]) -> None:
@@ -1227,6 +1314,24 @@ def build_tracking_issue_body(
 		lines.append("")
 		for issue in wave:
 			lines.append(f"- [ ] **{issue['id']}**: {issue['title']} (priority {issue['priority']})")
+		lines.append("")
+
+	# Issue #12774: plain list (no checkboxes) of human activation gates.
+	# Absent or empty adds no line, so the body stays byte-identical.
+	activation_gates = data.get("activation_gates") or []
+	if isinstance(activation_gates, list) and activation_gates:
+		lines.append(ACTIVATION_GATES_HEADING)
+		lines.append("")
+		for gate in activation_gates:
+			if not isinstance(gate, dict):
+				continue
+			# Coerce here too: orchestrate.yml passes unvalidated data to
+			# build_tracking_state, so the snapshot must match the live body.
+			raw_gate_kind = _collapse_activation_gate_text(str(gate.get("kind") or ""))
+			gate_kind = _render_activation_gate_text(raw_gate_kind if raw_gate_kind in ACTIVATION_GATE_KINDS else "other")
+			gate_name = _render_activation_gate_text(gate.get("name"))
+			gate_action = _render_activation_gate_text(gate.get("action"))
+			lines.append(f"- {gate_kind}: {gate_name} \u2014 {gate_action}")
 		lines.append("")
 
 	if data.get("dependency_edges"):
