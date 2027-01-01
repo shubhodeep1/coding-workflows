@@ -1,0 +1,20 @@
+{
+  "discovered_at": "2027-01-01T05:32:58Z",
+  "issue_number": 12777,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 007 as out-of-scope; anchor=tests/test_gh_api_write_guard.py:1; cited_path=tests/test_gh_api_write_guard.py, tests/test_github_ai_plan_grant_write.py; files_touched=.github/workflows/memory_maintenance.yml, README.md, agents.d/12777-memory-compaction-trusted-checkout.md, changelog.d/12777-memory-compaction-trusted-checkout.md, tests/test_memory_learnings_claude_engine.py, tests/test_memory_maintenance_contract_noop.py.",
+  "phase": "review_autofix",
+  "pr_number": 12789,
+  "record_id": "lesson_20270101053258_ba50594431",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tests/test_gh_api_write_guard.py, tests/test_github_ai_plan_grant_write.py",
+    "tests/test_gh_api_write_guard.py",
+    ".github/workflows/memory_maintenance.yml",
+    "README.md",
+    "agents.d/12777-memory-compaction-trusted-checkout.md",
+    "changelog.d/12777-memory-compaction-trusted-checkout.md",
+    "tests/test_memory_learnings_claude_engine.py",
+    "tests/test_memory_maintenance_contract_noop.py"
+  ]
+}
