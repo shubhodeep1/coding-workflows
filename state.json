@@ -2,49 +2,43 @@
   "deferred": [],
   "running": [
     {
-      "github_issue": 12839,
-      "head_branch": "ai/issue-12839",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53140649041",
-      "issue_status": "done",
-      "local_id": "phase-1c-pr-checks-step-group",
-      "phase": "ai:done",
-      "run_id": 53140649041,
+      "github_issue": 12840,
+      "head_branch": "ai/issue-12840",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53144637607",
+      "issue_status": "in_progress",
+      "local_id": "phase-1d-consumer-wrapper-docs",
+      "phase": "ai:implementing",
+      "run_id": 53144637607,
       "run_status": "in_progress",
-      "started_at": "2027-01-01T12:48:04Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 1905,
-        "total": 1909
-      },
+      "started_at": "2027-01-01T13:24:07Z",
+      "tracking_issue": 12770,
+      "wave": 2,
+      "workflow": "CI quick"
+    },
+    {
+      "github_issue": 12840,
+      "head_branch": "ai/issue-12840",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53144638031",
+      "issue_status": "in_progress",
+      "local_id": "phase-1d-consumer-wrapper-docs",
+      "phase": "ai:implementing",
+      "run_id": 53144638031,
+      "run_status": "in_progress",
+      "started_at": "2027-01-01T13:24:08Z",
       "tracking_issue": 12770,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12839,
-      "head_branch": "ai/issue-12839",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/53142988301",
-      "issue_status": "done",
-      "local_id": "phase-1c-pr-checks-step-group",
-      "phase": "ai:done",
-      "run_id": 53142988301,
-      "run_status": "in_progress",
-      "started_at": "2027-01-01T13:09:28Z",
-      "tracking_issue": 12770,
-      "wave": 2,
-      "workflow": "CI [pr:12843] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2027-01-01T13:21:20Z",
+  "tick_at": "2027-01-01T13:29:14Z",
   "totals": {
     "deferred": 0,
     "running": 2,
     "tokens": {
-      "input": 4,
-      "output": 1905,
-      "total": 1909
+      "input": 0,
+      "output": 0,
+      "total": 0
     },
     "tracking_issues": 2
   },
