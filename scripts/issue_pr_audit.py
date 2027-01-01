@@ -1096,8 +1096,10 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pip
 	pipeline login or a TRUSTED_ASSOCIATIONS association), because body text is
 	untrusted. Branch, orchestrator and heal attribution are checked first.
 
-	``body_markers=False`` skips the pipeline producer body markers (#12099), so
-	a redacted item's body cannot shape its public signals or clean category (D7).
+	``body_markers=False`` skips the pipeline producer body markers (#12099) and
+	the ``ai-orchestrator-provenance`` body text (AUD-003 #12807), so a redacted
+	item's body cannot shape its public signals, clean category or automation
+	category (D7).
 	"""
 	head = (detail or {}).get("head_ref") or item.get("head_ref") or ""
 	labels = set(item.get("labels") or [])
@@ -1109,7 +1111,7 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pip
 		return f"auto:{match.group(1) if match else 'branch'}"
 	if ORCHESTRATOR_PROJECT_HEAD_RE.fullmatch(head):
 		return "orchestrator"
-	if "ai-orchestrator-provenance" in body or "ai:orchestrator-managed" in labels or "ai:orchestrator-tracking" in labels:
+	if (body_markers and "ai-orchestrator-provenance" in body) or "ai:orchestrator-managed" in labels or "ai:orchestrator-tracking" in labels:
 		return "orchestrator"
 	if "ai:workflow-heal" in labels:
 		heal = re.search(r"source=([a-z0-9_-]{1,40})", body)

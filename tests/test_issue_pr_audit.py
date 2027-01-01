@@ -994,6 +994,10 @@ def test_redacted_repo_ignores_producer_body_markers() -> None:
 	assert "noop" not in ipa.waste_signals(closed, None, [], _settings(redacted_repo=True))
 	# Label-based attribution is unchanged for redacted items.
 	assert ipa.clean_category(_item(labels=["ai:orchestrator-managed"]), None, _settings(redacted_repo=True)) == "orchestrator_issue_clean"
+	# AUD-003 (#12807): the orchestrator provenance body text is a body marker too.
+	provenance = _item(body="intro\n<!-- ai-orchestrator-provenance: project=1 -->\n")
+	assert ipa.creating_automation(provenance, None) == "orchestrator"
+	assert ipa.creating_automation(provenance, None, body_markers=False) == ""
 
 
 def test_fast_close_skips_delivered_producer_issues() -> None:
